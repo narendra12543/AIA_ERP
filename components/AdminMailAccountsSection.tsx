@@ -11,6 +11,7 @@ import {
   Shield,
   Unlink,
 } from "lucide-react";
+import { useRegisterModuleRefresh } from "../contexts/SystemRefreshContext";
 
 interface AdminMailAccountsSectionProps {
   theme: "dark" | "light";
@@ -78,6 +79,10 @@ export default function AdminMailAccountsSection({
   useEffect(() => {
     loadAccounts();
   }, []);
+
+  useRegisterModuleRefresh("admin_mail_accounts", async () => {
+    await loadAccounts();
+  });
 
   useEffect(() => {
     if (oauthFeedback && oauthFeedback.message) {

@@ -28,6 +28,7 @@ import {
   X,
 } from "lucide-react";
 import { Client, Quotation, User } from "../lib/types";
+import { useRegisterModuleRefresh } from "../contexts/SystemRefreshContext";
 import { inr } from "../lib/vba-engine";
 import { useFinancialYear } from "../contexts/FinancialYearContext";
 import { formatFYLabel, getCurrentBusinessDate, listAvailableFYs } from "../lib/financial-year";
@@ -336,6 +337,13 @@ export default function FinanceOperationsView({
   useEffect(() => {
     if (activeTab === "reports") loadReport();
   }, [activeTab, loadReport]);
+
+  useRegisterModuleRefresh("finance", async () => {
+    await loadFinanceData();
+    if (activeTab === "reports") {
+      await loadReport();
+    }
+  });
 
   // Sorted & searchable quotations for "From Existing Quotation"
   const sortedQuotations = useMemo(() => {

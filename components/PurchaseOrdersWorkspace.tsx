@@ -11,6 +11,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { CompanyInfo, PurchaseOrder as POType, Quotation, User, Vendor } from "../lib/types";
+import { useRegisterModuleRefresh } from "../contexts/SystemRefreshContext";
 import { hasPermission, normalizeRole } from "../lib/permissions";
 import { inr } from "../lib/vba-engine";
 import PurchaseOrderForm from "./PurchaseOrderForm";
@@ -55,19 +56,27 @@ export default function PurchaseOrdersWorkspace({
   const [remarks, setRemarks] = useState("");
   const [notice, setNotice] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
+  const poAbortRef = React.useRef<AbortController | null>(null);
   const loadPos = useCallback(async () => {
+    poAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    poAbortRef.current = ctrl;
     setLoading(true);
     try {
-      const res = await fetch("/api/purchase-orders", { cache: "no-store" });
-      if (!res.ok) return;
+      const res = await fetch("/api/purchase-orders", { cache: "no-store", signal: ctrl.signal });
+      if (ctrl.signal.aborted || !res.ok) return;
       const json = await res.json();
-      if (Array.isArray(json.items)) {
+      if (!ctrl.signal.aborted && Array.isArray(json.items)) {
         setPoList(json.items);
       }
-    } catch {
-      // ignore transient error
+    } catch (err: any) {
+      if (err?.name !== "AbortError") {
+        // ignore transient error
+      }
     } finally {
-      setLoading(false);
+      if (!ctrl.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -77,6 +86,10 @@ export default function PurchaseOrdersWorkspace({
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [loadPos]);
+
+  useRegisterModuleRefresh("purchase_orders", async () => {
+    await loadPos();
+  });
 
   const activeDbPo = useMemo(() => {
     return (

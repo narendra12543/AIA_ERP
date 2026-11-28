@@ -1,8 +1,9 @@
 "use client";
 
 import React from "react";
-import { Search, Moon, Sun, Bell, Menu, Clock, KeyRound, Users, LogOut } from "lucide-react";
+import { Search, Moon, Sun, Bell, Menu, Clock, KeyRound, Users, LogOut, RefreshCw } from "lucide-react";
 import { User } from "../lib/types";
+import { useSystemRefresh } from "../contexts/SystemRefreshContext";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/tooltip";
 import {
   DropdownMenu,
@@ -25,6 +26,8 @@ interface HeaderProps {
   onOpenChangePassword?: () => void;
   onToggleMobileMenu?: () => void;
   onLogout?: () => void;
+  onRefreshSystem?: () => void;
+  isRefreshing?: boolean;
 }
 
 export default function Header({
@@ -40,8 +43,13 @@ export default function Header({
   onOpenChangePassword,
   onToggleMobileMenu,
   onLogout,
+  onRefreshSystem,
+  isRefreshing = false,
 }: HeaderProps) {
   const isDark = theme === "dark";
+  const sysRefresh = useSystemRefresh();
+  const effectiveOnRefresh = onRefreshSystem ?? sysRefresh?.triggerSystemRefresh;
+  const effectiveIsRefreshing = isRefreshing || Boolean(sysRefresh?.isRefreshing);
 
   return (
     <TooltipProvider delayDuration={150}>
@@ -145,6 +153,31 @@ export default function Header({
               <span className="hidden sm:inline">Light</span>
             </button>
           </div>
+
+          {/* Global End-to-End Refresh System Button */}
+          {effectiveOnRefresh && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void effectiveOnRefresh();
+                  }}
+                  disabled={effectiveIsRefreshing}
+                  aria-label="Refresh System"
+                  aria-busy={effectiveIsRefreshing}
+                  className={`inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-full border transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/60 disabled:opacity-60 cursor-pointer shrink-0 ${
+                    isDark
+                      ? "bg-zinc-900 border-zinc-800 text-zinc-300 hover:text-amber-400 hover:bg-zinc-800"
+                      : "bg-zinc-100 border-zinc-200 text-zinc-700 hover:text-amber-600 hover:bg-zinc-200"
+                  }`}
+                >
+                  <RefreshCw className={`w-[18px] h-[18px] ${effectiveIsRefreshing ? "animate-spin text-amber-400" : ""}`} />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>Refresh System</TooltipContent>
+            </Tooltip>
+          )}
 
           {/* Notification Bell */}
           {/* <Tooltip>

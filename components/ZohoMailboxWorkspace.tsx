@@ -18,6 +18,13 @@ import {
   Star,
   Trash2,
 } from "lucide-react";
+import { useSystemRefresh } from "../contexts/SystemRefreshContext";
+import {
+  decodeEmailMetadataText,
+  getInitials,
+  normalizeSender,
+  parseEmailParticipants,
+} from "../lib/email-metadata";
 
 function getTabHeaders(): Record<string, string> {
   const headers: Record<string, string> = {};
@@ -31,22 +38,6 @@ function getTabHeaders(): Record<string, string> {
     } catch {}
   }
   return headers;
-}
-
-function decodeHtmlEntities(input?: string): string {
-  if (!input) return "";
-  return String(input)
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(Number(dec)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#39;/g, "'")
-    .replace(/&nbsp;/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
 }
 
 interface ZohoMailboxWorkspaceProps {
@@ -109,7 +100,15 @@ export default function ZohoMailboxWorkspace({
 
   // Mailbox-scoped cache & AbortController for race-free switching
   const messageCacheRef = useRef<Map<string, any[]>>(new Map());
+  const sysRefresh = useSystemRefresh();
+  useEffect(() => {
+    if (!sysRefresh) return;
+    return sysRefresh.registerCacheInvalidator("mail_messages", () => {
+      messageCacheRef.current.clear();
+    });
+  }, [sysRefresh]);
   const listAbortRef = useRef<AbortController | null>(null);
+  const bodyAbortRef = useRef<AbortController | null>(null);
   const listScrollRef = useRef<HTMLDivElement | null>(null);
   const savedScrollTopRef = useRef<number>(0);
 
@@ -183,8 +182,15 @@ export default function ZohoMailboxWorkspace({
     if (listScrollRef.current) {
       savedScrollTopRef.current = listScrollRef.current.scrollTop;
     }
+    bodyAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    bodyAbortRef.current = ctrl;
+
     setLoadingBody(true);
     setAllowRemoteImages(remoteImgs);
+    setActiveMessage((prev: any) =>
+      prev?.messageId === msg.messageId ? prev : { ...msg, htmlContent: "" }
+    );
     try {
       const qs = new URLSearchParams({
         mailboxId: activeMailbox.id,
@@ -193,17 +199,22 @@ export default function ZohoMailboxWorkspace({
         allowRemoteImages: remoteImgs ? "1" : "0",
       });
       const res = await fetch(`/api/mail/messages?${qs.toString()}`, {
+        signal: ctrl.signal,
         cache: "no-store",
         headers: getTabHeaders(),
       });
       const json = await res.json();
+      if (ctrl.signal.aborted) return;
       if (!res.ok) {
         setErrorMsg(json.error || "Failed to load email content.");
         return;
       }
       setActiveMessage(json.message);
       if (!msg.isRead) {
-        await fetch("/api/mail/messages", {
+        setMessages((prev) =>
+          prev.map((m) => (m.messageId === msg.messageId ? { ...m, isRead: true } : m))
+        );
+        void fetch("/api/mail/messages", {
           method: "PUT",
           headers: { "Content-Type": "application/json", ...getTabHeaders() },
           body: JSON.stringify({
@@ -212,15 +223,16 @@ export default function ZohoMailboxWorkspace({
             messageIds: [String(msg.messageId)],
             operation: "markRead",
           }),
-        });
-        setMessages((prev) =>
-          prev.map((m) => (m.messageId === msg.messageId ? { ...m, isRead: true } : m))
-        );
+        }).catch(() => {});
       }
-    } catch {
-      setErrorMsg("Failed to read message.");
+    } catch (err: any) {
+      if (err?.name !== "AbortError") {
+        setErrorMsg("Failed to read message.");
+      }
     } finally {
-      setLoadingBody(false);
+      if (!ctrl.signal.aborted) {
+        setLoadingBody(false);
+      }
     }
   };
 
@@ -378,13 +390,14 @@ export default function ZohoMailboxWorkspace({
           )}
         </div>
       ) : (
-        /* Split Workspace: Email List | Email Reading Panel */
-        <div className={`flex flex-1 min-h-[540px] lg:h-[calc(100vh-148px)] rounded-lg border overflow-hidden ${cardCls}`}>
+        /* Split Workspace: Email List (30-35%) | Larger Email Reading Panel (65-70%) */
+        <div className={`flex flex-1 min-h-[540px] lg:min-h-0 lg:h-full rounded-lg border overflow-hidden ${cardCls}`}>
           {/* Panel 1: Email Message List */}
           <div
+            data-testid="mail-list-panel"
             className={`${
               activeMessage ? "hidden lg:flex" : "flex"
-            } w-full lg:w-[340px] xl:w-[380px] shrink-0 flex-col border-r ${
+            } w-full lg:w-[32%] lg:min-w-[260px] lg:max-w-[380px] xl:w-[32%] xl:max-w-[400px] shrink-0 flex-col min-h-0 border-r ${
               isDark ? "border-[#27272A]" : "border-slate-200"
             }`}
           >
@@ -415,14 +428,16 @@ export default function ZohoMailboxWorkspace({
             </div>
 
             {/* Scrollable Message Rows */}
-            <div ref={listScrollRef} className={`flex-1 overflow-y-auto divide-y ${dividerCls}`}>
+            <div ref={listScrollRef} data-testid="mail-list-scroll" className={`flex-1 overflow-y-auto min-h-0 overscroll-contain divide-y ${dividerCls}`}>
               {messages.length === 0 ? (
                 <div className={`p-8 text-center text-xs ${mutedCls}`}>
                   {loadingFolders || loadingMessages ? "Loading emails..." : "No messages in this folder."}
                 </div>
               ) : (
                 messages.map((m) => {
-                  const preview = decodeHtmlEntities(m.summary);
+                  const preview = decodeEmailMetadataText(m.summary);
+                  const senderInfo = normalizeSender(m.fromName, m.fromAddress);
+                  const subjectText = decodeEmailMetadataText(m.subject) || "(No Subject)";
                   const isActive = activeMessage?.messageId === m.messageId;
                   return (
                     <div
@@ -464,7 +479,7 @@ export default function ZohoMailboxWorkspace({
                                   : "font-medium text-zinc-700"
                               }`}
                             >
-                              {decodeHtmlEntities(m.fromName || m.fromAddress)}
+                              {senderInfo.name}
                             </span>
                           </div>
                           <div className="flex items-center gap-1 shrink-0">
@@ -485,7 +500,7 @@ export default function ZohoMailboxWorkspace({
                             !m.isRead ? "font-semibold" : "font-normal"
                           }`}
                         >
-                          {decodeHtmlEntities(m.subject || "(No Subject)")}
+                          {subjectText}
                         </div>
                         {preview && (
                           <div className={`text-[11px] truncate mt-0.5 ${mutedCls}`}>{preview}</div>
@@ -522,103 +537,190 @@ export default function ZohoMailboxWorkspace({
           </div>
 
           {/* Panel 2: Email Reading Panel */}
-          <div className={`${activeMessage ? "flex" : "hidden lg:flex"} flex-1 min-w-0 flex-col`}>
+          <div
+            data-testid="mail-reader-panel"
+            className={`${activeMessage ? "flex" : "hidden lg:flex"} flex-1 min-w-0 min-h-0 flex-col`}
+          >
             {!activeMessage ? (
               <div className={`flex-1 flex flex-col items-center justify-center p-8 text-center text-xs ${mutedCls}`}>
                 <Inbox className="w-8 h-8 mb-2 opacity-50" />
                 <p>Select an email to read, reply, or manage attachments.</p>
               </div>
-            ) : (
-              <>
-                <div className={`p-3 border-b space-y-2 ${subCls}`}>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+            ) : (() => {
+              const sender = normalizeSender(activeMessage.fromName, activeMessage.fromAddress);
+              const toList = parseEmailParticipants(activeMessage.toAddress);
+              const ccList = parseEmailParticipants(activeMessage.ccAddress);
+              const bccList = parseEmailParticipants(activeMessage.bccAddress);
+              const replyToList = parseEmailParticipants(activeMessage.replyTo);
+              const formattedDate = activeMessage.receivedTime
+                ? new Date(activeMessage.receivedTime).toLocaleString(undefined, {
+                    day: "numeric",
+                    month: "short",
+                    year: "numeric",
+                    hour: "numeric",
+                    minute: "2-digit",
+                  })
+                : "";
+              const renderParticipantList = (list: ReturnType<typeof parseEmailParticipants>) => (
+                <div className="flex flex-wrap gap-x-2 gap-y-0.5 min-w-0">
+                  {list.map((p, idx) => (
+                    <span key={`${p.email || p.name}_${idx}`} className="inline-flex flex-wrap items-baseline gap-1 min-w-0 break-all">
+                      <span className="font-medium">{p.name}</span>
+                      {p.email && p.name.toLowerCase() !== p.email.toLowerCase() && (
+                        <span className={mutedCls}>&lt;{p.email}&gt;</span>
+                      )}
+                      {idx < list.length - 1 && <span className={mutedCls}>,</span>}
+                    </span>
+                  ))}
+                </div>
+              );
+
+              return (
+              <div data-testid="mail-reader-scroll" className="flex-1 min-h-0 overflow-y-auto overscroll-contain flex flex-col">
+                {/* Sticky Action Toolbar */}
+                <div className={`sticky top-0 z-10 px-3 py-2 border-b flex flex-wrap items-center justify-between gap-2 ${subCls}`}>
+                  <button
+                    type="button"
+                    onClick={handleBackToList}
+                    className="lg:hidden inline-flex items-center gap-1 text-xs font-semibold text-amber-400 cursor-pointer"
+                  >
+                    <ChevronLeft className="w-4 h-4" /> Back to {activeFolderName}
+                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={handleBackToList}
-                      className="lg:hidden inline-flex items-center gap-1 text-xs font-semibold text-amber-400 cursor-pointer"
+                      onClick={() =>
+                        onComposeAction({
+                          mode: "reply",
+                          to: sender.email || activeMessage.fromAddress,
+                          subject: decodeEmailMetadataText(activeMessage.subject)?.startsWith("Re:")
+                            ? decodeEmailMetadataText(activeMessage.subject)
+                            : `Re: ${decodeEmailMetadataText(activeMessage.subject)}`,
+                          bodyHtml: `<br/><blockquote style="border-left:2px solid #cbd5e1;padding-left:10px;color:#64748b;">${activeMessage.htmlContent || ""}</blockquote>`,
+                          originalMessageId: activeMessage.messageId,
+                        })
+                      }
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs font-medium cursor-pointer ${cardCls}`}
                     >
-                      <ChevronLeft className="w-4 h-4" /> Back to {activeFolderName}
+                      <Reply className="w-3.5 h-3.5" /> Reply
                     </button>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onComposeAction({
-                            mode: "reply",
-                            to: activeMessage.fromAddress,
-                            subject: activeMessage.subject?.startsWith("Re:")
-                              ? activeMessage.subject
-                              : `Re: ${activeMessage.subject}`,
-                            bodyHtml: `<br/><blockquote style="border-left:2px solid #cbd5e1;padding-left:10px;color:#64748b;">${activeMessage.htmlContent || ""}</blockquote>`,
-                            originalMessageId: activeMessage.messageId,
-                          })
-                        }
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs font-medium cursor-pointer ${cardCls}`}
-                      >
-                        <Reply className="w-3.5 h-3.5" /> Reply
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onComposeAction({
-                            mode: "replyAll",
-                            to: activeMessage.fromAddress,
-                            cc: activeMessage.ccAddress,
-                            subject: activeMessage.subject?.startsWith("Re:")
-                              ? activeMessage.subject
-                              : `Re: ${activeMessage.subject}`,
-                            bodyHtml: `<br/><blockquote style="border-left:2px solid #cbd5e1;padding-left:10px;color:#64748b;">${activeMessage.htmlContent || ""}</blockquote>`,
-                            originalMessageId: activeMessage.messageId,
-                          })
-                        }
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs font-medium cursor-pointer ${cardCls}`}
-                      >
-                        <ReplyAll className="w-3.5 h-3.5" /> Reply All
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onComposeAction({
-                            mode: "forward",
-                            subject: activeMessage.subject?.startsWith("Fwd:")
-                              ? activeMessage.subject
-                              : `Fwd: ${activeMessage.subject}`,
-                            bodyHtml: `<br/><p>---------- Forwarded message ---------</p>${activeMessage.htmlContent || ""}`,
-                            originalMessageId: activeMessage.messageId,
-                          })
-                        }
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs font-medium cursor-pointer ${cardCls}`}
-                      >
-                        <Forward className="w-3.5 h-3.5" /> Forward
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => runOperation("archive", [String(activeMessage.messageId)])}
-                        className={`p-1.5 rounded border cursor-pointer ${cardCls}`}
-                        title="Archive"
-                      >
-                        <Archive className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => runOperation("trash", [String(activeMessage.messageId)])}
-                        className={`p-1.5 rounded border text-rose-400 cursor-pointer ${cardCls}`}
-                        title="Trash"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onComposeAction({
+                          mode: "replyAll",
+                          to: sender.email || activeMessage.fromAddress,
+                          cc: ccList.map((c) => c.email || c.display).filter(Boolean).join(", "),
+                          subject: decodeEmailMetadataText(activeMessage.subject)?.startsWith("Re:")
+                            ? decodeEmailMetadataText(activeMessage.subject)
+                            : `Re: ${decodeEmailMetadataText(activeMessage.subject)}`,
+                          bodyHtml: `<br/><blockquote style="border-left:2px solid #cbd5e1;padding-left:10px;color:#64748b;">${activeMessage.htmlContent || ""}</blockquote>`,
+                          originalMessageId: activeMessage.messageId,
+                        })
+                      }
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs font-medium cursor-pointer ${cardCls}`}
+                    >
+                      <ReplyAll className="w-3.5 h-3.5" /> Reply All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onComposeAction({
+                          mode: "forward",
+                          subject: decodeEmailMetadataText(activeMessage.subject)?.startsWith("Fwd:")
+                            ? decodeEmailMetadataText(activeMessage.subject)
+                            : `Fwd: ${decodeEmailMetadataText(activeMessage.subject)}`,
+                          bodyHtml: `<br/><p>---------- Forwarded message ---------</p>${activeMessage.htmlContent || ""}`,
+                          originalMessageId: activeMessage.messageId,
+                        })
+                      }
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs font-medium cursor-pointer ${cardCls}`}
+                    >
+                      <Forward className="w-3.5 h-3.5" /> Forward
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => runOperation("archive", [String(activeMessage.messageId)])}
+                      className={`p-1.5 rounded border cursor-pointer ${cardCls}`}
+                      title="Archive"
+                      aria-label="Archive email"
+                    >
+                      <Archive className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => runOperation("trash", [String(activeMessage.messageId)])}
+                      className={`p-1.5 rounded border text-rose-400 cursor-pointer ${cardCls}`}
+                      title="Trash"
+                      aria-label="Delete email"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Professional Email Header: Subject, Sender Card, Aligned From/To/Cc Rows */}
+                <div className={`px-4 py-3 border-b space-y-3 ${subCls}`}>
+                  <h3 className="text-sm sm:text-base font-semibold leading-snug break-words">
+                    {decodeEmailMetadataText(activeMessage.subject) || "(No Subject)"}
+                  </h3>
+
+                  <div className="flex items-start justify-between gap-3 flex-wrap">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-9 h-9 rounded-full bg-amber-500/20 border border-amber-500/30 text-amber-400 flex items-center justify-center text-xs font-bold shrink-0">
+                        {getInitials(sender.name || sender.email)}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-baseline gap-1.5 min-w-0">
+                          <span className="text-xs sm:text-sm font-semibold break-words">{sender.name}</span>
+                          {sender.email && (
+                            <span className={`text-xs break-all ${mutedCls}`}>&lt;{sender.email}&gt;</span>
+                          )}
+                        </div>
+                        <div className={`text-[11px] flex flex-wrap items-center gap-2 mt-0.5 ${mutedCls}`}>
+                          {formattedDate && <span>{formattedDate}</span>}
+                          <span className="px-1.5 py-0.5 rounded bg-zinc-500/10 border border-zinc-500/20 text-[10px] font-medium">
+                            {activeFolderName}
+                          </span>
+                        </div>
+                      </div>
                     </div>
                   </div>
 
-                  <div>
-                    <h3 className="text-sm font-semibold break-words">
-                      {decodeHtmlEntities(activeMessage.subject)}
-                    </h3>
-                    <div className={`text-[11px] mt-1 break-words ${mutedCls}`}>
-                      From: <strong>{decodeHtmlEntities(activeMessage.fromName)}</strong> &lt;{activeMessage.fromAddress}&gt;
-                      {activeMessage.toAddress ? ` • To: ${activeMessage.toAddress}` : ""}
-                      {activeMessage.ccAddress ? ` • CC: ${activeMessage.ccAddress}` : ""}
+                  <div className="space-y-1 text-xs pt-1 border-t border-zinc-500/15" data-testid="mail-metadata-rows">
+                    <div className="flex items-baseline gap-2 min-w-0">
+                      <span className={`w-14 shrink-0 font-medium ${mutedCls}`}>From</span>
+                      <div className="min-w-0 flex-1 break-all">
+                        <span className="font-medium">{sender.name}</span>
+                        {sender.email && sender.name.toLowerCase() !== sender.email.toLowerCase() && (
+                          <span className={`ml-1 ${mutedCls}`}>&lt;{sender.email}&gt;</span>
+                        )}
+                      </div>
                     </div>
+                    {toList.length > 0 && (
+                      <div className="flex items-baseline gap-2 min-w-0">
+                        <span className={`w-14 shrink-0 font-medium ${mutedCls}`}>To</span>
+                        <div className="min-w-0 flex-1">{renderParticipantList(toList)}</div>
+                      </div>
+                    )}
+                    {ccList.length > 0 && (
+                      <div className="flex items-baseline gap-2 min-w-0">
+                        <span className={`w-14 shrink-0 font-medium ${mutedCls}`}>Cc</span>
+                        <div className="min-w-0 flex-1">{renderParticipantList(ccList)}</div>
+                      </div>
+                    )}
+                    {bccList.length > 0 && (
+                      <div className="flex items-baseline gap-2 min-w-0">
+                        <span className={`w-14 shrink-0 font-medium ${mutedCls}`}>Bcc</span>
+                        <div className="min-w-0 flex-1">{renderParticipantList(bccList)}</div>
+                      </div>
+                    )}
+                    {replyToList.length > 0 && (
+                      <div className="flex items-baseline gap-2 min-w-0">
+                        <span className={`w-14 shrink-0 font-medium ${mutedCls}`}>Reply-To</span>
+                        <div className="min-w-0 flex-1">{renderParticipantList(replyToList)}</div>
+                      </div>
+                    )}
                   </div>
 
                   {activeMessage.hasBlockedRemoteImages && !allowRemoteImages && (
@@ -635,17 +737,19 @@ export default function ZohoMailboxWorkspace({
                   )}
                 </div>
 
-                <div className="flex-1 p-4 overflow-y-auto bg-white text-zinc-900">
+                {/* Email Body (Original formatting & sanitization preserved; wide content contained) */}
+                <div className="flex-1 p-4 bg-white text-zinc-900">
                   {loadingBody ? (
                     <p className="text-xs text-zinc-500">Loading message body...</p>
                   ) : (
                     <div
-                      className="prose prose-sm max-w-none break-words"
+                      className="prose prose-sm max-w-none break-words overflow-x-auto"
                       dangerouslySetInnerHTML={{ __html: activeMessage.htmlContent || "" }}
                     />
                   )}
                 </div>
 
+                {/* Attachments at Bottom of Reading Panel */}
                 {Array.isArray(activeMessage.attachments) && activeMessage.attachments.length > 0 && (
                   <div className={`p-3 border-t flex flex-wrap gap-2 ${subCls}`}>
                     {activeMessage.attachments.map((att: any) => (
@@ -655,13 +759,14 @@ export default function ZohoMailboxWorkspace({
                         className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border text-xs ${cardCls}`}
                       >
                         <Download className="w-3.5 h-3.5 text-amber-400" />
-                        <span>{att.attachmentName}</span>
+                        <span>{decodeEmailMetadataText(att.attachmentName)}</span>
                       </a>
                     ))}
                   </div>
                 )}
-              </>
-            )}
+              </div>
+              );
+            })()}
           </div>
         </div>
       )}

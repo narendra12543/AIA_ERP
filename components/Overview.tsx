@@ -27,6 +27,7 @@ import {
   Wallet,
 } from "lucide-react";
 import { Quotation, Vendor, User } from "../lib/types";
+import { useRegisterModuleRefresh } from "../contexts/SystemRefreshContext";
 import { inr, formatIsoToDdMmYyyy } from "../lib/vba-engine";
 import { Badge } from "./ui/badge";
 import { useFinancialYear } from "../contexts/FinancialYearContext";
@@ -124,6 +125,17 @@ export default function Overview({
       controller.abort();
     };
   }, [selectedFY]);
+
+  useRegisterModuleRefresh("overview", async ({ signal }) => {
+    const res = await fetch(`/api/finance/dashboard?fy=${encodeURIComponent(selectedFY)}`, {
+      cache: "no-store",
+      signal,
+    });
+    if (res.ok) {
+      const json = await res.json();
+      setFinanceData(json);
+    }
+  });
 
   // Theme tokens (Enterprise Neutral Design System)
   const cardBg = isDark

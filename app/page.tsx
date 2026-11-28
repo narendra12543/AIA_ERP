@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { AlertTriangle } from "lucide-react";
 import Sidebar, { AppView } from "../components/Sidebar";
 import Header from "../components/Header";
@@ -16,6 +16,7 @@ import FinanceOperationsView from "../components/FinanceOperationsView";
 import StaffPortalView, { StaffPortalTab } from "../components/StaffPortalView";
 import PurchaseOrdersWorkspace from "../components/PurchaseOrdersWorkspace";
 import { FinancialYearProvider } from "../contexts/FinancialYearContext";
+import { SystemRefreshProvider, CoreRefreshResult } from "../contexts/SystemRefreshContext";
 import Page1Technical from "../components/Page1Technical";
 import CommercialOffer from "../components/CommercialOffer";
 import ProformaInvoice from "../components/ProformaInvoice";
@@ -72,6 +73,9 @@ export default function Home() {
   const [company, setCompany] = useState<CompanyInfo>(initialData.company);
   const [quotations, setQuotations] = useState<Quotation[]>(initialData.quotations);
   const [currentQuote, setCurrentQuote] = useState<Quotation>(initialData.quotations[0]);
+  const quoteDirtyRef = useRef<boolean>(false);
+  const currentQuoteRef = useRef<Quotation>(currentQuote);
+  currentQuoteRef.current = currentQuote;
   const [specProfiles, setSpecProfiles] = useState<SpecProfile[]>(initialData.spec_profiles);
   const [sessionExpiredMsg, setSessionExpiredMsg] = useState<string>("");
   const [sessionSecondsLeft, setSessionSecondsLeft] = useState<number>(1200);
@@ -112,24 +116,46 @@ export default function Home() {
   const [exportStatus, setExportStatus] = useState<string>("");
 
   // Helper to load persistent records from API with tab-scoped token (parallelized)
-  async function loadPersistentData(token?: string) {
+  async function loadPersistentData(token?: string, userObj?: User | null) {
     const headers: HeadersInit = token ? { "x-tab-session": token } : {};
+    const targetUser = userObj ?? currentUser;
+    const role = targetUser ? normalizeRole(targetUser.role) : "";
+    const allowQuotes =
+      !targetUser ||
+      hasPermission(targetUser, "quotations.view_all") ||
+      hasPermission(targetUser, "quotations.view_own");
+    const allowVendors =
+      !targetUser ||
+      role === "Admin" ||
+      hasPermission(targetUser, "purchase_order.create") ||
+      hasPermission(targetUser, "purchase_order.view_all") ||
+      hasPermission(targetUser, "purchase_order.view_own") ||
+      hasPermission(targetUser, "purchase_order.approve") ||
+      hasPermission(targetUser, "quotations.view_all");
+    const allowSpecs =
+      !targetUser ||
+      hasPermission(targetUser, "quotations.view_all") ||
+      hasPermission(targetUser, "quotations.view_own");
 
     await Promise.allSettled([
-      (async () => {
-        try {
-          const qRes = await fetch("/api/quotes", { headers });
-          if (qRes.ok) {
-            const qData = await qRes.json();
-            if (Array.isArray(qData) && qData.length > 0) {
-              setQuotations(qData);
-              setCurrentQuote(qData[0]);
-            }
-          }
-        } catch (e) {
-          console.warn("Could not load quotes from API", e);
-        }
-      })(),
+      ...(allowQuotes
+        ? [
+            (async () => {
+              try {
+                const qRes = await fetch("/api/quotes", { headers });
+                if (qRes.ok) {
+                  const qData = await qRes.json();
+                  if (Array.isArray(qData) && qData.length > 0) {
+                    setQuotations(qData);
+                    setCurrentQuote(qData[0]);
+                  }
+                }
+              } catch (e) {
+                console.warn("Could not load quotes from API", e);
+              }
+            })(),
+          ]
+        : []),
       (async () => {
         try {
           const cRes = await fetch("/api/company", { headers });
@@ -141,37 +167,45 @@ export default function Home() {
           console.warn("Could not load company from API", e);
         }
       })(),
-      (async () => {
-        try {
-          const vRes = await fetch("/api/vendors", { headers });
-          if (vRes.ok) {
-            const vData = await vRes.json();
-            if (Array.isArray(vData) && vData.length > 0) setVendors(vData);
-          }
-        } catch (e) {
-          console.warn("Could not load vendors from API", e);
-        }
-      })(),
+      ...(allowVendors
+        ? [
+            (async () => {
+              try {
+                const vRes = await fetch("/api/vendors", { headers });
+                if (vRes.ok) {
+                  const vData = await vRes.json();
+                  if (Array.isArray(vData) && vData.length > 0) setVendors(vData);
+                }
+              } catch (e) {
+                console.warn("Could not load vendors from API", e);
+              }
+            })(),
+          ]
+        : []),
     ]);
 
-    try {
-      const sRes = await fetch("/api/spec-profiles", { headers });
-      if (sRes.ok) {
-        const sData = await sRes.json();
-        if (Array.isArray(sData) && sData.length > 0) setSpecProfiles(sData);
+    if (allowSpecs) {
+      try {
+        const sRes = await fetch("/api/spec-profiles", { headers });
+        if (sRes.ok) {
+          const sData = await sRes.json();
+          if (Array.isArray(sData) && sData.length > 0) setSpecProfiles(sData);
+        }
+      } catch (e) {
+        console.warn("Could not load spec profiles from API", e);
       }
-    } catch (e) {
-      console.warn("Could not load spec profiles from API", e);
     }
 
-    try {
-      const uRes = await fetch("/api/users", { headers });
-      if (uRes.ok) {
-        const uData = await uRes.json();
-        if (Array.isArray(uData) && uData.length > 0) setUsers(uData);
+    if (role === "Admin") {
+      try {
+        const uRes = await fetch("/api/users", { headers });
+        if (uRes.ok) {
+          const uData = await uRes.json();
+          if (Array.isArray(uData) && uData.length > 0) setUsers(uData);
+        }
+      } catch (e) {
+        console.warn("Could not load users from API", e);
       }
-    } catch (e) {
-      console.warn("Could not load users from API", e);
     }
   }
 
@@ -223,7 +257,7 @@ export default function Home() {
                   const left = Math.max(0, Math.floor((serverExpiresMs - Date.now()) / 1000));
                   setSessionSecondsLeft(left);
                   if (!data.mustChangePassword) {
-                    loadPersistentData(tabSession.token);
+                    loadPersistentData(tabSession.token, data.user);
                     if (hadMailOauth && (data.user.role || "").toUpperCase() === "ADMIN") {
                       setCurrentView("settings");
                     }
@@ -351,6 +385,7 @@ export default function Home() {
     }
     setQuotations(copy);
     setCurrentQuote(quote);
+    quoteDirtyRef.current = false;
 
     try {
       await fetch("/api/quotes", {
@@ -445,6 +480,7 @@ export default function Home() {
     };
     setQuotations([newQ, ...quotations]);
     setCurrentQuote(newQ);
+    quoteDirtyRef.current = false;
   }
 
   // Revised Quotation Workflow (Exact VBA CreateRevision macro)
@@ -453,6 +489,7 @@ export default function Home() {
     const revisedQuote = createRevision(currentQuote);
     setQuotations([revisedQuote, ...quotations]);
     setCurrentQuote(revisedQuote);
+    quoteDirtyRef.current = false;
     setExportStatus(`Created Revision: ${revisedQuote.quotation_no}`);
     setTimeout(() => setExportStatus(""), 4000);
   }
@@ -699,7 +736,7 @@ export default function Home() {
       localStorage.removeItem("aven_current_user");
     }
     if (!forcedChange) {
-      loadPersistentData(token);
+      loadPersistentData(token, user);
     }
   }
 
@@ -721,6 +758,201 @@ export default function Home() {
       // ignore
     }
   }
+
+  const handleGlobalCoreRefresh = useCallback(
+    async (signal: AbortSignal): Promise<CoreRefreshResult> => {
+      const failed: string[] = [];
+      let token = "";
+      if (typeof window !== "undefined") {
+        try {
+          const raw = sessionStorage.getItem("aven_tab_session");
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            token = typeof parsed?.token === "string" ? parsed.token : "";
+          }
+        } catch {
+          // ignore malformed sessionStorage
+        }
+      }
+
+      const headers: HeadersInit = token ? { "x-tab-session": token } : {};
+      let latestUser: User | null = currentUser;
+
+      // 1. Revalidate authentication session & latest RBAC permissions
+      try {
+        const sRes = await fetch("/api/auth/session", {
+          cache: "no-store",
+          signal,
+          headers,
+        });
+        if (sRes.status === 401) {
+          handleLogout("Your session has expired. Please sign in again.");
+          return { sessionValid: false, failed: ["session"] };
+        }
+        if (sRes.ok) {
+          const sData = await sRes.json();
+          if (sData?.authenticated === false || !sData?.user) {
+            handleLogout("Your session has expired. Please sign in again.");
+            return { sessionValid: false, failed: ["session"] };
+          }
+          latestUser = sData.user;
+          setCurrentUser(sData.user);
+          if (sData.expiresAt) {
+            const expMs =
+              typeof sData.expiresAt === "number"
+                ? sData.expiresAt
+                : new Date(sData.expiresAt).getTime();
+            if (!Number.isNaN(expMs)) setSessionExpiresAt(expMs);
+          }
+          if (typeof window !== "undefined") {
+            try {
+              const raw = sessionStorage.getItem("aven_tab_session");
+              if (raw) {
+                const parsed = JSON.parse(raw);
+                parsed.user = sData.user;
+                if (sData.expiresAt) parsed.expiresAt = sData.expiresAt;
+                sessionStorage.setItem("aven_tab_session", JSON.stringify(parsed));
+              }
+            } catch {
+              // non-fatal
+            }
+          }
+        } else {
+          failed.push("session");
+        }
+      } catch (e) {
+        if ((e as Error)?.name === "AbortError") throw e;
+        failed.push("session");
+      }
+
+      if (!latestUser) {
+        return { sessionValid: false, failed: ["session"] };
+      }
+
+      // 2. Role-safe parallel refresh of shared core ERP datasets
+      const role = normalizeRole(latestUser.role);
+      const allowQuotes =
+        hasPermission(latestUser, "quotations.view_all") ||
+        hasPermission(latestUser, "quotations.view_own");
+      const allowVendors =
+        role === "Admin" ||
+        hasPermission(latestUser, "purchase_order.create") ||
+        hasPermission(latestUser, "purchase_order.view_all") ||
+        hasPermission(latestUser, "purchase_order.view_own") ||
+        hasPermission(latestUser, "purchase_order.approve") ||
+        hasPermission(latestUser, "quotations.view_all");
+      const allowSpecs =
+        hasPermission(latestUser, "quotations.view_all") ||
+        hasPermission(latestUser, "quotations.view_own");
+      const allowUsers = role === "Admin";
+
+      const tasks: Promise<void>[] = [
+        (async () => {
+          try {
+            const cRes = await fetch("/api/company", { cache: "no-store", signal, headers });
+            if (cRes.ok) {
+              const cData = await cRes.json();
+              if (cData && cData.name) setCompany(cData);
+            } else {
+              failed.push("company");
+            }
+          } catch (e) {
+            if ((e as Error)?.name === "AbortError") throw e;
+            failed.push("company");
+          }
+        })(),
+      ];
+
+      if (allowQuotes) {
+        tasks.push(
+          (async () => {
+            try {
+              const qRes = await fetch("/api/quotes", { cache: "no-store", signal, headers });
+              if (qRes.ok) {
+                const qData = await qRes.json();
+                if (Array.isArray(qData) && qData.length > 0) {
+                  setQuotations(qData);
+                  if (!quoteDirtyRef.current) {
+                    const cur = currentQuoteRef.current;
+                    const matched = qData.find(
+                      (q: Quotation) => q.id === cur.id || q.quotation_no === cur.quotation_no
+                    );
+                    if (matched) setCurrentQuote(matched);
+                  }
+                }
+              } else if (qRes.status !== 403) {
+                failed.push("quotes");
+              }
+            } catch (e) {
+              if ((e as Error)?.name === "AbortError") throw e;
+              failed.push("quotes");
+            }
+          })()
+        );
+      }
+
+      if (allowVendors) {
+        tasks.push(
+          (async () => {
+            try {
+              const vRes = await fetch("/api/vendors", { cache: "no-store", signal, headers });
+              if (vRes.ok) {
+                const vData = await vRes.json();
+                if (Array.isArray(vData) && vData.length > 0) setVendors(vData);
+              } else if (vRes.status !== 403) {
+                failed.push("vendors");
+              }
+            } catch (e) {
+              if ((e as Error)?.name === "AbortError") throw e;
+              failed.push("vendors");
+            }
+          })()
+        );
+      }
+
+      if (allowSpecs) {
+        tasks.push(
+          (async () => {
+            try {
+              const spRes = await fetch("/api/spec-profiles", { cache: "no-store", signal, headers });
+              if (spRes.ok) {
+                const spData = await spRes.json();
+                if (Array.isArray(spData) && spData.length > 0) setSpecProfiles(spData);
+              } else if (spRes.status !== 403) {
+                failed.push("spec-profiles");
+              }
+            } catch (e) {
+              if ((e as Error)?.name === "AbortError") throw e;
+              failed.push("spec-profiles");
+            }
+          })()
+        );
+      }
+
+      if (allowUsers) {
+        tasks.push(
+          (async () => {
+            try {
+              const uRes = await fetch("/api/users", { cache: "no-store", signal, headers });
+              if (uRes.ok) {
+                const uData = await uRes.json();
+                if (Array.isArray(uData) && uData.length > 0) setUsers(uData);
+              } else if (uRes.status !== 403) {
+                failed.push("users");
+              }
+            } catch (e) {
+              if ((e as Error)?.name === "AbortError") throw e;
+              failed.push("users");
+            }
+          })()
+        );
+      }
+
+      await Promise.allSettled(tasks);
+      return { sessionValid: true, failed };
+    },
+    [currentUser]
+  );
 
   // Neutral authorization verification screen (No protected data exposed before authentication)
   if (isAuthChecking) {
@@ -771,7 +1003,7 @@ export default function Home() {
                 JSON.stringify({ user: updatedUser, expiresAt, token })
               );
             }
-            loadPersistentData(token);
+            loadPersistentData(token, updatedUser);
           }}
         />
       </div>
@@ -852,12 +1084,15 @@ export default function Home() {
 
   return (
     <FinancialYearProvider>
+      <SystemRefreshProvider onRefreshCore={handleGlobalCoreRefresh}>
       {/* ============================================================ */}
       {/* 1. INTERACTIVE SCREEN UI ROOT CONTAINER                      */}
       {/* ============================================================ */}
       <div
         id="screen_app_root"
-        className={`min-h-screen flex ${
+        className={`${
+          effectiveView === "mail" ? "min-h-screen lg:h-screen lg:overflow-hidden" : "min-h-screen"
+        } flex ${
           effectiveView === "quotation"
             ? theme === "dark"
               ? "bg-[#09090b] text-zinc-100"
@@ -903,7 +1138,9 @@ export default function Home() {
         <main
           className={`flex-1 ml-0 ${
             sidebarCollapsed ? "md:ml-[68px]" : "md:ml-64"
-          } transition-[margin-left] duration-250 ease-out flex flex-col min-w-0 w-full overflow-x-hidden`}
+          } transition-[margin-left] duration-250 ease-out flex flex-col min-w-0 w-full overflow-x-hidden ${
+            effectiveView === "mail" ? "lg:h-full lg:min-h-0 lg:overflow-hidden" : ""
+          }`}
         >
           <Header
             title={
@@ -1077,7 +1314,7 @@ export default function Home() {
               />
             </div>
           ) : effectiveView === "mail" ? (
-            <div className="w-full flex-1 flex flex-col">
+            <div className="w-full flex-1 flex flex-col lg:min-h-0 lg:overflow-hidden">
               <MailCenter
                 theme={theme}
                 currentUser={currentUser}
@@ -1123,7 +1360,10 @@ export default function Home() {
                 onEmailDocument={(docKind) => openMailForQuotation(currentQuote, docKind)}
                 onOpenVendorModal={() => setIsVendorModalOpen(true)}
                 onUpdateSpecProfiles={(profs) => setSpecProfiles(profs)}
-                onUpdateQuote={(q) => setCurrentQuote(q)}
+                onUpdateQuote={(q) => {
+                  quoteDirtyRef.current = q.id === currentQuote.id || q.quotation_no === currentQuote.quotation_no;
+                  setCurrentQuote(q);
+                }}
                 onSaveQuote={handleSaveQuotation}
                 onNewQuote={handleNewQuotation}
                 onReviseQuote={handleReviseQuotation}
@@ -1247,6 +1487,7 @@ export default function Home() {
           />
         </div>
       </div>
+      </SystemRefreshProvider>
     </FinancialYearProvider>
   );
 }

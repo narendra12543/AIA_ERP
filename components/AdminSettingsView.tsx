@@ -19,6 +19,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { CompanyInfo, User } from "../lib/types";
+import { useRegisterModuleRefresh } from "../contexts/SystemRefreshContext";
 import SecurityCenterSection from "./SecurityCenterSection";
 import AdminMailAccountsSection from "./AdminMailAccountsSection";
 
@@ -114,7 +115,7 @@ export default function AdminSettingsView({
   async function loadSettings() {
     setLoading(true);
     try {
-      const res = await fetch("/api/settings", { headers: getAuthHeaders() });
+      const res = await fetch("/api/settings", { cache: "no-store", headers: getAuthHeaders() });
       const data = await res.json();
       if (res.ok) {
         setSmtp((prev) => ({
@@ -141,6 +142,10 @@ export default function AdminSettingsView({
       setLoading(false);
     }
   }
+
+  useRegisterModuleRefresh("admin_settings", async () => {
+    await loadSettings();
+  });
 
   useEffect(() => {
     loadSettings();

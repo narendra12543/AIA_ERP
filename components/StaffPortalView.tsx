@@ -22,6 +22,7 @@ import {
   Calendar,
 } from "lucide-react";
 import { User } from "../lib/types";
+import { useRegisterModuleRefresh } from "../contexts/SystemRefreshContext";
 import { inr } from "../lib/vba-engine";
 import { useFinancialYear } from "../contexts/FinancialYearContext";
 import { formatFYLabel, getCurrentBusinessDate } from "../lib/financial-year";
@@ -198,6 +199,10 @@ export default function StaffPortalView({
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  useRegisterModuleRefresh("staff_portal", async () => {
+    await loadAll();
+  });
 
   const kpis = useMemo(() => {
     let total = 0;

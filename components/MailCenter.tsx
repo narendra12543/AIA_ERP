@@ -77,6 +77,7 @@ import {
   ShieldAlert,
   FileEdit,
 } from "lucide-react";
+import { useRegisterModuleRefresh, useSystemRefresh } from "../contexts/SystemRefreshContext";
 
 function getZohoFolderIcon(folder: any) {
   const n = `${folder?.folderType || ""} ${folder?.folderName || ""}`.toLowerCase();
@@ -519,6 +520,22 @@ export default function MailCenter({
   useEffect(() => {
     fetchMailData();
   }, []);
+
+  const sysRefresh = useSystemRefresh();
+  useEffect(() => {
+    if (!sysRefresh) return;
+    return sysRefresh.registerCacheInvalidator("mail_folders", () => {
+      folderCacheRef.current.clear();
+    });
+  }, [sysRefresh]);
+
+  useRegisterModuleRefresh("mail_center", async () => {
+    await fetchMailData();
+    if (activeMailbox?.id) {
+      await loadFolders(activeMailbox.id, true);
+    }
+    setRefreshNonce((n) => n + 1);
+  });
 
   function addRecipients(raw: string) {
     const parsed = parseEmailList(raw);
@@ -1038,10 +1055,18 @@ export default function MailCenter({
     setMobileDrawerOpen(false);
   };
 
-  const handleRefreshAll = () => {
-    fetchMailData();
-    if (activeMailbox?.id) loadFolders(activeMailbox.id, true);
-    setRefreshNonce((n) => n + 1);
+  const localRefreshInFlightRef = useRef<Promise<void> | null>(null);
+  const handleRefreshAll = async () => {
+    if (localRefreshInFlightRef.current) return localRefreshInFlightRef.current;
+    const run = (async () => {
+      await fetchMailData();
+      if (activeMailbox?.id) await loadFolders(activeMailbox.id, true);
+      setRefreshNonce((n) => n + 1);
+    })().finally(() => {
+      localRefreshInFlightRef.current = null;
+    });
+    localRefreshInFlightRef.current = run;
+    return run;
   };
 
   return (
@@ -1049,7 +1074,7 @@ export default function MailCenter({
       className={`${
         fullscreen
           ? "fixed inset-0 z-50 overflow-y-auto bg-[#09090b] p-2 sm:p-4"
-          : "p-2 sm:p-3 lg:p-4 max-w-[1600px] mx-auto w-full min-w-0"
+          : "p-2 sm:p-3 lg:p-4 max-w-[1600px] mx-auto w-full min-w-0 lg:flex-1 lg:min-h-0 lg:overflow-hidden"
       } space-y-2.5 flex flex-col`}
     >
       {/* UNIFIED COMPACT MAIL HEADER (Desktop & Mobile — zero duplicate controls) */}
@@ -1458,10 +1483,10 @@ export default function MailCenter({
       )}
 
       {/* UNIFIED WORKSPACE BODY: Desktop Mail Navigation Sidebar | Active Mail View */}
-      <div className="flex flex-1 min-w-0 gap-2.5">
+      <div className="flex flex-1 min-w-0 lg:min-h-0 lg:overflow-hidden gap-2.5">
         {/* DESKTOP COLLAPSIBLE MAIL CENTER SIDEBAR (independent of ERP main sidebar) */}
         <aside
-          className={`hidden lg:flex flex-col shrink-0 rounded-xl border p-2 space-y-2 transition-[width] duration-200 overflow-hidden ${
+          className={`hidden lg:flex flex-col shrink-0 rounded-xl border p-2 space-y-2 transition-[width] duration-200 overflow-hidden lg:h-full lg:min-h-0 ${
             mailSidebarCollapsed ? "w-14" : "w-56"
           } ${cardCls}`}
         >
@@ -1478,7 +1503,7 @@ export default function MailCenter({
           </button>
 
           {/* Individual Zoho Provider Folders */}
-          <div className="space-y-0.5 flex-1 overflow-y-auto min-h-0">
+          <div className="space-y-0.5 flex-1 overflow-y-auto min-h-0 overscroll-contain pr-0.5">
             {!mailSidebarCollapsed && (
               <div className="text-[10px] font-bold uppercase tracking-wider opacity-60 px-2 py-1">
                 Mail Folders
@@ -1600,7 +1625,11 @@ export default function MailCenter({
         </aside>
 
         {/* ACTIVE MAIL VIEW CONTAINER */}
-        <div className="flex-1 min-w-0 flex flex-col">
+        <div
+          className={`flex-1 min-w-0 flex flex-col lg:min-h-0 ${
+            activeTab === "inbox" ? "lg:overflow-hidden" : "lg:overflow-y-auto lg:overscroll-contain"
+          }`}
+        >
       {/* COMPOSE WORKSPACE */}
       {activeTab === "compose" && (
         <div className={`${cardCls} rounded-xl overflow-hidden`}>

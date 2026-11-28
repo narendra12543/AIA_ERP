@@ -5,6 +5,7 @@ import { hasPermission, normalizeRole } from "@/lib/permissions";
 import { authorizeMailboxAction, sanitizeIncomingEmailHtml } from "@/lib/mail-auth";
 import { isZohoMockEnabled, zohoFetch } from "@/lib/zoho-mail";
 import { parseEmailList, sanitizeEmailHtml, stripHtmlToText } from "@/lib/email-sanitizer";
+import { decodeEmailMetadataText, normalizeSender, parseEmailParticipants } from "@/lib/email-metadata";
 
 export const dynamic = "force-dynamic";
 
@@ -125,16 +126,23 @@ export async function GET(req: NextRequest) {
       const d = detailsRes.data || {};
       const rawHtml = String(contentRes.data?.content || d.content || "");
       const safe = sanitizeIncomingEmailHtml(rawHtml, allowRemoteImages);
+      const senderNorm = normalizeSender(d.sender || d.fromName, d.fromAddress);
+      const toNorm = parseEmailParticipants(d.toAddress).map((p) => p.display).join(", ");
+      const ccNorm = parseEmailParticipants(d.ccAddress).map((p) => p.display).join(", ");
+      const bccNorm = d.bccAddress ? parseEmailParticipants(d.bccAddress).map((p) => p.display).join(", ") : "";
+      const replyToNorm = d.replyTo ? parseEmailParticipants(d.replyTo).map((p) => p.display).join(", ") : "";
       return NextResponse.json({
         message: {
           messageId: String(d.messageId || messageId),
           folderId: String(d.folderId || folderId),
           threadId: d.threadId ? String(d.threadId) : undefined,
-          subject: String(d.subject || "(No Subject)"),
-          fromAddress: String(d.fromAddress || ""),
-          fromName: String(d.sender || d.fromAddress || ""),
-          toAddress: String(d.toAddress || ""),
-          ccAddress: String(d.ccAddress || ""),
+          subject: decodeEmailMetadataText(d.subject) || "(No Subject)",
+          fromAddress: senderNorm.email || decodeEmailMetadataText(d.fromAddress),
+          fromName: senderNorm.name,
+          toAddress: toNorm,
+          ccAddress: ccNorm,
+          bccAddress: bccNorm,
+          replyTo: replyToNorm,
           receivedTime: Number(d.receivedTime || Date.now()),
           isRead: String(d.status || "") === "1",
           htmlContent: safe.html,
@@ -142,7 +150,7 @@ export async function GET(req: NextRequest) {
           attachments: Array.isArray(attachRes.data?.attachments)
             ? attachRes.data.attachments.map((a: any) => ({
                 attachmentId: String(a.attachmentId),
-                attachmentName: String(a.attachmentName || "file"),
+                attachmentName: decodeEmailMetadataText(a.attachmentName) || "file",
                 attachmentSize: Number(a.attachmentSize || 0),
               }))
             : [],
@@ -172,21 +180,24 @@ export async function GET(req: NextRequest) {
         : `/messages/view?folderId=${encodeURIComponent(folderId)}&start=${start}&limit=${limit}`;
       const zRes = await zohoFetch(mailboxId, endpoint);
       const raw = Array.isArray(zRes.data) ? zRes.data : [];
-      messages = raw.map((m: any) => ({
-        messageId: String(m.messageId),
-        folderId: String(m.folderId || folderId),
-        threadId: m.threadId ? String(m.threadId) : undefined,
-        subject: String(m.subject || "(No Subject)"),
-        fromAddress: String(m.fromAddress || ""),
-        fromName: String(m.sender || m.fromAddress || ""),
-        toAddress: String(m.toAddress || ""),
-        summary: String(m.summary || ""),
-        receivedTime: Number(m.receivedTime || 0),
-        isRead: String(m.status || "") === "1",
-        hasAttachment: String(m.hasAttachment || "0") === "1" || Boolean(m.hasAttachment === true),
-        isStarred: String(m.flagid || "") !== "" && String(m.flagid || "0") !== "0",
-        labels: Array.isArray(m.tags) ? m.tags : [],
-      }));
+      messages = raw.map((m: any) => {
+        const senderNorm = normalizeSender(m.sender || m.fromName, m.fromAddress);
+        return {
+          messageId: String(m.messageId),
+          folderId: String(m.folderId || folderId),
+          threadId: m.threadId ? String(m.threadId) : undefined,
+          subject: decodeEmailMetadataText(m.subject) || "(No Subject)",
+          fromAddress: senderNorm.email || decodeEmailMetadataText(m.fromAddress),
+          fromName: senderNorm.name,
+          toAddress: parseEmailParticipants(m.toAddress).map((p) => p.display).join(", "),
+          summary: decodeEmailMetadataText(m.summary),
+          receivedTime: Number(m.receivedTime || 0),
+          isRead: String(m.status || "") === "1",
+          hasAttachment: String(m.hasAttachment || "0") === "1" || Boolean(m.hasAttachment === true),
+          isStarred: String(m.flagid || "") !== "" && String(m.flagid || "0") !== "0",
+          labels: Array.isArray(m.tags) ? m.tags : [],
+        };
+      });
     }
 
     // Update lightweight metadata cache (no bodies)
