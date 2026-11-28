@@ -1547,7 +1547,7 @@ export default function QuotationSystem({
                               >
                                 <Plus className="w-2.5 h-2.5" /> Add Bullet
                               </button>
-                              <span className={`text-[10px] ${labelColor}`}>Line 1 = Product Name</span>
+                              {/* <span className={`text-[10px] ${labelColor}`}>Line 1 = Product Name</span> */}
                             </div>
                           </div>
                         </td>
@@ -1624,7 +1624,7 @@ export default function QuotationSystem({
                   <label className={`block text-xs font-bold uppercase tracking-wider ${isDark ? "text-white" : "text-zinc-900"}`}>
                     TERMS TEXT (EACH BULLET ON A NEW LINE)
                   </label>
-                  <span className="text-[10px] text-zinc-400 font-normal">Auto-adds bullets on Enter</span>
+                  {/* <span className="text-[10px] text-zinc-400 font-normal">Auto-adds bullets on Enter</span> */}
                 </div>
                 <textarea
                   rows={8}

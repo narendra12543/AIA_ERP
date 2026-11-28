@@ -179,9 +179,9 @@ export default function AdminMailAccountsSection({
             <Mail className="w-4 h-4 text-amber-400" />
             <span>Zoho Mail OAuth Accounts &amp; Mailbox RBAC</span>
           </h3>
-          <p className={`text-xs mt-0.5 ${mutedCls}`}>
+          {/* <p className={`text-xs mt-0.5 ${mutedCls}`}>
             Connect authorized Zoho India mailboxes via OAuth 2.0 and manage role/employee access.
-          </p>
+          </p> */}
         </div>
         <button
           type="button"

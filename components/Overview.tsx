@@ -350,9 +350,9 @@ export default function Overview({
           <h2 className={`text-[22px] font-semibold tracking-tight ${textHeader}`}>
             Overview
           </h2>
-          <p className={`text-[13px] mt-0.5 ${textMuted}`}>
+          {/* <p className={`text-[13px] mt-0.5 ${textMuted}`}>
             Business performance and operational summary.
-          </p>
+          </p> */}
         </div>
 
         {/* Filter & Quick Actions */}
@@ -503,9 +503,9 @@ export default function Overview({
                 <TrendingUp className="w-4 h-4 text-emerald-400" />
                 <span>Monthly Business Performance</span>
               </h2>
-              <p className={`text-[11px] mt-0.5 ${textMuted}`}>
+              {/* <p className={`text-[11px] mt-0.5 ${textMuted}`}>
                 Quotation Value (Incl. GST) vs. Confirmed Order Value (Incl. GST)
-              </p>
+              </p> */}
             </div>
 
             <div className="flex flex-wrap items-center gap-4 text-[11px]">
@@ -548,7 +548,7 @@ export default function Overview({
 
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[11px] text-zinc-400 pt-3">
               <span>Peak Monthly Volume: <strong className={`${textHeader} font-mono`}>{inr.format(monthlyData.maxVal)}</strong></span>
-              <span className={textMuted}>Issued Tax Invoice series omitted (no separate issued invoice table)</span>
+              {/* <span className={textMuted}>Issued Tax Invoice series omitted (no separate issued invoice table)</span> */}
             </div>
           </div>
         </div>
@@ -627,9 +627,9 @@ export default function Overview({
               <Clock className="w-4 h-4 text-blue-400" />
               <span>All Quotations &amp; Commercial Proposals</span>
             </h2>
-            <p className={`text-[11px] mt-0.5 ${textMuted}`}>
+            {/* <p className={`text-[11px] mt-0.5 ${textMuted}`}>
               Complete searchable archive of all authorized quotations, revisions, and invoices
-            </p>
+            </p> */}
           </div>
 
           <span className="text-xs text-zinc-400 font-mono">
