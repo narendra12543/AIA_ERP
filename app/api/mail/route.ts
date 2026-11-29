@@ -11,6 +11,10 @@ import {
 } from "@/lib/email-sanitizer";
 import { getEffectiveAiConfig, getEffectiveSmtpConfig } from "@/lib/settings-store";
 import { isPrivateOrBlockedSmtpHost, resolveAndValidateSmtpHost } from "@/lib/crypto";
+import { getEmailDraftsColumns } from "@/lib/mail-drafts";
+
+export const dynamic = "force-dynamic";
+export const revalidate = 0;
 
 const MAX_TOTAL_ATTACHMENT_BYTES = 12 * 1024 * 1024; // 12 MB
 const ALLOWED_MIME_TYPES = new Set([
@@ -44,13 +48,44 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }
 
-  const [zoho, aiCfg] = await Promise.all([getEffectiveSmtpConfig(), getEffectiveAiConfig()]);
+  const zoho = await getEffectiveSmtpConfig();
+  const aiCfg = await getEffectiveAiConfig();
   await ensureDefaultTemplatesSeeded();
 
   try {
     const isAdmin = normalizeRole(auth.user.role) === "Admin";
-    const [historyRes, draftsRes, templatesRes] = await Promise.all([
-      query(
+    const draftCols = await getEmailDraftsColumns();
+    const quoteExpr = draftCols.has("quotation_no")
+      ? "quotation_no"
+      : draftCols.has("quote_ref")
+      ? "quote_ref AS quotation_no"
+      : "NULL::text AS quotation_no";
+    const docTypeExpr = draftCols.has("document_type")
+      ? "document_type"
+      : "'General'::text AS document_type";
+    const mailboxExpr = draftCols.has("mailbox_id")
+      ? "mailbox_id"
+      : "NULL::text AS mailbox_id";
+    const updatedByExpr = draftCols.has("updated_by")
+      ? "updated_by"
+      : draftCols.has("user_id")
+      ? "user_id AS updated_by"
+      : "NULL::text AS updated_by";
+
+    const draftOwnerWhere = isAdmin
+      ? ""
+      : draftCols.has("user_id") && draftCols.has("updated_by")
+      ? "WHERE (user_id = $1 OR LOWER(user_id) = LOWER($2) OR LOWER(updated_by) = LOWER($2))"
+      : draftCols.has("user_id")
+      ? "WHERE (user_id = $1 OR LOWER(user_id) = LOWER($2))"
+      : draftCols.has("updated_by")
+      ? "WHERE LOWER(updated_by) = LOWER($2)"
+      : "";
+    const draftParams = !isAdmin && draftOwnerWhere ? [String(auth.user.id), auth.user.email] : [];
+
+    let historyRes: any = null;
+    try {
+      historyRes = await query(
         isAdmin
           ? `SELECT id, quotation_no, document_type, from_email, to_emails, cc_emails, bcc_emails,
                     subject, body_html, attachments, status, error_message, provider_message_id,
@@ -66,29 +101,38 @@ export async function GET(req: NextRequest) {
              ORDER BY sent_at DESC
              LIMIT 100`,
         isAdmin ? [] : [auth.user.email]
-      ),
-      query(
-        isAdmin
-          ? `SELECT id, quotation_no, document_type, to_emails, cc_emails, bcc_emails,
-                    subject, body_html, attachments, updated_by, updated_at
-             FROM email_drafts
-             ORDER BY updated_at DESC
-             LIMIT 50`
-          : `SELECT id, quotation_no, document_type, to_emails, cc_emails, bcc_emails,
-                    subject, body_html, attachments, updated_by, updated_at
-             FROM email_drafts
-             WHERE LOWER(updated_by) = LOWER($1)
-             ORDER BY updated_at DESC
-             LIMIT 50`,
-        isAdmin ? [] : [auth.user.email]
-      ),
-      query(
+      );
+    } catch {
+      historyRes = null;
+    }
+
+    let draftsRes: any = null;
+    try {
+      draftsRes = await query(
+        `SELECT id, ${quoteExpr}, ${docTypeExpr}, ${mailboxExpr},
+                to_emails, cc_emails, bcc_emails,
+                subject, body_html, attachments, ${updatedByExpr}, updated_at
+         FROM email_drafts
+         ${draftOwnerWhere}
+         ORDER BY updated_at DESC
+         LIMIT 50`,
+        draftParams
+      );
+    } catch {
+      draftsRes = null;
+    }
+
+    let templatesRes: any = null;
+    try {
+      templatesRes = await query(
         `SELECT id, name, category, subject_template, body_html, is_default, updated_at
          FROM email_templates
          ORDER BY is_default DESC, name ASC`,
         []
-      ),
-    ]);
+      );
+    } catch {
+      templatesRes = null;
+    }
 
     return NextResponse.json({
       zoho: {

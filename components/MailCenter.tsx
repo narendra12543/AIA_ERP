@@ -283,6 +283,8 @@ export default function MailCenter({
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [attachingStatus, setAttachingStatus] = useState("");
   const [sending, setSending] = useState(false);
+  const [savingDraft, setSavingDraft] = useState(false);
+  const savingDraftRef = useRef(false);
   const [statusBanner, setStatusBanner] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [recipientSearch, setRecipientSearch] = useState("");
   const [showRecipientPicker, setShowRecipientPicker] = useState(false);
@@ -466,13 +468,19 @@ export default function MailCenter({
     setLoading(true);
     try {
       const results = await Promise.allSettled([
-        fetch("/api/mail", { credentials: "same-origin", headers: getAuthHeaders() }),
-        fetch("/api/mail/signatures", { credentials: "same-origin", headers: getAuthHeaders() }),
+        fetch("/api/mail", { cache: "no-store", credentials: "same-origin", headers: getAuthHeaders() }),
+        fetch("/api/mail/signatures", { cache: "no-store", credentials: "same-origin", headers: getAuthHeaders() }),
         fetch("/api/mail/accounts", { cache: "no-store", headers: getAuthHeaders() }),
       ]);
-      const mailRes = results[0].status === "fulfilled" ? results[0].value : null;
+      let mailRes = results[0].status === "fulfilled" ? results[0].value : null;
       const sigRes = results[1].status === "fulfilled" ? results[1].value : null;
-      const accRes = results[2].status === "fulfilled" ? results[2].value : null;
+      let accRes = results[2].status === "fulfilled" ? results[2].value : null;
+      if (!mailRes || !mailRes.ok) {
+        mailRes = await fetch("/api/mail", { cache: "no-store", credentials: "same-origin", headers: getAuthHeaders() }).catch(() => null);
+      }
+      if (!accRes || !accRes.ok) {
+        accRes = await fetch("/api/mail/accounts", { cache: "no-store", headers: getAuthHeaders() }).catch(() => null);
+      }
 
       const [dataRes, sigJsonRes, accJsonRes] = await Promise.allSettled([
         mailRes?.ok ? mailRes.json() : Promise.resolve(null),
@@ -836,15 +844,27 @@ export default function MailCenter({
   }
 
   async function handleSaveDraft() {
-    if (!canSend || !editor) return;
+    if (!canSend || !editor || savingDraftRef.current) return;
     setStatusBanner(null);
     const allTo = [...toChips, ...parseEmailList(toInput)].join(", ");
+    const plainBody = editor.getText().trim();
+    if (!allTo && !ccEmails.trim() && !bccEmails.trim() && !subject.trim() && !plainBody && attachments.length === 0) {
+      setStatusBanner({
+        type: "error",
+        text: "Enter a recipient, subject, message, or attachment before saving a draft.",
+      });
+      return;
+    }
+
+    savingDraftRef.current = true;
+    setSavingDraft(true);
     try {
       const res = await fetch("/api/mail/drafts", {
         method: "POST",
         headers: getAuthHeaders(),
         body: JSON.stringify({
           id: draftId || undefined,
+          mailbox_id: activeMailbox?.id || null,
           quotation_no: selectedQuoteNo || null,
           document_type: documentType,
           to_emails: allTo,
@@ -859,16 +879,19 @@ export default function MailCenter({
           })),
         }),
       });
-      const data = await res.json();
-      if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.id) {
         setDraftId(data.id);
-        setStatusBanner({ type: "success", text: "Draft saved to PostgreSQL." });
+        setStatusBanner({ type: "success", text: "Draft saved successfully." });
         await fetchMailData();
       } else {
-        setStatusBanner({ type: "error", text: data.error || "Failed to save draft." });
+        setStatusBanner({ type: "error", text: data?.error || "Failed to save email draft." });
       }
     } catch {
-      setStatusBanner({ type: "error", text: "Failed to save draft." });
+      setStatusBanner({ type: "error", text: "Failed to save email draft." });
+    } finally {
+      savingDraftRef.current = false;
+      setSavingDraft(false);
     }
   }
 
@@ -1627,15 +1650,20 @@ export default function MailCenter({
         {/* ACTIVE MAIL VIEW CONTAINER */}
         <div
           className={`flex-1 min-w-0 flex flex-col lg:min-h-0 ${
-            activeTab === "inbox" ? "lg:overflow-hidden" : "lg:overflow-y-auto lg:overscroll-contain"
+            activeTab === "inbox" || activeTab === "compose"
+              ? "lg:overflow-hidden"
+              : "lg:overflow-y-auto lg:overscroll-contain"
           }`}
         >
       {/* COMPOSE WORKSPACE */}
       {activeTab === "compose" && (
-        <div className={`${cardCls} rounded-xl overflow-hidden`}>
+        <div
+          data-testid="mail-compose-panel"
+          className={`${cardCls} rounded-xl flex flex-col lg:flex-1 lg:min-h-0 overflow-hidden`}
+        >
           {/* Top Action Toolbar (Send prominent; secondary actions compact) */}
           <div
-            className={`px-3 sm:px-4 py-2 border-b flex items-center justify-between gap-2 relative ${
+            className={`px-3 sm:px-4 py-2 border-b flex items-center justify-between gap-2 relative shrink-0 ${
               isDark ? "bg-zinc-900/70 border-zinc-800" : "bg-slate-50 border-slate-200"
             }`}
           >
@@ -1653,12 +1681,13 @@ export default function MailCenter({
               {canSend && (
                 <button
                   type="button"
+                  disabled={savingDraft}
                   onClick={handleSaveDraft}
-                  className={`hidden sm:inline-flex px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer items-center gap-1.5 ${
+                  className={`hidden sm:inline-flex px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer items-center gap-1.5 disabled:opacity-50 ${
                     isDark ? "border-zinc-700 hover:bg-zinc-800" : "border-slate-300 hover:bg-white"
                   }`}
                 >
-                  <Save className="w-3.5 h-3.5" /> Save Draft
+                  <Save className="w-3.5 h-3.5" /> {savingDraft ? "Saving..." : "Save Draft"}
                 </button>
               )}
               <button
@@ -1748,7 +1777,10 @@ export default function MailCenter({
             )}
           </div>
 
-          <div className="p-3 sm:p-4 space-y-3">
+          <div
+            data-testid="mail-compose-scroll"
+            className="p-3 sm:p-4 space-y-3 flex-1 min-h-0 overflow-y-auto overscroll-contain"
+          >
             {/* Compact Expandable Options (Linked Quotation, Document Type, Template, Signature) */}
             {composeOptionsOpen && (
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3 p-3 rounded-lg border border-zinc-800/40">
@@ -2503,14 +2535,33 @@ export default function MailCenter({
                 <div className="flex items-center gap-2">
                   <button
                     onClick={() => {
+                      const draftAny = d as any;
                       setDraftId(d.id);
+                      if (draftAny.mailbox_id) {
+                        const mbx = mailboxes.find((m: any) => m.id === draftAny.mailbox_id);
+                        if (mbx) setActiveMailbox(mbx);
+                      }
                       setToChips(parseEmailList(d.to_emails || ""));
+                      setToInput("");
                       setCcEmails(d.cc_emails || "");
                       setBccEmails(d.bcc_emails || "");
                       setSubject(d.subject || "");
-                      setSelectedQuoteNo(d.quotation_no || selectedQuoteNo);
+                      setSelectedQuoteNo(d.quotation_no || "");
                       setDocumentType(d.document_type || "General");
+                      if (Array.isArray(draftAny.attachments)) {
+                        setAttachments(
+                          draftAny.attachments
+                            .filter((a: any) => a && a.filename && a.base64)
+                            .map((a: any) => ({
+                              filename: String(a.filename),
+                              contentType: String(a.contentType || "application/pdf"),
+                              base64: String(a.base64),
+                              sizeBytes: Number(a.sizeBytes || 0),
+                            }))
+                        );
+                      }
                       editor?.commands.setContent(d.body_html || "");
+                      setBodyDirty(false);
                       setActiveTab("compose");
                     }}
                     className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 text-white cursor-pointer"

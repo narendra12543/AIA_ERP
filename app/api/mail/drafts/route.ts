@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { authenticateRequest } from "@/lib/auth";
-import { sanitizeEmailHtml } from "@/lib/email-sanitizer";
+import { normalizeRole } from "@/lib/permissions";
+import { authorizeMailboxAction } from "@/lib/mail-auth";
+import { sanitizeEmailHtml, stripHtmlToText } from "@/lib/email-sanitizer";
+import { getEmailDraftsColumns } from "@/lib/mail-drafts";
 
 export async function POST(req: NextRequest) {
   const auth = await authenticateRequest(req, { requiredPermission: "mail.compose" });
@@ -11,9 +14,10 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json();
-    const id = body.id ? String(body.id).trim() : "draft_" + Date.now();
-    const quotationNo = body.quotation_no ? String(body.quotation_no).trim() : null;
-    const documentType = body.document_type ? String(body.document_type).trim() : "General";
+    const id = body.id ? String(body.id).trim().slice(0, 100) : "draft_" + Date.now();
+    const quotationNo = body.quotation_no ? String(body.quotation_no).trim().slice(0, 100) : null;
+    const documentType = body.document_type ? String(body.document_type).trim().slice(0, 60) : "General";
+    const mailboxId = body.mailbox_id ? String(body.mailbox_id).trim().slice(0, 100) : null;
     const toEmails = String(body.to_emails || "").trim();
     const ccEmails = String(body.cc_emails || "").trim();
     const bccEmails = String(body.bcc_emails || "").trim();
@@ -21,34 +25,79 @@ export async function POST(req: NextRequest) {
     const bodyHtml = sanitizeEmailHtml(String(body.body_html || ""));
     const attachments = Array.isArray(body.attachments) ? body.attachments : [];
 
+    // Allow incomplete drafts (body only, subject only, recipients only, attachments only);
+    // reject only completely empty drafts.
+    const plainBody = stripHtmlToText(bodyHtml);
+    if (!toEmails && !ccEmails && !bccEmails && !subject && !plainBody && attachments.length === 0) {
+      return NextResponse.json(
+        { error: "Enter a recipient, subject, message, or attachment before saving a draft." },
+        { status: 400 }
+      );
+    }
+
+    if (mailboxId) {
+      const gate = await authorizeMailboxAction(auth.user, mailboxId, "read");
+      if (gate.authorized === false) {
+        return NextResponse.json({ error: gate.error }, { status: gate.status });
+      }
+    }
+
+    const cols = await getEmailDraftsColumns();
+    const isAdmin = normalizeRole(auth.user.role) === "Admin";
+
+    // Ownership check if updating an existing draft
+    if (body.id) {
+      const ownerCols = [
+        cols.has("user_id") ? "user_id" : null,
+        cols.has("updated_by") ? "updated_by" : null,
+      ].filter(Boolean);
+      if (ownerCols.length > 0 && !isAdmin) {
+        const existingRes = await query(
+          `SELECT ${ownerCols.join(", ")} FROM email_drafts WHERE id = $1 LIMIT 1`,
+          [id]
+        );
+        const existing = existingRes?.rows?.[0];
+        if (existing) {
+          const matchesUser =
+            (existing.user_id && String(existing.user_id) === String(auth.user.id)) ||
+            (existing.user_id && String(existing.user_id).toLowerCase() === auth.user.email.toLowerCase()) ||
+            (existing.updated_by && String(existing.updated_by).toLowerCase() === auth.user.email.toLowerCase());
+          if (!matchesUser) {
+            return NextResponse.json({ error: "Forbidden: You cannot modify another user's draft." }, { status: 403 });
+          }
+        }
+      }
+    }
+
+    const fieldMap: Array<[string, any]> = [["id", id]];
+    if (cols.has("user_id")) fieldMap.push(["user_id", String(auth.user.id || auth.user.email)]);
+    if (cols.has("mailbox_id")) fieldMap.push(["mailbox_id", mailboxId]);
+    if (cols.has("quotation_no")) fieldMap.push(["quotation_no", quotationNo]);
+    if (cols.has("quote_ref")) fieldMap.push(["quote_ref", quotationNo]);
+    if (cols.has("document_type")) fieldMap.push(["document_type", documentType]);
+    if (cols.has("to_emails")) fieldMap.push(["to_emails", toEmails]);
+    if (cols.has("cc_emails")) fieldMap.push(["cc_emails", ccEmails]);
+    if (cols.has("bcc_emails")) fieldMap.push(["bcc_emails", bccEmails]);
+    if (cols.has("subject")) fieldMap.push(["subject", subject]);
+    if (cols.has("body_html")) fieldMap.push(["body_html", bodyHtml]);
+    if (cols.has("attachments")) fieldMap.push(["attachments", JSON.stringify(attachments)]);
+    if (cols.has("updated_by")) fieldMap.push(["updated_by", auth.user.email]);
+
+    const colNames = fieldMap.map(([c]) => c);
+    const placeholders = fieldMap.map((_, idx) => `$${idx + 1}`);
+    const values = fieldMap.map(([, v]) => v);
+    const updateAssignments = colNames
+      .filter((c) => c !== "id")
+      .map((c) => `${c} = EXCLUDED.${c}`);
+    if (cols.has("updated_at")) {
+      updateAssignments.push("updated_at = CURRENT_TIMESTAMP");
+    }
+
     await query(
-      `INSERT INTO email_drafts (
-         id, quotation_no, document_type, to_emails, cc_emails, bcc_emails,
-         subject, body_html, attachments, updated_by, updated_at
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,CURRENT_TIMESTAMP)
-       ON CONFLICT (id) DO UPDATE SET
-         quotation_no = EXCLUDED.quotation_no,
-         document_type = EXCLUDED.document_type,
-         to_emails = EXCLUDED.to_emails,
-         cc_emails = EXCLUDED.cc_emails,
-         bcc_emails = EXCLUDED.bcc_emails,
-         subject = EXCLUDED.subject,
-         body_html = EXCLUDED.body_html,
-         attachments = EXCLUDED.attachments,
-         updated_by = EXCLUDED.updated_by,
-         updated_at = CURRENT_TIMESTAMP`,
-      [
-        id,
-        quotationNo,
-        documentType,
-        toEmails,
-        ccEmails,
-        bccEmails,
-        subject,
-        bodyHtml,
-        JSON.stringify(attachments),
-        auth.user.email,
-      ]
+      `INSERT INTO email_drafts (${colNames.join(", ")}${cols.has("updated_at") ? ", updated_at" : ""})
+       VALUES (${placeholders.join(", ")}${cols.has("updated_at") ? ", CURRENT_TIMESTAMP" : ""})
+       ON CONFLICT (id) DO UPDATE SET ${updateAssignments.join(", ")}`,
+      values
     );
 
     return NextResponse.json({ success: true, id });
@@ -71,6 +120,31 @@ export async function DELETE(req: NextRequest) {
   }
 
   try {
+    const cols = await getEmailDraftsColumns();
+    const isAdmin = normalizeRole(auth.user.role) === "Admin";
+    if (!isAdmin) {
+      const ownerCols = [
+        cols.has("user_id") ? "user_id" : null,
+        cols.has("updated_by") ? "updated_by" : null,
+      ].filter(Boolean);
+      if (ownerCols.length > 0) {
+        const existingRes = await query(
+          `SELECT ${ownerCols.join(", ")} FROM email_drafts WHERE id = $1 LIMIT 1`,
+          [id]
+        );
+        const existing = existingRes?.rows?.[0];
+        if (existing) {
+          const matchesUser =
+            (existing.user_id && String(existing.user_id) === String(auth.user.id)) ||
+            (existing.user_id && String(existing.user_id).toLowerCase() === auth.user.email.toLowerCase()) ||
+            (existing.updated_by && String(existing.updated_by).toLowerCase() === auth.user.email.toLowerCase());
+          if (!matchesUser) {
+            return NextResponse.json({ error: "Forbidden: You cannot delete another user's draft." }, { status: 403 });
+          }
+        }
+      }
+    }
+
     await query(`DELETE FROM email_drafts WHERE id = $1`, [id]);
     return NextResponse.json({ success: true });
   } catch (err: any) {
