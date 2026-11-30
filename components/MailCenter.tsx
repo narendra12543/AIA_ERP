@@ -35,6 +35,7 @@ import {
   ListOrdered,
   Undo2,
   Redo2,
+  RotateCcw,
   Plus,
   X,
   Check,
@@ -227,6 +228,67 @@ export default function MailCenter({
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [mailSidebarCollapsed, setMailSidebarCollapsed] = useState(false);
+  const [mailSidebarWidth, setMailSidebarWidth] = useState<number>(224);
+  const [mailListWidth, setMailListWidth] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const raw = localStorage.getItem("aven_mail_layout_v1");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (typeof parsed?.sidebarWidth === "number" && parsed.sidebarWidth >= 176 && parsed.sidebarWidth <= 360) {
+          setMailSidebarWidth(parsed.sidebarWidth);
+        }
+        if (typeof parsed?.listWidth === "number" && parsed.listWidth >= 240 && parsed.listWidth <= 480) {
+          setMailListWidth(parsed.listWidth);
+        }
+      }
+    } catch {}
+  }, []);
+
+  const persistMailLayout = useCallback((sidebarW: number, listW: number | null) => {
+    if (typeof window === "undefined") return;
+    try {
+      localStorage.setItem(
+        "aven_mail_layout_v1",
+        JSON.stringify({ sidebarWidth: sidebarW, listWidth: listW })
+      );
+    } catch {}
+  }, []);
+
+  const handleResetMailLayout = useCallback(() => {
+    setMailSidebarWidth(224);
+    setMailListWidth(null);
+    setMailSidebarCollapsed(false);
+    if (typeof window !== "undefined") {
+      try {
+        localStorage.removeItem("aven_mail_layout_v1");
+      } catch {}
+    }
+  }, []);
+
+  const startSidebarResize = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (mailSidebarCollapsed) return;
+      e.preventDefault();
+      const startX = e.clientX;
+      const startW = mailSidebarWidth;
+      let latestW = startW;
+      const onMove = (mv: MouseEvent) => {
+        latestW = Math.min(360, Math.max(176, startW + (mv.clientX - startX)));
+        setMailSidebarWidth(latestW);
+      };
+      const onUp = () => {
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+        persistMailLayout(latestW, mailListWidth);
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    },
+    [mailSidebarCollapsed, mailSidebarWidth, mailListWidth, persistMailLayout]
+  );
   const [searchQuery, setSearchQuery] = useState("");
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [clientMode, setClientMode] = useState(false);
@@ -373,6 +435,9 @@ export default function MailCenter({
     selectionTo?: number;
   } | null>(null);
   const [lastPreAiHtml, setLastPreAiHtml] = useState<string | null>(null);
+  const editVersionRef = useRef(0);
+  const aiReqSeqRef = useRef(0);
+  const aiAbortRef = useRef<AbortController | null>(null);
 
   // Template & Signature editor state
   const [editingTpl, setEditingTpl] = useState<Partial<EmailTemplate> | null>(null);
@@ -418,7 +483,10 @@ export default function MailCenter({
     ],
     content: `<p style="font-family: Verdana, sans-serif; font-size: 10pt;">Dear Sir/Madam,</p><p style="font-family: Verdana, sans-serif; font-size: 10pt;">Please find attached the requested document for your review and kind consideration.</p>`,
     immediatelyRender: false,
-    onUpdate: () => setBodyDirty(true),
+    onUpdate: () => {
+      editVersionRef.current += 1;
+      setBodyDirty(true);
+    },
     editorProps: {
       attributes: {
         style: `font-family: ${fontFamily}, Geneva, sans-serif; font-size: ${fontSize}; line-height: 1.5;`,
@@ -926,7 +994,23 @@ export default function MailCenter({
     const { from, to, empty } = editor.state.selection;
     const selectedText = !empty ? editor.state.doc.textBetween(from, to, "\n").trim() : "";
     const originalHtml = editor.getHTML();
-    const originalText = selectedText || stripHtmlToText(originalHtml);
+
+    // Separate editable reply from any quoted original-message thread so quoted history is never sent or overwritten
+    const quotedMatch = originalHtml.match(/(<div[^>]*data-aven-quoted="1"[^>]*>[\s\S]*$|<blockquote[\s\S]*$|<hr[^>]*>\s*<p[^>]*>[\s\S]*<strong>From:<\/strong>[\s\S]*$)/i);
+    const editableHtml = quotedMatch ? originalHtml.slice(0, quotedMatch.index) : originalHtml;
+    const quotedHtmlSuffix = quotedMatch ? originalHtml.slice(quotedMatch.index) : "";
+
+    const originalText = selectedText || stripHtmlToText(editableHtml);
+    if (!originalText && mode !== "followup") {
+      setStatusBanner({ type: "error", text: "Please enter draft text before running AI Polish." });
+      return;
+    }
+
+    aiAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    aiAbortRef.current = ctrl;
+    const reqSeq = ++aiReqSeqRef.current;
+    const startEditVersion = editVersionRef.current;
 
     setAiLoading(true);
     setStatusBanner(null);
@@ -934,26 +1018,78 @@ export default function MailCenter({
       const res = await fetch("/api/ai/email-assist", {
         method: "POST",
         headers: getAuthHeaders(),
+        signal: ctrl.signal,
         body: JSON.stringify({ mode, text: originalText, subject }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (ctrl.signal.aborted || reqSeq !== aiReqSeqRef.current) return;
+
       if (!res.ok) {
-        setStatusBanner({ type: "error", text: data.error || "AI Polish failed." });
+        setStatusBanner({ type: "error", text: data?.error || "AI Polish failed." });
         return;
       }
-      setAiDiff({
-        originalHtml,
-        originalText,
-        improvedText: data.improvedText,
-        providerUsed: data.providerUsed,
-        mode,
-        selectionFrom: selectedText ? from : undefined,
-        selectionTo: selectedText ? to : undefined,
+
+      // Prevent stale response from silently overwriting newer user typing
+      if (editVersionRef.current !== startEditVersion) {
+        setAiDiff({
+          originalHtml,
+          originalText,
+          improvedText: data.improvedText,
+          providerUsed: data.providerUsed,
+          mode,
+          selectionFrom: selectedText ? from : undefined,
+          selectionTo: selectedText ? to : undefined,
+        });
+        setStatusBanner({
+          type: "success",
+          text: "Draft changed while AI was running — review suggestion below.",
+        });
+        return;
+      }
+
+      const improved = String(data.improvedText || "").trim();
+      if (!improved || data.unchanged || improved === originalText.trim()) {
+        setStatusBanner({
+          type: "success",
+          text: "No changes needed — your draft already looks good.",
+        });
+        return;
+      }
+
+      setLastPreAiHtml(originalHtml);
+      setAiDiff(null);
+      if (selectedText) {
+        editor
+          .chain()
+          .focus()
+          .insertContentAt({ from, to }, improved)
+          .run();
+      } else {
+        const paragraphs = improved
+          .split(/\n{2,}/)
+          .map((p) => `<p style="font-family: Verdana, sans-serif; font-size: 10pt;">${p.replace(/\n/g, "<br/>")}</p>`)
+          .join("");
+        editor.commands.setContent(`${paragraphs}${quotedHtmlSuffix}`);
+      }
+      setBodyDirty(true);
+      const providerLabel =
+        data.providerUsed === "gemini_free"
+          ? "Gemini"
+          : data.providerUsed === "languagetool"
+          ? "LanguageTool"
+          : "Local B2B Engine";
+      setStatusBanner({
+        type: "success",
+        text: `Email polished (${providerLabel}). Use Undo AI if you want to revert.`,
       });
-    } catch {
-      setStatusBanner({ type: "error", text: "AI Polish request failed." });
+    } catch (err: any) {
+      if (err?.name !== "AbortError") {
+        setStatusBanner({ type: "error", text: "AI Polish request failed. Original text preserved." });
+      }
     } finally {
-      setAiLoading(false);
+      if (reqSeq === aiReqSeqRef.current) {
+        setAiLoading(false);
+      }
     }
   }
 
@@ -1287,6 +1423,16 @@ export default function MailCenter({
               {fullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
               {fullscreen ? "Exit Fullscreen" : "Fullscreen"}
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMoreOpen(false);
+                handleResetMailLayout();
+              }}
+              className="hidden lg:flex w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-zinc-800/40 items-center gap-2 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" /> Reset Layout
+            </button>
             {canEditSettings && onOpenAdminSettings && (
               <button
                 type="button"
@@ -1506,11 +1652,13 @@ export default function MailCenter({
       )}
 
       {/* UNIFIED WORKSPACE BODY: Desktop Mail Navigation Sidebar | Active Mail View */}
-      <div className="flex flex-1 min-w-0 lg:min-h-0 lg:overflow-hidden gap-2.5">
+      <div className="flex flex-1 min-w-0 lg:min-h-0 lg:overflow-hidden gap-1.5">
         {/* DESKTOP COLLAPSIBLE MAIL CENTER SIDEBAR (independent of ERP main sidebar) */}
         <aside
-          className={`hidden lg:flex flex-col shrink-0 rounded-xl border p-2 space-y-2 transition-[width] duration-200 overflow-hidden lg:h-full lg:min-h-0 ${
-            mailSidebarCollapsed ? "w-14" : "w-56"
+          data-testid="mail-sidebar-panel"
+          style={mailSidebarCollapsed ? undefined : { width: `${mailSidebarWidth}px` }}
+          className={`hidden lg:flex flex-col shrink-0 rounded-xl border p-2 space-y-2 overflow-hidden lg:h-full lg:min-h-0 ${
+            mailSidebarCollapsed ? "w-14 transition-[width] duration-200" : ""
           } ${cardCls}`}
         >
           <button
@@ -1646,6 +1794,30 @@ export default function MailCenter({
             </div>
           </div>
         </aside>
+
+        {!mailSidebarCollapsed && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize Mail Sidebar"
+            data-testid="resize-mail-sidebar"
+            tabIndex={0}
+            onMouseDown={startSidebarResize}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowLeft") {
+                const w = Math.max(176, mailSidebarWidth - 16);
+                setMailSidebarWidth(w);
+                persistMailLayout(w, mailListWidth);
+              } else if (e.key === "ArrowRight") {
+                const w = Math.min(360, mailSidebarWidth + 16);
+                setMailSidebarWidth(w);
+                persistMailLayout(w, mailListWidth);
+              }
+            }}
+            className="hidden lg:flex items-center justify-center w-1.5 cursor-col-resize rounded hover:bg-amber-500/40 active:bg-amber-500/60 transition-colors shrink-0 select-none"
+            title="Drag to resize Mail Sidebar"
+          />
+        )}
 
         {/* ACTIVE MAIL VIEW CONTAINER */}
         <div
@@ -2496,17 +2668,43 @@ export default function MailCenter({
           searchQuery={searchQuery}
           clientMode={clientMode}
           refreshNonce={refreshNonce}
+          listWidth={mailListWidth}
+          onChangeListWidth={(w) => {
+            setMailListWidth(w);
+            persistMailLayout(mailSidebarWidth, w);
+          }}
           onRefreshFolders={() => activeMailbox?.id && loadFolders(activeMailbox.id, true)}
           onOpenAdminSettings={onOpenAdminSettings}
           onComposeAction={(opts) => {
             setComposeMode(opts.mode);
             setReplyMeta({ originalMessageId: opts.originalMessageId, inReplyTo: opts.inReplyTo });
-            if (opts.to) setToChips(parseEmailList(opts.to));
-            else if (opts.mode === "new") setToChips([]);
-            if (opts.cc) setCcEmails(opts.cc);
-            if (opts.subject !== undefined) setSubject(opts.subject);
+            const selfAddr = (activeMailbox?.email_address || "").toLowerCase();
+            if (opts.to) {
+              setToChips(parseEmailList(opts.to).filter((e) => opts.mode !== "replyAll" || e.toLowerCase() !== selfAddr));
+            } else if (opts.mode === "new" || opts.mode === "forward") {
+              setToChips([]);
+            }
+            if (opts.cc !== undefined) {
+              const filteredCc = parseEmailList(opts.cc)
+                .filter((e) => e.toLowerCase() !== selfAddr)
+                .join(", ");
+              setCcEmails(filteredCc);
+            } else if (opts.mode === "reply" || opts.mode === "forward") {
+              setCcEmails("");
+            }
+            if (opts.subject !== undefined) {
+              const cleanSubj = opts.subject.replace(/^(Re:\s*|Fwd:\s*)+/i, "").trim();
+              if (opts.mode === "reply" || opts.mode === "replyAll") {
+                setSubject(`Re: ${cleanSubj}`);
+              } else if (opts.mode === "forward") {
+                setSubject(`Fwd: ${cleanSubj}`);
+              } else {
+                setSubject(opts.subject);
+              }
+            }
             if (opts.bodyHtml !== undefined && editor) {
               editor.commands.setContent(opts.bodyHtml);
+              setBodyDirty(false);
             }
             setActiveTab("compose");
           }}

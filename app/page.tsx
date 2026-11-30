@@ -32,13 +32,15 @@ import {
   buildPIPdfName,
   buildTIPdfName,
   buildPOPdfName,
-  currentFY,
-  nextQuotationNo,
-  nextPINumber,
-  nextTaxInvoiceNumber,
   nextPONumber,
   createRevision,
 } from "../lib/vba-engine";
+import {
+  getCurrentFY,
+  nextFYQuotationNo,
+  nextFYPINumber,
+  nextFYTaxInvoiceNumber,
+} from "../lib/financial-year";
 import { exportElementsToPdf } from "../lib/pdf-export";
 
 function defaultViewForRole(user: User | null): AppView {
@@ -426,11 +428,12 @@ export default function Home() {
     }
   }
 
-  // New Fresh Quotation (Next sequential serial number)
+  // New Fresh Quotation (Next sequential serial number in current IST FY)
   function handleNewQuotation() {
-    const nextNo = nextQuotationNo(quotations);
-    const nextPI = nextPINumber(quotations);
-    const nextTI = nextTaxInvoiceNumber(quotations);
+    const activeFy = getCurrentFY();
+    const nextNo = nextFYQuotationNo(quotations, activeFy);
+    const nextPI = nextFYPINumber(quotations, activeFy);
+    const nextTI = nextFYTaxInvoiceNumber(quotations, activeFy);
 
     const newQ: Quotation = {
       id: "q_" + Date.now(),

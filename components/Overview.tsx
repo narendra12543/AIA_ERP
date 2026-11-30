@@ -102,21 +102,37 @@ export default function Overview({
     monthlySeries?: Array<{ month: string; turnover: number; order_total_incl_gst: number; expenses: number }>;
     outstandingOrders?: Array<{ id: string; order_no: string; client_name: string; order_date: string; total_order_value: number; paid_amount: number; outstanding: number }>;
   } | null>(null);
+  const [financeLoading, setFinanceLoading] = useState(true);
+  const [financeLoadedFY, setFinanceLoadedFY] = useState<string | null>(null);
+  const [financeError, setFinanceError] = useState<string | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
     const loadFinance = async () => {
+      setFinanceLoading(true);
+      setFinanceError(null);
       try {
         const res = await fetch(`/api/finance/dashboard?fy=${encodeURIComponent(selectedFY)}`, {
           cache: "no-store",
           signal: controller.signal,
         });
-        if (!res.ok) return;
+        if (controller.signal.aborted) return;
+        if (!res.ok) {
+          if (res.status !== 403) setFinanceError("Could not load financial summary.");
+          return;
+        }
         const json = await res.json();
-        setFinanceData(json);
+        if (!controller.signal.aborted) {
+          setFinanceData(json);
+          setFinanceLoadedFY(selectedFY);
+        }
       } catch (err: any) {
         if (err?.name !== "AbortError") {
-          // Non-fatal: Overview falls back to quotation metrics
+          setFinanceError("Network error loading financial summary.");
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setFinanceLoading(false);
         }
       }
     };
@@ -134,6 +150,8 @@ export default function Overview({
     if (res.ok) {
       const json = await res.json();
       setFinanceData(json);
+      setFinanceLoadedFY(selectedFY);
+      setFinanceError(null);
     }
   });
 
@@ -431,11 +449,19 @@ export default function Overview({
             <span className={`text-[12px] font-medium ${textMuted}`}>Total Turnover (Excl. GST)</span>
             <TrendingUp className={`w-4 h-4 shrink-0 ${textMuted}`} />
           </div>
-          <div className={`text-[20px] sm:text-[22px] font-semibold tabular-nums tracking-tight break-words ${textHeader}`}>
-            {inr.format(financeData?.kpis ? financeData.kpis.basicTurnover : 0).replace(/\.00$/, "")}
-          </div>
+          {financeLoading && financeLoadedFY !== selectedFY ? (
+            <div data-testid="overview-kpi-skeleton" className="h-7 w-28 rounded bg-zinc-700/30 animate-pulse my-0.5" />
+          ) : financeError && !financeData?.kpis ? (
+            <div className="text-xs text-rose-400 font-medium">Data unavailable</div>
+          ) : (
+            <div className={`text-[20px] sm:text-[22px] font-semibold tabular-nums tracking-tight break-words ${textHeader}`}>
+              {inr.format(financeData?.kpis ? financeData.kpis.basicTurnover : 0).replace(/\.00$/, "")}
+            </div>
+          )}
           <p className={`text-[11px] ${textMuted} mt-1.5 tabular-nums`}>
-            {financeData?.kpis
+            {financeLoading && financeLoadedFY !== selectedFY
+              ? "Loading confirmed orders..."
+              : financeData?.kpis
               ? `${financeData.kpis.convertedOrders} Confirmed Orders`
               : "Finance & Operations Turnover"}
           </p>
@@ -447,14 +473,26 @@ export default function Overview({
             <span className={`text-[12px] font-medium ${textMuted}`}>Outstanding Receivables</span>
             <AlertCircle className={`w-4 h-4 shrink-0 ${textMuted}`} />
           </div>
-          <div className={`text-[20px] sm:text-[22px] font-semibold tabular-nums tracking-tight break-words ${(financeData?.kpis?.selectedFYOutstanding || 0) > 0 ? "text-rose-500" : textHeader}`}>
-            {inr.format(financeData?.kpis ? financeData.kpis.selectedFYOutstanding : 0).replace(/\.00$/, "")}
-          </div>
+          {financeLoading && financeLoadedFY !== selectedFY ? (
+            <div className="h-7 w-28 rounded bg-zinc-700/30 animate-pulse my-0.5" />
+          ) : financeError && !financeData?.kpis ? (
+            <div className="text-xs text-rose-400 font-medium">Data unavailable</div>
+          ) : (
+            <div className={`text-[20px] sm:text-[22px] font-semibold tabular-nums tracking-tight break-words ${(financeData?.kpis?.selectedFYOutstanding || 0) > 0 ? "text-rose-500" : textHeader}`}>
+              {inr.format(financeData?.kpis ? financeData.kpis.selectedFYOutstanding : 0).replace(/\.00$/, "")}
+            </div>
+          )}
           <p className={`text-[11px] ${textMuted} mt-1.5 tabular-nums`}>
-            Received: {inr.format(financeData?.kpis ? financeData.kpis.customerReceived : 0).replace(/\.00$/, "")}
-            {financeData?.kpis && selectedFY !== "ALL"
-              ? ` • Lifetime: ${inr.format(financeData.kpis.lifetimeOutstanding).replace(/\.00$/, "")}`
-              : ""}
+            {financeLoading && financeLoadedFY !== selectedFY ? (
+              "Loading receivables..."
+            ) : (
+              <>
+                Received: {inr.format(financeData?.kpis ? financeData.kpis.customerReceived : 0).replace(/\.00$/, "")}
+                {financeData?.kpis && selectedFY !== "ALL"
+                  ? ` • Lifetime: ${inr.format(financeData.kpis.lifetimeOutstanding).replace(/\.00$/, "")}`
+                  : ""}
+              </>
+            )}
           </p>
         </div>
 
@@ -464,11 +502,19 @@ export default function Overview({
             <span className={`text-[12px] font-medium ${textMuted}`}>Net Profit</span>
             <Wallet className={`w-4 h-4 shrink-0 ${textMuted}`} />
           </div>
-          <div className={`text-[20px] sm:text-[22px] font-semibold tabular-nums tracking-tight break-words ${financeData?.kpis && financeData.kpis.netProfit < 0 ? "text-rose-500" : textHeader}`}>
-            {inr.format(financeData?.kpis ? financeData.kpis.netProfit : 0).replace(/\.00$/, "")}
-          </div>
+          {financeLoading && financeLoadedFY !== selectedFY ? (
+            <div className="h-7 w-28 rounded bg-zinc-700/30 animate-pulse my-0.5" />
+          ) : financeError && !financeData?.kpis ? (
+            <div className="text-xs text-rose-400 font-medium">Data unavailable</div>
+          ) : (
+            <div className={`text-[20px] sm:text-[22px] font-semibold tabular-nums tracking-tight break-words ${financeData?.kpis && financeData.kpis.netProfit < 0 ? "text-rose-500" : textHeader}`}>
+              {inr.format(financeData?.kpis ? financeData.kpis.netProfit : 0).replace(/\.00$/, "")}
+            </div>
+          )}
           <p className={`text-[11px] ${textMuted} mt-1.5 tabular-nums`}>
-            Expenses: {inr.format(financeData?.kpis ? financeData.kpis.operatingExpenses : 0).replace(/\.00$/, "")}
+            {financeLoading && financeLoadedFY !== selectedFY
+              ? "Loading expenses..."
+              : `Expenses: ${inr.format(financeData?.kpis ? financeData.kpis.operatingExpenses : 0).replace(/\.00$/, "")}`}
           </p>
         </div>
       </div>

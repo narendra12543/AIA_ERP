@@ -62,12 +62,14 @@ async function callGeminiFreeTier(
   text: string,
   aiCfg: EffectiveAiConfig,
   contextSubject?: string
-): Promise<string | null> {
-  if (!aiCfg.allowExternalAi) return null;
+): Promise<{ text: string | null; error?: string }> {
+  if (!aiCfg.allowExternalAi) return { text: null };
   const apiKey = aiCfg.geminiKey;
-  if (!apiKey || aiCfg.provider === "local" || aiCfg.provider === "languagetool") return null;
+  if (!apiKey || aiCfg.provider === "local" || aiCfg.provider === "languagetool") return { text: null };
 
-  const model = aiCfg.geminiModel || "gemini-2.0-flash";
+  const candidateModels = Array.from(
+    new Set([aiCfg.geminiModel, "gemini-2.5-flash", "gemini-2.0-flash"].filter(Boolean))
+  );
   const modePromptMap: Record<AiMode, string> = {
     grammar: "Fix all grammar, spelling, punctuation, and capitalization errors while keeping the original meaning and B2B tone.",
     professional: "Rewrite this B2B industrial engineering email so it is clear, crisp, and professionally worded.",
@@ -86,31 +88,42 @@ async function callGeminiFreeTier(
     contextSubject ? ` Subject context: ${contextSubject}` : ""
   }`;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
-
-  try {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: `${instruction}\n\nText:\n${text}` }] }],
-          generationConfig: { temperature: 0.3, maxOutputTokens: 700 },
-        }),
+  let lastError = "";
+  for (const model of candidateModels) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9000);
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: `${instruction}\n\nText:\n${text}` }] }],
+            generationConfig: { temperature: 0.3, maxOutputTokens: 900 },
+          }),
+        }
+      );
+      clearTimeout(timer);
+      if (res.ok) {
+        const data = await res.json();
+        const output = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (typeof output === "string" && output.trim()) {
+          return { text: output.trim() };
+        }
+      } else {
+        lastError = `Gemini HTTP ${res.status}`;
+        if (res.status === 401 || res.status === 403 || res.status === 429) {
+          return { text: null, error: lastError };
+        }
       }
-    );
-    clearTimeout(timer);
-    if (!res.ok) return null;
-    const data = await res.json();
-    const output = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-    return typeof output === "string" && output.trim() ? output.trim() : null;
-  } catch {
-    clearTimeout(timer);
-    return null;
+    } catch (err: any) {
+      clearTimeout(timer);
+      lastError = err?.name === "AbortError" ? "Gemini request timed out" : "Gemini network error";
+    }
   }
+  return { text: null, error: lastError || undefined };
 }
 
 async function callLanguageToolGrammar(text: string): Promise<string | null> {
@@ -152,6 +165,13 @@ function localRuleBasedTransform(mode: AiMode, text: string, contextSubject?: st
   const commonFixes: Array<[RegExp, string]> = [
     [/\bpls\b/gi, "please"],
     [/\bplz\b/gi, "please"],
+    [/\bthx\b/gi, "thank you"],
+    [/\btks\b/gi, "thank you"],
+    [/\brgds\b/gi, "regards"],
+    [/\basap\b/gi, "at the earliest"],
+    [/\bfyi\b/gi, "for your information"],
+    [/\bw\/o\b/gi, "without"],
+    [/\brecd\b/gi, "received"],
     [/\bkindly find attached\b/gi, "Please find attached"],
     [/\bpfa\b/gi, "Please find attached"],
     [/\bteh\b/gi, "the"],
@@ -234,7 +254,17 @@ function localRuleBasedTransform(mode: AiMode, text: string, contextSubject?: st
     return lines.join("\n");
   }
 
-  // grammar / professional
+  if (mode === "professional") {
+    if (!/^(dear|hello|hi)\b/i.test(out)) {
+      out = `Dear Sir/Madam,\n\n${out}`;
+    }
+    if (!/(regards|sincerely|thank you)/i.test(out)) {
+      out = `${out}\n\nPlease let us know if you need any further details.\n\nWarm regards,`;
+    }
+    return out;
+  }
+
+  // grammar
   return out;
 }
 
@@ -319,8 +349,10 @@ export async function POST(req: NextRequest) {
     // Protect sensitive tokens with reversible request-scoped mapping before any external AI call
     const { protectedText, tokenMap, protectedCount } = protectSensitiveBusinessData(rawText);
 
-    let aiOutput: string | null = await callGeminiFreeTier(mode, protectedText, aiCfg, contextSubject);
+    const geminiResult = await callGeminiFreeTier(mode, protectedText, aiCfg, contextSubject);
+    let aiOutput: string | null = geminiResult.text;
     let providerUsed = "gemini_free";
+    let fallbackReason = geminiResult.error || "";
 
     if (!aiOutput && aiCfg.allowExternalAi && mode === "grammar" && aiCfg.languageToolEnabled && aiCfg.provider !== "local") {
       aiOutput = await callLanguageToolGrammar(protectedText);
@@ -343,7 +375,7 @@ export async function POST(req: NextRequest) {
     } else {
       if (!aiCfg.localFallbackEnabled) {
         return NextResponse.json(
-          { error: "No external AI provider responded and local fallback is disabled." },
+          { error: fallbackReason || "No external AI provider responded and local fallback is disabled." },
           { status: 503 }
         );
       }
@@ -352,16 +384,20 @@ export async function POST(req: NextRequest) {
       providerUsed = "local_b2b_engine";
     }
 
+    const unchanged = improvedText.trim() === rawText.trim();
+
     await logAudit(
       "AI_EMAIL_ASSIST",
       auth.user.email,
-      `mode=${mode}, provider=${providerUsed}, protected=${protectedCount}`,
+      `mode=${mode}, provider=${providerUsed}, protected=${protectedCount}, unchanged=${unchanged}`,
       { actorName: auth.user.name, module: "ai", recordRef: mode, outcome: "success" }
     );
 
     return NextResponse.json({
       improvedText,
+      unchanged,
       providerUsed,
+      fallbackReason: providerUsed !== "gemini_free" && fallbackReason ? fallbackReason : undefined,
       mode,
       redactedCount: protectedCount,
       remainingToday: quota.remainingToday,

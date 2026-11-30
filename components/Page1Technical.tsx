@@ -345,6 +345,18 @@ export default function Page1Technical({
           </table>
         </div>
       </div>
+      <div
+        style={{
+          marginTop: "3mm",
+          textAlign: "center",
+          fontSize: "8pt",
+          fontWeight: 400,
+          color: "#555555",
+          background: "#ffffff",
+        }}
+      >
+        This is a system-generated quotation.
+      </div>
     </div>
   );
 }

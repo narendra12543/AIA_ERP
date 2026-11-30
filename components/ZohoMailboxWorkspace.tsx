@@ -17,6 +17,7 @@ import {
   ReplyAll,
   Star,
   Trash2,
+  X,
 } from "lucide-react";
 import { useSystemRefresh } from "../contexts/SystemRefreshContext";
 import {
@@ -51,6 +52,8 @@ interface ZohoMailboxWorkspaceProps {
   searchQuery: string;
   clientMode: boolean;
   refreshNonce: number;
+  listWidth?: number | null;
+  onChangeListWidth?: (w: number) => void;
   onRefreshFolders: () => void;
   onOpenAdminSettings?: () => void;
   onComposeAction: (opts: {
@@ -75,6 +78,8 @@ export default function ZohoMailboxWorkspace({
   searchQuery,
   clientMode,
   refreshNonce,
+  listWidth = null,
+  onChangeListWidth,
   onRefreshFolders,
   onOpenAdminSettings,
   onComposeAction,
@@ -390,14 +395,19 @@ export default function ZohoMailboxWorkspace({
           )}
         </div>
       ) : (
-        /* Split Workspace: Email List (30-35%) | Larger Email Reading Panel (65-70%) */
+        /* Split Workspace: Email List (30-35% or user-resized) | Larger Email Reading Panel */
         <div className={`flex flex-1 min-h-[540px] lg:min-h-0 lg:h-full rounded-lg border overflow-hidden ${cardCls}`}>
           {/* Panel 1: Email Message List */}
           <div
             data-testid="mail-list-panel"
+            style={listWidth ? ({ "--mail-list-w": `${listWidth}px` } as React.CSSProperties) : undefined}
             className={`${
               activeMessage ? "hidden lg:flex" : "flex"
-            } w-full lg:w-[32%] lg:min-w-[260px] lg:max-w-[380px] xl:w-[32%] xl:max-w-[400px] shrink-0 flex-col min-h-0 border-r ${
+            } w-full ${
+              listWidth
+                ? "lg:w-[var(--mail-list-w)]"
+                : "lg:w-[32%] lg:min-w-[260px] lg:max-w-[380px] xl:w-[32%] xl:max-w-[400px]"
+            } shrink-0 flex-col min-h-0 border-r ${
               isDark ? "border-[#27272A]" : "border-slate-200"
             }`}
           >
@@ -536,6 +546,41 @@ export default function ZohoMailboxWorkspace({
             </div>
           </div>
 
+          {/* Desktop Resize Handle between Email List & Email Reading Panel */}
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize Email List"
+            data-testid="resize-mail-list"
+            tabIndex={0}
+            onMouseDown={(e) => {
+              if (!onChangeListWidth) return;
+              e.preventDefault();
+              const startX = e.clientX;
+              const listRect = (e.currentTarget.previousElementSibling as HTMLElement | null)?.getBoundingClientRect();
+              const startW = listWidth || Math.round(listRect?.width || 320);
+              let latestW = startW;
+              const onMove = (mv: MouseEvent) => {
+                latestW = Math.min(480, Math.max(240, startW + (mv.clientX - startX)));
+                onChangeListWidth(latestW);
+              };
+              const onUp = () => {
+                window.removeEventListener("mousemove", onMove);
+                window.removeEventListener("mouseup", onUp);
+              };
+              window.addEventListener("mousemove", onMove);
+              window.addEventListener("mouseup", onUp);
+            }}
+            onKeyDown={(e) => {
+              if (!onChangeListWidth) return;
+              const base = listWidth || 320;
+              if (e.key === "ArrowLeft") onChangeListWidth(Math.max(240, base - 16));
+              if (e.key === "ArrowRight") onChangeListWidth(Math.min(480, base + 16));
+            }}
+            className="hidden lg:flex w-1.5 cursor-col-resize hover:bg-amber-500/40 active:bg-amber-500/60 transition-colors shrink-0 select-none"
+            title="Drag to resize Email List"
+          />
+
           {/* Panel 2: Email Reading Panel */}
           <div
             data-testid="mail-reader-panel"
@@ -575,6 +620,30 @@ export default function ZohoMailboxWorkspace({
                 </div>
               );
 
+              const cleanSubject = decodeEmailMetadataText(activeMessage.subject) || "(No Subject)";
+              const buildQuotedHtml = (heading: string) => {
+                const esc = (v: string) =>
+                  v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+                const toDisp = toList.map((p) => p.display).join(", ");
+                const ccDisp = ccList.map((p) => p.display).join(", ");
+                return [
+                  `<p style="font-family: Verdana, sans-serif; font-size: 10pt;">Dear ${esc(sender.name || "Sir/Madam")},</p>`,
+                  `<p style="font-family: Verdana, sans-serif; font-size: 10pt;"></p>`,
+                  `<div data-aven-quoted="1">`,
+                  `<hr style="border:none;border-top:1px solid #cbd5e1;margin:14px 0 10px 0;" />`,
+                  `<p style="font-family: Verdana, sans-serif; font-size: 9pt; color: #555555; margin: 0 0 8px 0;">`,
+                  `<strong>${esc(heading)}</strong><br/>`,
+                  `<strong>From:</strong> ${esc(sender.display)}<br/>`,
+                  formattedDate ? `<strong>Sent:</strong> ${esc(formattedDate)}<br/>` : "",
+                  toDisp ? `<strong>To:</strong> ${esc(toDisp)}<br/>` : "",
+                  ccDisp ? `<strong>Cc:</strong> ${esc(ccDisp)}<br/>` : "",
+                  `<strong>Subject:</strong> ${esc(cleanSubject)}`,
+                  `</p>`,
+                  `<blockquote style="border-left:2px solid #cbd5e1;padding-left:10px;color:#475569;margin:0;">${activeMessage.htmlContent || ""}</blockquote>`,
+                  `</div>`,
+                ].join("");
+              };
+
               return (
               <div data-testid="mail-reader-scroll" className="flex-1 min-h-0 overflow-y-auto overscroll-contain flex flex-col">
                 {/* Sticky Action Toolbar */}
@@ -593,10 +662,8 @@ export default function ZohoMailboxWorkspace({
                         onComposeAction({
                           mode: "reply",
                           to: sender.email || activeMessage.fromAddress,
-                          subject: decodeEmailMetadataText(activeMessage.subject)?.startsWith("Re:")
-                            ? decodeEmailMetadataText(activeMessage.subject)
-                            : `Re: ${decodeEmailMetadataText(activeMessage.subject)}`,
-                          bodyHtml: `<br/><blockquote style="border-left:2px solid #cbd5e1;padding-left:10px;color:#64748b;">${activeMessage.htmlContent || ""}</blockquote>`,
+                          subject: cleanSubject,
+                          bodyHtml: buildQuotedHtml("Original Message"),
                           originalMessageId: activeMessage.messageId,
                         })
                       }
@@ -606,18 +673,24 @@ export default function ZohoMailboxWorkspace({
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        const selfAddr = (activeMailbox?.email_address || "").toLowerCase();
+                        const allTo = [
+                          sender.email || activeMessage.fromAddress,
+                          ...toList.map((p) => p.email).filter(Boolean),
+                        ].filter((e) => e && e.toLowerCase() !== selfAddr);
+                        const allCc = ccList
+                          .map((c) => c.email)
+                          .filter((e) => e && e.toLowerCase() !== selfAddr);
                         onComposeAction({
                           mode: "replyAll",
-                          to: sender.email || activeMessage.fromAddress,
-                          cc: ccList.map((c) => c.email || c.display).filter(Boolean).join(", "),
-                          subject: decodeEmailMetadataText(activeMessage.subject)?.startsWith("Re:")
-                            ? decodeEmailMetadataText(activeMessage.subject)
-                            : `Re: ${decodeEmailMetadataText(activeMessage.subject)}`,
-                          bodyHtml: `<br/><blockquote style="border-left:2px solid #cbd5e1;padding-left:10px;color:#64748b;">${activeMessage.htmlContent || ""}</blockquote>`,
+                          to: Array.from(new Set(allTo)).join(", "),
+                          cc: Array.from(new Set(allCc)).join(", "),
+                          subject: cleanSubject,
+                          bodyHtml: buildQuotedHtml("Original Message"),
                           originalMessageId: activeMessage.messageId,
-                        })
-                      }
+                        });
+                      }}
                       className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs font-medium cursor-pointer ${cardCls}`}
                     >
                       <ReplyAll className="w-3.5 h-3.5" /> Reply All
@@ -627,10 +700,8 @@ export default function ZohoMailboxWorkspace({
                       onClick={() =>
                         onComposeAction({
                           mode: "forward",
-                          subject: decodeEmailMetadataText(activeMessage.subject)?.startsWith("Fwd:")
-                            ? decodeEmailMetadataText(activeMessage.subject)
-                            : `Fwd: ${decodeEmailMetadataText(activeMessage.subject)}`,
-                          bodyHtml: `<br/><p>---------- Forwarded message ---------</p>${activeMessage.htmlContent || ""}`,
+                          subject: cleanSubject,
+                          bodyHtml: buildQuotedHtml("Forwarded Message"),
                           originalMessageId: activeMessage.messageId,
                         })
                       }
@@ -657,6 +728,20 @@ export default function ZohoMailboxWorkspace({
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
+                  <button
+                    type="button"
+                    data-testid="close-email-btn"
+                    aria-label="Close Email"
+                    title="Close Email"
+                    onClick={() => {
+                      bodyAbortRef.current?.abort();
+                      setLoadingBody(false);
+                      handleBackToList();
+                    }}
+                    className={`hidden lg:inline-flex p-1.5 rounded border cursor-pointer ${cardCls} hover:border-amber-500/60`}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 </div>
 
                 {/* Professional Email Header: Subject, Sender Card, Aligned From/To/Cc Rows */}

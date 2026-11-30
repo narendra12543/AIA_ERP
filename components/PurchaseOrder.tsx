@@ -259,6 +259,18 @@ export default function PurchaseOrderComponent({ po, company }: PurchaseOrderPro
           </div>
         </div>
       </div>
+      <div
+        style={{
+          marginTop: "3mm",
+          textAlign: "center",
+          fontSize: "8pt",
+          fontWeight: 400,
+          color: "#555555",
+          background: "#ffffff",
+        }}
+      >
+        This is a system-generated purchase order.
+      </div>
     </div>
   );
 }

@@ -20,12 +20,19 @@ import {
   FileText,
   BadgeIndianRupee,
   Calendar,
+  Download,
 } from "lucide-react";
 import { User } from "../lib/types";
 import { useRegisterModuleRefresh } from "../contexts/SystemRefreshContext";
 import { inr } from "../lib/vba-engine";
 import { useFinancialYear } from "../contexts/FinancialYearContext";
-import { formatFYLabel, getCurrentBusinessDate } from "../lib/financial-year";
+import {
+  formatFYLabel,
+  formatIndianDate,
+  getCurrentBusinessDate,
+  getFYMonths,
+  listAvailableFYs,
+} from "../lib/financial-year";
 
 export type StaffPortalTab =
   | "dashboard"
@@ -117,7 +124,11 @@ export default function StaffPortalView({
   const [reimbursements, setReimbursements] = useState<ReimbursementRow[]>([]);
   const [notifications, setNotifications] = useState<NotificationRow[]>([]);
   const [profile, setProfile] = useState<EmployeeProfile | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [selectedMonth, setSelectedMonth] = useState<string>("ALL");
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
   // Quick Expense Form State (<60s workflow)
@@ -152,9 +163,11 @@ export default function StaffPortalView({
 
   const loadAll = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
+      const monthParam = selectedFY !== "ALL" && selectedMonth !== "ALL" ? `&month=${encodeURIComponent(selectedMonth)}` : "";
       const [expRes, catRes, reimbRes, notifRes, empRes] = await Promise.all([
-        fetch(`/api/expenses?fy=${encodeURIComponent(selectedFY)}&scope=mine`, { cache: "no-store" }),
+        fetch(`/api/expenses?fy=${encodeURIComponent(selectedFY)}${monthParam}&scope=mine`, { cache: "no-store" }),
         fetch(`/api/expenses/categories`, { cache: "no-store" }),
         fetch(`/api/expenses/reimbursements?fy=${encodeURIComponent(selectedFY)}`, { cache: "no-store" }),
         fetch(`/api/notifications`, { cache: "no-store" }),
@@ -164,6 +177,9 @@ export default function StaffPortalView({
       if (expRes.ok) {
         const d = await expRes.json();
         setClaims(d.items || d.claims || []);
+        setHasLoadedOnce(true);
+      } else {
+        setLoadError("Could not load expense records. Please retry.");
       }
       if (catRes.ok) {
         const d = await catRes.json();
@@ -190,11 +206,58 @@ export default function StaffPortalView({
         if (mine) setProfile(mine);
       }
     } catch {
-      // ignore transient network errors
+      setLoadError("Network error loading expenses. Please retry.");
     } finally {
       setLoading(false);
     }
-  }, [selectedFY, currentUser?.id, currentUser?.email, categoryId]);
+  }, [selectedFY, selectedMonth, currentUser?.id, currentUser?.email, categoryId]);
+
+  const availableFYs = useMemo(() => listAvailableFYs([], currentFY), [currentFY]);
+  const fyMonths = useMemo(() => getFYMonths(selectedFY === "ALL" ? currentFY : selectedFY), [selectedFY, currentFY]);
+
+  useEffect(() => {
+    setSelectedMonth("ALL");
+  }, [selectedFY]);
+
+  async function handleExportExpensePdf() {
+    if (exportingPdf) return;
+    setExportingPdf(true);
+    setStatusMessage(null);
+    try {
+      const res = await fetch("/api/expenses/export-pdf", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fy: selectedFY,
+          month: selectedFY === "ALL" ? "ALL" : selectedMonth,
+          status: claimStatusFilter,
+          scope: "own",
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setStatusMessage({ type: "err", text: err?.error || "Failed to export expense report PDF." });
+        return;
+      }
+      const blob = await res.blob();
+      const disp = res.headers.get("Content-Disposition") || "";
+      const match = disp.match(/filename="([^"]+)"/i);
+      const filename = match?.[1] || `AVEN_Expense_Report_FY_${selectedFY}.pdf`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      setStatusMessage({ type: "ok", text: `Exported ${filename}` });
+    } catch {
+      setStatusMessage({ type: "err", text: "Network error exporting expense PDF." });
+    } finally {
+      setExportingPdf(false);
+    }
+  }
 
   useEffect(() => {
     loadAll();
@@ -422,17 +485,56 @@ export default function StaffPortalView({
           <div className={`flex items-center gap-1.5 border rounded-lg px-2.5 py-1.5 text-xs ${subCardBg}`}>
             <Calendar className="w-3.5 h-3.5 text-amber-500" />
             <select
+              data-testid="expense-fy-select"
               value={selectedFY}
               onChange={(e) => setSelectedFY(e.target.value)}
               className="bg-transparent text-xs focus:outline-none cursor-pointer"
             >
-              <option value={currentFY} className="bg-zinc-900 text-white">
-                {formatFYLabel(currentFY)} (Current)
-              </option>
-              <option value="2025-26" className="bg-zinc-900 text-white">FY 2025-26</option>
+              {availableFYs.map((fy) => (
+                <option key={fy} value={fy} className="bg-zinc-900 text-white">
+                  {fy === currentFY ? `${formatFYLabel(fy)} (Current)` : formatFYLabel(fy)}
+                </option>
+              ))}
               <option value="ALL" className="bg-zinc-900 text-white">All Financial Years</option>
             </select>
           </div>
+
+          <div className={`flex items-center gap-1.5 border rounded-lg px-2.5 py-1.5 text-xs ${subCardBg}`}>
+            <select
+              data-testid="expense-month-select"
+              aria-label="Select Expense Month"
+              disabled={selectedFY === "ALL"}
+              value={selectedFY === "ALL" ? "ALL" : selectedMonth}
+              onChange={(e) => setSelectedMonth(e.target.value)}
+              className="bg-transparent text-xs focus:outline-none cursor-pointer disabled:opacity-50"
+            >
+              <option value="ALL" className="bg-zinc-900 text-white">
+                {selectedFY === "ALL" ? "All Months (Select FY)" : "All Months"}
+              </option>
+              {selectedFY !== "ALL" &&
+                fyMonths.map((m) => (
+                  <option
+                    key={m.monthKey}
+                    value={m.monthKey}
+                    disabled={m.disabled}
+                    className="bg-zinc-900 text-white disabled:text-zinc-500"
+                  >
+                    {m.label}{m.isCurrentMonth ? " (Current)" : ""}
+                  </option>
+                ))}
+            </select>
+          </div>
+
+          <button
+            type="button"
+            data-testid="export-expense-pdf-btn"
+            disabled={exportingPdf}
+            onClick={handleExportExpensePdf}
+            className={`flex items-center gap-1.5 border font-semibold text-xs px-3 py-2 rounded-lg transition cursor-pointer disabled:opacity-50 ${subCardBg} ${textHeader} hover:border-amber-500/60`}
+          >
+            <Download className="w-3.5 h-3.5 text-amber-500" />
+            <span>{exportingPdf ? "Exporting..." : "Export PDF"}</span>
+          </button>
 
           <button
             onClick={() => {
@@ -473,6 +575,15 @@ export default function StaffPortalView({
         ))}
       </div>
 
+      {loadError && (
+        <div className="p-3 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-400 text-xs font-medium flex items-center justify-between">
+          <span>{loadError}</span>
+          <button onClick={loadAll} className="underline cursor-pointer">
+            Retry
+          </button>
+        </div>
+      )}
+
       {statusMessage && (
         <div
           className={`p-3 rounded-lg border text-xs font-medium flex items-center justify-between ${
@@ -497,7 +608,11 @@ export default function StaffPortalView({
                 <span className={`text-xs font-semibold ${textMuted}`}>My Total Expenses</span>
                 <Receipt className="w-4 h-4 text-blue-400" />
               </div>
-              <div className={`text-2xl font-black font-mono ${textHeader}`}>{inr.format(kpis.total)}</div>
+              {!hasLoadedOnce && loading ? (
+                <div data-testid="staff-kpi-skeleton" className="h-8 w-28 rounded bg-zinc-700/30 animate-pulse my-0.5" />
+              ) : (
+                <div className={`text-2xl font-black font-mono ${textHeader}`}>{inr.format(kpis.total)}</div>
+              )}
               <p className={`text-[11px] mt-1 ${textMuted}`}>{claims.length} claims in {formatFYLabel(selectedFY)}</p>
             </div>
 
@@ -506,7 +621,11 @@ export default function StaffPortalView({
                 <span className={`text-xs font-semibold ${textMuted}`}>Pending Approval</span>
                 <Clock className="w-4 h-4 text-amber-400" />
               </div>
-              <div className="text-2xl font-black font-mono text-amber-400">{inr.format(kpis.pending)}</div>
+              {!hasLoadedOnce && loading ? (
+                <div className="h-8 w-24 rounded bg-zinc-700/30 animate-pulse my-0.5" />
+              ) : (
+                <div className="text-2xl font-black font-mono text-amber-400">{inr.format(kpis.pending)}</div>
+              )}
               <p className={`text-[11px] mt-1 ${textMuted}`}>Awaiting Accounts / Admin review</p>
             </div>
 
@@ -515,7 +634,11 @@ export default function StaffPortalView({
                 <span className={`text-xs font-semibold ${textMuted}`}>Approved</span>
                 <CheckCircle2 className="w-4 h-4 text-emerald-400" />
               </div>
-              <div className="text-2xl font-black font-mono text-emerald-400">{inr.format(kpis.approved)}</div>
+              {!hasLoadedOnce && loading ? (
+                <div className="h-8 w-24 rounded bg-zinc-700/30 animate-pulse my-0.5" />
+              ) : (
+                <div className="text-2xl font-black font-mono text-emerald-400">{inr.format(kpis.approved)}</div>
+              )}
               <p className={`text-[11px] mt-1 ${textMuted}`}>Pending payout: {inr.format(kpis.pendingReimburse)}</p>
             </div>
 
@@ -840,7 +963,7 @@ export default function StaffPortalView({
                       <span className={`text-[10px] px-2 py-0.5 rounded-full border ${statusBadge(c.status)}`}>
                         {c.status}
                       </span>
-                      <span className={`text-[11px] ${textMuted}`}>{c.expense_date}</span>
+                      <span className={`text-[11px] ${textMuted}`}>{formatIndianDate(c.expense_date)}</span>
                     </div>
                     <p className={`text-sm font-bold ${textHeader}`}>{c.title}</p>
                     <p className={`text-xs ${textMuted}`}>

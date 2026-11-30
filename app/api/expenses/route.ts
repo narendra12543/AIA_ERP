@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { query, initDb } from "@/lib/db";
 import { authenticateRequest, logAudit } from "@/lib/auth";
-import { getCurrentBusinessDate, getFYDateRange, getFYFromDate } from "@/lib/financial-year";
+import { getCurrentBusinessDate, getFYDateRange, getFYFromDate, getMonthDateRange } from "@/lib/financial-year";
 
 export const dynamic = "force-dynamic";
 
@@ -33,6 +33,7 @@ export async function GET(req: NextRequest) {
     }
 
     const fy = req.nextUrl.searchParams.get("fy") || "ALL";
+    const month = req.nextUrl.searchParams.get("month") || "ALL";
     const scope = req.nextUrl.searchParams.get("scope") || (canViewAll ? "all" : "own");
     const statusFilter = req.nextUrl.searchParams.get("status") || "";
     const categoryFilter = req.nextUrl.searchParams.get("category") || "";
@@ -47,10 +48,16 @@ export async function GET(req: NextRequest) {
       where.push(`ec.user_id = $${params.length}`);
     }
 
-    const range = getFYDateRange(fy);
-    if (range) {
-      params.push(range.startDate, range.endDate);
-      where.push(`ec.expense_date >= $${params.length - 1} AND ec.expense_date <= $${params.length}`);
+    if (fy && fy.toUpperCase() !== "ALL") {
+      const monthRange = month && month !== "ALL" ? getMonthDateRange(fy, month) : null;
+      if (monthRange) {
+        params.push(monthRange.startDate, monthRange.endDate);
+        where.push(`ec.expense_date >= $${params.length - 1} AND ec.expense_date <= $${params.length}`);
+      } else {
+        const range = getFYDateRange(fy);
+        params.push(range.startDate, range.endDate);
+        where.push(`ec.expense_date >= $${params.length - 1} AND ec.expense_date <= $${params.length}`);
+      }
     }
     if (statusFilter && statusFilter !== "ALL") {
       params.push(statusFilter);

@@ -85,6 +85,9 @@ export function SystemRefreshProvider({
 
       try {
         // 1. Revalidate authentication session, permissions & shared core ERP datasets
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("aven:fy-check"));
+        }
         const coreResult = await onRefreshCoreRef.current(ctrl.signal);
         if (!coreResult.sessionValid) {
           return;

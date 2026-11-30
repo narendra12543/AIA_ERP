@@ -603,6 +603,18 @@ export default function TaxInvoice({ quote, company }: TaxInvoiceProps) {
           </div>
         </div>
       </div>
+      <div
+        style={{
+          marginTop: "3mm",
+          textAlign: "center",
+          fontSize: "8pt",
+          fontWeight: 400,
+          color: "#555555",
+          background: "#ffffff",
+        }}
+      >
+        This is a system-generated tax invoice.
+      </div>
     </div>
   );
 }
