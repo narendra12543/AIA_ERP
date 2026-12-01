@@ -1268,8 +1268,13 @@ export default function MailCenter({
             </button>
 
             <div className="hidden lg:flex items-center gap-2 shrink-0">
-              <Mail className="w-4 h-4 text-amber-400" />
-              <span className="text-sm font-bold">Mail Center</span>
+              <Mail className={`w-4 h-4 ${isDark ? "text-[#FAFAFA]" : "text-[#171717]"}`} />
+              <span data-testid="amail-heading" className="text-sm font-semibold tracking-tight">
+                aMail
+              </span>
+              <span data-testid="amail-subtitle" className={`text-[11px] font-normal ${isDark ? "text-[#A3A3A3]" : "text-[#737373]"}`}>
+                &bull; Enterprise Email Workspace
+              </span>
             </div>
 
             {/* Mobile compact active mailbox + current folder label */}
@@ -1458,8 +1463,10 @@ export default function MailCenter({
           />
           <div className={`relative z-10 w-72 max-w-[85vw] h-full p-3 border-r flex flex-col gap-3 overflow-y-auto ${cardCls}`}>
             <div className="flex items-center justify-between pb-2 border-b border-zinc-800/40">
-              <span className="text-xs font-bold flex items-center gap-1.5">
-                <Mail className="w-4 h-4 text-amber-400" /> Mail Center
+              <span className="text-xs font-semibold flex items-center gap-1.5">
+                <Mail className={`w-4 h-4 ${isDark ? "text-[#FAFAFA]" : "text-[#171717]"}`} />
+                <span>aMail</span>
+                <span className={`text-[10px] font-normal ${isDark ? "text-[#A3A3A3]" : "text-[#737373]"}`}>by AVEN</span>
               </span>
               <button
                 type="button"
@@ -1665,9 +1672,11 @@ export default function MailCenter({
             type="button"
             onClick={handleOpenBlankCompose}
             title="Compose New Email"
-            className={`w-full py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 ${
-              mailSidebarCollapsed ? "px-0" : "px-3"
-            }`}
+            className={`w-full py-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors ${
+              isDark
+                ? "bg-[#FAFAFA] hover:bg-[#E5E5E5] text-[#171717]"
+                : "bg-[#171717] hover:bg-[#262626] text-[#FFFFFF]"
+            } ${mailSidebarCollapsed ? "px-0" : "px-3"}`}
           >
             <Send className="w-3.5 h-3.5 shrink-0" />
             {!mailSidebarCollapsed && <span>Compose</span>}

@@ -3,9 +3,9 @@ import { Toaster } from "sonner";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "AVEN Master ERP & Quotation System | SPARECONN SOLUTIONS",
+  title: "Aven360 ERP — Enterprise Management System | Aven Industrial Automation",
   description:
-    "End-to-End Quotation, Proforma Invoice, Tax Invoice, and Purchase Order System for Aven Industrial Automation",
+    "Aven360 ERP: One Platform. Complete Business Control. End-to-End Quotation, Proforma Invoice, Tax Invoice, Purchase Order, Finance, Expense & aMail System for Aven Industrial Automation",
   robots: {
     index: false,
     follow: false,

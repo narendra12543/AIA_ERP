@@ -63,10 +63,18 @@ export async function GET(req: NextRequest) {
     });
 
     const empRes = await query(
-      `SELECT u.name, u.email, u.role, e.designation, e.department, e.mobile
+      `SELECT COALESCE(ep.full_name, u.name) AS name,
+              COALESCE(ep.email, u.email) AS email,
+              COALESCE(ep.role, u.role) AS role,
+              ep.employee_id,
+              ep.designation,
+              ep.department,
+              ep.mobile
        FROM users u
-       LEFT JOIN employees e ON e.user_id = u.id
+       LEFT JOIN employee_profiles ep
+         ON (ep.user_id = u.id OR LOWER(ep.email) = LOWER(u.email))
        WHERE u.id = $1
+       ORDER BY CASE WHEN ep.user_id = $1 THEN 0 ELSE 1 END
        LIMIT 1`,
       [auth.user.userId]
     ).catch(() => ({ rows: [] }));

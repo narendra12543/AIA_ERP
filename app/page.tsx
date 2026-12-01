@@ -191,7 +191,7 @@ export default function Home() {
         const sRes = await fetch("/api/spec-profiles", { headers });
         if (sRes.ok) {
           const sData = await sRes.json();
-          if (Array.isArray(sData) && sData.length > 0) setSpecProfiles(sData);
+          if (Array.isArray(sData)) setSpecProfiles(sData);
         }
       } catch (e) {
         console.warn("Could not load spec profiles from API", e);
@@ -920,7 +920,7 @@ export default function Home() {
               const spRes = await fetch("/api/spec-profiles", { cache: "no-store", signal, headers });
               if (spRes.ok) {
                 const spData = await spRes.json();
-                if (Array.isArray(spData) && spData.length > 0) setSpecProfiles(spData);
+                if (Array.isArray(spData)) setSpecProfiles(spData);
               } else if (spRes.status !== 403) {
                 failed.push("spec-profiles");
               }
@@ -1093,16 +1093,13 @@ export default function Home() {
       {/* ============================================================ */}
       <div
         id="screen_app_root"
+        data-aven-theme={theme}
         className={`${
           effectiveView === "mail" ? "min-h-screen lg:h-screen lg:overflow-hidden" : "min-h-screen"
         } flex ${
-          effectiveView === "quotation"
-            ? theme === "dark"
-              ? "bg-[#09090b] text-zinc-100"
-              : "bg-slate-50 text-zinc-900"
-            : theme === "dark"
-            ? "bg-[#101113] text-[#F4F4F5]"
-            : "bg-[#F7F8FA] text-[#18181B]"
+          theme === "dark"
+            ? "bg-[#0C0C0C] text-[#FAFAFA]"
+            : "bg-[#FFFFFF] text-[#171717]"
         }`}
       >
         {/* Left Sidebar */}
@@ -1148,33 +1145,41 @@ export default function Home() {
           <Header
             title={
               effectiveView === "overview"
-                ? "Overview"
+                ? "aDash"
+                : effectiveView === "quotation"
+                ? "aQuote"
                 : effectiveView === "purchase_orders"
-                ? "Purchase Orders"
+                ? "aPurchase"
                 : effectiveView === "finance"
-                ? "Finance & Operations"
+                ? "aFinance"
                 : effectiveView === "staff_portal"
-                ? canonicalRole === "Store" ? "Store Portal" : "Staff Portal"
+                ? canonicalRole === "Store"
+                  ? "aStore"
+                  : "aExpense"
                 : effectiveView === "mail"
-                ? "Zoho Mail Center"
+                ? "aMail"
                 : effectiveView === "settings"
-                ? "Admin Settings"
-                : "Quotations"
+                ? "aAdmin"
+                : "aQuote"
             }
             subtitle={
               effectiveView === "overview"
-                ? "Executive summary & all quotations"
+                ? "Business Overview"
+                : effectiveView === "quotation"
+                ? "Quotation & Invoicing"
                 : effectiveView === "purchase_orders"
-                ? "Supplier Purchase Orders, drafts & Admin approval workflow"
+                ? "Purchase Management"
                 : effectiveView === "finance"
-                ? "Orders, receivables, expenses, reimbursements & reports"
+                ? "Finance & Operations"
                 : effectiveView === "staff_portal"
-                ? "Quick expense claims, approvals & reimbursements"
+                ? canonicalRole === "Store"
+                  ? "Inventory Management"
+                  : "Expense Management"
                 : effectiveView === "mail"
-                ? "Integrated Zoho SMTP, templates & AI assistant"
+                ? "Enterprise Email Workspace"
                 : effectiveView === "settings"
-                ? "Encrypted SMTP, AI Assistant, storage & security"
-                : "Proposals and scope estimates"
+                ? "System Administration"
+                : "Quotation & Invoicing"
             }
             theme={theme}
             onToggleTheme={handleToggleTheme}
