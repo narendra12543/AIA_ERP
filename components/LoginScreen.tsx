@@ -218,7 +218,7 @@ export default function LoginScreen({
 
           {/* Centered Login Heading */}
           <h1 className="text-center text-2xl sm:text-3xl font-bold tracking-tight mb-6 bg-gradient-to-b from-amber-200 via-amber-400 to-amber-500 bg-clip-text text-transparent">
-            AVEN AUTOMATION
+            Aven360
           </h1>
 
           {error && (

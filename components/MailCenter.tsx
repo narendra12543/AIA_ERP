@@ -842,7 +842,7 @@ export default function MailCenter({
     if (!activeMailbox?.id || activeMailbox?.connection_status !== "Connected") {
       setStatusBanner({
         type: "error",
-        text: "No connected Zoho Mail account selected. Connect a Zoho OAuth mailbox in Admin Settings → Mail Accounts.",
+        text: "No connected Zoho Mail account selected. Connect a Zoho OAuth mailbox in aAdmin → Mail Accounts.",
       });
       return;
     }
@@ -1269,7 +1269,7 @@ export default function MailCenter({
 
             <div className="hidden lg:flex items-center gap-2 shrink-0">
               <Mail className="w-4 h-4 text-amber-400" />
-              <span className="text-sm font-bold">Mail Center</span>
+              <span className="text-sm font-bold">aMail</span>
             </div>
 
             {/* Mobile compact active mailbox + current folder label */}
@@ -1459,7 +1459,7 @@ export default function MailCenter({
           <div className={`relative z-10 w-72 max-w-[85vw] h-full p-3 border-r flex flex-col gap-3 overflow-y-auto ${cardCls}`}>
             <div className="flex items-center justify-between pb-2 border-b border-zinc-800/40">
               <span className="text-xs font-bold flex items-center gap-1.5">
-                <Mail className="w-4 h-4 text-amber-400" /> Mail Center
+                <Mail className="w-4 h-4 text-amber-400" /> aMail
               </span>
               <button
                 type="button"
@@ -2058,7 +2058,7 @@ export default function MailCenter({
                   </select>
                 ) : (
                   <span className="truncate font-medium text-amber-400">
-                    No Zoho OAuth mailbox connected — ask Admin to connect one in Admin Settings
+                    No Zoho OAuth mailbox connected — ask Admin to connect one in aAdmin
                   </span>
                 )}
               </div>

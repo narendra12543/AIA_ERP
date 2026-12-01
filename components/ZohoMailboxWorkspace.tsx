@@ -381,7 +381,7 @@ export default function ZohoMailboxWorkspace({
           <h3 className="text-sm font-semibold">{activeMailbox.email_address} is {activeMailbox.connection_status}</h3>
           <p className={`text-xs max-w-md mx-auto ${mutedCls}`}>
             {isAdmin
-              ? "Connect this Zoho Mail account via OAuth 2.0 in Admin Settings to synchronize folders, messages, and drafts."
+              ? "Connect this Zoho Mail account via OAuth 2.0 in aAdmin to synchronize folders, messages, and drafts."
               : "This mailbox is not connected to Zoho yet. Ask your Administrator to authorize the connection."}
           </p>
           {isAdmin && onOpenAdminSettings && (

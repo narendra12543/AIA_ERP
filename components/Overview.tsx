@@ -378,7 +378,7 @@ export default function Overview({
       <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b pb-4 ${isDark ? "border-[#2A2C30]" : "border-[#E2E4E8]"}`}>
         <div>
           <h2 className={`text-[22px] font-semibold tracking-tight ${textHeader}`}>
-            Overview
+            aDash
           </h2>
           {/* <p className={`text-[13px] mt-0.5 ${textMuted}`}>
             Business performance and operational summary.
@@ -810,7 +810,7 @@ export default function Overview({
                         <button
                           onClick={() => onOpenQuotation(q)}
                           className="p-1.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white transition cursor-pointer"
-                          title="Open in Quotation System"
+                          title="Open in aQuote"
                         >
                           <Eye className="w-3.5 h-3.5" />
                         </button>

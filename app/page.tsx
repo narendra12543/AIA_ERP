@@ -1148,18 +1148,18 @@ export default function Home() {
           <Header
             title={
               effectiveView === "overview"
-                ? "Overview"
+                ? "aDash"
                 : effectiveView === "purchase_orders"
-                ? "Purchase Orders"
+                ? "aPurchase"
                 : effectiveView === "finance"
-                ? "Finance & Operations"
+                ? "aFinance"
                 : effectiveView === "staff_portal"
-                ? canonicalRole === "Store" ? "Store Portal" : "Staff Portal"
+                ? canonicalRole === "Store" ? "aStore" : "aExpense"
                 : effectiveView === "mail"
-                ? "Zoho Mail Center"
+                ? "aMail"
                 : effectiveView === "settings"
-                ? "Admin Settings"
-                : "Quotations"
+                ? "aAdmin"
+                : "aQuote"
             }
             subtitle={
               effectiveView === "overview"

@@ -269,7 +269,7 @@ export default function AdminSettingsView({
             <Settings className="w-5 h-5 text-indigo-400" />
           </div>
           <div className="min-w-0">
-            <h2 className="text-base font-bold truncate">Admin Integration & Security Settings</h2>
+            <h2 className="text-base font-bold truncate">aAdmin — Integration & Security Settings</h2>
             <p className={`text-xs truncate ${isDark ? "text-zinc-400" : "text-slate-500"}`}>
               Signed in as {currentUser.email} · Encrypted server-side configuration
             </p>
@@ -505,7 +505,7 @@ export default function AdminSettingsView({
           <div><strong>Phone:</strong> {company.phone}</div>
           <div><strong>Address:</strong> {company.address}</div>
           <p className="opacity-70 pt-2">
-            To update company letterhead, bank details, or GSTIN, edit directly inside Quotation System → Dashboard → Company Settings.
+            To update company letterhead, bank details, or GSTIN, edit directly inside aQuote → Dashboard → Company Settings.
           </p>
         </div>
       )}

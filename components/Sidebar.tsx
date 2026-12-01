@@ -173,7 +173,7 @@ export default function Sidebar({
               {!isCollapsed && (
                 <div className="flex-1 min-w-0">
                   <h1 className={`text-xs font-black tracking-wider uppercase truncate ${isDark ? "text-white" : "text-zinc-900"}`}>
-                    AVEN AUTOMATION
+                    Aven360
                   </h1>
                   {/* <p className={`text-[10px] font-medium truncate ${isDark ? "text-zinc-400" : "text-zinc-500"}`}>
                     Master ERP &amp; Quotations
@@ -246,7 +246,7 @@ export default function Sidebar({
                   isCollapsed={isCollapsed}
                 />
                 <NavItem
-                  label="My Expenses"
+                  label="aExpense"
                   icon={<Receipt className="w-4 h-4" />}
                   active={currentView === "staff_portal" && staffTab === "my_expenses"}
                   onClick={() => handleStaffNav("my_expenses")}
@@ -275,7 +275,7 @@ export default function Sidebar({
                 />
                 {canUseMail && (
                   <NavItem
-                    label="Mail Center"
+                    label="aMail"
                     icon={<Mail className="w-4 h-4" />}
                     active={currentView === "mail"}
                     onClick={() => handleNav("mail")}
@@ -287,7 +287,7 @@ export default function Sidebar({
               <>
                 {canViewOverview && (
                   <NavItem
-                    label="Overview"
+                    label="aDash"
                     icon={<LayoutDashboard className="w-4 h-4" />}
                     active={currentView === "overview"}
                     onClick={() => handleNav("overview")}
@@ -297,7 +297,7 @@ export default function Sidebar({
 
                 {canViewQuotations && (
                   <NavItem
-                    label="Quotation System"
+                    label="aQuote"
                     icon={<FileText className="w-4 h-4" />}
                     active={currentView === "quotation"}
                     onClick={() => handleNav("quotation")}
@@ -307,7 +307,7 @@ export default function Sidebar({
 
                 {canViewPurchaseOrders && (
                   <NavItem
-                    label="Purchase Orders"
+                    label="aPurchase"
                     icon={<ShoppingCart className="w-4 h-4" />}
                     active={currentView === "purchase_orders"}
                     onClick={() => handleNav("purchase_orders")}
@@ -317,7 +317,7 @@ export default function Sidebar({
 
                 {canUseMail && (
                   <NavItem
-                    label="Mail Center"
+                    label="aMail"
                     icon={<Mail className="w-4 h-4" />}
                     active={currentView === "mail"}
                     onClick={() => handleNav("mail")}
@@ -327,7 +327,7 @@ export default function Sidebar({
 
                 {canViewFinance && (
                   <NavItem
-                    label="Finance & Operations"
+                    label="aFinance"
                     icon={<Wallet className="w-4 h-4" />}
                     active={currentView === "finance"}
                     onClick={() => handleNav("finance")}
@@ -337,7 +337,7 @@ export default function Sidebar({
 
                 {canViewOwnExpenses && (
                   <NavItem
-                    label="My Expenses"
+                    label="aExpense"
                     icon={<Receipt className="w-4 h-4" />}
                     active={currentView === "staff_portal"}
                     onClick={() => handleStaffNav("dashboard")}
@@ -347,7 +347,7 @@ export default function Sidebar({
 
                 {canOpenSettings && (
                   <NavItem
-                    label="Admin Settings"
+                    label="aAdmin"
                     icon={<Settings className="w-4 h-4" />}
                     active={currentView === "settings"}
                     onClick={() => handleNav("settings")}
@@ -362,7 +362,7 @@ export default function Sidebar({
         {/* Bottom Profile & System Section */}
         <div className={`p-2.5 border-t ${isDark ? "border-zinc-800" : "border-zinc-200"} space-y-2.5`}>
           <NavItem
-            label="Helpdesk & Docs"
+            label="aHelp"
             icon={<HelpCircle className="w-4 h-4 text-emerald-500" />}
             onClick={() => handleNav("overview")}
             isCollapsed={isCollapsed}

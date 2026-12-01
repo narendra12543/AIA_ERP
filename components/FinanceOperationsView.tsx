@@ -900,7 +900,7 @@ export default function FinanceOperationsView({
       <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b pb-4 ${borderCol}`}>
         <div>
           <h2 className={`text-[22px] font-semibold tracking-tight ${textHeader}`}>
-            Finance &amp; Operations
+            aFinance
           </h2>
           {/* <p className={`text-[13px] mt-0.5 ${textMuted}`}>
             Confirmed orders, receivables, project costing, expenses and financial reporting &bull; {formatFYLabel(selectedFY)}

@@ -81,7 +81,7 @@ export default function Header({
                 isDark ? "text-[#F4F4F5]" : "text-[#18181B]"
               }`}
             >
-              AVEN Master ERP
+              Aven360 ERP
             </span>
             <span
               className={`block text-[11px] font-normal leading-tight truncate ${

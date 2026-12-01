@@ -440,7 +440,7 @@ export default function StaffPortalView({
   const tabs: Array<{ id: StaffPortalTab; label: string; badge?: number }> = [
     { id: "dashboard", label: "Dashboard" },
     { id: "add_expense", label: "Add Expense" },
-    { id: "my_expenses", label: "My Expenses", badge: claims.length },
+    { id: "my_expenses", label: "aExpense", badge: claims.length },
     { id: "reimbursements", label: "Reimbursements" },
     { id: "notifications", label: "Notifications", badge: unreadCount },
     { id: "profile", label: "My Profile" },
