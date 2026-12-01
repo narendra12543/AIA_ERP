@@ -223,7 +223,7 @@ export default function Sidebar({
                   type="button"
                   onClick={onToggleCollapse}
                   className={`p-2 rounded-lg transition-colors duration-150 cursor-pointer ${
-                    isDark ? "text-[#A3A3A3] hover:text-[#FAFAFA] hover:bg-[#262626]" : "text-[#737373] hover:text-[#171717] hover:bg-[#F5F5F5]"
+                    isDark ? "text-[#A3A3A3] hover:text-[#FAFAFA] hover:bg-[#262626]" : "text-[#737373] hover:text-[#171717] hover:bg-[#737373]"
                   }`}
                   aria-label="Expand sidebar"
                 >
@@ -406,8 +406,8 @@ export default function Sidebar({
                     className={`w-full flex items-center justify-center p-2.5 rounded-lg transition-colors duration-150 cursor-pointer ${
                       isDark
                         ? currentView === "mail"
-                          ? "bg-[#FAFAFA] text-[#171717] ring-2 ring-[#FAFAFA]/40"
-                          : "bg-[#FAFAFA] text-[#171717] hover:bg-[#E5E5E5]"
+                          ? "bg-[#737373] text-[#171717] ring-2 ring-[#FAFAFA]/40"
+                          : "bg-[#737373] text-[#171717] hover:bg-[#E5E5E5]"
                         : currentView === "mail"
                         ? "bg-[#171717] text-[#FFFFFF] ring-2 ring-[#171717]/30"
                         : "bg-[#171717] text-[#FFFFFF] hover:bg-[#262626]"
@@ -426,10 +426,10 @@ export default function Sidebar({
                 className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg transition-colors duration-150 cursor-pointer text-left ${
                   isDark
                     ? currentView === "mail"
-                      ? "bg-[#FAFAFA] text-[#171717] ring-2 ring-[#FAFAFA]/30"
-                      : "bg-[#FAFAFA] text-[#171717] hover:bg-[#E5E5E5]"
+                      ? "bg-[#737373] text-[#171717] ring-2 ring-[#FAFAFA]/40"
+                      : "bg-[#737373] text-[#171717] hover:bg-[#E5E5E5]"
                     : currentView === "mail"
-                    ? "bg-[#171717] text-[#FFFFFF] ring-2 ring-[#171717]/25"
+                    ? "bg-[#171717] text-[#FFFFFF] ring-2 ring-[#171717]/30"
                     : "bg-[#171717] text-[#FFFFFF] hover:bg-[#262626]"
                 }`}
               >
