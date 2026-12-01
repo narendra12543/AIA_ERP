@@ -155,14 +155,14 @@ export default function Overview({
     }
   });
 
-  // Theme tokens (Aven360 Monochrome Design System)
+  // Theme tokens (Enterprise Neutral Design System)
   const cardBg = isDark
-    ? "bg-[#171717] border-[#262626] text-[#FAFAFA]"
-    : "bg-[#FFFFFF] border-[#E5E5E5] text-[#171717]";
-  const subCardBg = isDark ? "bg-[#262626] border-[#404040]" : "bg-[#FAFAFA] border-[#E5E5E5]";
-  const textMuted = isDark ? "text-[#A3A3A3]" : "text-[#737373]";
-  const textHeader = isDark ? "text-[#FAFAFA]" : "text-[#171717]";
-  const rowHover = isDark ? "hover:bg-[#262626]" : "hover:bg-[#F5F5F5]";
+    ? "bg-[#17181B] border-[#2A2C30] text-[#F4F4F5]"
+    : "bg-white border-[#E2E4E8] text-[#18181B]";
+  const subCardBg = isDark ? "bg-[#1D1F23] border-[#2A2C30]" : "bg-[#F7F8FA] border-[#E2E4E8]";
+  const textMuted = isDark ? "text-[#A1A1AA]" : "text-[#71717A]";
+  const textHeader = isDark ? "text-[#F4F4F5]" : "text-[#18181B]";
+  const rowHover = isDark ? "hover:bg-[#1D1F23]" : "hover:bg-zinc-100/80";
 
   const availableFYs = useMemo(() => {
     const dates = quotations.map((q) => q.date || "").filter(Boolean);
@@ -377,12 +377,12 @@ export default function Overview({
       {/* 1. Compact Page Heading & Contextual FY Filter */}
       <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b pb-4 ${isDark ? "border-[#2A2C30]" : "border-[#E2E4E8]"}`}>
         <div>
-          <h2 className={`text-[20px] font-semibold tracking-tight ${textHeader}`}>
-            aDash
+          <h2 className={`text-[22px] font-semibold tracking-tight ${textHeader}`}>
+            Overview
           </h2>
-          <p className={`text-[12px] mt-0.5 ${textMuted}`}>
-            Business Overview
-          </p>
+          {/* <p className={`text-[13px] mt-0.5 ${textMuted}`}>
+            Business performance and operational summary.
+          </p> */}
         </div>
 
         {/* Filter & Quick Actions */}
@@ -419,11 +419,7 @@ export default function Overview({
 
           <button
             onClick={onNewQuotation}
-            className={`flex items-center gap-1.5 font-medium text-[13px] h-9 px-3.5 rounded-md transition-colors duration-150 cursor-pointer ${
-              isDark
-                ? "bg-[#FAFAFA] hover:bg-[#E5E5E5] text-[#171717]"
-                : "bg-[#171717] hover:bg-[#262626] text-[#FFFFFF]"
-            }`}
+            className="flex items-center gap-1.5 bg-amber-500 hover:bg-amber-400 text-zinc-950 font-medium text-[13px] h-9 px-3.5 rounded-md transition-colors duration-150 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             <span>New Quotation</span>
@@ -559,46 +555,45 @@ export default function Overview({
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left Column (2/3 width): Business Performance Monthly Trend Chart */}
         <div className={`lg:col-span-2 border rounded-xl p-5 ${cardBg} space-y-4`}>
-          <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b pb-3 ${isDark ? "border-[#262626]" : "border-[#E5E5E5]"}`}>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b pb-3 border-zinc-800">
             <div>
-              <h2 className={`text-sm font-semibold flex items-center gap-2 ${textHeader}`}>
-                <TrendingUp className={`w-4 h-4 ${textMuted}`} />
+              <h2 className={`text-sm font-bold flex items-center gap-2 ${textHeader}`}>
+                <TrendingUp className="w-4 h-4 text-emerald-400" />
                 <span>Monthly Business Performance</span>
               </h2>
+              {/* <p className={`text-[11px] mt-0.5 ${textMuted}`}>
+                Quotation Value (Incl. GST) vs. Confirmed Order Value (Incl. GST)
+              </p> */}
             </div>
 
             <div className="flex flex-wrap items-center gap-4 text-[11px]">
               <div className="flex items-center gap-1.5">
-                <span className={`w-2.5 h-2.5 rounded-xs ${isDark ? "bg-[#FAFAFA]" : "bg-[#171717]"}`}></span>
-                <span className={isDark ? "text-[#A3A3A3]" : "text-[#737373]"}>Quotation Value (₹)</span>
+                <span className="w-2.5 h-2.5 rounded-xs bg-amber-500"></span>
+                <span className={isDark ? "text-zinc-300" : "text-zinc-700"}>Quotation Value (₹)</span>
               </div>
               <div className="flex items-center gap-1.5">
-                <span className={`w-2.5 h-2.5 rounded-xs ${isDark ? "bg-[#737373]" : "bg-[#A3A3A3]"}`}></span>
-                <span className={isDark ? "text-[#A3A3A3]" : "text-[#737373]"}>Confirmed Order Value (₹)</span>
+                <span className="w-2.5 h-2.5 rounded-xs bg-emerald-500"></span>
+                <span className={isDark ? "text-zinc-300" : "text-zinc-700"}>Confirmed Order Value (₹)</span>
               </div>
             </div>
           </div>
 
           {/* Dynamic SVG / Bar Visualizer */}
           <div className="pt-2">
-            <div className={`h-48 flex items-end justify-between gap-1 sm:gap-2 px-1 border-b pb-2 ${isDark ? "border-[#262626]" : "border-[#E5E5E5]"}`}>
+            <div className="h-48 flex items-end justify-between gap-1 sm:gap-2 px-1 border-b border-zinc-800 pb-2">
               {monthlyData.items.map((m, idx) => (
                 <div key={idx} className="flex-1 flex flex-col items-center gap-1 h-full justify-end group">
                   <div className="w-full flex items-end justify-center gap-0.5 sm:gap-1 h-full">
                     {/* Quotation Value Bar */}
                     <div
                       style={{ height: `${m.heightQuotesPct}%` }}
-                      className={`w-1/2 max-w-[18px] rounded-t-xs transition-all relative group ${
-                        isDark ? "bg-[#FAFAFA]/85 hover:bg-[#FAFAFA]" : "bg-[#171717]/85 hover:bg-[#171717]"
-                      }`}
+                      className="w-1/2 max-w-[18px] bg-amber-500/80 hover:bg-amber-400 rounded-t-xs transition-all relative group"
                       title={`${m.month} Quotations: ${inr.format(m.quotes)} (${m.count} quotes)`}
                     ></div>
                     {/* Confirmed Order Value Bar */}
                     <div
                       style={{ height: `${m.heightOrdersPct}%` }}
-                      className={`w-1/2 max-w-[18px] rounded-t-xs transition-all ${
-                        isDark ? "bg-[#737373]/80 hover:bg-[#A3A3A3]" : "bg-[#A3A3A3]/80 hover:bg-[#737373]"
-                      }`}
+                      className="w-1/2 max-w-[18px] bg-emerald-500/80 hover:bg-emerald-400 rounded-t-xs transition-all"
                       title={`${m.month} Confirmed Orders: ${inr.format(m.orders)}`}
                     ></div>
                   </div>

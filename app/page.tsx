@@ -191,7 +191,7 @@ export default function Home() {
         const sRes = await fetch("/api/spec-profiles", { headers });
         if (sRes.ok) {
           const sData = await sRes.json();
-          if (Array.isArray(sData)) setSpecProfiles(sData);
+          if (Array.isArray(sData) && sData.length > 0) setSpecProfiles(sData);
         }
       } catch (e) {
         console.warn("Could not load spec profiles from API", e);
@@ -920,7 +920,7 @@ export default function Home() {
               const spRes = await fetch("/api/spec-profiles", { cache: "no-store", signal, headers });
               if (spRes.ok) {
                 const spData = await spRes.json();
-                if (Array.isArray(spData)) setSpecProfiles(spData);
+                if (Array.isArray(spData) && spData.length > 0) setSpecProfiles(spData);
               } else if (spRes.status !== 403) {
                 failed.push("spec-profiles");
               }
@@ -1093,13 +1093,16 @@ export default function Home() {
       {/* ============================================================ */}
       <div
         id="screen_app_root"
-        data-aven-theme={theme}
         className={`${
           effectiveView === "mail" ? "min-h-screen lg:h-screen lg:overflow-hidden" : "min-h-screen"
         } flex ${
-          theme === "dark"
-            ? "bg-[#0C0C0C] text-[#FAFAFA]"
-            : "bg-[#FFFFFF] text-[#171717]"
+          effectiveView === "quotation"
+            ? theme === "dark"
+              ? "bg-[#09090b] text-zinc-100"
+              : "bg-slate-50 text-zinc-900"
+            : theme === "dark"
+            ? "bg-[#101113] text-[#F4F4F5]"
+            : "bg-[#F7F8FA] text-[#18181B]"
         }`}
       >
         {/* Left Sidebar */}
@@ -1145,41 +1148,33 @@ export default function Home() {
           <Header
             title={
               effectiveView === "overview"
-                ? "aDash"
-                : effectiveView === "quotation"
-                ? "aQuote"
+                ? "Overview"
                 : effectiveView === "purchase_orders"
-                ? "aPurchase"
-                : effectiveView === "finance"
-                ? "aFinance"
-                : effectiveView === "staff_portal"
-                ? canonicalRole === "Store"
-                  ? "aStore"
-                  : "aExpense"
-                : effectiveView === "mail"
-                ? "aMail"
-                : effectiveView === "settings"
-                ? "aAdmin"
-                : "aQuote"
-            }
-            subtitle={
-              effectiveView === "overview"
-                ? "Business Overview"
-                : effectiveView === "quotation"
-                ? "Quotation & Invoicing"
-                : effectiveView === "purchase_orders"
-                ? "Purchase Management"
+                ? "Purchase Orders"
                 : effectiveView === "finance"
                 ? "Finance & Operations"
                 : effectiveView === "staff_portal"
-                ? canonicalRole === "Store"
-                  ? "Inventory Management"
-                  : "Expense Management"
+                ? canonicalRole === "Store" ? "Store Portal" : "Staff Portal"
                 : effectiveView === "mail"
-                ? "Enterprise Email Workspace"
+                ? "Zoho Mail Center"
                 : effectiveView === "settings"
-                ? "System Administration"
-                : "Quotation & Invoicing"
+                ? "Admin Settings"
+                : "Quotations"
+            }
+            subtitle={
+              effectiveView === "overview"
+                ? "Executive summary & all quotations"
+                : effectiveView === "purchase_orders"
+                ? "Supplier Purchase Orders, drafts & Admin approval workflow"
+                : effectiveView === "finance"
+                ? "Orders, receivables, expenses, reimbursements & reports"
+                : effectiveView === "staff_portal"
+                ? "Quick expense claims, approvals & reimbursements"
+                : effectiveView === "mail"
+                ? "Integrated Zoho SMTP, templates & AI assistant"
+                : effectiveView === "settings"
+                ? "Encrypted SMTP, AI Assistant, storage & security"
+                : "Proposals and scope estimates"
             }
             theme={theme}
             onToggleTheme={handleToggleTheme}

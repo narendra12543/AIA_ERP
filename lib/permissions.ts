@@ -124,9 +124,9 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
     ],
   },
   {
-    category: "aMail",
+    category: "Zoho Mail Center",
     items: [
-      { key: "mail.view", label: "Access aMail", description: "Open the aMail Enterprise Email Workspace" },
+      { key: "mail.view", label: "Access Mail Center", description: "Open the ERP Mail Center" },
       { key: "mail.compose", label: "Compose & Save Drafts", description: "Compose emails and save drafts" },
       { key: "mail.send", label: "Send Emails", description: "Send emails via Zoho Mail integration" },
       { key: "mail.sent_view", label: "View Sent Emails", description: "View sent email history" },

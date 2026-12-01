@@ -177,15 +177,17 @@ export async function POST(req: NextRequest) {
     );
     const items = expRes?.rows || [];
 
-    // Fetch dynamic Company Profile (matches /api/company primary record; do not silently substitute defaults)
-    const cRes = await query(`SELECT data FROM company_info WHERE id = 'primary' LIMIT 1`, []);
-    if (!cRes?.rows?.[0]?.data) {
-      return NextResponse.json(
-        { error: "Company profile record not found in database.", code: "COMPANY_PROFILE_UNAVAILABLE" },
-        { status: 503 }
-      );
-    }
-    const company = { ...initialCompany, ...cRes.rows[0].data };
+    // Fetch dynamic Company Profile
+    let company = { ...initialCompany };
+    try {
+      const cRes = await query(`SELECT data FROM company_info WHERE id = 1 LIMIT 1`, []).catch(() => null);
+      if (cRes?.rows?.[0]?.data) {
+        company = { ...company, ...cRes.rows[0].data };
+      } else {
+        const c2 = await query(`SELECT data FROM company WHERE id = 1 LIMIT 1`, []).catch(() => null);
+        if (c2?.rows?.[0]?.data) company = { ...company, ...c2.rows[0].data };
+      }
+    } catch {}
 
     // Fetch Employee Profile for employee-specific report header
     let empProfile: { employee_id?: string; full_name?: string } | null = null;

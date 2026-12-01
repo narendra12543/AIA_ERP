@@ -137,7 +137,7 @@ export default function LoginScreen({
         }}
       />
 
-      {/* Downward Soft Neutral White Light Projection Cone onto Brick Wall */}
+      {/* Downward Warm Golden Light Projection Cone onto Brick Wall */}
       <div
         aria-hidden="true"
         className="pointer-events-none fixed inset-0 overflow-hidden flex justify-center"
@@ -146,7 +146,7 @@ export default function LoginScreen({
           className="w-[620px] max-w-[140vw] h-[720px] -mt-6 opacity-90"
           style={{
             background:
-              "radial-gradient(ellipse 52% 48% at 50% 20%, rgba(245,245,245,0.28) 0%, rgba(245,245,245,0.13) 32%, rgba(245,245,245,0.04) 58%, transparent 78%)",
+              "radial-gradient(ellipse 52% 48% at 50% 20%, rgba(251,191,36,0.34) 0%, rgba(245,158,11,0.18) 32%, rgba(245,158,11,0.05) 58%, transparent 78%)",
           }}
         />
       </div>
@@ -175,11 +175,11 @@ export default function LoginScreen({
               stroke="#3F3F46"
               strokeWidth="1.2"
             />
-            {/* Neutral white rim inside bottom of lamp */}
-            <ellipse cx="90" cy="70" rx="54" ry="8" fill="#111113" stroke="#F5F5F5" strokeOpacity="0.4" strokeWidth="1.2" />
+            {/* Warm golden rim inside bottom of lamp */}
+            <ellipse cx="90" cy="70" rx="54" ry="8" fill="#111113" stroke="#F59E0B" strokeOpacity="0.45" strokeWidth="1.2" />
             {/* Glowing filament bulb */}
-            <ellipse cx="90" cy="71" rx="22" ry="6" fill="#F5F5F5" fillOpacity="0.95" />
-            <ellipse cx="90" cy="71" rx="34" ry="7.5" fill="#F5F5F5" fillOpacity="0.35" />
+            <ellipse cx="90" cy="71" rx="22" ry="6" fill="#FBBF24" fillOpacity="0.95" />
+            <ellipse cx="90" cy="71" rx="34" ry="7.5" fill="#F59E0B" fillOpacity="0.42" />
             <defs>
               <linearGradient id="lampShadeGrad" x1="90" y1="39" x2="90" y2="70" gradientUnits="userSpaceOnUse">
                 <stop offset="0%" stopColor="#27272A" />
@@ -189,64 +189,36 @@ export default function LoginScreen({
             </defs>
           </svg>
 
-          {/* Soft neutral white pool right under lamp mouth */}
+          {/* Soft golden pool right under lamp mouth */}
           <div
             className="w-44 sm:w-56 h-8 -mt-3 rounded-full blur-xl pointer-events-none"
             style={{
-              background: "radial-gradient(circle, rgba(245,245,245,0.45) 0%, rgba(245,245,245,0.14) 60%, transparent 100%)",
+              background: "radial-gradient(circle, rgba(251,191,36,0.55) 0%, rgba(245,158,11,0.18) 60%, transparent 100%)",
             }}
           />
         </div>
 
         {/* Translucent Glassmorphism Login Card */}
         <div
-          className="relative w-full rounded-3xl px-5 py-7 sm:px-8 sm:py-9 backdrop-blur-xl border border-neutral-600/45"
+          className="relative w-full rounded-3xl px-5 py-7 sm:px-8 sm:py-9 backdrop-blur-xl border border-amber-500/35"
           style={{
             background: "linear-gradient(180deg, rgba(24,24,27,0.78) 0%, rgba(17,17,19,0.84) 100%)",
             boxShadow:
-              "0 24px 60px rgba(0, 0, 0, 0.78), 0 0 36px rgba(245, 245, 245, 0.08), inset 0 1px 0 rgba(245, 245, 245, 0.28)",
+              "0 24px 60px rgba(0, 0, 0, 0.78), 0 0 38px rgba(245, 158, 11, 0.14), inset 0 1px 0 rgba(251, 191, 36, 0.38)",
           }}
         >
-          {/* Neutral white top-edge light reflection */}
+          {/* Warm top-edge light reflection */}
           <div
             aria-hidden="true"
             className="pointer-events-none absolute inset-x-8 top-0 h-px"
             style={{
-              background: "linear-gradient(90deg, transparent, rgba(245,245,245,0.7), transparent)",
+              background: "linear-gradient(90deg, transparent, rgba(251,191,36,0.85), transparent)",
             }}
           />
 
-          {/* Centered Aven360 Dynamic Tilt Wordmark */}
-          <h1 className="flex justify-center mb-5" aria-label="Aven360">
-            <svg
-              viewBox="0 0 280 140"
-              className="w-48 sm:w-56 h-auto select-none"
-              xmlns="http://www.w3.org/2000/svg"
-              role="img"
-              aria-label="Aven360"
-            >
-              <g transform="translate(18 82) skewX(-12)">
-                <text
-                  fontSize="62"
-                  fontWeight="800"
-                  letterSpacing="-5"
-                  fill="#FFFFFF"
-                >
-                  Aven
-                </text>
-                <text
-                  x="153"
-                  y="-25"
-                  fontSize="37"
-                  fontWeight="300"
-                  letterSpacing="-2"
-                  fill="#BCBCBC"
-                >
-                  360
-                </text>
-              </g>
-              <path d="M35 100H245" stroke="#444444" strokeWidth="1" />
-            </svg>
+          {/* Centered Login Heading */}
+          <h1 className="text-center text-2xl sm:text-3xl font-bold tracking-tight mb-6 bg-gradient-to-b from-amber-200 via-amber-400 to-amber-500 bg-clip-text text-transparent">
+            AVEN AUTOMATION
           </h1>
 
           {error && (
@@ -261,11 +233,11 @@ export default function LoginScreen({
 
           {mfaChallengeToken ? (
             <form onSubmit={handleMfaVerify} className="space-y-4 text-xs">
-              <div className="flex items-start gap-2.5 rounded-2xl border border-neutral-600/50 bg-neutral-800/40 px-3.5 py-2.5 text-[#FAFAFA]">
-                <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-[#FAFAFA]" />
+              <div className="flex items-start gap-2.5 rounded-2xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-amber-200">
+                <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
                 <div>
                   <div className="font-semibold mb-0.5">Two-Factor Authentication Required</div>
-                  <div className="text-[11px] text-[#A3A3A3]">
+                  <div className="text-[11px] text-amber-200/80">
                     {useRecovery
                       ? "Enter one of your single-use backup recovery codes."
                       : "Enter the 6-digit verification code from your authenticator app."}
@@ -278,7 +250,7 @@ export default function LoginScreen({
                   {useRecovery ? "Backup Recovery Code" : "6-Digit Authenticator Code"}
                 </label>
                 <div className="relative">
-                  <ShieldCheck className="w-4 h-4 text-[#A3A3A3] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <ShieldCheck className="w-4 h-4 text-zinc-400 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     id="erp-mfa-code"
                     type="text"
@@ -289,7 +261,7 @@ export default function LoginScreen({
                     value={mfaCode}
                     onChange={(e) => setMfaCode(e.target.value)}
                     placeholder={useRecovery ? "XXXX-XXXX" : "000000"}
-                    className="w-full h-11 sm:h-12 rounded-full bg-[#09090B]/65 border border-neutral-700/80 focus:border-[#F5F5F5] focus:outline-none focus:ring-2 focus:ring-neutral-400/25 pl-11 pr-4 font-mono tracking-widest text-center text-sm text-[#FAFAFA] placeholder:text-neutral-500 transition-colors"
+                    className="w-full h-11 sm:h-12 rounded-full bg-[#09090B]/65 border border-zinc-700/80 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-500/25 pl-11 pr-4 font-mono tracking-widest text-center text-sm text-white placeholder:text-zinc-500 transition-colors"
                   />
                 </div>
               </div>
@@ -297,7 +269,7 @@ export default function LoginScreen({
               <button
                 type="submit"
                 disabled={isLoading || !mfaCode.trim()}
-                className="w-full h-11 sm:h-12 rounded-full bg-[#F5F5F5] hover:bg-[#E5E5E5] active:scale-[0.99] disabled:opacity-55 text-[#171717] font-semibold text-sm shadow-[0_0_24px_rgba(245,245,245,0.18)] transition-all cursor-pointer flex items-center justify-center gap-2"
+                className="w-full h-11 sm:h-12 rounded-full bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-400 hover:from-amber-400 hover:to-yellow-300 active:scale-[0.99] disabled:opacity-55 text-[#09090B] font-semibold text-sm shadow-[0_0_24px_rgba(245,158,11,0.35)] transition-all cursor-pointer flex items-center justify-center gap-2"
               >
                 {isLoading ? (
                   <>
@@ -317,7 +289,7 @@ export default function LoginScreen({
                     setMfaCode("");
                     setError("");
                   }}
-                  className="text-[11px] font-medium text-[#A3A3A3] hover:text-[#FAFAFA] underline cursor-pointer transition-colors"
+                  className="text-[11px] font-medium text-zinc-400 hover:text-amber-300 underline cursor-pointer transition-colors"
                 >
                   {useRecovery ? "Use authenticator code" : "Use recovery code"}
                 </button>
@@ -329,7 +301,7 @@ export default function LoginScreen({
                     setUseRecovery(false);
                     setError("");
                   }}
-                  className="text-[11px] font-medium text-[#A3A3A3] hover:text-[#FAFAFA] cursor-pointer transition-colors"
+                  className="text-[11px] font-medium text-zinc-400 hover:text-white cursor-pointer transition-colors"
                 >
                   Back to Login
                 </button>
@@ -342,7 +314,7 @@ export default function LoginScreen({
                   Work Email Address
                 </label>
                 <div className="relative">
-                  <Mail className="w-4 h-4 text-[#A3A3A3] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Mail className="w-4 h-4 text-zinc-400 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     id="erp-login-email"
                     name="username"
@@ -352,7 +324,7 @@ export default function LoginScreen({
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="name@avenautomation.in"
-                    className="w-full h-11 sm:h-12 rounded-full bg-[#09090B]/65 border border-neutral-700/80 focus:border-[#F5F5F5] focus:outline-none focus:ring-2 focus:ring-neutral-400/25 pl-11 pr-4 text-sm text-[#FAFAFA] placeholder:text-[#A3A3A3] aven-autofill-dark transition-colors"
+                    className="w-full h-11 sm:h-12 rounded-full bg-[#09090B]/65 border border-zinc-700/80 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-500/25 pl-11 pr-4 text-sm text-white placeholder:text-zinc-400 aven-autofill-dark transition-colors"
                   />
                 </div>
               </div>
@@ -362,7 +334,7 @@ export default function LoginScreen({
                   Password
                 </label>
                 <div className="relative">
-                  <Lock className="w-4 h-4 text-[#A3A3A3] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Lock className="w-4 h-4 text-zinc-400 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     id="erp-login-password"
                     name="password"
@@ -372,13 +344,13 @@ export default function LoginScreen({
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Enter your password"
-                    className="w-full h-11 sm:h-12 rounded-full bg-[#09090B]/65 border border-neutral-700/80 focus:border-[#F5F5F5] focus:outline-none focus:ring-2 focus:ring-neutral-400/25 pl-11 pr-11 text-sm text-[#FAFAFA] placeholder:text-[#A3A3A3] aven-autofill-dark transition-colors"
+                    className="w-full h-11 sm:h-12 rounded-full bg-[#09090B]/65 border border-zinc-700/80 focus:border-amber-400 focus:outline-none focus:ring-2 focus:ring-amber-500/25 pl-11 pr-11 text-sm text-white placeholder:text-zinc-400 aven-autofill-dark transition-colors"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((p) => !p)}
                     aria-label={showPassword ? "Hide password" : "Show password"}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 rounded-full text-[#A3A3A3] hover:text-[#FAFAFA] transition-colors cursor-pointer"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 rounded-full text-zinc-400 hover:text-amber-300 transition-colors cursor-pointer"
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -388,7 +360,7 @@ export default function LoginScreen({
               <button
                 type="submit"
                 disabled={isLoading}
-                className="w-full h-11 sm:h-12 rounded-full bg-[#F5F5F5] hover:bg-[#E5E5E5] active:scale-[0.99] disabled:opacity-55 text-[#171717] font-semibold text-sm shadow-[0_0_24px_rgba(245,245,245,0.18)] transition-all cursor-pointer flex items-center justify-center gap-2 mt-2"
+                className="w-full h-11 sm:h-12 rounded-full bg-gradient-to-r from-amber-500 via-amber-400 to-yellow-400 hover:from-amber-400 hover:to-yellow-300 active:scale-[0.99] disabled:opacity-55 text-[#09090B] font-semibold text-sm shadow-[0_0_24px_rgba(245,158,11,0.35)] transition-all cursor-pointer flex items-center justify-center gap-2 mt-2"
               >
                 {isLoading ? (
                   <>

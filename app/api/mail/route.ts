@@ -24,53 +24,17 @@ const ALLOWED_MIME_TYPES = new Set([
   "image/jpg",
 ]);
 
-const tableColumnsCache = new Map<string, Set<string>>();
-
-async function getTableColumns(tableName: string): Promise<Set<string>> {
-  const cached = tableColumnsCache.get(tableName);
-  if (cached) return cached;
-  try {
-    const res = await query(
-      `SELECT column_name
-       FROM information_schema.columns
-       WHERE table_schema = 'public' AND table_name = $1`,
-      [tableName]
-    );
-    const cols = new Set<string>((res?.rows || []).map((r: any) => String(r.column_name)));
-    if (cols.size > 0) tableColumnsCache.set(tableName, cols);
-    return cols;
-  } catch {
-    return new Set<string>();
-  }
-}
-
 async function ensureDefaultTemplatesSeeded() {
   try {
     const existing = await query("SELECT COUNT(*)::int AS cnt FROM email_templates", []);
     if ((existing?.rows[0]?.cnt || 0) === 0) {
-      const cols = await getTableColumns("email_templates");
-      const subjectCol = cols.has("subject_template") ? "subject_template" : "subject";
-      const defaultCol = cols.has("is_default")
-        ? "is_default"
-        : cols.has("is_system")
-        ? "is_system"
-        : null;
-      const hasCreatedBy = cols.has("created_by");
-
-      const colList = ["id", "name", "category", subjectCol, "body_html"];
-      if (defaultCol) colList.push(defaultCol);
-      if (hasCreatedBy) colList.push("created_by");
-
-      const placeholders = ["$1", "$2", "$3", "$4", "$5"];
-      if (defaultCol) placeholders.push("true");
-      if (hasCreatedBy) placeholders.push("'system'");
-
-      const insertSql = `INSERT INTO email_templates (${colList.join(", ")})
-         VALUES (${placeholders.join(", ")})
-         ON CONFLICT (id) DO NOTHING`;
-
       for (const tpl of DEFAULT_EMAIL_TEMPLATES) {
-        await query(insertSql, [tpl.id, tpl.name, tpl.category, tpl.subject_template, tpl.body_html]);
+        await query(
+          `INSERT INTO email_templates (id, name, category, subject_template, body_html, is_default, created_by)
+           VALUES ($1, $2, $3, $4, $5, true, 'system')
+           ON CONFLICT (id) DO NOTHING`,
+          [tpl.id, tpl.name, tpl.category, tpl.subject_template, tpl.body_html]
+        );
       }
     }
   } catch (e) {
@@ -121,53 +85,22 @@ export async function GET(req: NextRequest) {
 
     let historyRes: any = null;
     try {
-      const historyCols = await getTableColumns("email_history");
-      const hQuoteExpr = historyCols.has("quotation_no")
-        ? "quotation_no"
-        : historyCols.has("quote_ref")
-        ? "quote_ref AS quotation_no"
-        : "NULL::text AS quotation_no";
-      const hDocTypeExpr = historyCols.has("document_type")
-        ? "document_type"
-        : "'General'::text AS document_type";
-      const hCcExpr = historyCols.has("cc_emails") ? "cc_emails" : "NULL::text AS cc_emails";
-      const hBccExpr = historyCols.has("bcc_emails") ? "bcc_emails" : "NULL::text AS bcc_emails";
-      const hMsgIdExpr = historyCols.has("provider_message_id")
-        ? "provider_message_id"
-        : historyCols.has("message_id")
-        ? "message_id AS provider_message_id"
-        : "NULL::text AS provider_message_id";
-      const hSentByExpr = historyCols.has("sent_by")
-        ? "sent_by"
-        : historyCols.has("user_id")
-        ? "user_id AS sent_by"
-        : "NULL::text AS sent_by";
-
-      let historyWhere = "";
-      let historyParams: any[] = [];
-      if (!isAdmin) {
-        const uid = String(auth.user.userId || auth.user.id || "");
-        if (historyCols.has("sent_by") && historyCols.has("user_id")) {
-          historyWhere = "WHERE (LOWER(sent_by) = LOWER($1) OR user_id = $2 OR LOWER(user_id) = LOWER($1))";
-          historyParams = [auth.user.email, uid];
-        } else if (historyCols.has("sent_by")) {
-          historyWhere = "WHERE LOWER(sent_by) = LOWER($1)";
-          historyParams = [auth.user.email];
-        } else if (historyCols.has("user_id")) {
-          historyWhere = "WHERE (user_id = $2 OR LOWER(user_id) = LOWER($1))";
-          historyParams = [auth.user.email, uid];
-        }
-      }
-
       historyRes = await query(
-        `SELECT id, ${hQuoteExpr}, ${hDocTypeExpr}, from_email, to_emails, ${hCcExpr}, ${hBccExpr},
-                subject, body_html, attachments, status, error_message, ${hMsgIdExpr},
-                ${hSentByExpr}, sent_at
-         FROM email_history
-         ${historyWhere}
-         ORDER BY sent_at DESC
-         LIMIT 100`,
-        historyParams
+        isAdmin
+          ? `SELECT id, quotation_no, document_type, from_email, to_emails, cc_emails, bcc_emails,
+                    subject, body_html, attachments, status, error_message, provider_message_id,
+                    sent_by, sent_at
+             FROM email_history
+             ORDER BY sent_at DESC
+             LIMIT 100`
+          : `SELECT id, quotation_no, document_type, from_email, to_emails, cc_emails, bcc_emails,
+                    subject, body_html, attachments, status, error_message, provider_message_id,
+                    sent_by, sent_at
+             FROM email_history
+             WHERE LOWER(sent_by) = LOWER($1)
+             ORDER BY sent_at DESC
+             LIMIT 100`,
+        isAdmin ? [] : [auth.user.email]
       );
     } catch {
       historyRes = null;
@@ -191,24 +124,10 @@ export async function GET(req: NextRequest) {
 
     let templatesRes: any = null;
     try {
-      const tplCols = await getTableColumns("email_templates");
-      const tplSubjectExpr = tplCols.has("subject_template")
-        ? "subject_template"
-        : tplCols.has("subject")
-        ? "subject AS subject_template"
-        : "''::text AS subject_template";
-      const tplDefaultCol = tplCols.has("is_default")
-        ? "is_default"
-        : tplCols.has("is_system")
-        ? "is_system"
-        : null;
-      const tplDefaultExpr = tplDefaultCol ? `${tplDefaultCol} AS is_default` : "false AS is_default";
-      const tplOrderBy = tplDefaultCol ? `${tplDefaultCol} DESC, name ASC` : "name ASC";
-
       templatesRes = await query(
-        `SELECT id, name, category, ${tplSubjectExpr}, body_html, ${tplDefaultExpr}, updated_at
+        `SELECT id, name, category, subject_template, body_html, is_default, updated_at
          FROM email_templates
-         ORDER BY ${tplOrderBy}`,
+         ORDER BY is_default DESC, name ASC`,
         []
       );
     } catch {

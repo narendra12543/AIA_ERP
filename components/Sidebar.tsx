@@ -21,7 +21,6 @@ import {
   Bell,
   UserCircle,
   ShoppingCart,
-  ChevronRight,
 } from "lucide-react";
 import { User } from "../lib/types";
 import { hasPermission, normalizeRole } from "../lib/permissions";
@@ -106,14 +105,12 @@ export default function Sidebar({
 
   function NavItem({
     label,
-    tooltip,
     icon,
     active,
     onClick,
     isCollapsed,
   }: {
     label: string;
-    tooltip?: string;
     icon: React.ReactNode;
     active?: boolean;
     onClick: () => void;
@@ -124,20 +121,24 @@ export default function Sidebar({
         type="button"
         onClick={onClick}
         className={`group relative w-full flex items-center ${
-          isCollapsed ? "justify-center px-2" : "gap-2.5 px-3"
-        } py-2 min-h-[38px] rounded-lg text-xs font-medium transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 ${
-          isDark ? "focus-visible:ring-[#FAFAFA]/60" : "focus-visible:ring-[#171717]/60"
-        } ${
+          isCollapsed ? "justify-center px-2" : "gap-3 px-3"
+        } py-2.5 min-h-[40px] rounded-lg text-xs font-medium transition-all duration-150 ease-in-out cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70 ${
           active
             ? isDark
-              ? "bg-[#FAFAFA] text-[#171717] font-semibold"
-              : "bg-[#171717] text-[#FFFFFF] font-semibold"
+              ? "bg-zinc-800/95 text-white font-semibold border border-zinc-700/70 shadow-sm"
+              : "bg-blue-50 text-blue-700 font-bold border border-blue-200 shadow-sm"
             : isDark
-            ? "text-[#A3A3A3] hover:text-[#FAFAFA] hover:bg-[#262626]"
-            : "text-[#737373] hover:text-[#171717] hover:bg-[#F5F5F5]"
+            ? "text-zinc-400 hover:text-white hover:bg-zinc-900/90 border border-transparent"
+            : "text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 border border-transparent"
         }`}
       >
-        <span className="shrink-0">
+        <span
+          className={`absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full transition-all duration-200 ${
+            active ? (isDark ? "bg-amber-500 opacity-100 scale-y-100" : "bg-blue-600 opacity-100 scale-y-100") : "opacity-0 scale-y-50"
+          }`}
+          aria-hidden="true"
+        />
+        <span className="shrink-0 transition-transform duration-150 ease-in-out group-hover:scale-105 group-active:scale-95">
           {icon}
         </span>
         {!isCollapsed && <span className="truncate">{label}</span>}
@@ -148,7 +149,7 @@ export default function Sidebar({
       return (
         <Tooltip>
           <TooltipTrigger asChild>{btn}</TooltipTrigger>
-          <TooltipContent side="right">{tooltip || label}</TooltipContent>
+          <TooltipContent side="right">{label}</TooltipContent>
         </Tooltip>
       );
     }
@@ -157,90 +158,74 @@ export default function Sidebar({
 
   function renderSidebarBody(isCollapsed: boolean, isMobileSheet = false) {
     return (
-      <div className="flex flex-col h-full min-h-0">
-        {/* Brand Header */}
-        <div
-          className={`h-14 shrink-0 ${
-            isCollapsed ? "px-2 justify-center" : "px-4 justify-between"
-          } border-b ${isDark ? "border-[#262626]" : "border-[#E5E5E5]"} flex items-center gap-2.5`}
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div
-              className={`w-8 h-8 rounded-lg flex items-center justify-center font-semibold text-sm tracking-tight shrink-0 border ${
-                isDark
-                  ? "bg-[#FAFAFA] text-[#171717] border-[#FAFAFA]"
-                  : "bg-[#171717] text-[#FFFFFF] border-[#171717]"
-              }`}
-            >
-              A
-            </div>
-            {!isCollapsed && (
-              <div className="flex-1 min-w-0">
-                <h1
-                  data-testid="aven360-brand-title"
-                  className={`text-sm font-semibold tracking-tight leading-tight truncate ${
-                    isDark ? "text-[#FAFAFA]" : "text-[#171717]"
-                  }`}
-                >
-                  Aven360
-                </h1>
-                <p
-                  data-testid="aven360-brand-subtitle"
-                  className={`text-[10px] font-normal leading-tight truncate ${
-                    isDark ? "text-[#A3A3A3]" : "text-[#737373]"
-                  }`}
-                >
-                  Enterprise Management System
-                </p>
+      <div className="flex flex-col justify-between h-full">
+        <div>
+          {/* Brand Header */}
+          <div
+            className={`h-16 ${
+              isCollapsed ? "px-2 justify-center" : "px-4 justify-between"
+            } border-b ${isDark ? "border-zinc-800" : "border-zinc-200"} flex items-center gap-2.5`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-lg bg-zinc-900 text-white border border-zinc-700 flex items-center justify-center font-black text-base tracking-tighter shadow-sm shrink-0">
+                A
               </div>
+              {!isCollapsed && (
+                <div className="flex-1 min-w-0">
+                  <h1 className={`text-xs font-black tracking-wider uppercase truncate ${isDark ? "text-white" : "text-zinc-900"}`}>
+                    AVEN AUTOMATION
+                  </h1>
+                  {/* <p className={`text-[10px] font-medium truncate ${isDark ? "text-zinc-400" : "text-zinc-500"}`}>
+                    Master ERP &amp; Quotations
+                  </p> */}
+                </div>
+              )}
+            </div>
+
+            {!isMobileSheet && onToggleCollapse && !isCollapsed && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    onClick={onToggleCollapse}
+                    className={`hidden md:inline-flex p-1.5 rounded-lg transition-colors duration-150 cursor-pointer ${
+                      isDark ? "text-zinc-400 hover:text-white hover:bg-zinc-800" : "text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100"
+                    }`}
+                    aria-label="Collapse sidebar"
+                  >
+                    <PanelLeftClose className="w-4 h-4" />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="right">Collapse Sidebar</TooltipContent>
+              </Tooltip>
             )}
           </div>
 
-          {!isMobileSheet && onToggleCollapse && !isCollapsed && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  onClick={onToggleCollapse}
-                  className={`hidden md:inline-flex p-1.5 rounded-lg transition-colors duration-150 cursor-pointer ${
-                    isDark ? "text-[#A3A3A3] hover:text-[#FAFAFA] hover:bg-[#262626]" : "text-[#737373] hover:text-[#171717] hover:bg-[#F5F5F5]"
-                  }`}
-                  aria-label="Collapse sidebar"
-                >
-                  <PanelLeftClose className="w-4 h-4" />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="right">Collapse Sidebar</TooltipContent>
-            </Tooltip>
+          {!isMobileSheet && onToggleCollapse && isCollapsed && (
+            <div className="hidden md:flex justify-center pt-2.5">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    onClick={onToggleCollapse}
+                    className={`p-2 rounded-lg transition-colors duration-150 cursor-pointer ${
+                      isDark ? "text-zinc-400 hover:text-white hover:bg-zinc-800" : "text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100"
+                    }`}
+                    aria-label="Expand sidebar"
+                  >
+                    <PanelLeftOpen className="w-4 h-4" />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="right">Expand Sidebar</TooltipContent>
+              </Tooltip>
+            </div>
           )}
-        </div>
 
-        {!isMobileSheet && onToggleCollapse && isCollapsed && (
-          <div className="hidden md:flex justify-center pt-2.5 shrink-0">
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  onClick={onToggleCollapse}
-                  className={`p-2 rounded-lg transition-colors duration-150 cursor-pointer ${
-                    isDark ? "text-[#A3A3A3] hover:text-[#FAFAFA] hover:bg-[#262626]" : "text-[#737373] hover:text-[#171717] hover:bg-[#737373]"
-                  }`}
-                  aria-label="Expand sidebar"
-                >
-                  <PanelLeftOpen className="w-4 h-4" />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="right">Expand Sidebar</TooltipContent>
-            </Tooltip>
-          </div>
-        )}
-
-        {/* Independently Scrollable Navigation List */}
-        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
-          <nav className="px-2.5 py-3 space-y-1" aria-label="Primary Workspace Navigation">
+          {/* Navigation Section */}
+          <nav className="px-2.5 py-4 space-y-1" aria-label="Primary Workspace Navigation">
             {!isCollapsed && (
-              <p className={`px-3 text-[10px] font-medium tracking-wider uppercase mb-1.5 ${isDark ? "text-[#A3A3A3]" : "text-[#737373]"}`}>
-                {isStaffOnly ? (canonicalRole === "Store" ? "aStore" : "aExpense") : "Workspace"}
+              <p className={`px-3 text-[10px] font-bold tracking-wider uppercase mb-2 ${isDark ? "text-zinc-500" : "text-zinc-500"}`}>
+                {isStaffOnly ? (canonicalRole === "Store" ? "Store Portal" : "Staff Portal") : "Workspace"}
               </p>
             )}
 
@@ -248,7 +233,6 @@ export default function Sidebar({
               <>
                 <NavItem
                   label="My Dashboard"
-                  tooltip="My Dashboard"
                   icon={<LayoutDashboard className="w-4 h-4" />}
                   active={currentView === "staff_portal" && staffTab === "dashboard"}
                   onClick={() => handleStaffNav("dashboard")}
@@ -256,15 +240,13 @@ export default function Sidebar({
                 />
                 <NavItem
                   label="Add Expense"
-                  tooltip="Add Expense"
                   icon={<PlusCircle className="w-4 h-4" />}
                   active={currentView === "staff_portal" && staffTab === "add_expense"}
                   onClick={() => handleStaffNav("add_expense")}
                   isCollapsed={isCollapsed}
                 />
                 <NavItem
-                  label={canonicalRole === "Store" ? "aStore" : "aExpense"}
-                  tooltip={canonicalRole === "Store" ? "aStore — Inventory Management" : "aExpense — Expense Management"}
+                  label="My Expenses"
                   icon={<Receipt className="w-4 h-4" />}
                   active={currentView === "staff_portal" && staffTab === "my_expenses"}
                   onClick={() => handleStaffNav("my_expenses")}
@@ -272,7 +254,6 @@ export default function Sidebar({
                 />
                 <NavItem
                   label="Reimbursements"
-                  tooltip="Reimbursements"
                   icon={<BadgeIndianRupee className="w-4 h-4" />}
                   active={currentView === "staff_portal" && staffTab === "reimbursements"}
                   onClick={() => handleStaffNav("reimbursements")}
@@ -280,7 +261,6 @@ export default function Sidebar({
                 />
                 <NavItem
                   label="Notifications"
-                  tooltip="Notifications"
                   icon={<Bell className="w-4 h-4" />}
                   active={currentView === "staff_portal" && staffTab === "notifications"}
                   onClick={() => handleStaffNav("notifications")}
@@ -288,19 +268,26 @@ export default function Sidebar({
                 />
                 <NavItem
                   label="My Profile"
-                  tooltip="My Profile"
                   icon={<UserCircle className="w-4 h-4" />}
                   active={currentView === "staff_portal" && staffTab === "profile"}
                   onClick={() => handleStaffNav("profile")}
                   isCollapsed={isCollapsed}
                 />
+                {canUseMail && (
+                  <NavItem
+                    label="Mail Center"
+                    icon={<Mail className="w-4 h-4" />}
+                    active={currentView === "mail"}
+                    onClick={() => handleNav("mail")}
+                    isCollapsed={isCollapsed}
+                  />
+                )}
               </>
             ) : (
               <>
                 {canViewOverview && (
                   <NavItem
-                    label="aDash"
-                    tooltip="aDash — Business Overview"
+                    label="Overview"
                     icon={<LayoutDashboard className="w-4 h-4" />}
                     active={currentView === "overview"}
                     onClick={() => handleNav("overview")}
@@ -310,8 +297,7 @@ export default function Sidebar({
 
                 {canViewQuotations && (
                   <NavItem
-                    label="aQuote"
-                    tooltip="aQuote — Quotation & Invoicing"
+                    label="Quotation System"
                     icon={<FileText className="w-4 h-4" />}
                     active={currentView === "quotation"}
                     onClick={() => handleNav("quotation")}
@@ -321,8 +307,7 @@ export default function Sidebar({
 
                 {canViewPurchaseOrders && (
                   <NavItem
-                    label="aPurchase"
-                    tooltip="aPurchase — Purchase Management"
+                    label="Purchase Orders"
                     icon={<ShoppingCart className="w-4 h-4" />}
                     active={currentView === "purchase_orders"}
                     onClick={() => handleNav("purchase_orders")}
@@ -330,10 +315,19 @@ export default function Sidebar({
                   />
                 )}
 
+                {canUseMail && (
+                  <NavItem
+                    label="Mail Center"
+                    icon={<Mail className="w-4 h-4" />}
+                    active={currentView === "mail"}
+                    onClick={() => handleNav("mail")}
+                    isCollapsed={isCollapsed}
+                  />
+                )}
+
                 {canViewFinance && (
                   <NavItem
-                    label="aFinance"
-                    tooltip="aFinance — Finance & Operations"
+                    label="Finance & Operations"
                     icon={<Wallet className="w-4 h-4" />}
                     active={currentView === "finance"}
                     onClick={() => handleNav("finance")}
@@ -343,121 +337,36 @@ export default function Sidebar({
 
                 {canViewOwnExpenses && (
                   <NavItem
-                    label="aExpense"
-                    tooltip="aExpense — Expense Management"
+                    label="My Expenses"
                     icon={<Receipt className="w-4 h-4" />}
                     active={currentView === "staff_portal"}
                     onClick={() => handleStaffNav("dashboard")}
                     isCollapsed={isCollapsed}
                   />
                 )}
+
+                {canOpenSettings && (
+                  <NavItem
+                    label="Admin Settings"
+                    icon={<Settings className="w-4 h-4" />}
+                    active={currentView === "settings"}
+                    onClick={() => handleNav("settings")}
+                    isCollapsed={isCollapsed}
+                  />
+                )}
               </>
             )}
-
-            {/* Administration Section */}
-            <div className="pt-3">
-              {!isCollapsed && (
-                <p className={`px-3 text-[10px] font-medium tracking-wider uppercase mb-1.5 ${isDark ? "text-[#A3A3A3]" : "text-[#737373]"}`}>
-                  Administration
-                </p>
-              )}
-              {!isStaffOnly && canOpenSettings && (
-                <NavItem
-                  label="aAdmin"
-                  tooltip="aAdmin — System Administration"
-                  icon={<Settings className="w-4 h-4" />}
-                  active={currentView === "settings"}
-                  onClick={() => handleNav("settings")}
-                  isCollapsed={isCollapsed}
-                />
-              )}
-              <NavItem
-                label="aHelp"
-                tooltip="aHelp — Help & Support"
-                icon={<HelpCircle className="w-4 h-4" />}
-                onClick={() => handleNav("overview")}
-                isCollapsed={isCollapsed}
-              />
-            </div>
           </nav>
         </div>
 
-        {/* Dedicated COMMUNICATION aMail Dock */}
-        {canUseMail && (
-          <div className={`px-2.5 py-2.5 border-t shrink-0 ${isDark ? "border-[#262626]" : "border-[#E5E5E5]"}`}>
-            {!isCollapsed && (
-              <p
-                data-testid="communication-section-label"
-                className={`px-1 text-[10px] font-medium tracking-wider uppercase mb-1.5 ${
-                  isDark ? "text-[#A3A3A3]" : "text-[#737373]"
-                }`}
-              >
-                COMMUNICATION
-              </p>
-            )}
-            {isCollapsed ? (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    data-testid="amail-dock-btn"
-                    onClick={() => handleNav("mail")}
-                    aria-label="aMail — Enterprise Email Workspace"
-                    className={`w-full flex items-center justify-center p-2.5 rounded-lg transition-colors duration-150 cursor-pointer ${
-                      isDark
-                        ? currentView === "mail"
-                          ? "bg-[#737373] text-[#171717] ring-2 ring-[#FAFAFA]/40"
-                          : "bg-[#737373] text-[#171717] hover:bg-[#E5E5E5]"
-                        : currentView === "mail"
-                        ? "bg-[#171717] text-[#FFFFFF] ring-2 ring-[#171717]/30"
-                        : "bg-[#171717] text-[#FFFFFF] hover:bg-[#262626]"
-                    }`}
-                  >
-                    <Mail className="w-4 h-4" />
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent side="right">aMail — Enterprise Email Workspace</TooltipContent>
-              </Tooltip>
-            ) : (
-              <button
-                type="button"
-                data-testid="amail-dock-btn"
-                onClick={() => handleNav("mail")}
-                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg transition-colors duration-150 cursor-pointer text-left ${
-                  isDark
-                    ? currentView === "mail"
-                      ? "bg-[#737373] text-[#171717] ring-2 ring-[#FAFAFA]/40"
-                      : "bg-[#737373] text-[#171717] hover:bg-[#E5E5E5]"
-                    : currentView === "mail"
-                    ? "bg-[#171717] text-[#FFFFFF] ring-2 ring-[#171717]/30"
-                    : "bg-[#171717] text-[#FFFFFF] hover:bg-[#262626]"
-                }`}
-              >
-                <span
-                  className={`w-8 h-8 rounded-md flex items-center justify-center shrink-0 ${
-                    isDark ? "bg-[#171717]/10 text-[#171717]" : "bg-[#FFFFFF]/12 text-[#FFFFFF]"
-                  }`}
-                >
-                  <Mail className="w-4 h-4" />
-                </span>
-                <span className="flex-1 min-w-0">
-                  <span className="block text-xs font-semibold leading-tight truncate">aMail</span>
-                  <span
-                    className={`block text-[10px] leading-tight truncate ${
-                      isDark ? "text-[#737373]" : "text-[#A3A3A3]"
-                    }`}
-                  >
-                    Enterprise Email
-                  </span>
-                </span>
-                <ChevronRight className="w-4 h-4 shrink-0 opacity-75" />
-              </button>
-            )}
-          </div>
-        )}
-
         {/* Bottom Profile & System Section */}
-        <div className={`p-2.5 border-t shrink-0 ${isDark ? "border-[#262626]" : "border-[#E5E5E5]"} space-y-2.5`}>
+        <div className={`p-2.5 border-t ${isDark ? "border-zinc-800" : "border-zinc-200"} space-y-2.5`}>
+          <NavItem
+            label="Helpdesk & Docs"
+            icon={<HelpCircle className="w-4 h-4 text-emerald-500" />}
+            onClick={() => handleNav("overview")}
+            isCollapsed={isCollapsed}
+          />
 
           {isCollapsed ? (
             <div className="flex flex-col items-center gap-1.5 pt-1">
@@ -562,7 +471,7 @@ export default function Sidebar({
       <aside
         className={`hidden md:flex flex-col h-screen fixed left-0 top-0 z-40 select-none border-r transition-[width] duration-250 ease-out overflow-hidden no-print ${
           collapsed ? "w-[68px]" : "w-64"
-        } ${isDark ? "bg-[#0C0C0C] border-[#262626] text-[#FAFAFA]" : "bg-[#FFFFFF] border-[#E5E5E5] text-[#171717]"}`}
+        } ${isDark ? "bg-[#09090b] border-zinc-800 text-zinc-100" : "bg-white border-zinc-200 text-zinc-900"}`}
       >
         {renderSidebarBody(collapsed, false)}
       </aside>
@@ -572,7 +481,7 @@ export default function Sidebar({
         <SheetContent
           side="left"
           className={`p-0 md:hidden ${
-            isDark ? "bg-[#0C0C0C] border-[#262626] text-[#FAFAFA]" : "bg-[#FFFFFF] border-[#E5E5E5] text-[#171717]"
+            isDark ? "bg-[#09090b] border-zinc-800 text-zinc-100" : "bg-white border-zinc-200 text-zinc-900"
           }`}
         >
           {renderSidebarBody(false, true)}
