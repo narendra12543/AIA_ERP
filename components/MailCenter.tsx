@@ -823,8 +823,7 @@ export default function MailCenter({
     const assetBase = (
       process.env.NEXT_PUBLIC_APP_URL ||
       (typeof window !== "undefined" &&
-      (window.location.origin === "https://aven360.avenautomation.in" ||
-        window.location.origin === "https://erp.avenautomation.in")
+      window.location.origin === "https://aven360.avenautomation.in"
         ? window.location.origin
         : "https://aven360.avenautomation.in")
     ).replace(/\/$/, "");

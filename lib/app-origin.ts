@@ -7,7 +7,6 @@ export const DEFAULT_CANONICAL_APP_ORIGIN = "https://aven360.avenautomation.in";
 
 const BUILTIN_TRUSTED_ORIGINS = [
   "https://aven360.avenautomation.in",
-  "https://erp.avenautomation.in",
 ];
 
 export function isVercelPreview(): boolean {
