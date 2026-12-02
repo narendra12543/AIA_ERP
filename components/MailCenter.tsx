@@ -820,8 +820,16 @@ export default function MailCenter({
   function buildFinalEmailHtml(): string {
     const body = editor?.getHTML() || "";
     const wrappedBody = `<div style="font-family: ${fontFamily}, Geneva, sans-serif; font-size: ${fontSize}; line-height: ${lineSpacing}; color: #1f2937;">${body}</div>`;
+    const assetBase = (
+      process.env.NEXT_PUBLIC_APP_URL ||
+      (typeof window !== "undefined" &&
+      (window.location.origin === "https://aven360.avenautomation.in" ||
+        window.location.origin === "https://erp.avenautomation.in")
+        ? window.location.origin
+        : "https://aven360.avenautomation.in")
+    ).replace(/\/$/, "");
     const sigNormalized = activeSignatureHtml
-      ? activeSignatureHtml.replace(/src=["']\/assets\//gi, 'src="https://erp.avenautomation.in/assets/')
+      ? activeSignatureHtml.replace(/src=["']\/assets\//gi, `src="${assetBase}/assets/`)
       : "";
     return sigNormalized ? `${wrappedBody}<br/>${sigNormalized}` : wrappedBody;
   }

@@ -3,7 +3,12 @@ import { query, initDb, isProduction } from "@/lib/db";
 import { authenticateRequest, logAudit, SessionData, verifySession } from "@/lib/auth";
 import { hasPermission, normalizeRole } from "@/lib/permissions";
 import { decryptSecret, encryptSecret } from "@/lib/crypto";
-import { discoverZohoAccounts, exchangeZohoAuthCode, getZohoConfig } from "@/lib/zoho-mail";
+import {
+  isPreviewLiveMailBlocked,
+  isTrustedOAuthRedirectUri,
+  resolveTrustedRequestOrigin,
+} from "@/lib/app-origin";
+import { discoverZohoAccounts, exchangeZohoAuthCode, getZohoConfig, isZohoMockEnabled } from "@/lib/zoho-mail";
 
 export const dynamic = "force-dynamic";
 
@@ -13,14 +18,17 @@ interface OAuthCtxCookie {
   sessionToken: string;
   userId: string;
   mailboxId: string;
+  appOrigin?: string;
+  redirectUri?: string;
   expiresAtMs: number;
 }
 
 export async function GET(req: NextRequest) {
-  const appUrl = (process.env.NEXT_PUBLIC_APP_URL || req.nextUrl.origin).replace(/\/$/, "");
-  const redirectBack = (status: string, msg: string) => {
+  const appUrl = resolveTrustedRequestOrigin(req.nextUrl.origin);
+  const redirectBack = (status: string, msg: string, targetOrigin?: string) => {
+    const safeOrigin = resolveTrustedRequestOrigin(targetOrigin || appUrl);
     const res = NextResponse.redirect(
-      `${appUrl}/?mail_oauth=${encodeURIComponent(status)}&mail_msg=${encodeURIComponent(msg)}`
+      `${safeOrigin}/?mail_oauth=${encodeURIComponent(status)}&mail_msg=${encodeURIComponent(msg)}`
     );
     res.cookies.set("aven_mail_oauth_ctx", "", {
       httpOnly: true,
@@ -31,6 +39,10 @@ export async function GET(req: NextRequest) {
     });
     return res;
   };
+
+  if (isPreviewLiveMailBlocked() && !isZohoMockEnabled()) {
+    return redirectBack("error", "Live Zoho OAuth callbacks are disabled in Vercel Preview deployments.");
+  }
 
   const sp = req.nextUrl.searchParams;
   const oauthError = sp.get("error");
@@ -145,9 +157,15 @@ export async function GET(req: NextRequest) {
       return redirectBack("error", "Target mailbox record not found.");
     }
 
-    const cfg = getZohoConfig();
+    const callbackOrigin = resolveTrustedRequestOrigin(boundCtx?.appOrigin || appUrl);
+    const cfg = getZohoConfig(callbackOrigin);
+    const boundRedirectUri =
+      boundCtx?.redirectUri && isTrustedOAuthRedirectUri(boundCtx.redirectUri)
+        ? boundCtx.redirectUri
+        : cfg.redirectUri;
+
     if (!cfg.configured) {
-      return redirectBack("error", "Invalid OAuth configuration: Zoho client credentials are not configured.");
+      return redirectBack("error", "Invalid OAuth configuration: Zoho client credentials are not configured.", callbackOrigin);
     }
 
     let tokens: Awaited<ReturnType<typeof exchangeZohoAuthCode>>;
@@ -156,6 +174,7 @@ export async function GET(req: NextRequest) {
         code,
         codeVerifier: stRow.code_verifier,
         accountsBaseUrl: mbx.accounts_base_url || cfg.accountsBase,
+        redirectUri: boundRedirectUri,
       });
     } catch (tokErr: any) {
       return redirectBack("error", `Zoho token exchange failed: ${tokErr?.message || "Invalid or expired code."}`);

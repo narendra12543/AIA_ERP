@@ -3,9 +3,9 @@ import { initDb, query } from "@/lib/db";
 import { authenticateRequest, logAudit } from "@/lib/auth";
 import { hasPermission, normalizeRole } from "@/lib/permissions";
 import { sanitizeEmailHtml } from "@/lib/email-sanitizer";
+import { getCanonicalAppOrigin } from "@/lib/app-origin";
 
-const DEFAULT_AVEN_LOGO =
-  (process.env.NEXT_PUBLIC_APP_URL || "https://erp.avenautomation.in").replace(/\/$/, "") + "/assets/logo.png";
+const DEFAULT_AVEN_LOGO = `${getCanonicalAppOrigin()}/assets/logo.png`;
 
 const DEFAULT_SIGNATURE_HTML = `<div data-aven-sig="true" style="font-family: Verdana, Geneva, sans-serif; font-size: 10pt; line-height: 1.5; color: #1f2937;">
   <p style="margin: 0 0 4px 0;">Regards,</p>

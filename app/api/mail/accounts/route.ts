@@ -4,10 +4,12 @@ import { authenticateRequest, logAudit } from "@/lib/auth";
 import { hasPermission, normalizeRole } from "@/lib/permissions";
 import { decryptSecret } from "@/lib/crypto";
 import { getAuthorizedMailboxes } from "@/lib/mail-auth";
+import { isPreviewLiveMailBlocked } from "@/lib/app-origin";
 import {
   discoverZohoAccounts,
   getValidMailboxAccessToken,
   getZohoConfig,
+  isZohoMockEnabled,
   revokeZohoRefreshToken,
 } from "@/lib/zoho-mail";
 
@@ -28,7 +30,7 @@ export async function GET(req: NextRequest) {
     let zohoConfig: { configured: boolean; redirectUri: string; accountsBase: string; mailBase: string } | null = null;
 
     if (isAdmin) {
-      const cfg = getZohoConfig();
+      const cfg = getZohoConfig(req.nextUrl.origin);
       zohoConfig = {
         configured: cfg.configured,
         redirectUri: cfg.redirectUri,
@@ -76,6 +78,12 @@ export async function POST(req: NextRequest) {
     const action = String(body.action || "upsert").toLowerCase();
 
     if (action === "verify") {
+      if (isPreviewLiveMailBlocked() && !isZohoMockEnabled()) {
+        return NextResponse.json(
+          { error: "Live Zoho mailbox verification is disabled in Vercel Preview deployments.", code: "PREVIEW_LIVE_MAIL_BLOCKED" },
+          { status: 403 }
+        );
+      }
       const mailboxId = String(body.mailboxId || "").trim();
       const ctx = await getValidMailboxAccessToken(mailboxId);
       const discovered = await discoverZohoAccounts(ctx.accessToken, ctx.mailBaseUrl);
@@ -84,6 +92,12 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "disconnect") {
+      if (isPreviewLiveMailBlocked() && !isZohoMockEnabled()) {
+        return NextResponse.json(
+          { error: "Live Zoho mailbox disconnect/revoke is disabled in Vercel Preview deployments.", code: "PREVIEW_LIVE_MAIL_BLOCKED" },
+          { status: 403 }
+        );
+      }
       const mailboxId = String(body.mailboxId || "").trim();
       const mbxRes = await query(
         `SELECT id, email_address, encrypted_refresh_token, accounts_base_url FROM mail_accounts WHERE id = $1 LIMIT 1`,

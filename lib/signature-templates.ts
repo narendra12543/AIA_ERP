@@ -1,4 +1,5 @@
 import { sanitizeEmailHtml } from "./email-sanitizer";
+import { getCanonicalAppOrigin } from "./app-origin";
 
 export type SignatureTemplateKey =
   | "classic_corporate"
@@ -82,7 +83,7 @@ export function generateSignatureHtml(cfg: SignatureConfig): string {
       : cfg.logoSize === "lg"
       ? "84px"
       : "64px";
-  const logoSrc = safeUrl(cfg.logoUrl) || "https://erp.avenautomation.in/assets/logo.png";
+  const logoSrc = safeUrl(cfg.logoUrl) || `${getCanonicalAppOrigin()}/assets/logo.png`;
   const photoSrc = safeUrl(cfg.profilePhotoUrl);
   const webHref = safeUrl(cfg.website) || "https://avenautomation.in";
   const dividerCss =

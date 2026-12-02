@@ -1,6 +1,13 @@
 import crypto from "crypto";
 import { query } from "./db";
 import { decryptSecret, encryptSecret } from "./crypto";
+import {
+  isPreviewLiveMailBlocked,
+  isTrustedAppOrigin,
+  isTrustedOAuthRedirectUri,
+  isVercelPreview,
+  resolveTrustedRequestOrigin,
+} from "./app-origin";
 
 export const ZOHO_OAUTH_SCOPES = [
   "ZohoMail.accounts.READ",
@@ -26,11 +33,22 @@ const ALLOWED_MAIL_HOSTS = new Set([
   "mail.zoho.jp",
 ]);
 
-export function getZohoConfig() {
+export function getZohoConfig(requestOrigin?: string | null) {
   const clientId = (process.env.ZOHO_CLIENT_ID || process.env.ZOHO_OAUTH_CLIENT_ID || "").trim();
   const clientSecret = (process.env.ZOHO_CLIENT_SECRET || process.env.ZOHO_OAUTH_CLIENT_SECRET || "").trim();
-  const appUrl = (process.env.NEXT_PUBLIC_APP_URL || "https://erp.avenautomation.in").replace(/\/$/, "");
-  const redirectUri = (process.env.ZOHO_REDIRECT_URI || `${appUrl}/api/mail/oauth/callback`).trim();
+  const appUrl = resolveTrustedRequestOrigin(requestOrigin);
+
+  const envRedirect = (process.env.ZOHO_REDIRECT_URI || "").trim();
+  let redirectUri = `${appUrl}/api/mail/oauth/callback`;
+  if (requestOrigin && isTrustedAppOrigin(requestOrigin)) {
+    redirectUri = `${appUrl}/api/mail/oauth/callback`;
+  } else if (envRedirect) {
+    if (!isTrustedOAuthRedirectUri(envRedirect)) {
+      throw new Error("Blocked non-allowlisted ZOHO_REDIRECT_URI configuration.");
+    }
+    redirectUri = envRedirect;
+  }
+
   const accountsBase = (process.env.ZOHO_ACCOUNTS_BASE_URL || "https://accounts.zoho.in").replace(/\/$/, "");
   const mailBase = (process.env.ZOHO_MAIL_BASE_URL || "https://mail.zoho.in").replace(/\/$/, "");
 
@@ -45,6 +63,7 @@ export function getZohoConfig() {
     configured: Boolean(clientId && clientSecret),
     clientId,
     clientSecret,
+    appUrl,
     redirectUri,
     accountsBase,
     mailBase,
@@ -52,7 +71,7 @@ export function getZohoConfig() {
 }
 
 export function isZohoMockEnabled(): boolean {
-  return process.env.NODE_ENV !== "production" && process.env.ZOHO_MOCK_MODE === "true";
+  return (process.env.NODE_ENV !== "production" || isVercelPreview()) && process.env.ZOHO_MOCK_MODE === "true";
 }
 
 export function generatePkcePair(): { codeVerifier: string; codeChallenge: string } {
@@ -66,10 +85,18 @@ export function buildZohoAuthUrl(params: {
   codeChallenge: string;
   loginHint?: string;
   accountsBaseUrl?: string;
+  redirectUri?: string;
 }): string {
+  if (isPreviewLiveMailBlocked() && !isZohoMockEnabled()) {
+    throw new Error("PREVIEW_LIVE_MAIL_BLOCKED");
+  }
   const cfg = getZohoConfig();
   if (!cfg.configured) {
     throw new Error("ZOHO_CREDENTIALS_MISSING");
+  }
+  const redirectUri = params.redirectUri || cfg.redirectUri;
+  if (!isTrustedOAuthRedirectUri(redirectUri)) {
+    throw new Error("Blocked non-allowlisted OAuth redirect URI.");
   }
   const base = params.accountsBaseUrl || cfg.accountsBase;
   const host = new URL(base).hostname.toLowerCase();
@@ -82,7 +109,7 @@ export function buildZohoAuthUrl(params: {
   u.searchParams.set("client_id", cfg.clientId);
   u.searchParams.set("response_type", "code");
   u.searchParams.set("access_type", "offline");
-  u.searchParams.set("redirect_uri", cfg.redirectUri);
+  u.searchParams.set("redirect_uri", redirectUri);
   u.searchParams.set("prompt", "consent");
   u.searchParams.set("state", params.state);
   u.searchParams.set("code_challenge", params.codeChallenge);
@@ -97,14 +124,25 @@ export async function exchangeZohoAuthCode(params: {
   code: string;
   codeVerifier: string;
   accountsBaseUrl?: string;
+  redirectUri?: string;
 }) {
+  if (isPreviewLiveMailBlocked() && !isZohoMockEnabled()) {
+    throw new Error("PREVIEW_LIVE_MAIL_BLOCKED");
+  }
   const cfg = getZohoConfig();
+  if (!cfg.configured) {
+    throw new Error("ZOHO_CREDENTIALS_MISSING");
+  }
+  const redirectUri = params.redirectUri || cfg.redirectUri;
+  if (!isTrustedOAuthRedirectUri(redirectUri)) {
+    throw new Error("Blocked non-allowlisted OAuth redirect URI.");
+  }
   const base = params.accountsBaseUrl || cfg.accountsBase;
   const form = new URLSearchParams({
     grant_type: "authorization_code",
     client_id: cfg.clientId,
     client_secret: cfg.clientSecret,
-    redirect_uri: cfg.redirectUri,
+    redirect_uri: redirectUri,
     code: params.code,
     code_verifier: params.codeVerifier,
   });
@@ -129,6 +167,9 @@ export async function exchangeZohoAuthCode(params: {
 }
 
 export async function revokeZohoRefreshToken(refreshToken: string, accountsBaseUrl?: string) {
+  if (isPreviewLiveMailBlocked() && !isZohoMockEnabled()) {
+    return;
+  }
   try {
     const cfg = getZohoConfig();
     const base = accountsBaseUrl || cfg.accountsBase;
@@ -205,6 +246,9 @@ export async function getValidMailboxAccessToken(mailboxId: string): Promise<{
   displayName: string;
   allowedSendAs: string[];
 }> {
+  if (isPreviewLiveMailBlocked() && !isZohoMockEnabled()) {
+    throw new Error("PREVIEW_LIVE_MAIL_BLOCKED: Live Zoho mailbox operations are disabled in Vercel Preview deployments.");
+  }
   const res = await query(
     `SELECT id, provider_account_id, email_address, display_name, allowed_send_as,
             encrypted_refresh_token, encrypted_access_token, access_token_expires_at,
@@ -242,20 +286,25 @@ export async function getValidMailboxAccessToken(mailboxId: string): Promise<{
     };
   }
 
+  if (isPreviewLiveMailBlocked() && !isZohoMockEnabled()) {
+    throw new Error("PREVIEW_LIVE_MAIL_BLOCKED: Live Zoho mailbox operations are disabled in Vercel Preview deployments.");
+  }
+
   // Single-flight refresh
   let refreshPromise = inFlightRefreshMap.get(mailboxId);
   if (!refreshPromise) {
     refreshPromise = (async () => {
-      const refreshToken = decryptSecret(row.encrypted_refresh_token);
-      if (!refreshToken) {
-        await query(
-          `UPDATE mail_accounts SET connection_status = 'Revoked', last_error = 'Missing refresh token; reconnect required.', updated_at = NOW() WHERE id = $1`,
-          [mailboxId]
-        );
-        throw new Error("Refresh token missing or revoked. Reconnect mailbox.");
+      const cfg = getZohoConfig();
+      if (!cfg.configured) {
+        throw new Error("ZOHO_CREDENTIALS_MISSING: Zoho OAuth credentials are missing in server environment.");
       }
 
-      const cfg = getZohoConfig();
+      const refreshToken = decryptSecret(row.encrypted_refresh_token);
+      if (!refreshToken) {
+        // Do not mark Revoked on decryption/key mismatch; surface as transient/config error
+        throw new Error("Refresh token could not be decrypted. Check SETTINGS_ENCRYPTION_KEY or reconnect mailbox.");
+      }
+
       const form = new URLSearchParams({
         grant_type: "refresh_token",
         client_id: cfg.clientId,
@@ -270,11 +319,15 @@ export async function getValidMailboxAccessToken(mailboxId: string): Promise<{
       });
       const tokData = await tokRes.json().catch(() => ({}));
       if (!tokRes.ok || tokData.error || !tokData.access_token) {
+        const errCode = String(tokData.error || "");
         const errMsg = tokData.error_description || tokData.error || `Token refresh failed (${tokRes.status})`;
-        const isRevoked = /invalid_grant|invalid_client|revoked/i.test(errMsg);
+        // Only genuine token revocation / invalid_grant marks Revoked; invalid_client or transient errors preserve connection
+        const isConfirmedRevoked =
+          errCode === "invalid_grant" ||
+          (/\binvalid_grant\b|\btoken.?revoked\b/i.test(errMsg) && !/invalid_client/i.test(errMsg));
         await query(
           `UPDATE mail_accounts SET connection_status = $1, last_error = $2, updated_at = NOW() WHERE id = $3`,
-          [isRevoked ? "Revoked" : "Error", errMsg, mailboxId]
+          [isConfirmedRevoked ? "Revoked" : "Error", errMsg, mailboxId]
         );
         throw new Error(errMsg);
       }

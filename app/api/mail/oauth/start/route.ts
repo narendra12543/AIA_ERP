@@ -4,7 +4,8 @@ import { query, initDb, isProduction } from "@/lib/db";
 import { authenticateRequest, logAudit } from "@/lib/auth";
 import { encryptSecret } from "@/lib/crypto";
 import { hasPermission, normalizeRole } from "@/lib/permissions";
-import { buildZohoAuthUrl, generatePkcePair, getZohoConfig } from "@/lib/zoho-mail";
+import { isPreviewLiveMailBlocked, isTrustedAppOrigin } from "@/lib/app-origin";
+import { buildZohoAuthUrl, generatePkcePair, getZohoConfig, isZohoMockEnabled } from "@/lib/zoho-mail";
 
 export const dynamic = "force-dynamic";
 
@@ -20,7 +21,25 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const cfg = getZohoConfig();
+    if (isPreviewLiveMailBlocked() && !isZohoMockEnabled()) {
+      return NextResponse.json(
+        {
+          error: "Live Zoho OAuth connections are disabled in Vercel Preview deployments.",
+          code: "PREVIEW_LIVE_MAIL_BLOCKED",
+        },
+        { status: 403 }
+      );
+    }
+
+    const requestOrigin = req.nextUrl.origin;
+    if (!isTrustedAppOrigin(requestOrigin)) {
+      return NextResponse.json(
+        { error: "Untrusted initiating origin for Zoho OAuth.", code: "UNTRUSTED_ORIGIN" },
+        { status: 400 }
+      );
+    }
+
+    const cfg = getZohoConfig(requestOrigin);
     if (!cfg.configured) {
       return NextResponse.json(
         {
@@ -63,16 +82,17 @@ export async function POST(req: NextRequest) {
       codeChallenge,
       loginHint: mbx.email_address,
       accountsBaseUrl: mbx.accounts_base_url,
+      redirectUri: cfg.redirectUri,
     });
 
     await logAudit(
       auth.user.userId,
       "MAILBOX_OAUTH_INITIATED",
-      { mailboxId, email: mbx.email_address },
+      { mailboxId, email: mbx.email_address, origin: cfg.appUrl },
       { actorName: auth.user.name, module: "mail", recordRef: mbx.email_address, outcome: "SUCCESS" }
     );
 
-    // Bind initiating ERP session & OAuth state in a short-lived, encrypted HttpOnly cookie
+    // Bind initiating ERP session, OAuth state, and exact redirectUri in a short-lived, encrypted HttpOnly cookie
     // with SameSite=Lax so Zoho's cross-site GET redirect back to /api/mail/oauth/callback
     // can securely revalidate the initiating session without weakening aven_session (SameSite=Strict).
     const oauthCtxPayload = encryptSecret(
@@ -82,6 +102,8 @@ export async function POST(req: NextRequest) {
         sessionToken: auth.user.token,
         userId: auth.user.userId,
         mailboxId,
+        appOrigin: cfg.appUrl,
+        redirectUri: cfg.redirectUri,
         expiresAtMs: Date.now() + 10 * 60 * 1000,
       })
     );
