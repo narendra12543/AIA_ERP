@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
-import { query, initDb } from "@/lib/db";
+import { query, initDb, getDbPool } from "@/lib/db";
 import { authenticateRequest, logAudit } from "@/lib/auth";
 import { getCurrentBusinessDate, getFYDateRange, getFYFromDate, normalizeFYCode } from "@/lib/financial-year";
+import {
+  CostingValidationError,
+  computeOrderItemCosting,
+  computeOrderTotals,
+  round2,
+} from "@/lib/finance-costing";
 
 export const dynamic = "force-dynamic";
 
@@ -81,7 +87,12 @@ export async function GET(req: NextRequest) {
       const itemsByOrder = new Map<string, any[]>();
       for (const it of itemsRes?.rows || []) {
         const list = itemsByOrder.get(it.order_id) || [];
-        list.push(it);
+        const qtyNum = Number(it.qty || 0);
+        const mfgTotal = Number(it.manufacturing_cost || 0);
+        list.push({
+          ...it,
+          manufacturing_cost_unit: qtyNum > 0 ? round2(mfgTotal / qtyNum) : 0,
+        });
         itemsByOrder.set(it.order_id, list);
       }
       const maintByOrder = new Map<string, any>();
@@ -156,134 +167,126 @@ export async function POST(req: NextRequest) {
     const id = `ford_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
     const itemsInput = Array.isArray(body.items) ? body.items : [];
-    const computedItems = itemsInput.map((it: any, idx: number) => {
-      const qty = Number(it.qty) || 1;
-      const sellingPrice = Number(it.selling_price ?? it.price) || 0;
-      const salesValue = Number((qty * sellingPrice).toFixed(2));
-      const mfg = Number(it.manufacturing_cost) || 0;
-      const inst = Number(it.installation_cost) || 0;
-      const other = Number(it.other_cost) || 0;
-      const totalCost = Number((mfg + inst + other).toFixed(2));
-      const grossProfit = Number((salesValue - totalCost).toFixed(2)); // Allows negative profit truthfully!
-      const profitPct = salesValue > 0 ? Number(((grossProfit / salesValue) * 100).toFixed(2)) : 0;
-      return {
-        id: `foi_${Date.now()}_${idx}`,
-        product_name: String(it.product_name || it.name || "Item").split(/\r?\n/)[0].trim(),
-        category: it.category ? String(it.category).trim() : null,
-        qty,
-        selling_price: sellingPrice,
-        sales_value: salesValue,
-        manufacturing_cost: mfg,
-        installation_cost: inst,
-        other_cost: other,
-        total_cost: totalCost,
-        gross_profit: grossProfit,
-        profit_pct: profitPct,
-        sort_order: idx,
-      };
-    });
+    const computedItems = itemsInput.map((it: any, idx: number) => computeOrderItemCosting(it, idx));
+    const computedTotals = computeOrderTotals(computedItems, body.gst_rate ?? 18, body.basic_value);
+    const {
+      basic_value: basicValue,
+      gst_rate: gstRate,
+      gst_amount: gstAmount,
+      total_order_value: totalOrderValue,
+    } = computedTotals;
 
-    const basicValue =
-      body.basic_value !== undefined
-        ? Number(body.basic_value)
-        : computedItems.reduce((s: number, it: any) => s + it.sales_value, 0);
-    const gstRate = body.gst_rate !== undefined ? Number(body.gst_rate) : 18;
-    const gstAmount = Number(((basicValue * gstRate) / 100).toFixed(2));
-    const totalOrderValue = Number((basicValue + gstAmount).toFixed(2));
-
-    await query(
-      `INSERT INTO finance_orders (
-        id, order_no, client_id, client_name, quotation_no, quotation_snapshot,
-        customer_po_no, customer_po_date, order_date, fy_code, project_name, project_description,
-        basic_value, gst_rate, gst_amount, total_order_value, pi_number, pi_date, pi_amount,
-        tax_invoice_number, tax_invoice_date, tax_invoice_amount, invoice_status, payment_terms,
-        payment_due_date, order_status, remarks, source_type, created_by
-      ) VALUES (
-        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,'erp',$28
-      )`,
-      [
-        id,
-        orderNo,
-        body.client_id || null,
-        clientName,
-        quotationNo,
-        body.quotation_snapshot ? JSON.stringify(body.quotation_snapshot) : null,
-        body.customer_po_no || null,
-        body.customer_po_date || null,
-        orderDate,
-        fyCode,
-        projectName,
-        body.project_description || null,
-        basicValue,
-        gstRate,
-        gstAmount,
-        totalOrderValue,
-        body.pi_number || null,
-        body.pi_date || null,
-        Number(body.pi_amount) || 0,
-        body.tax_invoice_number || null,
-        body.tax_invoice_date || null,
-        Number(body.tax_invoice_amount) || 0,
-        body.invoice_status || "Not Generated",
-        body.payment_terms || "Advance",
-        body.payment_due_date || null,
-        body.order_status || "Confirmed",
-        body.remarks || null,
-        auth.user.email,
-      ]
-    );
-
-    for (const it of computedItems) {
-      await query(
-        `INSERT INTO finance_order_items (
-          id, order_id, product_name, category, qty, selling_price, sales_value,
-          manufacturing_cost, installation_cost, other_cost, total_cost, gross_profit, profit_pct, sort_order
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-        [
-          it.id,
-          id,
-          it.product_name,
-          it.category,
-          it.qty,
-          it.selling_price,
-          it.sales_value,
-          it.manufacturing_cost,
-          it.installation_cost,
-          it.other_cost,
-          it.total_cost,
-          it.gross_profit,
-          it.profit_pct,
-          it.sort_order,
-        ]
-      );
+    const pool = getDbPool();
+    if (!pool) {
+      return NextResponse.json({ error: "Database unavailable." }, { status: 503 });
     }
-
-    if (body.maintenance && body.maintenance.required) {
-      const mRev = Number(body.maintenance.revenue) || 0;
-      const mCost = Number(body.maintenance.cost) || 0;
-      const mProfit = Number((mRev - mCost).toFixed(2));
-      await query(
-        `INSERT INTO finance_maintenance_records (
-          id, order_id, required, maintenance_type, start_date, end_date, status, revenue, cost, profit, notes
-        ) VALUES ($1,$2,true,$3,$4,$5,$6,$7,$8,$9,$10)`,
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        `INSERT INTO finance_orders (
+          id, order_no, client_id, client_name, quotation_no, quotation_snapshot,
+          customer_po_no, customer_po_date, order_date, fy_code, project_name, project_description,
+          basic_value, gst_rate, gst_amount, total_order_value, pi_number, pi_date, pi_amount,
+          tax_invoice_number, tax_invoice_date, tax_invoice_amount, invoice_status, payment_terms,
+          payment_due_date, order_status, remarks, source_type, created_by
+        ) VALUES (
+          $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,'erp',$28
+        )`,
         [
-          `fmr_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
           id,
-          body.maintenance.maintenance_type || "AMC",
-          body.maintenance.start_date || null,
-          body.maintenance.end_date || null,
-          body.maintenance.status || "Active",
-          mRev,
-          mCost,
-          mProfit,
-          body.maintenance.notes || null,
+          orderNo,
+          body.client_id || null,
+          clientName,
+          quotationNo,
+          body.quotation_snapshot ? JSON.stringify(body.quotation_snapshot) : null,
+          body.customer_po_no || null,
+          body.customer_po_date || null,
+          orderDate,
+          fyCode,
+          projectName,
+          body.project_description || null,
+          basicValue,
+          gstRate,
+          gstAmount,
+          totalOrderValue,
+          body.pi_number || null,
+          body.pi_date || null,
+          Number(body.pi_amount) || 0,
+          body.tax_invoice_number || null,
+          body.tax_invoice_date || null,
+          Number(body.tax_invoice_amount) || 0,
+          body.invoice_status || "Not Generated",
+          body.payment_terms || "Advance",
+          body.payment_due_date || null,
+          body.order_status || "Confirmed",
+          body.remarks || null,
+          auth.user.email,
         ]
       );
+
+      for (let idx = 0; idx < computedItems.length; idx++) {
+        const it = computedItems[idx];
+        await client.query(
+          `INSERT INTO finance_order_items (
+            id, order_id, product_name, category, qty, selling_price, sales_value,
+            manufacturing_cost, installation_cost, other_cost, total_cost, gross_profit, profit_pct, sort_order
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+          [
+            `foi_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+            id,
+            it.product_name,
+            it.category,
+            it.qty,
+            it.selling_price,
+            it.sales_value,
+            it.manufacturing_cost,
+            it.installation_cost,
+            it.other_cost,
+            it.total_cost,
+            it.gross_profit,
+            it.profit_pct,
+            idx,
+          ]
+        );
+      }
+
+      if (body.maintenance && body.maintenance.required) {
+        const mRev = Number(body.maintenance.revenue) || 0;
+        const mCost = Number(body.maintenance.cost) || 0;
+        const mProfit = round2(mRev - mCost);
+        await client.query(
+          `INSERT INTO finance_maintenance_records (
+            id, order_id, required, maintenance_type, start_date, end_date, status, revenue, cost, profit, notes
+          ) VALUES ($1,$2,true,$3,$4,$5,$6,$7,$8,$9,$10)`,
+          [
+            `fmr_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            id,
+            body.maintenance.maintenance_type || "AMC",
+            body.maintenance.start_date || null,
+            body.maintenance.end_date || null,
+            body.maintenance.status || "Active",
+            mRev,
+            mCost,
+            mProfit,
+            body.maintenance.notes || null,
+          ]
+        );
+      }
+      await client.query("COMMIT");
+    } catch (txErr) {
+      await client.query("ROLLBACK");
+      throw txErr;
+    } finally {
+      client.release();
     }
 
     await logAudit(auth.user.userId, "FINANCE_ORDER_CREATED", { orderNo, clientName, basicValue, totalOrderValue }, { actorName: auth.user.name, module: "finance_orders", recordRef: orderNo, outcome: "SUCCESS" });
-    return NextResponse.json({ success: true, id, order_no: orderNo });
+    return NextResponse.json({ success: true, id, order_no: orderNo, totals: computedTotals });
   } catch (err: any) {
+    if (err instanceof CostingValidationError) {
+      return NextResponse.json({ error: err.message }, { status: 400 });
+    }
     console.error("Failed to create finance order:", err);
     return NextResponse.json({ error: "Failed to create finance order." }, { status: 500 });
   }
@@ -304,110 +307,140 @@ export async function PUT(req: NextRequest) {
     const existing = oRes?.rows[0];
     if (!existing) return NextResponse.json({ error: "Order not found." }, { status: 404 });
 
+    const hasItemsArray = Array.isArray(body.items);
+    if (hasItemsArray && body.items.length === 0) {
+      return NextResponse.json({ error: "At least one product row is required." }, { status: 400 });
+    }
+
+    const computedItems = hasItemsArray
+      ? body.items.map((it: any, idx: number) => computeOrderItemCosting(it, idx))
+      : null;
+
+    let nextBasic: number | null = null;
+    let nextGstRate: number | null = null;
+    let nextGstAmt: number | null = null;
+    let nextTotal: number | null = null;
+
+    if (computedItems) {
+      const totals = computeOrderTotals(
+        computedItems,
+        body.gst_rate !== undefined ? body.gst_rate : existing.gst_rate ?? 18,
+        existing.basic_value
+      );
+      nextBasic = totals.basic_value;
+      nextGstRate = totals.gst_rate;
+      nextGstAmt = totals.gst_amount;
+      nextTotal = totals.total_order_value;
+    } else if (body.basic_value !== undefined || body.gst_rate !== undefined) {
+      const totals = computeOrderTotals(
+        [],
+        body.gst_rate !== undefined ? body.gst_rate : existing.gst_rate ?? 18,
+        body.basic_value !== undefined ? body.basic_value : existing.basic_value
+      );
+      nextBasic = totals.basic_value;
+      nextGstRate = totals.gst_rate;
+      nextGstAmt = totals.gst_amount;
+      nextTotal = totals.total_order_value;
+    }
+
     if (body.order_status === "Financially Closed") {
       const pRes = await query(`SELECT COALESCE(SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END), 0)::numeric AS paid FROM finance_customer_payments WHERE order_id=$1`, [id]);
       const paid = Number(pRes?.rows[0]?.paid || 0);
-      const targetTotal = body.total_order_value !== undefined ? Number(body.total_order_value) : Number(existing.total_order_value);
+      const targetTotal = nextTotal !== null ? nextTotal : Number(existing.total_order_value);
       if (paid + 1 < targetTotal) {
         return NextResponse.json({ error: "Cannot mark Financially Closed while outstanding balance remains." }, { status: 400 });
       }
     }
 
-    const nextBasic = body.basic_value !== undefined ? Number(body.basic_value) : null;
-    const nextGstRate = body.gst_rate !== undefined ? Number(body.gst_rate) : null;
-    const nextGstAmt =
-      body.gst_amount !== undefined
-        ? Number(body.gst_amount)
-        : nextBasic !== null && nextGstRate !== null
-        ? Number(((nextBasic * nextGstRate) / 100).toFixed(2))
-        : null;
-    const nextTotal =
-      body.total_order_value !== undefined
-        ? Number(body.total_order_value)
-        : nextBasic !== null && nextGstAmt !== null
-        ? Number((nextBasic + nextGstAmt).toFixed(2))
-        : null;
+    const pool = getDbPool();
+    if (!pool) {
+      return NextResponse.json({ error: "Database unavailable." }, { status: 503 });
+    }
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        `UPDATE finance_orders SET
+           order_status = COALESCE($1, order_status),
+           invoice_status = COALESCE($2, invoice_status),
+           tax_invoice_number = COALESCE($3, tax_invoice_number),
+           completion_date = COALESCE($4, completion_date),
+           remarks = COALESCE($5, remarks),
+           project_name = COALESCE($6, project_name),
+           project_description = COALESCE($7, project_description),
+           customer_po_no = COALESCE($8, customer_po_no),
+           customer_po_date = COALESCE($9, customer_po_date),
+           pi_number = COALESCE($10, pi_number),
+           basic_value = COALESCE($11, basic_value),
+           gst_rate = COALESCE($12, gst_rate),
+           gst_amount = COALESCE($13, gst_amount),
+           total_order_value = COALESCE($14, total_order_value),
+           updated_by = $15,
+           updated_at = CURRENT_TIMESTAMP
+         WHERE id = $16`,
+        [
+          body.order_status || null,
+          body.invoice_status || null,
+          body.tax_invoice_number !== undefined ? body.tax_invoice_number : null,
+          body.completion_date !== undefined ? body.completion_date : null,
+          body.remarks !== undefined ? body.remarks : null,
+          body.project_name || null,
+          body.project_description !== undefined ? body.project_description : null,
+          body.customer_po_no !== undefined ? body.customer_po_no : null,
+          body.customer_po_date !== undefined ? body.customer_po_date : null,
+          body.pi_number !== undefined ? body.pi_number : null,
+          nextBasic,
+          nextGstRate,
+          nextGstAmt,
+          nextTotal,
+          auth.user.email,
+          id,
+        ]
+      );
 
-    await query(
-      `UPDATE finance_orders SET
-         order_status = COALESCE($1, order_status),
-         invoice_status = COALESCE($2, invoice_status),
-         tax_invoice_number = COALESCE($3, tax_invoice_number),
-         completion_date = COALESCE($4, completion_date),
-         remarks = COALESCE($5, remarks),
-         project_name = COALESCE($6, project_name),
-         project_description = COALESCE($7, project_description),
-         customer_po_no = COALESCE($8, customer_po_no),
-         customer_po_date = COALESCE($9, customer_po_date),
-         pi_number = COALESCE($10, pi_number),
-         basic_value = COALESCE($11, basic_value),
-         gst_rate = COALESCE($12, gst_rate),
-         gst_amount = COALESCE($13, gst_amount),
-         total_order_value = COALESCE($14, total_order_value),
-         updated_by = $15,
-         updated_at = CURRENT_TIMESTAMP
-       WHERE id = $16`,
-      [
-        body.order_status || null,
-        body.invoice_status || null,
-        body.tax_invoice_number !== undefined ? body.tax_invoice_number : null,
-        body.completion_date !== undefined ? body.completion_date : null,
-        body.remarks !== undefined ? body.remarks : null,
-        body.project_name || null,
-        body.project_description !== undefined ? body.project_description : null,
-        body.customer_po_no !== undefined ? body.customer_po_no : null,
-        body.customer_po_date !== undefined ? body.customer_po_date : null,
-        body.pi_number !== undefined ? body.pi_number : null,
-        nextBasic,
-        nextGstRate,
-        nextGstAmt,
-        nextTotal,
-        auth.user.email,
-        id,
-      ]
-    );
-
-    if (Array.isArray(body.items)) {
-      await query(`DELETE FROM finance_order_items WHERE order_id = $1`, [id]);
-      for (let idx = 0; idx < body.items.length; idx++) {
-        const it = body.items[idx];
-        const qty = Number(it.qty) || 1;
-        const sellingPrice = Number(it.selling_price ?? it.price) || 0;
-        const salesValue = Number((qty * sellingPrice).toFixed(2));
-        const mfg = Number(it.manufacturing_cost) || 0;
-        const inst = Number(it.installation_cost) || 0;
-        const other = Number(it.other_cost) || 0;
-        const totalCost = Number((mfg + inst + other).toFixed(2));
-        const grossProfit = Number((salesValue - totalCost).toFixed(2));
-        const profitPct = salesValue > 0 ? Number(((grossProfit / salesValue) * 100).toFixed(2)) : 0;
-        await query(
-          `INSERT INTO finance_order_items (
-            id, order_id, product_name, category, qty, selling_price, sales_value,
-            manufacturing_cost, installation_cost, other_cost, total_cost, gross_profit, profit_pct, sort_order
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-          [
-            `foi_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
-            id,
-            String(it.product_name || it.name || "Item").split(/\r?\n/)[0].trim(),
-            it.category ? String(it.category).trim() : null,
-            qty,
-            sellingPrice,
-            salesValue,
-            mfg,
-            inst,
-            other,
-            totalCost,
-            grossProfit,
-            profitPct,
-            idx,
-          ]
-        );
+      if (computedItems) {
+        await client.query(`DELETE FROM finance_order_items WHERE order_id = $1`, [id]);
+        for (let idx = 0; idx < computedItems.length; idx++) {
+          const it = computedItems[idx];
+          await client.query(
+            `INSERT INTO finance_order_items (
+              id, order_id, product_name, category, qty, selling_price, sales_value,
+              manufacturing_cost, installation_cost, other_cost, total_cost, gross_profit, profit_pct, sort_order
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+            [
+              `foi_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+              id,
+              it.product_name,
+              it.category,
+              it.qty,
+              it.selling_price,
+              it.sales_value,
+              it.manufacturing_cost,
+              it.installation_cost,
+              it.other_cost,
+              it.total_cost,
+              it.gross_profit,
+              it.profit_pct,
+              idx,
+            ]
+          );
+        }
       }
+
+      await client.query("COMMIT");
+    } catch (txErr) {
+      await client.query("ROLLBACK");
+      throw txErr;
+    } finally {
+      client.release();
     }
 
     await logAudit(auth.user.userId, "FINANCE_ORDER_UPDATED", { orderNo: existing.order_no, order_status: body.order_status }, { actorName: auth.user.name, module: "finance_orders", recordRef: existing.order_no, outcome: "SUCCESS" });
     return NextResponse.json({ success: true });
   } catch (err: any) {
+    if (err instanceof CostingValidationError) {
+      return NextResponse.json({ error: err.message }, { status: 400 });
+    }
     return NextResponse.json({ error: "Failed to update order." }, { status: 500 });
   }
 }

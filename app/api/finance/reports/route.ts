@@ -70,6 +70,9 @@ export async function GET(req: NextRequest) {
 
     const fyParams = isAll ? [] : [selectedFY];
     const fyOrderWhere = isAll ? "" : "WHERE fo.fy_code = $1";
+    const activeOrderWhere = isAll
+      ? "WHERE fo.order_status <> 'Cancelled'"
+      : "WHERE fo.order_status <> 'Cancelled' AND fo.fy_code = $1";
     const fyTxWhere = isAll ? "" : "WHERE t.fy_code = $1";
     const fyClaimWhere = isAll ? "" : "WHERE c.fy_code = $1";
 
@@ -93,7 +96,7 @@ export async function GET(req: NextRequest) {
          FROM finance_orders fo
          LEFT JOIN (SELECT order_id, SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END) AS paid FROM finance_customer_payments GROUP BY order_id) p ON p.order_id = fo.id
          LEFT JOIN (SELECT order_id, SUM(total_cost) AS total_cost, SUM(gross_profit) AS gross_profit FROM finance_order_items GROUP BY order_id) oi ON oi.order_id = fo.id
-         ${fyOrderWhere}
+         ${activeOrderWhere}
          GROUP BY fo.client_name
          ORDER BY basic_turnover DESC, fo.client_name ASC`,
         fyParams
@@ -135,7 +138,7 @@ export async function GET(req: NextRequest) {
           GREATEST(0, fo.total_order_value - COALESCE(p.paid, 0))::numeric(14,2) AS outstanding_amount
          FROM finance_orders fo
          LEFT JOIN (SELECT order_id, SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END) AS paid FROM finance_customer_payments GROUP BY order_id) p ON p.order_id = fo.id
-         WHERE GREATEST(0, fo.total_order_value - COALESCE(p.paid, 0)) > 0 ${isAll ? "" : "AND fo.fy_code = $1"}
+         WHERE fo.order_status <> 'Cancelled' AND GREATEST(0, fo.total_order_value - COALESCE(p.paid, 0)) > 0 ${isAll ? "" : "AND fo.fy_code = $1"}
          ORDER BY outstanding_amount DESC, fo.order_date DESC`,
         fyParams
       );
@@ -178,7 +181,7 @@ export async function GET(req: NextRequest) {
          FROM finance_orders fo
          LEFT JOIN (SELECT order_id, SUM(total_cost) AS total_cost, SUM(gross_profit) AS gross_profit FROM finance_order_items GROUP BY order_id) oi ON oi.order_id = fo.id
          LEFT JOIN (SELECT order_id, SUM(revenue) AS revenue, SUM(profit) AS profit FROM finance_maintenance_records GROUP BY order_id) mr ON mr.order_id = fo.id
-         ${fyOrderWhere}
+         ${activeOrderWhere}
          ORDER BY fo.order_date DESC, fo.order_no DESC`,
         fyParams
       );

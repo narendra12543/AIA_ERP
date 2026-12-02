@@ -2,6 +2,12 @@
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
+  CostingValidationError,
+  computeOrderItemCosting,
+  computeOrderTotals,
+  round2,
+} from "../lib/finance-costing";
+import {
   TrendingUp,
   Briefcase,
   IndianRupee,
@@ -55,7 +61,9 @@ interface OrderItemDraft {
   category: string;
   qty: number;
   selling_price: number;
+  manufacturing_cost_unit: number;
   manufacturing_cost: number;
+  preserve_total_manufacturing_cost?: boolean;
   installation_cost: number;
   other_cost: number;
 }
@@ -127,7 +135,7 @@ export default function FinanceOperationsView({
   const [ordTiNo, setOrdTiNo] = useState("");
   const [ordInvoiceStatus, setOrdInvoiceStatus] = useState("Not Generated");
   const [ordItems, setOrdItems] = useState<OrderItemDraft[]>([
-    { product_name: "", category: "Automation", qty: 1, selling_price: 0, manufacturing_cost: 0, installation_cost: 0, other_cost: 0 },
+    { product_name: "", category: "Automation", qty: 1, selling_price: 0, manufacturing_cost_unit: 0, manufacturing_cost: 0, preserve_total_manufacturing_cost: false, installation_cost: 0, other_cost: 0 },
   ]);
 
   const [showMaintenance, setShowMaintenance] = useState(false);
@@ -386,7 +394,7 @@ export default function FinanceOperationsView({
     setOrdTiNo("");
     setOrdInvoiceStatus("Not Generated");
     setOrdItems([
-      { product_name: "", category: "Automation", qty: 1, selling_price: 0, manufacturing_cost: 0, installation_cost: 0, other_cost: 0 },
+      { product_name: "", category: "Automation", qty: 1, selling_price: 0, manufacturing_cost_unit: 0, manufacturing_cost: 0, preserve_total_manufacturing_cost: false, installation_cost: 0, other_cost: 0 },
     ]);
     setShowMaintenance(false);
     setMaintRequired(false);
@@ -414,19 +422,31 @@ export default function FinanceOperationsView({
     setOrdPiNo(o.pi_number || "");
     setOrdTiNo(o.tax_invoice_number || "");
     setOrdInvoiceStatus(o.invoice_status || "Not Generated");
-    const mappedItems: OrderItemDraft[] = (o.items || []).map((it: any) => ({
-      product_name: it.product_name || "",
-      category: it.category || "Automation",
-      qty: Number(it.qty || 1),
-      selling_price: Number(it.selling_price || 0),
-      manufacturing_cost: Number(it.manufacturing_cost || 0),
-      installation_cost: Number(it.installation_cost || 0),
-      other_cost: Number(it.other_cost || 0),
-    }));
+    const mappedItems: OrderItemDraft[] = (o.items || []).map((it: any) => {
+      const qtyVal = Number(it.qty || 1);
+      const totalMfg = Number(it.manufacturing_cost || 0);
+      const unitMfg =
+        it.manufacturing_cost_unit !== undefined && it.manufacturing_cost_unit !== null
+          ? Number(it.manufacturing_cost_unit)
+          : qtyVal > 0
+          ? round2(totalMfg / qtyVal)
+          : 0;
+      return {
+        product_name: it.product_name || "",
+        category: it.category || "Automation",
+        qty: qtyVal,
+        selling_price: Number(it.selling_price || 0),
+        manufacturing_cost_unit: unitMfg,
+        manufacturing_cost: totalMfg,
+        preserve_total_manufacturing_cost: true,
+        installation_cost: Number(it.installation_cost || 0),
+        other_cost: Number(it.other_cost || 0),
+      };
+    });
     setOrdItems(
       mappedItems.length > 0
         ? mappedItems
-        : [{ product_name: o.project_name || "", category: "Automation", qty: 1, selling_price: Number(o.basic_value || 0), manufacturing_cost: 0, installation_cost: 0, other_cost: 0 }]
+        : [{ product_name: o.project_name || "", category: "Automation", qty: 1, selling_price: Number(o.basic_value || 0), manufacturing_cost_unit: 0, manufacturing_cost: 0, preserve_total_manufacturing_cost: false, installation_cost: 0, other_cost: 0 }]
     );
     setMaintRequired(Boolean(o.maintenance?.required));
     setShowMaintenance(Boolean(o.maintenance?.required));
@@ -468,7 +488,9 @@ export default function FinanceOperationsView({
       category: q.product_type || "Automation",
       qty: Number(it.qty || 1),
       selling_price: Number(it.price || 0),
+      manufacturing_cost_unit: 0,
       manufacturing_cost: 0,
+      preserve_total_manufacturing_cost: false,
       installation_cost: 0,
       other_cost: 0,
     }));
@@ -488,21 +510,39 @@ export default function FinanceOperationsView({
   };
 
   const orderPreviewTotals = useMemo(() => {
-    const basic = ordItems.reduce((s, it) => s + Number(it.qty || 0) * Number(it.selling_price || 0), 0);
-    const cost = ordItems.reduce(
-      (s, it) => s + Number(it.manufacturing_cost || 0) + Number(it.installation_cost || 0) + Number(it.other_cost || 0),
-      0
-    );
-    const gst = Number(((basic * Number(ordGstRate || 0)) / 100).toFixed(2));
-    const total = Number((basic + gst).toFixed(2));
-    const profit = Number((basic - cost).toFixed(2));
-    return { basic, cost, gst, total, profit };
+    try {
+      const computedItems = ordItems.map((it, idx) => computeOrderItemCosting(it, idx));
+      const totals = computeOrderTotals(computedItems, ordGstRate);
+      return {
+        basic: totals.basic_value,
+        cost: totals.direct_cost,
+        gst: totals.gst_amount,
+        total: totals.total_order_value,
+        profit: totals.gross_profit,
+        margin: totals.gross_profit_margin,
+        error: null as string | null,
+      };
+    } catch (err: any) {
+      return {
+        basic: 0,
+        cost: 0,
+        gst: 0,
+        total: 0,
+        profit: 0,
+        margin: 0,
+        error: err instanceof CostingValidationError ? err.message : "Invalid numeric costing values.",
+      };
+    }
   }, [ordItems, ordGstRate]);
 
   const handleSaveOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ordClientName.trim() || !ordProjectName.trim()) {
       setNotice({ type: "err", text: "Client Name and Project Name are required." });
+      return;
+    }
+    if (orderPreviewTotals.error) {
+      setNotice({ type: "err", text: orderPreviewTotals.error });
       return;
     }
     setSavingOrder(true);
@@ -1970,7 +2010,7 @@ export default function FinanceOperationsView({
                     onClick={() =>
                       setOrdItems((prev) => [
                         ...prev,
-                        { product_name: "", category: "Automation", qty: 1, selling_price: 0, manufacturing_cost: 0, installation_cost: 0, other_cost: 0 },
+                        { product_name: "", category: "Automation", qty: 1, selling_price: 0, manufacturing_cost_unit: 0, manufacturing_cost: 0, preserve_total_manufacturing_cost: false, installation_cost: 0, other_cost: 0 },
                       ])
                     }
                     className="text-[12px] text-amber-500 font-medium cursor-pointer"
@@ -1979,62 +2019,163 @@ export default function FinanceOperationsView({
                   </button>
                 </div>
                 <div className="space-y-2">
-                  {ordItems.map((it, idx) => (
-                    <div key={idx} className={`p-2.5 rounded-md border ${subCardBg} grid grid-cols-2 sm:grid-cols-7 gap-2 items-end`}>
-                      <div className="col-span-2">
-                        <label className={`block text-[11px] ${textMuted}`}>Product Name</label>
-                        <input
-                          type="text"
-                          value={it.product_name}
-                          onChange={(e) => setOrdItems((prev) => prev.map((x, i) => (i === idx ? { ...x, product_name: e.target.value } : x)))}
-                          className={`w-full h-8 px-2 rounded border text-[12px] ${inputCls}`}
-                        />
+                  {ordItems.map((it, idx) => {
+                    const qtyNum = Number(it.qty);
+                    const safeQty = Number.isFinite(qtyNum) && qtyNum > 0 ? qtyNum : 0;
+                    const sellUnit = Number.isFinite(Number(it.selling_price)) ? Number(it.selling_price) : 0;
+                    const totalSelling = round2(safeQty * sellUnit);
+                    const mfgUnit = Number.isFinite(Number(it.manufacturing_cost_unit)) ? Number(it.manufacturing_cost_unit) : 0;
+                    const totalMfg = it.preserve_total_manufacturing_cost
+                      ? round2(Number(it.manufacturing_cost || 0))
+                      : round2(safeQty * mfgUnit);
+                    const installOther = round2(Number(it.installation_cost || 0) + Number(it.other_cost || 0));
+                    const totalDirectCost = round2(totalMfg + installOther);
+                    const rowGrossProfit = round2(totalSelling - totalDirectCost);
+                    const readOnlyCls = `${isDark ? "bg-zinc-900/60 border-zinc-800 text-zinc-300" : "bg-zinc-100 border-zinc-200 text-zinc-700"} w-full h-8 px-2 rounded border text-[12px] tabular-nums cursor-default`;
+
+                    return (
+                      <div key={idx} className={`p-2.5 rounded-md border ${subCardBg} space-y-2`}>
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                          <div className="sm:col-span-5">
+                            <label className={`block text-[11px] ${textMuted}`}>Product Name</label>
+                            <input
+                              type="text"
+                              value={it.product_name}
+                              onChange={(e) => setOrdItems((prev) => prev.map((x, i) => (i === idx ? { ...x, product_name: e.target.value } : x)))}
+                              className={`w-full h-8 px-2 rounded border text-[12px] ${inputCls}`}
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className={`block text-[11px] ${textMuted}`}>Quantity</label>
+                            <input
+                              type="number"
+                              min="0.01"
+                              step="any"
+                              value={it.qty}
+                              onChange={(e) => {
+                                const nextQty = Number(e.target.value);
+                                setOrdItems((prev) =>
+                                  prev.map((x, i) =>
+                                    i === idx
+                                      ? {
+                                          ...x,
+                                          qty: nextQty,
+                                          manufacturing_cost: round2((Number.isFinite(nextQty) ? nextQty : 0) * Number(x.manufacturing_cost_unit || 0)),
+                                          preserve_total_manufacturing_cost: false,
+                                        }
+                                      : x
+                                  )
+                                );
+                              }}
+                              className={`w-full h-8 px-2 rounded border text-[12px] tabular-nums ${inputCls}`}
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className={`block text-[11px] ${textMuted}`}>Selling Price / Unit</label>
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              value={it.selling_price}
+                              onChange={(e) => setOrdItems((prev) => prev.map((x, i) => (i === idx ? { ...x, selling_price: Number(e.target.value) } : x)))}
+                              className={`w-full h-8 px-2 rounded border text-[12px] tabular-nums ${inputCls}`}
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className={`block text-[11px] ${textMuted}`}>Total Selling Price</label>
+                            <input
+                              type="text"
+                              readOnly
+                              tabIndex={-1}
+                              value={inr.format(totalSelling)}
+                              className={readOnlyCls}
+                            />
+                          </div>
+                          <div className="sm:col-span-1 flex justify-end">
+                            {ordItems.length > 1 && (
+                              <button
+                                type="button"
+                                aria-label={`Delete Product Row ${idx + 1}`}
+                                onClick={() => setOrdItems((prev) => prev.filter((_, i) => i !== idx))}
+                                className="text-rose-500 p-1.5 cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 items-end">
+                          <div>
+                            <label className={`block text-[11px] ${textMuted}`}>Mfg / Purchase / Unit</label>
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              value={it.manufacturing_cost_unit}
+                              onChange={(e) => {
+                                const nextUnit = Number(e.target.value);
+                                setOrdItems((prev) =>
+                                  prev.map((x, i) =>
+                                    i === idx
+                                      ? {
+                                          ...x,
+                                          manufacturing_cost_unit: nextUnit,
+                                          manufacturing_cost: round2(Number(x.qty || 0) * (Number.isFinite(nextUnit) ? nextUnit : 0)),
+                                          preserve_total_manufacturing_cost: false,
+                                        }
+                                      : x
+                                  )
+                                );
+                              }}
+                              className={`w-full h-8 px-2 rounded border text-[12px] tabular-nums ${inputCls}`}
+                            />
+                          </div>
+                          <div>
+                            <label className={`block text-[11px] ${textMuted}`}>Total Mfg Cost</label>
+                            <input
+                              type="text"
+                              readOnly
+                              tabIndex={-1}
+                              value={inr.format(totalMfg)}
+                              className={readOnlyCls}
+                            />
+                          </div>
+                          <div>
+                            <label className={`block text-[11px] ${textMuted}`}>Install + Other (Total)</label>
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              value={round2(Number(it.installation_cost || 0) + Number(it.other_cost || 0))}
+                              onChange={(e) => setOrdItems((prev) => prev.map((x, i) => (i === idx ? { ...x, installation_cost: Number(e.target.value), other_cost: 0 } : x)))}
+                              className={`w-full h-8 px-2 rounded border text-[12px] tabular-nums ${inputCls}`}
+                            />
+                          </div>
+                          <div>
+                            <label className={`block text-[11px] ${textMuted}`}>Total Direct Cost</label>
+                            <input
+                              type="text"
+                              readOnly
+                              tabIndex={-1}
+                              value={inr.format(totalDirectCost)}
+                              className={readOnlyCls}
+                            />
+                          </div>
+                          <div>
+                            <label className={`block text-[11px] ${textMuted}`}>Gross Profit</label>
+                            <input
+                              type="text"
+                              readOnly
+                              tabIndex={-1}
+                              value={inr.format(rowGrossProfit)}
+                              className={`${readOnlyCls} font-semibold ${rowGrossProfit < 0 ? "!text-rose-500" : "!text-emerald-500"}`}
+                            />
+                          </div>
+                        </div>
                       </div>
-                      <div>
-                        <label className={`block text-[11px] ${textMuted}`}>Qty</label>
-                        <input
-                          type="number"
-                          value={it.qty}
-                          onChange={(e) => setOrdItems((prev) => prev.map((x, i) => (i === idx ? { ...x, qty: Number(e.target.value) } : x)))}
-                          className={`w-full h-8 px-2 rounded border text-[12px] tabular-nums ${inputCls}`}
-                        />
-                      </div>
-                      <div>
-                        <label className={`block text-[11px] ${textMuted}`}>Selling Price</label>
-                        <input
-                          type="number"
-                          value={it.selling_price}
-                          onChange={(e) => setOrdItems((prev) => prev.map((x, i) => (i === idx ? { ...x, selling_price: Number(e.target.value) } : x)))}
-                          className={`w-full h-8 px-2 rounded border text-[12px] tabular-nums ${inputCls}`}
-                        />
-                      </div>
-                      <div>
-                        <label className={`block text-[11px] ${textMuted}`}>Mfg Cost</label>
-                        <input
-                          type="number"
-                          value={it.manufacturing_cost}
-                          onChange={(e) => setOrdItems((prev) => prev.map((x, i) => (i === idx ? { ...x, manufacturing_cost: Number(e.target.value) } : x)))}
-                          className={`w-full h-8 px-2 rounded border text-[12px] tabular-nums ${inputCls}`}
-                        />
-                      </div>
-                      <div>
-                        <label className={`block text-[11px] ${textMuted}`}>Install + Other</label>
-                        <input
-                          type="number"
-                          value={it.installation_cost + it.other_cost}
-                          onChange={(e) => setOrdItems((prev) => prev.map((x, i) => (i === idx ? { ...x, installation_cost: Number(e.target.value), other_cost: 0 } : x)))}
-                          className={`w-full h-8 px-2 rounded border text-[12px] tabular-nums ${inputCls}`}
-                        />
-                      </div>
-                      <div className="flex justify-end">
-                        {ordItems.length > 1 && (
-                          <button type="button" onClick={() => setOrdItems((prev) => prev.filter((_, i) => i !== idx))} className="text-rose-500 p-1 cursor-pointer">
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
                 <div className={`p-3 rounded-md border ${subCardBg} flex flex-wrap gap-4 text-[12px] tabular-nums`}>
                   <span>Basic: <strong>{inr.format(orderPreviewTotals.basic)}</strong></span>
@@ -2042,7 +2183,7 @@ export default function FinanceOperationsView({
                   <span>Total: <strong>{inr.format(orderPreviewTotals.total)}</strong></span>
                   <span>Direct Cost: <strong>{inr.format(orderPreviewTotals.cost)}</strong></span>
                   <span className={orderPreviewTotals.profit < 0 ? "text-rose-500" : "text-emerald-500"}>
-                    Gross Profit: <strong>{inr.format(orderPreviewTotals.profit)}</strong>
+                    Gross Profit: <strong>{inr.format(orderPreviewTotals.profit)}</strong> ({orderPreviewTotals.margin.toFixed(2)}%)
                   </span>
                 </div>
               </div>

@@ -76,11 +76,11 @@ export async function GET(req: NextRequest) {
          COUNT(*) FILTER (WHERE fo.order_status IN ('Completed','Financially Closed'))::int AS completed_orders,
          COALESCE(SUM(CASE WHEN fo.order_status <> 'Cancelled' THEN fo.basic_value ELSE 0 END), 0)::numeric AS basic_turnover,
          COALESCE(SUM(CASE WHEN fo.order_status <> 'Cancelled' THEN fo.total_order_value ELSE 0 END), 0)::numeric AS gst_inclusive_value,
-         COALESCE(SUM(oi.sales_value), 0)::numeric AS product_sales,
-         COALESCE(SUM(oi.total_cost), 0)::numeric AS direct_costs,
-         COALESCE(SUM(oi.gross_profit), 0)::numeric AS product_gross_profit,
-         COALESCE(SUM(mr.revenue), 0)::numeric AS maint_revenue,
-         COALESCE(SUM(mr.profit), 0)::numeric AS maint_profit
+         COALESCE(SUM(CASE WHEN fo.order_status <> 'Cancelled' THEN COALESCE(oi.sales_value, 0) ELSE 0 END), 0)::numeric AS product_sales,
+         COALESCE(SUM(CASE WHEN fo.order_status <> 'Cancelled' THEN COALESCE(oi.total_cost, 0) ELSE 0 END), 0)::numeric AS direct_costs,
+         COALESCE(SUM(CASE WHEN fo.order_status <> 'Cancelled' THEN COALESCE(oi.gross_profit, 0) ELSE 0 END), 0)::numeric AS product_gross_profit,
+         COALESCE(SUM(CASE WHEN fo.order_status <> 'Cancelled' THEN COALESCE(mr.revenue, 0) ELSE 0 END), 0)::numeric AS maint_revenue,
+         COALESCE(SUM(CASE WHEN fo.order_status <> 'Cancelled' THEN COALESCE(mr.profit, 0) ELSE 0 END), 0)::numeric AS maint_profit
        FROM finance_orders fo
        LEFT JOIN (
          SELECT order_id, SUM(sales_value) AS sales_value, SUM(total_cost) AS total_cost, SUM(gross_profit) AS gross_profit
