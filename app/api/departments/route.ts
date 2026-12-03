@@ -1,0 +1,188 @@
+import { NextRequest, NextResponse } from "next/server";
+import { query, initDb } from "@/lib/db";
+import { authenticateRequest, logAudit } from "@/lib/auth";
+import { hasPermission } from "@/lib/permissions";
+
+export const dynamic = "force-dynamic";
+
+const DEPARTMENT_TEMPLATES = [
+  { code: "ADMIN", name: "Administration", description: "Executive & central administration" },
+  { code: "SALES", name: "Sales", description: "Quotations, client relations & business development" },
+  { code: "ACCOUNTS", name: "Accounts & Finance", description: "Billing, collections, costing & expense control" },
+  { code: "PURCHASE", name: "Purchase", description: "Vendor sourcing & purchase orders" },
+  { code: "OPS", name: "Operations", description: "Engineering & project execution" },
+  { code: "STORES", name: "Stores", description: "Inventory & material dispatch" },
+  { code: "PROJECTS", name: "Projects", description: "Project engineering & commissioning" },
+  { code: "INSTALL", name: "Installation & Service", description: "Field installation & AMC support" },
+];
+
+export async function GET(req: NextRequest) {
+  const auth = await authenticateRequest(req);
+  if ("error" in auth) {
+    return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
+  }
+  const canView =
+    hasPermission(auth.user, "employees.manage") ||
+    hasPermission(auth.user, "users.manage");
+  if (!canView) {
+    return NextResponse.json({ error: "Forbidden", code: "FORBIDDEN" }, { status: 403 });
+  }
+
+  try {
+    await initDb();
+    const deptRes = await query(
+      `SELECT d.*,
+              m.name AS manager_name,
+              m.email AS manager_email,
+              COALESCE(ec.cnt, 0)::int AS employee_count
+       FROM departments d
+       LEFT JOIN users m ON m.id = d.manager_user_id
+       LEFT JOIN (
+         SELECT department_id, COUNT(*) AS cnt FROM users WHERE department_id IS NOT NULL GROUP BY department_id
+       ) ec ON ec.department_id = d.id
+       ORDER BY d.name ASC`,
+      []
+    );
+    const desigRes = await query(
+      `SELECT ds.*, d.name AS department_name
+       FROM designations ds
+       LEFT JOIN departments d ON d.id = ds.department_id
+       ORDER BY ds.name ASC`,
+      []
+    );
+
+    return NextResponse.json({
+      departments: deptRes?.rows || [],
+      designations: desigRes?.rows || [],
+      templates: DEPARTMENT_TEMPLATES,
+    });
+  } catch (err: any) {
+    console.error("Failed to fetch departments:", err);
+    return NextResponse.json({ error: "Failed to load departments and designations." }, { status: 500 });
+  }
+}
+
+export async function POST(req: NextRequest) {
+  const auth = await authenticateRequest(req);
+  if ("error" in auth) {
+    return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
+  }
+  const canManage =
+    hasPermission(auth.user, "employees.manage") ||
+    hasPermission(auth.user, "users.manage");
+  if (!canManage) {
+    return NextResponse.json({ error: "Forbidden", code: "FORBIDDEN" }, { status: 403 });
+  }
+
+  try {
+    await initDb();
+    const body = await req.json();
+    const type = String(body.type || "department").toLowerCase();
+
+    if (type === "designation") {
+      const name = String(body.name || "").trim();
+      if (!name) return NextResponse.json({ error: "Designation name is required." }, { status: 400 });
+      const id = `desig_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+      const ins = await query(
+        `INSERT INTO designations (id, name, department_id, description, is_active)
+         VALUES ($1, $2, $3, $4, true)
+         RETURNING *`,
+        [id, name, body.department_id || null, String(body.description || "").trim()]
+      );
+      await logAudit(auth.user.userId, "DESIGNATION_CREATED", { name }, { actorName: auth.user.name, module: "departments", recordRef: id, outcome: "SUCCESS" });
+      return NextResponse.json({ success: true, designation: ins?.rows[0] }, { status: 201 });
+    }
+
+    const name = String(body.name || "").trim();
+    const code = String(body.code || name)
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, "_")
+      .slice(0, 30);
+    if (!name || !code) {
+      return NextResponse.json({ error: "Department name and code are required." }, { status: 400 });
+    }
+    const id = `dept_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+    const ins = await query(
+      `INSERT INTO departments (id, code, name, description, manager_user_id, is_active)
+       VALUES ($1, $2, $3, $4, $5, true)
+       RETURNING *`,
+      [id, code, name, String(body.description || "").trim(), body.manager_user_id || null]
+    );
+    await logAudit(auth.user.userId, "DEPARTMENT_CREATED", { code, name }, { actorName: auth.user.name, module: "departments", recordRef: code, outcome: "SUCCESS" });
+    return NextResponse.json({ success: true, department: ins?.rows[0] }, { status: 201 });
+  } catch (err: any) {
+    if (String(err?.code) === "23505") {
+      return NextResponse.json({ error: "Department code or designation name already exists." }, { status: 409 });
+    }
+    console.error("Failed to create department/designation:", err);
+    return NextResponse.json({ error: "Failed to save organizational record." }, { status: 500 });
+  }
+}
+
+export async function PUT(req: NextRequest) {
+  const auth = await authenticateRequest(req);
+  if ("error" in auth) {
+    return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
+  }
+  const canManage =
+    hasPermission(auth.user, "employees.manage") ||
+    hasPermission(auth.user, "users.manage");
+  if (!canManage) {
+    return NextResponse.json({ error: "Forbidden", code: "FORBIDDEN" }, { status: 403 });
+  }
+
+  try {
+    await initDb();
+    const body = await req.json();
+    const type = String(body.type || "department").toLowerCase();
+    const id = String(body.id || "").trim();
+    if (!id) return NextResponse.json({ error: "Record id is required." }, { status: 400 });
+
+    if (type === "designation") {
+      const upd = await query(
+        `UPDATE designations SET
+           name = COALESCE($1, name),
+           department_id = CASE WHEN $2::boolean THEN $3 ELSE department_id END,
+           description = COALESCE($4, description),
+           is_active = COALESCE($5, is_active),
+           updated_at = CURRENT_TIMESTAMP
+         WHERE id = $6
+         RETURNING *`,
+        [
+          body.name ? String(body.name).trim() : null,
+          body.department_id !== undefined,
+          body.department_id || null,
+          body.description !== undefined ? String(body.description).trim() : null,
+          body.is_active !== undefined ? Boolean(body.is_active) : null,
+          id,
+        ]
+      );
+      return NextResponse.json({ success: true, designation: upd?.rows[0] });
+    }
+
+    const upd = await query(
+      `UPDATE departments SET
+         name = COALESCE($1, name),
+         description = COALESCE($2, description),
+         manager_user_id = CASE WHEN $3::boolean THEN $4 ELSE manager_user_id END,
+         is_active = COALESCE($5, is_active),
+         updated_at = CURRENT_TIMESTAMP
+       WHERE id = $6
+       RETURNING *`,
+      [
+        body.name ? String(body.name).trim() : null,
+        body.description !== undefined ? String(body.description).trim() : null,
+        body.manager_user_id !== undefined,
+        body.manager_user_id || null,
+        body.is_active !== undefined ? Boolean(body.is_active) : null,
+        id,
+      ]
+    );
+    await logAudit(auth.user.userId, "DEPARTMENT_UPDATED", { id, is_active: body.is_active }, { actorName: auth.user.name, module: "departments", recordRef: id, outcome: "SUCCESS" });
+    return NextResponse.json({ success: true, department: upd?.rows[0] });
+  } catch (err: any) {
+    console.error("Failed to update department/designation:", err);
+    return NextResponse.json({ error: "Failed to update organizational record." }, { status: 500 });
+  }
+}

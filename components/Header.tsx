@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { Search, Moon, Sun, Bell, Menu, Clock, KeyRound, Users, LogOut, RefreshCw } from "lucide-react";
+import { ArrowLeft, Search, Moon, Sun, Bell, Menu, Clock, KeyRound, Users, LogOut, RefreshCw } from "lucide-react";
 import { User } from "../lib/types";
 import { useSystemRefresh } from "../contexts/SystemRefreshContext";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/tooltip";
@@ -28,6 +28,8 @@ interface HeaderProps {
   onLogout?: () => void;
   onRefreshSystem?: () => void;
   isRefreshing?: boolean;
+  canGoBack?: boolean;
+  onBack?: () => void;
 }
 
 export default function Header({
@@ -45,6 +47,8 @@ export default function Header({
   onLogout,
   onRefreshSystem,
   isRefreshing = false,
+  canGoBack = false,
+  onBack,
 }: HeaderProps) {
   const isDark = theme === "dark";
   const sysRefresh = useSystemRefresh();
@@ -54,42 +58,95 @@ export default function Header({
   return (
     <TooltipProvider delayDuration={150}>
       <header
-        className={`h-14 px-4 sm:px-6 border-b ${
+        className={`shrink-0 px-3 sm:px-6 py-1 sm:py-1.5 border-b ${
           isDark
-            ? "bg-[#101113]/90 border-[#2A2C30] text-[#F4F4F5]"
-            : "bg-white/90 border-[#E2E4E8] text-[#18181B]"
-        } backdrop-blur-md flex items-center justify-between gap-3 sticky top-0 z-30 no-print select-none`}
+            ? "bg-[#101113]/95 border-[#2A2C30] text-[#F4F4F5]"
+            : "bg-white/95 border-[#E2E4E8] text-[#18181B]"
+        } backdrop-blur-md flex items-center justify-between gap-2 sm:gap-3 z-30 no-print select-none`}
       >
-        {/* Left: Mobile Hamburger + Permanent Global Brand Title */}
-        <div className="flex items-center gap-2.5 min-w-0">
-          <button
-            type="button"
-            onClick={onToggleMobileMenu}
-            className={`p-2 -ml-1 rounded-md md:hidden transition-colors duration-150 cursor-pointer ${
-              isDark
-                ? "text-[#A1A1AA] hover:bg-[#1D1F23] hover:text-[#F4F4F5]"
-                : "text-[#71717A] hover:bg-zinc-100 hover:text-[#18181B]"
-            }`}
-            aria-label="Toggle navigation drawer"
-            title="Open menu"
-          >
-            <Menu className="w-4 h-4" />
-          </button>
-          <div className="min-w-0 truncate">
-            <span
-              className={`block text-[15px] sm:text-base font-semibold tracking-tight leading-tight truncate ${
-                isDark ? "text-[#F4F4F5]" : "text-[#18181B]"
+        {/* Left: Top Quick Actions Row (Back Arrow | Quick Refresh) above Menu + AVEN360 Branding Row */}
+        <div className="flex flex-col justify-center min-w-0">
+          <div className="flex items-center gap-2 h-7 md:h-[22px]">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  data-testid="internal-back-btn"
+                  onClick={canGoBack && onBack ? onBack : undefined}
+                  disabled={!canGoBack || !onBack}
+                  aria-label="Back"
+                  className={`inline-flex items-center justify-center min-w-[32px] min-h-[28px] md:min-w-0 md:min-h-0 p-1 md:p-0.5 rounded transition-colors duration-150 ${
+                    canGoBack && onBack
+                      ? isDark
+                        ? "text-[#A1A1AA] hover:text-amber-400 cursor-pointer"
+                        : "text-[#71717A] hover:text-amber-600 cursor-pointer"
+                      : isDark
+                      ? "text-zinc-700 cursor-default"
+                      : "text-zinc-300 cursor-default"
+                  }`}
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">Back</TooltipContent>
+            </Tooltip>
+
+            {effectiveOnRefresh && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    data-testid="quick-refresh-btn"
+                    onClick={() => {
+                      void effectiveOnRefresh();
+                    }}
+                    disabled={effectiveIsRefreshing}
+                    aria-label="Quick Refresh"
+                    aria-busy={effectiveIsRefreshing}
+                    className={`inline-flex items-center justify-center min-w-[32px] min-h-[28px] md:min-w-0 md:min-h-0 p-1 md:p-0.5 rounded transition-colors duration-150 disabled:opacity-60 cursor-pointer ${
+                      isDark
+                        ? "text-[#A1A1AA] hover:text-amber-400"
+                        : "text-[#71717A] hover:text-amber-600"
+                    }`}
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${effectiveIsRefreshing ? "animate-spin text-amber-400" : ""}`} />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">Quick Refresh</TooltipContent>
+              </Tooltip>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={onToggleMobileMenu}
+              className={`inline-flex items-center justify-center min-w-[36px] min-h-[36px] -ml-1.5 rounded-md md:hidden transition-colors duration-150 cursor-pointer ${
+                isDark
+                  ? "text-[#A1A1AA] hover:bg-[#1D1F23] hover:text-[#F4F4F5]"
+                  : "text-[#71717A] hover:bg-zinc-100 hover:text-[#18181B]"
               }`}
+              aria-label="Toggle navigation drawer"
+              title="Open menu"
             >
-              Aven360 ERP
-            </span>
-            <span
-              className={`block text-[11px] font-normal leading-tight truncate ${
-                isDark ? "text-[#A1A1AA]" : "text-[#71717A]"
-              }`}
-            >
-              Enterprise Management System
-            </span>
+              <Menu className="w-4 h-4" />
+            </button>
+            <div className="min-w-0 truncate">
+              <span
+                className={`block text-[14px] sm:text-[15px] font-semibold tracking-tight leading-tight truncate ${
+                  isDark ? "text-[#F4F4F5]" : "text-[#18181B]"
+                }`}
+              >
+                Aven360 ERP
+              </span>
+              <span
+                className={`hidden sm:block text-[10px] font-normal leading-tight truncate ${
+                  isDark ? "text-[#A1A1AA]" : "text-[#71717A]"
+                }`}
+              >
+                Enterprise Management System
+              </span>
+            </div>
           </div>
         </div>
 
@@ -153,31 +210,6 @@ export default function Header({
               <span className="hidden sm:inline">Light</span>
             </button>
           </div>
-
-          {/* Global End-to-End Refresh System Button */}
-          {effectiveOnRefresh && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void effectiveOnRefresh();
-                  }}
-                  disabled={effectiveIsRefreshing}
-                  aria-label="Refresh System"
-                  aria-busy={effectiveIsRefreshing}
-                  className={`inline-flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-full border transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/60 disabled:opacity-60 cursor-pointer shrink-0 ${
-                    isDark
-                      ? "bg-zinc-900 border-zinc-800 text-zinc-300 hover:text-amber-400 hover:bg-zinc-800"
-                      : "bg-zinc-100 border-zinc-200 text-zinc-700 hover:text-amber-600 hover:bg-zinc-200"
-                  }`}
-                >
-                  <RefreshCw className={`w-[18px] h-[18px] ${effectiveIsRefreshing ? "animate-spin text-amber-400" : ""}`} />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent>Refresh System</TooltipContent>
-            </Tooltip>
-          )}
 
           {/* Notification Bell */}
           {/* <Tooltip>

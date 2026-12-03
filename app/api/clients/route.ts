@@ -4,6 +4,7 @@ import path from "path";
 import { Client } from "../../../lib/types";
 import { query, initDb, isProduction } from "../../../lib/db";
 import { authenticateRequest } from "../../../lib/auth";
+import { ConcurrencyConflictError, withTransaction } from "../../../lib/db-integrity";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -112,6 +113,7 @@ export async function GET(req: NextRequest) {
           place_of_supply: r.place_of_supply || "27-Maharashtra",
           updated_at: r.updated_at,
           ...(r.data || {}),
+          version: Number(r.version ?? r.data?.version ?? 1),
         }));
 
         if (q) {
@@ -170,8 +172,8 @@ export async function POST(req: NextRequest) {
       updated_at: new Date().toISOString(),
     };
 
-    // Production Mode: Mandatory PostgreSQL write
-    if (isProduction) {
+    // Persistent PostgreSQL transactional upsert with optimistic concurrency
+    if (isProduction || process.env.DATABASE_URL) {
       if (!process.env.DATABASE_URL) {
         return NextResponse.json(
           { error: "DATABASE_UNAVAILABLE: DATABASE_URL is required in production.", code: "DATABASE_UNAVAILABLE" },
@@ -180,40 +182,75 @@ export async function POST(req: NextRequest) {
       }
 
       await initDb();
-      const res = await query(
-        `INSERT INTO clients (id, name, header, contact, email, gstin, address, place_of_supply, data)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         ON CONFLICT (name) DO UPDATE SET
-           header = EXCLUDED.header,
-           contact = EXCLUDED.contact,
-           email = EXCLUDED.email,
-           gstin = EXCLUDED.gstin,
-           address = EXCLUDED.address,
-           place_of_supply = EXCLUDED.place_of_supply,
-           data = EXCLUDED.data,
-           updated_at = CURRENT_TIMESTAMP
-         RETURNING id`,
-        [
-          clientData.id,
-          clientData.name,
-          clientData.header,
-          clientData.contact,
-          clientData.email,
-          clientData.gstin,
-          clientData.address,
-          clientData.place_of_supply,
-          JSON.stringify(clientData),
-        ]
-      );
+      const expectedVersion =
+        body.expected_version !== undefined
+          ? Number(body.expected_version)
+          : body.version !== undefined
+          ? Number(body.version)
+          : undefined;
 
-      if (!res) {
-        return NextResponse.json(
-          { error: "DATABASE_UNAVAILABLE: Failed to persist client to database.", code: "WRITE_FAILED" },
-          { status: 503 }
+      const savedClient = await withTransaction(async (client) => {
+        const existingRes = await client.query(
+          `SELECT id, COALESCE(version, 1) AS version, data
+           FROM clients
+           WHERE id = $1 OR LOWER(name) = LOWER($2)
+           LIMIT 1
+           FOR UPDATE`,
+          [clientData.id, clientData.name]
         );
-      }
 
-      return NextResponse.json({ success: true, client: clientData });
+        if (existingRes.rows.length > 0) {
+          const row = existingRes.rows[0];
+          const currentVer = Number(row.version || 1);
+          if (expectedVersion !== undefined && Number.isFinite(expectedVersion) && currentVer !== expectedVersion) {
+            throw new ConcurrencyConflictError(
+              `Client "${clientData.name}" was modified by another user (v${currentVer}).`,
+              currentVer,
+              { ...(row.data || {}), version: currentVer }
+            );
+          }
+          const nextVer = currentVer + 1;
+          const nextClient = { ...clientData, id: row.id, version: nextVer };
+          await client.query(
+            `UPDATE clients
+             SET name = $1, header = $2, contact = $3, email = $4, gstin = $5, address = $6, place_of_supply = $7, data = $8, version = $9, updated_at = CURRENT_TIMESTAMP
+             WHERE id = $10`,
+            [
+              nextClient.name,
+              nextClient.header,
+              nextClient.contact,
+              nextClient.email,
+              nextClient.gstin,
+              nextClient.address,
+              nextClient.place_of_supply,
+              JSON.stringify(nextClient),
+              nextVer,
+              row.id,
+            ]
+          );
+          return nextClient;
+        } else {
+          const nextClient = { ...clientData, version: 1 };
+          await client.query(
+            `INSERT INTO clients (id, name, header, contact, email, gstin, address, place_of_supply, data, version)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1)`,
+            [
+              nextClient.id,
+              nextClient.name,
+              nextClient.header,
+              nextClient.contact,
+              nextClient.email,
+              nextClient.gstin,
+              nextClient.address,
+              nextClient.place_of_supply,
+              JSON.stringify(nextClient),
+            ]
+          );
+          return nextClient;
+        }
+      });
+
+      return NextResponse.json({ success: true, client: savedClient });
     }
 
     // Development Mode
@@ -263,6 +300,12 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ success: true, client: clientData });
   } catch (err: any) {
+    if (err instanceof ConcurrencyConflictError) {
+      return NextResponse.json(
+        { error: err.message, code: "CONCURRENCY_CONFLICT", serverVersion: err.serverVersion, serverRecord: err.serverRecord },
+        { status: 409 }
+      );
+    }
     return NextResponse.json({ success: false, error: err.message }, { status: 400 });
   }
 }

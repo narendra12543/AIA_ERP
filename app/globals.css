@@ -21,6 +21,14 @@
   --border: #27272a;
   --input: #27272a;
   --ring: #f59e0b;
+
+  /* AVEN360 Enterprise Workspace Tokens (App-Scoped) */
+  --aven-font-body: 13.5px;
+  --aven-font-table: 12.5px;
+  --aven-control-h: 34px;
+  --aven-touch-target: 44px;
+  --aven-radius: 6px;
+  --aven-radius-lg: 8px;
 }
 
 @keyframes avenFadeUp {
@@ -113,6 +121,24 @@ body {
   overflow-x: hidden;
 }
 
+/* Application-scoped accessibility & mobile input ergonomics (isolated from .a4-sheet) */
+#screen_app_root button:focus-visible,
+#screen_app_root a:focus-visible,
+#screen_app_root input:focus-visible,
+#screen_app_root select:focus-visible,
+#screen_app_root textarea:focus-visible {
+  outline: 2px solid rgba(245, 158, 11, 0.75);
+  outline-offset: 2px;
+}
+
+@media (max-width: 640px) {
+  #screen_app_root input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+  #screen_app_root select,
+  #screen_app_root textarea {
+    font-size: 16px;
+  }
+}
+
 /* Custom Scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
@@ -163,6 +189,26 @@ body {
     opacity: 1 !important;
     pointer-events: none !important;
     z-index: -9999 !important;
+  }
+}
+
+/* Mobile-First Usability Scoping (Strictly Screen Workspace Only — Never Affects A4 Print) */
+@media screen and (max-width: 767px) {
+  #screen_app_root [data-testid="workspace-scroll-container"] {
+    padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    -webkit-overflow-scrolling: touch;
+  }
+
+  #screen_app_root [data-testid="workspace-scroll-container"] input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not(.a4-sheet *),
+  #screen_app_root [data-testid="workspace-scroll-container"] select:not(.a4-sheet *),
+  #screen_app_root [data-testid="workspace-scroll-container"] textarea:not(.a4-sheet *) {
+    font-size: 16px;
+    min-height: 44px;
+  }
+
+  [role="dialog"] {
+    max-height: 90dvh;
+    overflow-y: auto;
   }
 }
 

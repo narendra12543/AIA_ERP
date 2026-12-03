@@ -956,9 +956,35 @@ export default function MailCenter({
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data?.id) {
-        setDraftId(data.id);
+        const savedId = String(data.id);
+        setDraftId(savedId);
+        const savedDraftItem = {
+          id: savedId,
+          mailbox_id: activeMailbox?.id || null,
+          quotation_no: selectedQuoteNo || null,
+          document_type: documentType,
+          to_emails: allTo,
+          cc_emails: ccEmails,
+          bcc_emails: bccEmails,
+          subject,
+          body_html: editor.getHTML(),
+          attachments: attachments.map((a) => ({
+            name: a.filename,
+            mimeType: a.contentType,
+            size: a.sizeBytes,
+          })),
+          updated_at: new Date().toISOString(),
+        };
+        setDrafts((prev) => {
+          const exists = prev.some((d) => String(d.id) === savedId);
+          return exists
+            ? prev.map((d) => (String(d.id) === savedId ? { ...d, ...savedDraftItem } : d))
+            : [savedDraftItem, ...prev];
+        });
         setStatusBanner({ type: "success", text: "Draft saved successfully." });
-        await fetchMailData();
+        savingDraftRef.current = false;
+        setSavingDraft(false);
+        void fetchMailData();
       } else {
         setStatusBanner({ type: "error", text: data?.error || "Failed to save email draft." });
       }

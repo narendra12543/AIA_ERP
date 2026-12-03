@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { query, initDb } from "@/lib/db";
 import { authenticateRequest } from "@/lib/auth";
+import { hasPermission } from "@/lib/permissions";
 import { getCurrentFY, normalizeFYCode } from "@/lib/financial-year";
 
 export const dynamic = "force-dynamic";
@@ -26,16 +27,14 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }
 
-  const canReports =
-    auth.user.role === "Admin" || auth.user.permissions.includes("finance.reports");
+  const canReports = hasPermission(auth.user, "finance.reports");
   if (!canReports) {
     return NextResponse.json({ error: "Forbidden", code: "FORBIDDEN" }, { status: 403 });
   }
 
   const format = (req.nextUrl.searchParams.get("format") || "json").toLowerCase();
   if (format === "csv") {
-    const canExport =
-      auth.user.role === "Admin" || auth.user.permissions.includes("finance.export");
+    const canExport = hasPermission(auth.user, "finance.export");
     if (!canExport) {
       return NextResponse.json(
         { error: "Export permission required", code: "FORBIDDEN" },

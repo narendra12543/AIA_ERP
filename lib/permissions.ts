@@ -1,6 +1,30 @@
 import { User } from "./types";
 
 export type CanonicalRole = "Admin" | "Sales" | "Accounts" | "Purchase" | "Store" | "Staff";
+export type RecordScope = "own" | "assigned" | "department" | "company";
+export type ScopedModule = "quotations" | "purchase_orders" | "finance" | "expenses" | "employees";
+export type RecordScopeMap = Partial<Record<ScopedModule, RecordScope>>;
+
+export interface ConfidentialFieldPolicy {
+  hide_manufacturing_cost?: boolean;
+  hide_profit_margins?: boolean;
+  hide_vendor_bank?: boolean;
+  hide_employee_personal?: boolean;
+}
+
+export const SYSTEM_ROLE_SLUGS: CanonicalRole[] = [
+  "Admin",
+  "Sales",
+  "Accounts",
+  "Purchase",
+  "Store",
+  "Staff",
+];
+
+export function isSystemRoleSlug(slug?: string | null): boolean {
+  const s = String(slug || "").trim().toLowerCase();
+  return SYSTEM_ROLE_SLUGS.some((r) => r.toLowerCase() === s);
+}
 
 export type PermissionKey =
   | "overview.view"
@@ -280,22 +304,88 @@ export function getDefaultPermissionsForRole(role?: string | null): PermissionKe
   return DEFAULT_STAFF_PERMISSIONS;
 }
 
-export function resolveEffectivePermissions(user?: Pick<User, "role" | "permissions"> | null): Set<PermissionKey> {
+export function resolveEffectivePermissions(
+  user?: (Pick<User, "role" | "permissions"> & { rolePermissions?: string[] | null; roleSlug?: string | null }) | null
+): Set<PermissionKey> {
   if (!user) return new Set();
-  if (normalizeRole(user.role) === "Admin") {
+  if (normalizeRole(user.role) === "Admin" || String(user.roleSlug || "").trim().toLowerCase() === "admin") {
     return new Set(ALL_PERMISSIONS);
   }
   if (Array.isArray(user.permissions) && user.permissions.length > 0) {
     return new Set(user.permissions as PermissionKey[]);
   }
+  if (Array.isArray(user.rolePermissions)) {
+    return new Set(user.rolePermissions as PermissionKey[]);
+  }
   return new Set(getDefaultPermissionsForRole(user.role));
 }
 
+export function getRecordScopeForModule(
+  user: {
+    role?: string | null;
+    roleSlug?: string | null;
+    permissions?: string[];
+    recordScopes?: RecordScopeMap | null;
+  } | null | undefined,
+  mod: ScopedModule,
+  fallback: RecordScope = "own"
+): RecordScope {
+  if (!user) return "own";
+  if (normalizeRole(user.role) === "Admin" || String(user.roleSlug || "").toLowerCase() === "admin") {
+    return "company";
+  }
+  const explicit = user.recordScopes?.[mod];
+  if (explicit && ["own", "assigned", "department", "company"].includes(explicit)) {
+    return explicit;
+  }
+  if (mod === "quotations") {
+    const perms = user.permissions || [];
+    if (perms.includes("quotations.view_all")) return "company";
+    return "own";
+  }
+  if (mod === "purchase_orders") {
+    const perms = user.permissions || [];
+    if (perms.includes("purchase_order.view_all") || perms.includes("purchase_order.approve")) return "company";
+    return "own";
+  }
+  return fallback;
+}
+
+export function redactOrderConfidentialFields(
+  order: any,
+  policy?: ConfidentialFieldPolicy | null
+): any {
+  if (!order || !policy) return order;
+  const copy = { ...order };
+  if (policy.hide_manufacturing_cost) {
+    delete copy.total_product_cost;
+    delete copy.direct_cost;
+    if (Array.isArray(copy.items)) {
+      copy.items = copy.items.map((it: any) => {
+        const { manufacturing_cost, manufacturing_cost_unit, total_cost, gross_profit, profit_pct, ...rest } = it;
+        return rest;
+      });
+    }
+  }
+  if (policy.hide_profit_margins) {
+    delete copy.gross_profit;
+    delete copy.gross_profit_margin;
+    delete copy.net_profit;
+    if (Array.isArray(copy.items)) {
+      copy.items = copy.items.map((it: any) => {
+        const { gross_profit, profit_pct, ...rest } = it;
+        return rest;
+      });
+    }
+  }
+  return copy;
+}
+
 export function hasPermission(
-  user: Pick<User, "role" | "permissions"> | null | undefined,
+  user: (Pick<User, "role" | "permissions"> & { rolePermissions?: string[] | null; roleSlug?: string | null }) | null | undefined,
   perm: PermissionKey
 ): boolean {
   if (!user) return false;
-  if (normalizeRole(user.role) === "Admin") return true;
+  if (normalizeRole(user.role) === "Admin" || String(user.roleSlug || "").toLowerCase() === "admin") return true;
   return resolveEffectivePermissions(user).has(perm);
 }

@@ -2,6 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { query, initDb } from "@/lib/db";
 import { authenticateRequest, logAudit } from "@/lib/auth";
 import { getCurrentBusinessDate, getFYDateRange, getFYFromDate, normalizeFYCode } from "@/lib/financial-year";
+import {
+  IdempotencyConflictError,
+  checkIdempotency,
+  saveIdempotencyResult,
+  withTransaction,
+} from "@/lib/db-integrity";
 
 export const dynamic = "force-dynamic";
 
@@ -53,41 +59,87 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Valid transaction type and positive amount are required." }, { status: 400 });
     }
 
+    const idempotencyKey =
+      String(req.headers.get("idempotency-key") || body.idempotency_key || "").trim() || null;
+
     const txDate =
       body.tx_date && /^\d{4}-\d{2}-\d{2}$/.test(String(body.tx_date))
         ? String(body.tx_date)
         : getCurrentBusinessDate();
     const fyCode = getFYFromDate(txDate);
-    const txSeq = await query(`SELECT nextval('finance_tx_seq')::bigint AS n`, []);
-    const txNo = `TX-${fyCode}-${String(txSeq?.rows[0]?.n || Date.now()).padStart(6, "0")}`;
-    const id = `ftx_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+    const party = body.party ? String(body.party).trim() : null;
+    const description = body.description ? String(body.description).trim() : null;
+    const accountId = String(body.account_id || "acc_bank_main");
+    const paymentMode = String(body.payment_mode || "Bank Transfer");
+    const referenceNo = body.reference_no ? String(body.reference_no).trim() : null;
+    const notes = body.notes ? String(body.notes).trim() : null;
 
-    await query(
-      `INSERT INTO finance_transactions (
-        id, tx_no, tx_date, fy_code, tx_type, category, party, description, amount,
-        account_id, payment_mode, reference_no, source_type, notes, created_by
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'manual',$13,$14)`,
-      [
-        id,
-        txNo,
-        txDate,
-        fyCode,
+    const txResult = await withTransaction(async (client) => {
+      const idem = await checkIdempotency(client, idempotencyKey, "finance_tx", auth.user.userId, {
         txType,
-        category,
-        body.party ? String(body.party).trim() : null,
-        body.description ? String(body.description).trim() : null,
         amount,
-        String(body.account_id || "acc_bank_main"),
-        String(body.payment_mode || "Bank Transfer"),
-        body.reference_no ? String(body.reference_no).trim() : null,
-        body.notes ? String(body.notes).trim() : null,
-        auth.user.email,
-      ]
-    );
+        category,
+        txDate,
+        party,
+        description,
+        accountId,
+        paymentMode,
+        referenceNo,
+        notes,
+      });
+      if (idem.replay) {
+        return { status: idem.status, body: idem.body, replayed: true };
+      }
 
-    await logAudit(auth.user.userId, "FINANCE_TX_CREATED", { txNo, txType, amount }, { actorName: auth.user.name, module: "finance_accounts", recordRef: txNo, outcome: "SUCCESS" });
-    return NextResponse.json({ success: true, id, tx_no: txNo });
-  } catch {
+      const txSeq = await client.query(`SELECT nextval('finance_tx_seq')::bigint AS n`, []);
+      const txNo = `TX-${fyCode}-${String(txSeq.rows[0]?.n || Date.now()).padStart(6, "0")}`;
+      const id = `ftx_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+
+      await client.query(
+        `INSERT INTO finance_transactions (
+          id, tx_no, tx_date, fy_code, tx_type, category, party, description, amount,
+          account_id, payment_mode, reference_no, source_type, notes, created_by, idempotency_key
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'manual',$13,$14,$15)`,
+        [
+          id,
+          txNo,
+          txDate,
+          fyCode,
+          txType,
+          category,
+          party,
+          description,
+          amount,
+          accountId,
+          paymentMode,
+          referenceNo,
+          notes,
+          auth.user.email,
+          idempotencyKey,
+        ]
+      );
+
+      const respBody = { success: true, id, tx_no: txNo };
+      await saveIdempotencyResult(client, {
+        key: idempotencyKey,
+        scope: "finance_tx",
+        userId: auth.user.userId,
+        requestHash: idem.requestHash,
+        status: 200,
+        body: respBody,
+      });
+
+      return { status: 200, body: respBody, replayed: false, txNo };
+    });
+
+    if (!txResult.replayed) {
+      await logAudit(auth.user.userId, "FINANCE_TX_CREATED", { txNo: txResult.txNo, txType, amount }, { actorName: auth.user.name, module: "finance_accounts", recordRef: txResult.txNo, outcome: "SUCCESS" });
+    }
+    return NextResponse.json(txResult.body, { status: txResult.status });
+  } catch (err: any) {
+    if (err instanceof IdempotencyConflictError) {
+      return NextResponse.json({ error: err.message, code: err.code }, { status: 409 });
+    }
     return NextResponse.json({ error: "Failed to record transaction." }, { status: 500 });
   }
 }

@@ -62,7 +62,12 @@ export async function GET(req: NextRequest) {
        ORDER BY ep.employee_id ASC`,
       []
     );
-    const empRows = res?.rows || [];
+    const hidePersonal = Boolean(auth.user.confidentialFields?.hide_employee_personal);
+    const empRows = (res?.rows || []).map((r: any) => {
+      if (!hidePersonal || r.user_id === auth.user.userId) return r;
+      const { mobile, ...rest } = r;
+      return { ...rest, mobile: mobile ? "******" : null };
+    });
     const selfProfile = empRows.find((r: any) => r.user_id === auth.user.userId) || null;
     return NextResponse.json({ items: empRows, employees: empRows, selfProfile, tableMissing: false });
   } catch (err: any) {

@@ -9,8 +9,9 @@ import {
   revokeAllUserSessions,
   validatePasswordStrength,
 } from "@/lib/auth";
-import { DEFAULT_STAFF_PERMISSIONS, getDefaultPermissionsForRole, normalizeRole } from "@/lib/permissions";
+import { DEFAULT_STAFF_PERMISSIONS, getDefaultPermissionsForRole, isSystemRoleSlug, normalizeRole } from "@/lib/permissions";
 import { generateNextEmployeeId } from "@/lib/employee-id";
+import { withTransaction } from "@/lib/db-integrity";
 
 export const dynamic = "force-dynamic";
 
@@ -23,13 +24,20 @@ export async function GET(req: NextRequest) {
   try {
     await initDb();
     const res = await query(
-      `SELECT u.id, u.email, u.name, u.role, u.status, u.permissions,
+      `SELECT u.id, u.email, u.name, u.role, u.role_id, u.department_id, u.designation_id,
+              u.reporting_manager_id, u.record_scopes, u.confidential_fields, u.offboarded_at,
+              u.status, u.permissions,
               u.approval_status, u.approved_by, u.approved_at, u.created_by,
               u.mfa_enabled,
               u.password_changed_at, u.password_expires_at, u.must_change_password,
               u.password_policy_days, u.last_login_at, u.created_at,
+              r.name AS role_name, r.slug AS role_slug,
+              d.name AS department_name, ds.name AS designation_name,
               la.locked_until
        FROM users u
+       LEFT JOIN roles r ON u.role_id = r.id
+       LEFT JOIN departments d ON u.department_id = d.id
+       LEFT JOIN designations ds ON u.designation_id = ds.id
        LEFT JOIN login_attempts la ON LOWER(u.email) = la.key
        ORDER BY u.created_at ASC`
     );
@@ -40,6 +48,17 @@ export async function GET(req: NextRequest) {
         email: r.email,
         name: r.name,
         role: normalizeRole(r.role),
+        roleId: r.role_id || null,
+        roleName: r.role_name || normalizeRole(r.role),
+        roleSlug: r.role_slug || normalizeRole(r.role),
+        departmentId: r.department_id || null,
+        departmentName: r.department_name || null,
+        designationId: r.designation_id || null,
+        designationName: r.designation_name || null,
+        reportingManagerId: r.reporting_manager_id || null,
+        recordScopes: r.record_scopes || {},
+        confidentialFields: r.confidential_fields || {},
+        offboardedAt: r.offboarded_at || null,
         status: r.status || "active",
         approval_status: r.approval_status || "Pending Approval",
         approved_by: r.approved_by || null,
@@ -101,20 +120,27 @@ export async function POST(req: NextRequest) {
         ? null
         : Array.isArray(permissions)
         ? permissions
+        : body.roleId
+        ? null
         : getDefaultPermissionsForRole(canonicalRole);
     const createdAt = new Date().toISOString().slice(0, 10);
     const nowIso = new Date().toISOString();
     const expiresIso = new Date(Date.now() + DEFAULT_PASSWORD_EXPIRY_DAYS * 24 * 60 * 60 * 1000).toISOString();
 
+    const requestedRoleId = body.roleId ? String(body.roleId).trim() : `role_${canonicalRole.toLowerCase()}`;
     const res = await query(
-      `INSERT INTO users (id, email, name, role, password, status, approval_status, created_by, permissions, password_changed_at, password_expires_at, must_change_password, created_at)
-       VALUES ($1, $2, $3, $4, $5, 'inactive', 'Pending Approval', $6, $7, $8, $9, true, $10)
-       RETURNING id, email, name, role, status, approval_status, created_by, permissions, password_changed_at, password_expires_at, must_change_password, created_at`,
+      `INSERT INTO users (id, email, name, role, role_id, department_id, designation_id, reporting_manager_id, password, status, approval_status, created_by, permissions, password_changed_at, password_expires_at, must_change_password, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'inactive', 'Pending Approval', $10, $11, $12, $13, true, $14)
+       RETURNING id, email, name, role, role_id, status, approval_status, created_by, permissions, password_changed_at, password_expires_at, must_change_password, created_at`,
       [
         id,
         email.toLowerCase().trim(),
         name.trim(),
         canonicalRole,
+        requestedRoleId,
+        body.departmentId ? String(body.departmentId).trim() : null,
+        body.designationId ? String(body.designationId).trim() : null,
+        body.reportingManagerId ? String(body.reportingManagerId).trim() : null,
         hashedPassword,
         admin.email,
         assignedPermissions ? JSON.stringify(assignedPermissions) : null,
@@ -189,6 +215,14 @@ export async function PUT(req: NextRequest) {
     const {
       id,
       role,
+      roleId,
+      departmentId,
+      designationId,
+      reportingManagerId,
+      recordScopes,
+      confidentialFields,
+      offboard,
+      offboardReason,
       status,
       approvalAction,
       suspensionReason,
@@ -204,30 +238,39 @@ export async function PUT(req: NextRequest) {
     }
 
     await initDb();
-    const targetRes = await query(`SELECT id, email, role, status, approval_status FROM users WHERE id = $1`, [id]);
-    if (!targetRes || targetRes.rows.length === 0) {
-      return NextResponse.json({ error: "User not found" }, { status: 404 });
-    }
-    const target = targetRes.rows[0];
 
-    // Protect the last active Admin against deactivation, suspension, revocation, or demotion
+    // Concurrent Last-Administrator Protection inside serialized transaction
     const isDisablingAdmin =
       status === "inactive" ||
       status === "suspended" ||
+      offboard === true ||
       ["reject", "revoke", "suspend"].includes(String(approvalAction || "")) ||
-      (role && normalizeRole(role) !== "Admin");
+      (role && normalizeRole(role) !== "Admin") ||
+      (roleId && roleId !== "role_admin");
 
-    if (normalizeRole(target.role) === "Admin" && isDisablingAdmin) {
-      const adminCountRes = await query(
-        `SELECT COUNT(*) AS cnt FROM users WHERE LOWER(role) = 'admin' AND status = 'active'`
+    const target = await withTransaction(async (client) => {
+      const tRes = await client.query(
+        `SELECT id, email, role, role_id, status, approval_status FROM users WHERE id = $1 FOR UPDATE`,
+        [id]
       );
-      const activeAdminCount = Number(adminCountRes?.rows[0]?.cnt || 0);
-      if (activeAdminCount <= 1) {
-        return NextResponse.json(
-          { error: "Cannot demote or deactivate the last active Administrator account." },
-          { status: 400 }
-        );
+      if (tRes.rows.length === 0) {
+        return null;
       }
+      const t = tRes.rows[0];
+      if (normalizeRole(t.role) === "Admin" && isDisablingAdmin) {
+        const adminsRes = await client.query(
+          `SELECT id FROM users WHERE LOWER(role) = 'admin' AND status = 'active' FOR UPDATE`
+        );
+        const remainingAdmins = adminsRes.rows.filter((a: any) => a.id !== id);
+        if (remainingAdmins.length === 0) {
+          throw new Error("LAST_ADMIN_PROTECTED");
+        }
+      }
+      return t;
+    });
+
+    if (!target) {
+      return NextResponse.json({ error: "User not found" }, { status: 404 });
     }
 
     if (password) {
@@ -261,23 +304,30 @@ export async function PUT(req: NextRequest) {
       );
     }
 
-    if (role) {
-      const canonicalRole = normalizeRole(role);
-      if (normalizeRole(target.role) === "Admin" && canonicalRole !== "Admin") {
-        const adminCnt = await query(
-          `SELECT COUNT(*)::int AS cnt FROM users WHERE LOWER(role) = 'admin' AND status = 'active' AND id <> $1`,
-          [id]
-        );
-        if (Number(adminCnt?.rows[0]?.cnt || 0) === 0) {
-          return NextResponse.json(
-            { error: "Cannot change role of the last active Administrator." },
-            { status: 400 }
-          );
-        }
+    if (roleId) {
+      const rRes = await query(`SELECT id, slug, is_active FROM roles WHERE id = $1 LIMIT 1`, [String(roleId)]);
+      const roleRow = rRes?.rows[0];
+      if (!roleRow || roleRow.is_active === false) {
+        return NextResponse.json({ error: "Selected role does not exist or is inactive." }, { status: 400 });
       }
+      const nextCanonical = isSystemRoleSlug(roleRow.slug) ? normalizeRole(roleRow.slug) : "Staff";
       await query(
-        `UPDATE users SET role = $1, permissions = NULL, updated_at = NOW() WHERE id = $2`,
-        [canonicalRole, id]
+        `UPDATE users SET role_id = $1, role = $2, permissions = NULL, permission_version = COALESCE(permission_version, 1) + 1, updated_at = NOW() WHERE id = $3`,
+        [roleRow.id, nextCanonical, id]
+      );
+      await revokeAllUserSessions(id);
+      await logAudit(
+        admin.userId,
+        "ROLE_ASSIGNED",
+        { targetEmail: target.email, roleId: roleRow.id, roleSlug: roleRow.slug },
+        { actorName: admin.name, module: "users", recordRef: id, outcome: "SUCCESS" }
+      );
+    } else if (role) {
+      const canonicalRole = normalizeRole(role);
+      const mappedRoleId = `role_${canonicalRole.toLowerCase()}`;
+      await query(
+        `UPDATE users SET role = $1, role_id = $2, permissions = NULL, permission_version = COALESCE(permission_version, 1) + 1, updated_at = NOW() WHERE id = $3`,
+        [canonicalRole, mappedRoleId, id]
       );
       await revokeAllUserSessions(id);
       await logAudit(
@@ -286,6 +336,64 @@ export async function PUT(req: NextRequest) {
         { targetEmail: target.email, newRole: canonicalRole },
         { actorName: admin.name, module: "users", recordRef: id, outcome: "SUCCESS" }
       );
+    }
+
+    if (reportingManagerId !== undefined) {
+      const mgrId = reportingManagerId ? String(reportingManagerId).trim() : null;
+      if (mgrId === id) {
+        return NextResponse.json({ error: "An employee cannot report to themselves." }, { status: 400 });
+      }
+      if (mgrId) {
+        let cursor: string | null = mgrId;
+        const visited = new Set<string>([id]);
+        for (let hop = 0; hop < 15 && cursor; hop++) {
+          if (visited.has(cursor)) {
+            return NextResponse.json({ error: "Circular reporting hierarchy is not allowed." }, { status: 400 });
+          }
+          visited.add(cursor);
+          const mRes = await query(`SELECT reporting_manager_id FROM users WHERE id = $1 LIMIT 1`, [cursor]);
+          cursor = mRes?.rows[0]?.reporting_manager_id || null;
+        }
+      }
+      await query(`UPDATE users SET reporting_manager_id = $1, updated_at = NOW() WHERE id = $2`, [mgrId, id]);
+      await query(`UPDATE employee_profiles SET reporting_manager_id = $1 WHERE user_id = $2`, [mgrId, id]).catch(() => null);
+    }
+
+    if (departmentId !== undefined) {
+      const deptVal = departmentId ? String(departmentId).trim() : null;
+      await query(`UPDATE users SET department_id = $1, permission_version = COALESCE(permission_version, 1) + 1, updated_at = NOW() WHERE id = $2`, [deptVal, id]);
+      await query(`UPDATE employee_profiles SET department_id = $1 WHERE user_id = $2`, [deptVal, id]).catch(() => null);
+    }
+
+    if (designationId !== undefined) {
+      const desigVal = designationId ? String(designationId).trim() : null;
+      await query(`UPDATE users SET designation_id = $1, updated_at = NOW() WHERE id = $2`, [desigVal, id]);
+      await query(`UPDATE employee_profiles SET designation_id = $1 WHERE user_id = $2`, [desigVal, id]).catch(() => null);
+    }
+
+    if (recordScopes && typeof recordScopes === "object") {
+      await query(`UPDATE users SET record_scopes = $1::jsonb, permission_version = COALESCE(permission_version, 1) + 1, updated_at = NOW() WHERE id = $2`, [
+        JSON.stringify(recordScopes),
+        id,
+      ]);
+    }
+
+    if (confidentialFields && typeof confidentialFields === "object") {
+      await query(`UPDATE users SET confidential_fields = $1::jsonb, permission_version = COALESCE(permission_version, 1) + 1, updated_at = NOW() WHERE id = $2`, [
+        JSON.stringify(confidentialFields),
+        id,
+      ]);
+    }
+
+    if (offboard === true) {
+      const reason = String(offboardReason || "Offboarded by Administrator").trim();
+      await query(
+        `UPDATE users SET status = 'inactive', approval_status = 'Revoked', offboarded_at = NOW(), offboarded_by = $1, offboard_reason = $2, updated_at = NOW() WHERE id = $3`,
+        [admin.email, reason, id]
+      );
+      await query(`UPDATE trusted_devices SET is_active = false WHERE user_id = $1`, [id]).catch(() => null);
+      await revokeAllUserSessions(id);
+      await logAudit(admin.userId, "EMPLOYEE_OFFBOARDED", { targetEmail: target.email, reason }, { actorName: admin.name, module: "users", recordRef: id, outcome: "SUCCESS" });
     }
 
     if (Array.isArray(permissions)) {
@@ -372,6 +480,12 @@ export async function PUT(req: NextRequest) {
 
     return NextResponse.json({ success: true });
   } catch (err: any) {
+    if (err?.message === "LAST_ADMIN_PROTECTED") {
+      return NextResponse.json(
+        { error: "Cannot demote or deactivate the last active Administrator account." },
+        { status: 400 }
+      );
+    }
     return NextResponse.json({ error: "Failed to update user" }, { status: 500 });
   }
 }

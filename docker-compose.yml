@@ -1,0 +1,55 @@
+# AVEN360 Enterprise V2.0 — Self-Hosted Docker Compose
+# PostgreSQL is bound strictly to the internal Docker network (never exposed to the public internet).
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: aven360-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-aven360}
+      POSTGRES_USER: ${POSTGRES_USER:-aven360_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+    volumes:
+      - aven360_pg_data:/var/lib/postgresql/data
+      - ./scripts/migrations:/docker-entrypoint-initdb.d/migrations:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-aven360_app} -d ${POSTGRES_DB:-aven360}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - aven360_internal
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: aven360-erp
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env.selfhosted
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      CHROME_PATH: /usr/bin/chromium
+      STORAGE_PROVIDER: ${STORAGE_PROVIDER:-cloudinary}
+      LOCAL_STORAGE_DIR: /app/storage_uploads
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - aven360_uploads:/app/storage_uploads
+    stop_grace_period: 20s
+    networks:
+      - aven360_internal
+
+volumes:
+  aven360_pg_data:
+  aven360_uploads:
+
+networks:
+  aven360_internal:
+    driver: bridge

@@ -27,12 +27,16 @@ export function getDbPool(): Pool | null {
       ? { rejectUnauthorized: true }
       : { rejectUnauthorized: false };
 
+    const isServerless = process.env.VERCEL === "1";
+    const defaultPoolMax = isServerless ? 5 : 15;
+    const configuredMax = Number(process.env.PG_POOL_MAX || defaultPoolMax);
+
     pool = new Pool({
       connectionString: databaseUrl,
       ssl: sslConfig,
-      max: 10,
+      max: Number.isFinite(configuredMax) && configuredMax >= 1 ? configuredMax : defaultPoolMax,
       idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 5000,
+      connectionTimeoutMillis: 15000,
     });
 
     pool.on("error", (err) => {
@@ -251,6 +255,32 @@ export async function initDb(force: boolean = false): Promise<boolean> {
       updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
     );
 
+    ALTER TABLE quotes ADD COLUMN IF NOT EXISTS version INT NOT NULL DEFAULT 1;
+    ALTER TABLE clients ADD COLUMN IF NOT EXISTS version INT NOT NULL DEFAULT 1;
+    ALTER TABLE vendors ADD COLUMN IF NOT EXISTS version INT NOT NULL DEFAULT 1;
+
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version VARCHAR(100) PRIMARY KEY,
+      description TEXT NOT NULL,
+      applied_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS quotation_counters (
+      fy_code VARCHAR(16) PRIMARY KEY,
+      last_seq INT NOT NULL DEFAULT 100,
+      updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS idempotency_keys (
+      idempotency_key VARCHAR(120) PRIMARY KEY,
+      scope VARCHAR(60) NOT NULL,
+      user_id VARCHAR(100),
+      request_hash VARCHAR(64) NOT NULL,
+      response_status INT NOT NULL,
+      response_body JSONB NOT NULL,
+      created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE INDEX IF NOT EXISTS idx_quotes_no ON quotes(quotation_no);
     CREATE INDEX IF NOT EXISTS idx_quotes_client ON quotes(client_name);
     CREATE INDEX IF NOT EXISTS idx_clients_name ON clients(name);
@@ -263,6 +293,13 @@ export async function initDb(force: boolean = false): Promise<boolean> {
   `;
 
   try {
+    // In production, never execute silent runtime DDL on startup; require explicit
+    // versioned migration execution or explicit ALLOW_RUNTIME_SCHEMA_INIT=true.
+    if (isProduction && process.env.ALLOW_RUNTIME_SCHEMA_INIT !== "true") {
+      await p.query("SELECT 1");
+      isInitialized = true;
+      return true;
+    }
     await p.query(ddl);
     isInitialized = true;
     return true;

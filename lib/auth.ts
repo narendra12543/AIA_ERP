@@ -2,9 +2,12 @@ import crypto from "crypto";
 import { NextRequest } from "next/server";
 import { query, initDb, isProduction } from "./db";
 import { User } from "./types";
+import { isTrustedAppOrigin } from "./app-origin";
 import {
   CanonicalRole,
+  ConfidentialFieldPolicy,
   PermissionKey,
+  RecordScopeMap,
   hasPermission,
   normalizeRole,
   resolveEffectivePermissions,
@@ -38,16 +41,39 @@ export function extractTrustedIp(req: NextRequest): string {
 export function checkOriginCsrf(req: NextRequest): boolean {
   const method = req.method.toUpperCase();
   if (["GET", "HEAD", "OPTIONS"].includes(method)) return true;
-  const origin = req.headers.get("origin");
-  if (!origin) return true;
+
   const host = req.headers.get("host");
   if (!host) return false;
-  try {
-    const parsed = new URL(origin);
-    return parsed.host.toLowerCase() === host.toLowerCase();
-  } catch {
-    return false;
+
+  const origin = req.headers.get("origin");
+  if (origin) {
+    try {
+      const parsed = new URL(origin);
+      if (parsed.host.toLowerCase() !== host.toLowerCase()) return false;
+      if (process.env.VERCEL_ENV === "production" && !isTrustedAppOrigin(parsed.origin)) {
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
   }
+
+  const referer = req.headers.get("referer");
+  if (referer) {
+    try {
+      const parsedRef = new URL(referer);
+      if (parsedRef.host.toLowerCase() !== host.toLowerCase()) return false;
+      if (process.env.VERCEL_ENV === "production" && !isTrustedAppOrigin(parsedRef.origin)) {
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 export async function createSecurityAlert(params: {
@@ -97,7 +123,13 @@ export interface SessionData {
   email: string;
   name: string;
   role: CanonicalRole;
+  roleId?: string | null;
+  roleSlug?: string | null;
+  departmentId?: string | null;
   permissions: PermissionKey[];
+  recordScopes?: RecordScopeMap;
+  confidentialFields?: ConfidentialFieldPolicy;
+  permissionVersion?: number;
   mustChangePassword: boolean;
   passwordExpiresAt?: string | null;
   expiresAt: Date;
@@ -164,7 +196,10 @@ export const loginRateLimitMap = globalForAuth.loginRateLimitMap || new Map<stri
 globalForAuth.activeSessions = activeSessions;
 globalForAuth.loginRateLimitMap = loginRateLimitMap;
 
-export async function checkRateLimit(key: string): Promise<{ allowed: boolean; waitSeconds?: number }> {
+export async function checkRateLimit(
+  key: string,
+  maxAttempts: number = 5
+): Promise<{ allowed: boolean; waitSeconds?: number }> {
   const now = Date.now();
   await initDb();
 
@@ -177,7 +212,7 @@ export async function checkRateLimit(key: string): Promise<{ allowed: boolean; w
         const waitSeconds = Math.ceil((lockedUntil - now) / 1000);
         return { allowed: false, waitSeconds };
       }
-      if (lockedUntil <= now && row.attempts >= 5) {
+      if (lockedUntil <= now && row.attempts >= maxAttempts) {
         await query(`DELETE FROM login_attempts WHERE key = $1`, [key]);
         loginRateLimitMap.delete(key);
         return { allowed: true };
@@ -191,33 +226,33 @@ export async function checkRateLimit(key: string): Promise<{ allowed: boolean; w
   if (record.lockedUntil > now) {
     return { allowed: false, waitSeconds: Math.ceil((record.lockedUntil - now) / 1000) };
   }
-  if (record.lockedUntil <= now && record.attempts >= 5) {
+  if (record.lockedUntil <= now && record.attempts >= maxAttempts) {
     loginRateLimitMap.delete(key);
   }
   return { allowed: true };
 }
 
-export async function recordFailedLogin(key: string) {
+export async function recordFailedLogin(key: string, maxAttempts: number = 5) {
   const now = Date.now();
   const record = loginRateLimitMap.get(key) || { attempts: 0, lockedUntil: 0 };
   record.attempts += 1;
 
-  if (record.attempts >= 5) {
+  if (record.attempts >= maxAttempts) {
     record.lockedUntil = now + 5 * 60 * 1000;
   }
   loginRateLimitMap.set(key, record);
 
   try {
     await initDb();
-    const lockedUntil = record.attempts >= 5 ? now + 5 * 60 * 1000 : 0;
+    const lockedUntil = record.attempts >= maxAttempts ? now + 5 * 60 * 1000 : 0;
     await query(
       `INSERT INTO login_attempts (key, attempts, locked_until, updated_at)
        VALUES ($1, 1, $2, NOW())
        ON CONFLICT (key) DO UPDATE SET
          attempts = login_attempts.attempts + 1,
-         locked_until = CASE WHEN login_attempts.attempts + 1 >= 5 THEN $3 ELSE login_attempts.locked_until END,
+         locked_until = CASE WHEN login_attempts.attempts + 1 >= $4 THEN $3 ELSE login_attempts.locked_until END,
          updated_at = NOW()`,
-      [key, lockedUntil, now + 5 * 60 * 1000]
+      [key, lockedUntil, now + 5 * 60 * 1000, maxAttempts]
     );
   } catch {}
 }
@@ -311,6 +346,21 @@ export async function createSession(
   return sessionData;
 }
 
+export async function verifyStepUpPassword(
+  userId: string,
+  password?: string | null
+): Promise<boolean> {
+  if (!userId || !password) return false;
+  try {
+    const res = await query(`SELECT password FROM users WHERE id = $1 LIMIT 1`, [userId]);
+    const stored = res?.rows[0]?.password;
+    if (!stored) return false;
+    return verifyPassword(String(password), String(stored));
+  } catch {
+    return false;
+  }
+}
+
 export async function verifySession(token: string): Promise<SessionData | null> {
   if (!token) return null;
   await initDb();
@@ -319,15 +369,34 @@ export async function verifySession(token: string): Promise<SessionData | null> 
     let res = await query(
       `SELECT s.id, s.user_id, s.role, s.expires_at, s.token, s.must_change_password AS sess_must_change,
               s.mfa_verified, s.device_verified,
-              u.email, u.name, u.role AS user_role, u.status, u.approval_status, u.mfa_enabled,
-              u.permissions, u.must_change_password AS user_must_change, u.password_expires_at
+              u.email, u.name, u.role AS user_role, u.role_id, u.department_id,
+              u.status, u.approval_status, u.mfa_enabled, u.offboarded_at,
+              u.permissions, u.record_scopes, u.confidential_fields, u.permission_version,
+              u.must_change_password AS user_must_change, u.password_expires_at,
+              r.slug AS role_slug, r.is_active AS role_active,
+              r.permissions AS role_permissions, r.record_scopes AS role_record_scopes,
+              r.confidential_fields AS role_confidential_fields, r.permission_version AS role_perm_version
        FROM sessions s
        JOIN users u ON s.user_id = u.id
+       LEFT JOIN roles r ON u.role_id = r.id
        WHERE s.token = $1`,
       [token]
     ).catch(() => null);
 
-    // Backward-compatible fallback query if migration 004 not yet applied
+    // Backward-compatible fallback query if migration 011 / 004 not yet applied
+    if (!res) {
+      res = await query(
+        `SELECT s.id, s.user_id, s.role, s.expires_at, s.token, s.must_change_password AS sess_must_change,
+                s.mfa_verified, s.device_verified,
+                u.email, u.name, u.role AS user_role, u.status, u.approval_status, u.mfa_enabled,
+                u.permissions, u.must_change_password AS user_must_change, u.password_expires_at
+         FROM sessions s
+         JOIN users u ON s.user_id = u.id
+         WHERE s.token = $1`,
+        [token]
+      ).catch(() => null);
+    }
+
     if (!res) {
       res = await query(
         `SELECT s.id, s.user_id, s.role, s.expires_at, s.token, s.must_change_password AS sess_must_change,
@@ -344,7 +413,12 @@ export async function verifySession(token: string): Promise<SessionData | null> 
       const row = res.rows[0];
       const expiresAt = new Date(row.expires_at);
 
-      if (row.status !== "active") {
+      if (row.status !== "active" || row.offboarded_at) {
+        await revokeSession(token);
+        return null;
+      }
+
+      if (row.role_active === false) {
         await revokeSession(token);
         return null;
       }
@@ -371,8 +445,21 @@ export async function verifySession(token: string): Promise<SessionData | null> 
         new Date(row.password_expires_at).getTime() <= Date.now();
       const mustChangePassword = Boolean(row.sess_must_change || row.user_must_change || pwExpired);
       const effectivePermissions = Array.from(
-        resolveEffectivePermissions({ role: canonicalRole, permissions: row.permissions })
+        resolveEffectivePermissions({
+          role: canonicalRole,
+          roleSlug: row.role_slug,
+          permissions: row.permissions,
+          rolePermissions: row.role_permissions,
+        })
       );
+      const recordScopes: RecordScopeMap = {
+        ...(row.role_record_scopes && typeof row.role_record_scopes === "object" ? row.role_record_scopes : {}),
+        ...(row.record_scopes && typeof row.record_scopes === "object" ? row.record_scopes : {}),
+      };
+      const confidentialFields: ConfidentialFieldPolicy = {
+        ...(row.role_confidential_fields && typeof row.role_confidential_fields === "object" ? row.role_confidential_fields : {}),
+        ...(row.confidential_fields && typeof row.confidential_fields === "object" ? row.confidential_fields : {}),
+      };
 
       const sessionData: SessionData = {
         id: row.id,
@@ -380,7 +467,13 @@ export async function verifySession(token: string): Promise<SessionData | null> 
         email: row.email,
         name: row.name,
         role: canonicalRole,
+        roleId: row.role_id || null,
+        roleSlug: row.role_slug || canonicalRole,
+        departmentId: row.department_id || null,
         permissions: effectivePermissions,
+        recordScopes,
+        confidentialFields,
+        permissionVersion: Number(row.permission_version || 1) + Number(row.role_perm_version || 1),
         mustChangePassword,
         passwordExpiresAt: row.password_expires_at ? new Date(row.password_expires_at).toISOString() : null,
         expiresAt,

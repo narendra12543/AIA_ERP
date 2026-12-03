@@ -7,6 +7,7 @@ import {
   DEFAULT_PASSWORD_EXPIRY_DAYS,
   ENABLE_MANDATORY_MFA,
   ENABLE_PASSWORD_EXPIRY,
+  checkOriginCsrf,
   verifyPassword,
   checkRateLimit,
   recordFailedLogin,
@@ -20,6 +21,12 @@ import {
 import { normalizeRole, resolveEffectivePermissions } from "@/lib/permissions";
 
 export async function POST(req: NextRequest) {
+  if (!checkOriginCsrf(req)) {
+    return NextResponse.json(
+      { error: "Forbidden: Cross-site login request blocked (CSRF protection)", code: "CSRF_BLOCKED" },
+      { status: 403 }
+    );
+  }
   try {
     const body = await req.json();
     const { email, password } = body;
@@ -36,9 +43,11 @@ export async function POST(req: NextRequest) {
 
     const clientIp = extractTrustedIp(req);
     const ipRateKey = `ip:${clientIp}`;
+    const ACCOUNT_MAX_FAILED_ATTEMPTS = 5;
+    const OFFICE_IP_MAX_FAILED_ATTEMPTS = 25;
 
-    // Distributed Rate Limiting (Account + IP)
-    const emailRateCheck = await checkRateLimit(trimmedEmail);
+    // Layered Distributed Rate Limiting (Per-Account: 5 failed attempts; Shared Office NAT IP: 25 failed attempts)
+    const emailRateCheck = await checkRateLimit(trimmedEmail, ACCOUNT_MAX_FAILED_ATTEMPTS);
     if (!emailRateCheck.allowed) {
       return NextResponse.json(
         {
@@ -47,7 +56,7 @@ export async function POST(req: NextRequest) {
         { status: 429 }
       );
     }
-    const ipRateCheck = await checkRateLimit(ipRateKey);
+    const ipRateCheck = await checkRateLimit(ipRateKey, OFFICE_IP_MAX_FAILED_ATTEMPTS);
     if (!ipRateCheck.allowed) {
       return NextResponse.json(
         {
@@ -106,8 +115,8 @@ export async function POST(req: NextRequest) {
     }
 
     if (!userRecord) {
-      await recordFailedLogin(trimmedEmail);
-      await recordFailedLogin(ipRateKey);
+      await recordFailedLogin(trimmedEmail, ACCOUNT_MAX_FAILED_ATTEMPTS);
+      await recordFailedLogin(ipRateKey, OFFICE_IP_MAX_FAILED_ATTEMPTS);
       await logAudit(null, "LOGIN_FAILED_UNKNOWN_USER", { ip: clientIp }, { module: "auth", outcome: "FAILURE" });
       return NextResponse.json(
         { error: "Invalid credentials. Please verify your email and password." },
@@ -137,8 +146,8 @@ export async function POST(req: NextRequest) {
 
     const isValid = verifyPassword(enteredPassword, storedPasswordHash);
     if (!isValid) {
-      await recordFailedLogin(trimmedEmail);
-      await recordFailedLogin(ipRateKey);
+      await recordFailedLogin(trimmedEmail, ACCOUNT_MAX_FAILED_ATTEMPTS);
+      await recordFailedLogin(ipRateKey, OFFICE_IP_MAX_FAILED_ATTEMPTS);
       await logAudit(
         userRecord.id,
         "LOGIN_FAILED_PASSWORD",

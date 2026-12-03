@@ -273,15 +273,6 @@ export default function Sidebar({
                   onClick={() => handleStaffNav("profile")}
                   isCollapsed={isCollapsed}
                 />
-                {canUseMail && (
-                  <NavItem
-                    label="aMail"
-                    icon={<Mail className="w-4 h-4" />}
-                    active={currentView === "mail"}
-                    onClick={() => handleNav("mail")}
-                    isCollapsed={isCollapsed}
-                  />
-                )}
               </>
             ) : (
               <>
@@ -311,16 +302,6 @@ export default function Sidebar({
                     icon={<ShoppingCart className="w-4 h-4" />}
                     active={currentView === "purchase_orders"}
                     onClick={() => handleNav("purchase_orders")}
-                    isCollapsed={isCollapsed}
-                  />
-                )}
-
-                {canUseMail && (
-                  <NavItem
-                    label="aMail"
-                    icon={<Mail className="w-4 h-4" />}
-                    active={currentView === "mail"}
-                    onClick={() => handleNav("mail")}
                     isCollapsed={isCollapsed}
                   />
                 )}
@@ -359,8 +340,54 @@ export default function Sidebar({
           </nav>
         </div>
 
-        {/* Bottom Profile & System Section */}
-        <div className={`p-2.5 border-t ${isDark ? "border-zinc-800" : "border-zinc-200"} space-y-2.5`}>
+        {/* Bottom Utility, Independent aMail, Help & Profile Section */}
+        <div className={`p-2.5 border-t ${isDark ? "border-zinc-800" : "border-zinc-200"} space-y-2`}>
+          {canUseMail && (() => {
+            const mailActive = currentView === "mail";
+            const mailBtn = (
+              <button
+                type="button"
+                data-testid="sidebar-amail-btn"
+                onClick={() => handleNav("mail")}
+                aria-label="aMail"
+                aria-current={mailActive ? "page" : undefined}
+                className={`w-full flex items-center ${
+                  isCollapsed ? "justify-center px-2" : "justify-between px-3"
+                } py-1.5 min-h-[36px] rounded-md text-[13px] font-medium border transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
+                  mailActive
+                    ? isDark
+                      ? "bg-amber-500/20 border-amber-500/70 text-amber-200 font-semibold"
+                      : "bg-amber-100 border-amber-500 text-amber-950 font-semibold"
+                    : isDark
+                    ? "bg-amber-500/10 border-amber-500/30 text-amber-300 hover:bg-amber-500/15 hover:border-amber-500/50 hover:text-amber-200"
+                    : "bg-amber-50 border-amber-300/90 text-amber-800 hover:bg-amber-100/80 hover:border-amber-400"
+                }`}
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Mail className={`w-4 h-4 shrink-0 ${isDark ? "text-amber-400" : "text-amber-600"}`} />
+                  {!isCollapsed && <span className="truncate">aMail</span>}
+                </span>
+                {!isCollapsed && (
+                  <span
+                    className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${
+                      isDark ? "bg-amber-500/15 text-amber-300" : "bg-amber-200/70 text-amber-900"
+                    }`}
+                  >
+                    Mail
+                  </span>
+                )}
+              </button>
+            );
+            return isCollapsed ? (
+              <Tooltip>
+                <TooltipTrigger asChild>{mailBtn}</TooltipTrigger>
+                <TooltipContent side="right">aMail — Enterprise Mail</TooltipContent>
+              </Tooltip>
+            ) : (
+              mailBtn
+            );
+          })()}
+
           <NavItem
             label="aHelp"
             icon={<HelpCircle className="w-4 h-4 text-emerald-500" />}
