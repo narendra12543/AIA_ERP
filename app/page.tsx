@@ -1571,7 +1571,7 @@ export default function Home() {
                   }}
                 />
               )}
-              <div className={quoteViewOnly ? "pointer-events-none opacity-85 select-text" : ""}>
+              <div className={`aquote-workspace-shell ${quoteViewOnly ? "pointer-events-none opacity-85 select-text" : ""}`}>
                 <QuotationSystem
                   currentQuote={currentQuote}
                   company={company}
