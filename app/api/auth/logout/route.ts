@@ -1,9 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
-import { revokeSession } from "@/lib/auth";
+import { checkOriginCsrf, revokeSession } from "@/lib/auth";
 
 export async function POST(req: NextRequest) {
+  if (!checkOriginCsrf(req)) {
+    return NextResponse.json(
+      { error: "Forbidden: Cross-site logout request blocked (CSRF protection)", code: "CSRF_BLOCKED" },
+      { status: 403 }
+    );
+  }
+
   try {
     const token =
+      req.headers.get("x-tab-session") ||
       req.cookies.get("aven_session")?.value ||
       req.headers.get("Authorization")?.replace(/^Bearer\s+/i, "");
 

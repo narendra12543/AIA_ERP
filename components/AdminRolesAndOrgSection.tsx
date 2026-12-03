@@ -1,0 +1,684 @@
+"use client";
+
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  Shield,
+  Plus,
+  Copy,
+  Building2,
+  Check,
+  Search,
+  History,
+  Trash2,
+  Lock,
+} from "lucide-react";
+
+interface RoleRecord {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  is_system: boolean;
+  is_active: boolean;
+  permissions: string[];
+  record_scopes?: Record<string, string>;
+  confidential_fields?: Record<string, boolean>;
+  assigned_users_count?: number;
+}
+
+interface PermissionGroup {
+  category: string;
+  items: Array<{ key: string; label: string; description: string }>;
+}
+
+interface DepartmentRecord {
+  id: string;
+  code: string;
+  name: string;
+  description: string;
+  manager_user_id?: string | null;
+  manager_name?: string | null;
+  employee_count?: number;
+  is_active: boolean;
+}
+
+interface DesignationRecord {
+  id: string;
+  name: string;
+  department_id?: string | null;
+  department_name?: string | null;
+  is_active: boolean;
+}
+
+export default function AdminRolesAndOrgSection({
+  theme = "dark",
+  mode = "roles",
+}: {
+  theme?: "dark" | "light";
+  mode?: "roles" | "departments";
+}) {
+  const isDark = theme === "dark";
+  const cardCls = isDark
+    ? "bg-[#111216] border-zinc-800 text-zinc-100"
+    : "bg-white border-zinc-200 text-zinc-900";
+  const subCls = isDark
+    ? "bg-zinc-900/70 border-zinc-800"
+    : "bg-zinc-50 border-zinc-200";
+  const inputCls = isDark
+    ? "bg-zinc-950 border-zinc-700 text-zinc-100 placeholder-zinc-500"
+    : "bg-white border-zinc-300 text-zinc-900 placeholder-zinc-400";
+  const mutedCls = isDark ? "text-zinc-400" : "text-zinc-500";
+
+  const [roles, setRoles] = useState<RoleRecord[]>([]);
+  const [permGroups, setPermGroups] = useState<PermissionGroup[]>([]);
+  const [roleLogs, setRoleLogs] = useState<any[]>([]);
+  const [departments, setDepartments] = useState<DepartmentRecord[]>([]);
+  const [designations, setDesignations] = useState<DesignationRecord[]>([]);
+  const [templates, setTemplates] = useState<Array<{ code: string; name: string; description: string }>>([]);
+
+  const [roleSearch, setRoleSearch] = useState("");
+  const [selectedRole, setSelectedRole] = useState<RoleRecord | null>(null);
+  const [draftPerms, setDraftPerms] = useState<string[]>([]);
+  const [draftScopes, setDraftScopes] = useState<Record<string, string>>({});
+  const [draftConf, setDraftConf] = useState<Record<string, boolean>>({});
+  const [stepUpPw, setStepUpPw] = useState("");
+  const [newRoleName, setNewRoleName] = useState("");
+  const [cloneSourceId, setCloneSourceId] = useState("");
+
+  const [newDeptName, setNewDeptName] = useState("");
+  const [newDeptCode, setNewDeptCode] = useState("");
+  const [newDesigName, setNewDesigName] = useState("");
+  const [newDesigDeptId, setNewDesigDeptId] = useState("");
+
+  const [statusMsg, setStatusMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function loadAll() {
+    try {
+      if (mode === "roles") {
+        const res = await fetch("/api/roles");
+        if (res.ok) {
+          const data = await res.json();
+          setRoles(data.roles || []);
+          setPermGroups(data.permissionGroups || []);
+          setRoleLogs(data.auditLogs || []);
+        }
+      } else {
+        const res = await fetch("/api/departments");
+        if (res.ok) {
+          const data = await res.json();
+          setDepartments(data.departments || []);
+          setDesignations(data.designations || []);
+          setTemplates(data.templates || []);
+        }
+      }
+    } catch {}
+  }
+
+  useEffect(() => {
+    loadAll();
+  }, [mode]);
+
+  const filteredRoles = useMemo(() => {
+    const q = roleSearch.trim().toLowerCase();
+    if (!q) return roles;
+    return roles.filter(
+      (r) =>
+        r.name.toLowerCase().includes(q) ||
+        r.slug.toLowerCase().includes(q) ||
+        (r.description || "").toLowerCase().includes(q)
+    );
+  }, [roles, roleSearch]);
+
+  function openRoleEditor(r: RoleRecord) {
+    setSelectedRole(r);
+    setDraftPerms(Array.isArray(r.permissions) ? r.permissions : []);
+    setDraftScopes(r.record_scopes || {});
+    setDraftConf(r.confidential_fields || {});
+    setStepUpPw("");
+    setStatusMsg(null);
+  }
+
+  async function handleCreateRole(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newRoleName.trim()) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch("/api/roles", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: newRoleName.trim(),
+          cloneFromRoleId: cloneSourceId || undefined,
+          stepUpPassword: stepUpPw || undefined,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setStatusMsg({ type: "err", text: json.error || "Failed to create role." });
+        return;
+      }
+      setNewRoleName("");
+      setCloneSourceId("");
+      setStepUpPw("");
+      setStatusMsg({ type: "ok", text: `Custom role "${json.role?.name}" created.` });
+      await loadAll();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveRolePermissions() {
+    if (!selectedRole) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch("/api/roles", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: selectedRole.id,
+          permissions: draftPerms,
+          record_scopes: draftScopes,
+          confidential_fields: draftConf,
+          stepUpPassword: stepUpPw || undefined,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setStatusMsg({ type: "err", text: json.error || "Failed to save role." });
+        return;
+      }
+      setStatusMsg({ type: "ok", text: `Saved permissions for ${selectedRole.name}.` });
+      setStepUpPw("");
+      await loadAll();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteRole(r: RoleRecord) {
+    if (r.is_system) return;
+    if (typeof window !== "undefined" && !window.confirm(`Delete custom role "${r.name}"?`)) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch(`/api/roles?id=${encodeURIComponent(r.id)}`, { method: "DELETE" });
+      const json = await res.json();
+      if (!res.ok) {
+        setStatusMsg({ type: "err", text: json.error || "Failed to delete role." });
+        return;
+      }
+      if (selectedRole?.id === r.id) setSelectedRole(null);
+      setStatusMsg({ type: "ok", text: `Role "${r.name}" deleted.` });
+      await loadAll();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCreateDept(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newDeptName.trim()) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch("/api/departments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "department",
+          name: newDeptName.trim(),
+          code: newDeptCode.trim() || undefined,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setStatusMsg({ type: "err", text: json.error || "Failed to create department." });
+        return;
+      }
+      setNewDeptName("");
+      setNewDeptCode("");
+      setStatusMsg({ type: "ok", text: `Department "${json.department?.name}" created.` });
+      await loadAll();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCreateDesig(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newDesigName.trim()) return;
+    setBusy(true);
+    setStatusMsg(null);
+    try {
+      const res = await fetch("/api/departments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "designation",
+          name: newDesigName.trim(),
+          department_id: newDesigDeptId || null,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setStatusMsg({ type: "err", text: json.error || "Failed to create designation." });
+        return;
+      }
+      setNewDesigName("");
+      setStatusMsg({ type: "ok", text: `Designation "${json.designation?.name}" created.` });
+      await loadAll();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (mode === "departments") {
+    return (
+      <div className={`border rounded-lg p-4 space-y-4 ${cardCls}`}>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold flex items-center gap-2">
+              <Building2 className="w-4 h-4 text-amber-500" />
+              <span>Departments &amp; Designations</span>
+            </h3>
+            <p className={`text-xs ${mutedCls}`}>
+              Organizational structure is independent of security roles and permissions.
+            </p>
+          </div>
+        </div>
+
+        {statusMsg && (
+          <div
+            className={`px-3 py-2 rounded-md border text-xs ${
+              statusMsg.type === "ok"
+                ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
+                : "bg-rose-500/10 border-rose-500/30 text-rose-400"
+            }`}
+          >
+            {statusMsg.text}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <form onSubmit={handleCreateDept} className={`p-3 rounded-md border space-y-2.5 ${subCls}`}>
+            <p className="text-xs font-semibold">Add Department</p>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={newDeptName}
+                onChange={(e) => setNewDeptName(e.target.value)}
+                placeholder="Department name (e.g. Engineering)"
+                className={`flex-1 h-8 px-2.5 rounded border text-xs ${inputCls}`}
+              />
+              <input
+                type="text"
+                value={newDeptCode}
+                onChange={(e) => setNewDeptCode(e.target.value)}
+                placeholder="Code (optional)"
+                className={`w-full sm:w-28 h-8 px-2.5 rounded border text-xs ${inputCls}`}
+              />
+              <button
+                type="submit"
+                disabled={busy}
+                className="h-8 px-3 rounded bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold cursor-pointer"
+              >
+                Add
+              </button>
+            </div>
+            {templates.length > 0 && (
+              <div className="flex flex-wrap gap-1 pt-1">
+                {templates.slice(0, 6).map((t) => (
+                  <button
+                    key={t.code}
+                    type="button"
+                    onClick={() => {
+                      setNewDeptName(t.name);
+                      setNewDeptCode(t.code);
+                    }}
+                    className={`text-[10px] px-2 py-0.5 rounded border cursor-pointer ${subCls} ${mutedCls}`}
+                  >
+                    + {t.name}
+                  </button>
+                ))}
+              </div>
+            )}
+          </form>
+
+          <form onSubmit={handleCreateDesig} className={`p-3 rounded-md border space-y-2.5 ${subCls}`}>
+            <p className="text-xs font-semibold">Add Designation</p>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={newDesigName}
+                onChange={(e) => setNewDesigName(e.target.value)}
+                placeholder="Designation (e.g. Project Engineer)"
+                className={`flex-1 h-8 px-2.5 rounded border text-xs ${inputCls}`}
+              />
+              <select
+                value={newDesigDeptId}
+                onChange={(e) => setNewDesigDeptId(e.target.value)}
+                className={`h-8 px-2 rounded border text-xs ${inputCls}`}
+              >
+                <option value="">Any Department</option>
+                {departments.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="submit"
+                disabled={busy}
+                className="h-8 px-3 rounded bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold cursor-pointer"
+              >
+                Add
+              </button>
+            </div>
+          </form>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="overflow-x-auto border rounded-md border-zinc-800/70">
+            <table className="w-full text-xs">
+              <thead className={subCls}>
+                <tr>
+                  <th className="text-left p-2 font-medium">Department</th>
+                  <th className="text-left p-2 font-medium">Code</th>
+                  <th className="text-right p-2 font-medium">Staff</th>
+                </tr>
+              </thead>
+              <tbody>
+                {departments.length === 0 ? (
+                  <tr>
+                    <td colSpan={3} className={`p-3 text-center ${mutedCls}`}>
+                      No departments created yet.
+                    </td>
+                  </tr>
+                ) : (
+                  departments.map((d) => (
+                    <tr key={d.id} className="border-t border-zinc-800/50">
+                      <td className="p-2 font-medium">{d.name}</td>
+                      <td className={`p-2 ${mutedCls}`}>{d.code}</td>
+                      <td className="p-2 text-right tabular-nums">{d.employee_count ?? 0}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="overflow-x-auto border rounded-md border-zinc-800/70">
+            <table className="w-full text-xs">
+              <thead className={subCls}>
+                <tr>
+                  <th className="text-left p-2 font-medium">Designation</th>
+                  <th className="text-left p-2 font-medium">Department</th>
+                </tr>
+              </thead>
+              <tbody>
+                {designations.length === 0 ? (
+                  <tr>
+                    <td colSpan={2} className={`p-3 text-center ${mutedCls}`}>
+                      No designations created yet.
+                    </td>
+                  </tr>
+                ) : (
+                  designations.map((ds) => (
+                    <tr key={ds.id} className="border-t border-zinc-800/50">
+                      <td className="p-2 font-medium">{ds.name}</td>
+                      <td className={`p-2 ${mutedCls}`}>{ds.department_name || "General"}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className={`border rounded-lg p-4 space-y-4 ${cardCls}`}>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-semibold flex items-center gap-2">
+            <Shield className="w-4 h-4 text-amber-500" />
+            <span>Roles &amp; Granular Permissions</span>
+          </h3>
+          <p className={`text-xs ${mutedCls}`}>
+            Manage canonical and custom roles, module permissions, record scopes, and confidential fields.
+          </p>
+        </div>
+        <div className="relative w-full sm:w-56">
+          <Search className={`w-3.5 h-3.5 absolute left-2.5 top-2.5 ${mutedCls}`} />
+          <input
+            type="text"
+            value={roleSearch}
+            onChange={(e) => setRoleSearch(e.target.value)}
+            placeholder="Search roles..."
+            className={`w-full h-8 pl-8 pr-2.5 rounded border text-xs ${inputCls}`}
+          />
+        </div>
+      </div>
+
+      {statusMsg && (
+        <div
+          className={`px-3 py-2 rounded-md border text-xs ${
+            statusMsg.type === "ok"
+              ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
+              : "bg-rose-500/10 border-rose-500/30 text-rose-400"
+          }`}
+        >
+          {statusMsg.text}
+        </div>
+      )}
+
+      {/* Create / Clone Custom Role */}
+      <form onSubmit={handleCreateRole} className={`p-3 rounded-md border flex flex-col sm:flex-row gap-2 ${subCls}`}>
+        <input
+          type="text"
+          value={newRoleName}
+          onChange={(e) => setNewRoleName(e.target.value)}
+          placeholder="New custom role name (e.g. Regional Sales Lead)"
+          className={`flex-1 h-8 px-2.5 rounded border text-xs ${inputCls}`}
+        />
+        <select
+          value={cloneSourceId}
+          onChange={(e) => setCloneSourceId(e.target.value)}
+          className={`h-8 px-2 rounded border text-xs ${inputCls}`}
+        >
+          <option value="">Start Least-Privilege (Empty)</option>
+          {roles.map((r) => (
+            <option key={r.id} value={r.id}>
+              Clone: {r.name}
+            </option>
+          ))}
+        </select>
+        <button
+          type="submit"
+          disabled={busy || !newRoleName.trim()}
+          className="h-8 px-3 rounded bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+        >
+          {cloneSourceId ? <Copy className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+          <span>{cloneSourceId ? "Clone Role" : "Create Role"}</span>
+        </button>
+      </form>
+
+      {/* Roles Table */}
+      <div className="overflow-x-auto border rounded-md border-zinc-800/70">
+        <table className="w-full text-xs">
+          <thead className={subCls}>
+            <tr>
+              <th className="text-left p-2 font-medium">Role</th>
+              <th className="text-left p-2 font-medium">Type</th>
+              <th className="text-right p-2 font-medium">Permissions</th>
+              <th className="text-right p-2 font-medium">Users</th>
+              <th className="text-right p-2 font-medium">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {filteredRoles.map((r) => (
+              <tr key={r.id} className="border-t border-zinc-800/50">
+                <td className="p-2">
+                  <div className="font-semibold">{r.name}</div>
+                  <div className={`text-[11px] ${mutedCls}`}>{r.slug}</div>
+                </td>
+                <td className="p-2">
+                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${r.is_system ? "bg-amber-500/15 text-amber-400" : "bg-zinc-700/40 text-zinc-300"}`}>
+                    {r.is_system ? "System" : "Custom"}
+                  </span>
+                </td>
+                <td className="p-2 text-right tabular-nums">
+                  {r.slug === "Admin" ? "All" : (r.permissions || []).length}
+                </td>
+                <td className="p-2 text-right tabular-nums">{r.assigned_users_count ?? 0}</td>
+                <td className="p-2 text-right space-x-1.5">
+                  <button
+                    type="button"
+                    onClick={() => openRoleEditor(r)}
+                    className="px-2 py-1 rounded border border-zinc-700 hover:border-amber-500 text-[11px] cursor-pointer"
+                  >
+                    Configure
+                  </button>
+                  {!r.is_system && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteRole(r)}
+                      className="p-1 rounded border border-rose-500/30 text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                      title="Delete custom role"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Role Permission Matrix & Scope Editor */}
+      {selectedRole && (
+        <div className={`p-3.5 rounded-md border space-y-3 ${subCls}`}>
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h4 className="text-xs font-semibold">
+                Editing: {selectedRole.name} ({draftPerms.length} permissions selected)
+              </h4>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSelectedRole(null)}
+              className={`text-xs ${mutedCls} hover:underline cursor-pointer`}
+            >
+              Close
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            {(["quotations", "purchase_orders", "finance"] as const).map((mod) => (
+              <label key={mod} className="text-[11px] space-y-1">
+                <span className={mutedCls}>{mod.replace("_", " ").toUpperCase()} Scope</span>
+                <select
+                  value={draftScopes[mod] || "company"}
+                  onChange={(e) => setDraftScopes({ ...draftScopes, [mod]: e.target.value })}
+                  className={`w-full h-8 px-2 rounded border text-xs ${inputCls}`}
+                >
+                  <option value="own">Own Records</option>
+                  <option value="assigned">Assigned Records</option>
+                  <option value="department">Department Records</option>
+                  <option value="company">Company-Wide</option>
+                </select>
+              </label>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap gap-3 text-xs">
+            {[
+              { k: "hide_manufacturing_cost", l: "Hide Manufacturing Costs" },
+              { k: "hide_profit_margins", l: "Hide Profit Margins" },
+              { k: "hide_vendor_bank", l: "Hide Vendor Bank Details" },
+            ].map((cf) => (
+              <label key={cf.k} className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(draftConf[cf.k])}
+                  onChange={(e) => setDraftConf({ ...draftConf, [cf.k]: e.target.checked })}
+                />
+                <span>{cf.l}</span>
+              </label>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-64 overflow-y-auto pr-1">
+            {permGroups.map((g) => (
+              <div key={g.category} className={`p-2.5 rounded border ${cardCls}`}>
+                <p className="text-[11px] font-semibold mb-1.5 text-amber-500">{g.category}</p>
+                <div className="space-y-1">
+                  {g.items.map((item) => {
+                    const checked = draftPerms.includes(item.key);
+                    return (
+                      <label key={item.key} className="flex items-start gap-1.5 text-[11px] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setDraftPerms((prev) =>
+                              prev.includes(item.key) ? prev.filter((x) => x !== item.key) : [...prev, item.key]
+                            )
+                          }
+                        />
+                        <span>{item.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-zinc-800/60">
+            <div className="flex items-center gap-2">
+              <Lock className={`w-3.5 h-3.5 ${mutedCls}`} />
+              <input
+                type="password"
+                value={stepUpPw}
+                onChange={(e) => setStepUpPw(e.target.value)}
+                placeholder="Admin password (required for privileged perms)"
+                className={`h-8 px-2.5 rounded border text-xs w-64 ${inputCls}`}
+              />
+            </div>
+            <button
+              type="button"
+              disabled={busy || selectedRole.slug === "Admin"}
+              onClick={handleSaveRolePermissions}
+              className="h-8 px-3.5 rounded bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>Review &amp; Save Role</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {roleLogs.length > 0 && (
+        <div className="text-[11px] space-y-1">
+          <div className={`font-semibold flex items-center gap-1.5 ${mutedCls}`}>
+            <History className="w-3.5 h-3.5" />
+            <span>Recent Role Audit History</span>
+          </div>
+          {roleLogs.slice(0, 4).map((l: any) => (
+            <div key={l.id} className={`flex justify-between gap-2 ${mutedCls}`}>
+              <span>{l.action} — {l.role_slug} ({l.actor_email})</span>
+              <span>{String(l.created_at || "").slice(0, 10)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -22,6 +22,7 @@ import { CompanyInfo, User } from "../lib/types";
 import { useRegisterModuleRefresh } from "../contexts/SystemRefreshContext";
 import SecurityCenterSection from "./SecurityCenterSection";
 import AdminMailAccountsSection from "./AdminMailAccountsSection";
+import AdminRolesAndOrgSection from "./AdminRolesAndOrgSection";
 
 interface AdminSettingsViewProps {
   theme: "dark" | "light";
@@ -58,7 +59,7 @@ export default function AdminSettingsView({
 }: AdminSettingsViewProps) {
   const isDark = theme === "dark";
   const [activeSection, setActiveSection] = useState<
-    "smtp" | "ai" | "infra" | "company" | "security"
+    "smtp" | "ai" | "infra" | "company" | "security" | "roles" | "org"
   >("smtp");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -295,6 +296,8 @@ export default function AdminSettingsView({
             { id: "infra", label: "Database & Cloudinary", icon: Database },
             { id: "company", label: "Company Profile", icon: Building2 },
             { id: "security", label: "Security & Access", icon: ShieldCheck },
+            { id: "roles", label: "Roles & Permissions", icon: Users },
+            { id: "org", label: "Departments & Designations", icon: Building2 },
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
@@ -557,6 +560,14 @@ export default function AdminSettingsView({
           </div>
           <SecurityCenterSection theme={theme} onOpenUserManagement={onOpenUserManagement} />
         </div>
+      )}
+
+      {activeSection === "roles" && (
+        <AdminRolesAndOrgSection theme={theme} mode="roles" />
+      )}
+
+      {activeSection === "org" && (
+        <AdminRolesAndOrgSection theme={theme} mode="departments" />
       )}
     </div>
   );

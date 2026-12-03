@@ -7,6 +7,7 @@ import { query, initDb, isProduction } from "../../../lib/db";
 import { authenticateRequest, logAudit } from "../../../lib/auth";
 import { hasPermission } from "../../../lib/permissions";
 import { decryptSecret, encryptSecret } from "../../../lib/crypto";
+import { ConcurrencyConflictError, withTransaction } from "../../../lib/db-integrity";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -65,7 +66,9 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }
 
-  const canViewBank = hasPermission(auth.user, "vendors.bank_view");
+  const canViewBank =
+    hasPermission(auth.user, "vendors.bank_view") &&
+    !auth.user.confidentialFields?.hide_vendor_bank;
 
   if (isProduction && !process.env.DATABASE_URL) {
     return NextResponse.json(
@@ -228,6 +231,15 @@ export async function POST(req: NextRequest) {
     saveStoredVendors(vendors);
     return NextResponse.json({ success: true, vendor: newVendor, vendors });
   } catch (err: any) {
+    if (err instanceof ConcurrencyConflictError) {
+      return NextResponse.json(
+        { error: err.message, code: "CONCURRENCY_CONFLICT", serverVersion: err.serverVersion, serverRecord: err.serverRecord },
+        { status: 409 }
+      );
+    }
+    if (err?.message === "NOT_FOUND") {
+      return NextResponse.json({ success: false, error: "Vendor not found in database" }, { status: 404 });
+    }
     return NextResponse.json({ success: false, error: err.message }, { status: 400 });
   }
 }
@@ -244,66 +256,90 @@ export async function PUT(req: NextRequest) {
 
     if (process.env.DATABASE_URL) {
       await initDb();
-      const existingRes = await query(`SELECT vendor_code, approval_status, operational_status, bank_account_no_enc, data FROM vendors WHERE id = $1`, [body.id]);
-      if (!existingRes || existingRes.rows.length === 0) {
-        return NextResponse.json({ success: false, error: "Vendor not found in database" }, { status: 404 });
-      }
-      const existing = existingRes.rows[0];
-      // Immutable vendor_code
-      const vendorCode = existing.vendor_code;
-      const nextApproval =
-        body.approval_status && body.approval_status !== existing.approval_status
-          ? canApprove
-            ? body.approval_status
-            : existing.approval_status
-          : existing.approval_status;
-      const nextOperational =
-        body.operational_status && body.operational_status !== existing.operational_status
-          ? canApprove
-            ? body.operational_status
-            : existing.operational_status
-          : existing.operational_status;
+      const expectedVersion =
+        body.expected_version !== undefined
+          ? Number(body.expected_version)
+          : body.version !== undefined
+          ? Number(body.version)
+          : undefined;
 
-      const bankAccountPlain = typeof body.bank_account_no === "string" ? body.bank_account_no.trim() : "";
-      const bankAccountEnc = bankAccountPlain && !bankAccountPlain.includes("*")
-        ? encryptSecret(bankAccountPlain)
-        : existing.bank_account_no_enc || "";
+      const merged = await withTransaction(async (client) => {
+        const existingRes = await client.query(
+          `SELECT vendor_code, approval_status, operational_status, bank_account_no_enc, COALESCE(version, 1) AS version, data
+           FROM vendors WHERE id = $1 FOR UPDATE`,
+          [body.id]
+        );
+        if (existingRes.rows.length === 0) {
+          throw new Error("NOT_FOUND");
+        }
+        const existing = existingRes.rows[0];
+        const currentVer = Number(existing.version || 1);
+        if (expectedVersion !== undefined && Number.isFinite(expectedVersion) && currentVer !== expectedVersion) {
+          throw new ConcurrencyConflictError(
+            `Vendor ${existing.vendor_code} was modified by another user (v${currentVer}).`,
+            currentVer,
+            { ...(existing.data || {}), version: currentVer }
+          );
+        }
 
-      const merged: Vendor = {
-        ...(existing.data || {}),
-        ...body,
-        vendor_code: vendorCode,
-        approval_status: nextApproval,
-        operational_status: nextOperational,
-        bank_account_no_masked: bankAccountPlain ? maskAccountNo(bankAccountPlain) : (existing.data?.bank_account_no_masked || ""),
-      };
-      delete merged.bank_account_no;
+        const vendorCode = existing.vendor_code;
+        const nextVer = currentVer + 1;
+        const nextApproval =
+          body.approval_status && body.approval_status !== existing.approval_status
+            ? canApprove
+              ? body.approval_status
+              : existing.approval_status
+            : existing.approval_status;
+        const nextOperational =
+          body.operational_status && body.operational_status !== existing.operational_status
+            ? canApprove
+              ? body.operational_status
+              : existing.operational_status
+            : existing.operational_status;
 
-      await query(
-        `UPDATE vendors SET
-           name = $1, trade_name = $2, vendor_type = $3, category = $4, constitution = $5,
-           contact_person = $6, designation = $7, phone = $8, alt_phone = $9, email = $10, alt_email = $11, website = $12,
-           gst_type = $13, gstin = $14, pan = $15, udyam_no = $16, cin = $17,
-           address = $18, address_line2 = $19, city = $20, district = $21, state = $22, state_code = $23, pincode = $24, country = $25,
-           payment_terms = $26, credit_period = $27, currency = $28, lead_time = $29, freight_terms = $30, preferred = $31, remarks = $32,
-           bank_account_holder = $33, bank_name = $34, bank_branch = $35, bank_account_no_enc = $36, bank_ifsc = $37,
-           documents = $38, approval_status = $39, operational_status = $40, data = $41, updated_at = CURRENT_TIMESTAMP
-         WHERE id = $42`,
-        [
-          merged.name, merged.trade_name || "", merged.vendor_type || "", merged.category || "", merged.constitution || "",
-          merged.contact_person || "", merged.designation || "", merged.phone || "", merged.alt_phone || "", merged.email || "", merged.alt_email || "", merged.website || "",
-          merged.gst_type || "", merged.gstin || "", merged.pan || "", merged.udyam_no || "", merged.cin || "",
-          merged.address || "", merged.address_line2 || "", merged.city || "", merged.district || "", merged.state || "", merged.state_code || "", merged.pincode || "", merged.country || "India",
-          merged.payment_terms || "", merged.credit_period || "", merged.currency || "INR", merged.lead_time || "", merged.freight_terms || "", Boolean(merged.preferred), merged.remarks || "",
-          merged.bank_account_holder || "", merged.bank_name || "", merged.bank_branch || "", bankAccountEnc, merged.bank_ifsc || "",
-          JSON.stringify(merged.documents || []), nextApproval, nextOperational, JSON.stringify(merged), body.id,
-        ]
-      );
+        const bankAccountPlain = typeof body.bank_account_no === "string" ? body.bank_account_no.trim() : "";
+        const bankAccountEnc = bankAccountPlain && !bankAccountPlain.includes("*")
+          ? encryptSecret(bankAccountPlain)
+          : existing.bank_account_no_enc || "";
 
-      await logAudit("VENDOR_UPDATED", auth.user.email, `Updated vendor ${vendorCode} (${merged.name})`, {
+        const nextVendor: Vendor & { version?: number } = {
+          ...(existing.data || {}),
+          ...body,
+          vendor_code: vendorCode,
+          version: nextVer,
+          approval_status: nextApproval,
+          operational_status: nextOperational,
+          bank_account_no_masked: bankAccountPlain ? maskAccountNo(bankAccountPlain) : (existing.data?.bank_account_no_masked || ""),
+        };
+        delete nextVendor.bank_account_no;
+
+        await client.query(
+          `UPDATE vendors SET
+             name = $1, trade_name = $2, vendor_type = $3, category = $4, constitution = $5,
+             contact_person = $6, designation = $7, phone = $8, alt_phone = $9, email = $10, alt_email = $11, website = $12,
+             gst_type = $13, gstin = $14, pan = $15, udyam_no = $16, cin = $17,
+             address = $18, address_line2 = $19, city = $20, district = $21, state = $22, state_code = $23, pincode = $24, country = $25,
+             payment_terms = $26, credit_period = $27, currency = $28, lead_time = $29, freight_terms = $30, preferred = $31, remarks = $32,
+             bank_account_holder = $33, bank_name = $34, bank_branch = $35, bank_account_no_enc = $36, bank_ifsc = $37,
+             documents = $38, approval_status = $39, operational_status = $40, data = $41, version = $42, updated_at = CURRENT_TIMESTAMP
+           WHERE id = $43`,
+          [
+            nextVendor.name, nextVendor.trade_name || "", nextVendor.vendor_type || "", nextVendor.category || "", nextVendor.constitution || "",
+            nextVendor.contact_person || "", nextVendor.designation || "", nextVendor.phone || "", nextVendor.alt_phone || "", nextVendor.email || "", nextVendor.alt_email || "", nextVendor.website || "",
+            nextVendor.gst_type || "", nextVendor.gstin || "", nextVendor.pan || "", nextVendor.udyam_no || "", nextVendor.cin || "",
+            nextVendor.address || "", nextVendor.address_line2 || "", nextVendor.city || "", nextVendor.district || "", nextVendor.state || "", nextVendor.state_code || "", nextVendor.pincode || "", nextVendor.country || "India",
+            nextVendor.payment_terms || "", nextVendor.credit_period || "", nextVendor.currency || "INR", nextVendor.lead_time || "", nextVendor.freight_terms || "", Boolean(nextVendor.preferred), nextVendor.remarks || "",
+            nextVendor.bank_account_holder || "", nextVendor.bank_name || "", nextVendor.bank_branch || "", bankAccountEnc, nextVendor.bank_ifsc || "",
+            JSON.stringify(nextVendor.documents || []), nextApproval, nextOperational, JSON.stringify(nextVendor), nextVer, body.id,
+          ]
+        );
+        return nextVendor;
+      });
+
+      await logAudit("VENDOR_UPDATED", auth.user.email, `Updated vendor ${merged.vendor_code} (${merged.name})`, {
         actorName: auth.user.name,
         module: "vendors",
-        recordRef: vendorCode,
+        recordRef: merged.vendor_code,
         outcome: "success",
       });
 
@@ -317,6 +353,15 @@ export async function PUT(req: NextRequest) {
     saveStoredVendors(vendors);
     return NextResponse.json({ success: true, vendor: vendors[idx], vendors });
   } catch (err: any) {
+    if (err instanceof ConcurrencyConflictError) {
+      return NextResponse.json(
+        { error: err.message, code: "CONCURRENCY_CONFLICT", serverVersion: err.serverVersion, serverRecord: err.serverRecord },
+        { status: 409 }
+      );
+    }
+    if (err?.message === "NOT_FOUND") {
+      return NextResponse.json({ success: false, error: "Vendor not found in database" }, { status: 404 });
+    }
     return NextResponse.json({ success: false, error: err.message }, { status: 400 });
   }
 }
@@ -348,6 +393,15 @@ export async function DELETE(req: NextRequest) {
     saveStoredVendors(vendors);
     return NextResponse.json({ success: true, vendors });
   } catch (err: any) {
+    if (err instanceof ConcurrencyConflictError) {
+      return NextResponse.json(
+        { error: err.message, code: "CONCURRENCY_CONFLICT", serverVersion: err.serverVersion, serverRecord: err.serverRecord },
+        { status: 409 }
+      );
+    }
+    if (err?.message === "NOT_FOUND") {
+      return NextResponse.json({ success: false, error: "Vendor not found in database" }, { status: 404 });
+    }
     return NextResponse.json({ success: false, error: err.message }, { status: 400 });
   }
 }

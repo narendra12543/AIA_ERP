@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
 import { v2 as cloudinary } from "cloudinary";
-import { authenticateRequest } from "@/lib/auth";
+import { authenticateRequest, logAudit } from "@/lib/auth";
+import { hasPermission } from "@/lib/permissions";
 import { isProduction } from "@/lib/db";
 
 // Configure Cloudinary from server-side environment variables only (never hardcode secrets)
@@ -26,6 +27,30 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
 
+  const canUpload =
+    hasPermission(auth.user, "quotations.create") ||
+    hasPermission(auth.user, "quotations.edit") ||
+    hasPermission(auth.user, "spec_profiles.manage") ||
+    hasPermission(auth.user, "expenses.create") ||
+    hasPermission(auth.user, "expenses.submit") ||
+    hasPermission(auth.user, "company.manage") ||
+    hasPermission(auth.user, "mail.settings") ||
+    hasPermission(auth.user, "mail.send") ||
+    hasPermission(auth.user, "employees.manage");
+
+  if (!canUpload) {
+    await logAudit(
+      auth.user.userId,
+      "UPLOAD_BLOCKED",
+      { reason: "Missing upload-capable permission" },
+      { actorName: auth.user.name, module: "upload", outcome: "BLOCKED" }
+    );
+    return NextResponse.json(
+      { error: "Forbidden: You do not have permission to upload assets.", code: "FORBIDDEN" },
+      { status: 403 }
+    );
+  }
+
   try {
     const formData = await req.formData();
     const file = formData.get("file") as File | null;
@@ -34,11 +59,20 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "No file uploaded" }, { status: 400 });
     }
 
-    // Validate MIME type
-    const validMimes = ["image/png", "image/jpeg", "image/jpg", "image/webp", "image/svg+xml"];
+    // Validate MIME type (SVG disallowed to prevent embedded script XSS)
+    const validMimes = ["image/png", "image/jpeg", "image/jpg", "image/webp"];
     if (!validMimes.includes(file.type)) {
       return NextResponse.json(
-        { error: `Invalid file format: ${file.type}. Allowed formats: PNG, JPG, JPEG, WEBP, SVG.` },
+        { error: `Invalid file format: ${file.type}. Allowed formats: PNG, JPG, JPEG, WEBP.` },
+        { status: 400 }
+      );
+    }
+
+    const rawExt = path.extname(file.name || "").toLowerCase();
+    const validExts = [".png", ".jpg", ".jpeg", ".webp"];
+    if (rawExt && !validExts.includes(rawExt)) {
+      return NextResponse.json(
+        { error: `Invalid file extension: ${rawExt}. Allowed extensions: .png, .jpg, .jpeg, .webp.` },
         { status: 400 }
       );
     }
@@ -53,10 +87,40 @@ export async function POST(req: NextRequest) {
     }
 
     const buffer = Buffer.from(await file.arrayBuffer());
+
+    // Validate magic bytes to prevent spoofed Content-Type / executable uploads
+    const isPng =
+      buffer.length >= 8 &&
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47;
+    const isJpeg =
+      buffer.length >= 3 &&
+      buffer[0] === 0xff &&
+      buffer[1] === 0xd8 &&
+      buffer[2] === 0xff;
+    const isWebp =
+      buffer.length >= 12 &&
+      buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+      buffer.subarray(8, 12).toString("ascii") === "WEBP";
+
+    const magicMatches =
+      (file.type === "image/png" && isPng) ||
+      ((file.type === "image/jpeg" || file.type === "image/jpg") && isJpeg) ||
+      (file.type === "image/webp" && isWebp);
+
+    if (!magicMatches) {
+      return NextResponse.json(
+        { error: "File signature does not match declared image format. Upload rejected." },
+        { status: 400 }
+      );
+    }
+
     const base64DataUrl = `data:${file.type};base64,${buffer.toString("base64")}`;
 
     // Generate clean safe filename
-    const ext = path.extname(file.name) || (file.type === "image/png" ? ".png" : ".jpg");
+    const ext = rawExt || (file.type === "image/png" ? ".png" : file.type === "image/webp" ? ".webp" : ".jpg");
     const safeBaseName = path
       .basename(file.name, ext)
       .toLowerCase()

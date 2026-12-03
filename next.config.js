@@ -2,11 +2,10 @@
 const nextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
-  experimental: {
-    serverComponentsExternalPackages: ["puppeteer-core", "@sparticuz/chromium"],
-    outputFileTracingIncludes: {
-      "/api/export-pdf": ["./node_modules/@sparticuz/chromium/**/*"],
-    },
+  ...(process.env.NEXT_OUTPUT_STANDALONE === "true" ? { output: "standalone" } : {}),
+  serverExternalPackages: ["puppeteer-core", "@sparticuz/chromium"],
+  outputFileTracingIncludes: {
+    "/api/export-pdf": ["./node_modules/@sparticuz/chromium/**/*"],
   },
   async headers() {
     return [

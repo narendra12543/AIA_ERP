@@ -2,6 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { query, initDb } from "@/lib/db";
 import { authenticateRequest, logAudit } from "@/lib/auth";
 import { getCurrentBusinessDate, getFYFromDate } from "@/lib/financial-year";
+import {
+  IdempotencyConflictError,
+  checkIdempotency,
+  saveIdempotencyResult,
+  withTransaction,
+} from "@/lib/db-integrity";
 
 export const dynamic = "force-dynamic";
 
@@ -54,24 +60,8 @@ export async function POST(req: NextRequest) {
     if (!claimId) {
       return NextResponse.json({ error: "Valid claim_id is required." }, { status: 400 });
     }
-
-    const cRes = await query(`SELECT * FROM expense_claims WHERE id = $1`, [claimId]);
-    const claim = cRes?.rows[0];
-    if (!claim) return NextResponse.json({ error: "Expense claim not found." }, { status: 404 });
-    if (claim.status !== "Approved" || claim.paid_by !== "Self") {
-      return NextResponse.json({ error: "Only Approved self-paid claims are eligible for reimbursement." }, { status: 400 });
-    }
-
-    const approvedAmt = Number(claim.approved_amount ?? claim.amount);
-    const alreadyPaid = Number(claim.reimbursed_amount || 0);
-    const remaining = Math.max(0, Number((approvedAmt - alreadyPaid).toFixed(2)));
-    const amount = body.amount !== undefined && body.amount !== null ? Number(body.amount) : remaining;
-    if (!Number.isFinite(amount) || amount <= 0) {
-      return NextResponse.json({ error: "Positive reimbursement amount is required." }, { status: 400 });
-    }
-    if (amount > remaining + 0.01) {
-      return NextResponse.json({ error: `Reimbursement ₹${amount} exceeds remaining payable ₹${remaining}.` }, { status: 400 });
-    }
+    const idempotencyKey =
+      String(req.headers.get("idempotency-key") || body.idempotency_key || "").trim() || null;
 
     const rawDate = body.payment_date || body.paidDate;
     const paymentDate =
@@ -82,69 +72,127 @@ export async function POST(req: NextRequest) {
     const payMode = String(body.payment_mode || body.paymentMode || "UPI").trim();
     const accountId = String(body.account_id || body.accountId || "acc_bank_main");
     const referenceNo = body.reference_no || body.referenceNo || null;
-    const reimbId = `reimb_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+    const notes = body.notes ? String(body.notes).trim() : null;
 
-    await query(
-      `INSERT INTO expense_reimbursements (
-        id, claim_id, employee_profile_id, payment_date, fy_code, amount, payment_mode, account_id, reference_no, notes, recorded_by
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-      [
-        reimbId,
+    const txResult = await withTransaction(async (client) => {
+      const idem = await checkIdempotency(client, idempotencyKey, "expense_reimbursement", auth.user.userId, {
         claimId,
-        claim.employee_profile_id,
+        amount: body.amount ?? null,
         paymentDate,
-        fyCode,
-        amount,
         payMode,
         accountId,
-        referenceNo ? String(referenceNo).trim() : null,
-        body.notes ? String(body.notes).trim() : null,
-        auth.user.email,
-      ]
-    );
+        referenceNo: referenceNo ? String(referenceNo).trim() : null,
+        notes,
+      });
+      if (idem.replay) {
+        return { status: idem.status, body: idem.body, replayed: true };
+      }
 
-    const newPaid = Number((alreadyPaid + amount).toFixed(2));
-    const newReimbStatus = newPaid >= approvedAmt - 0.01 ? "Reimbursed" : "Partially Reimbursed";
-    await query(
-      `UPDATE expense_claims SET reimbursed_amount = $1, reimbursement_status = $2, updated_at = NOW() WHERE id = $3`,
-      [newPaid, newReimbStatus, claimId]
-    );
+      const cRes = await client.query(`SELECT * FROM expense_claims WHERE id = $1 FOR UPDATE`, [claimId]);
+      const claim = cRes.rows[0];
+      if (!claim) {
+        return { status: 404, body: { error: "Expense claim not found." } };
+      }
+      if (claim.status !== "Approved" || claim.paid_by !== "Self") {
+        return { status: 400, body: { error: "Only Approved self-paid claims are eligible for reimbursement." } };
+      }
 
-    // Record cash/bank outflow WITHOUT creating a second expense (tx_type = 'Reimbursement')
-    const txSeq = await query(`SELECT nextval('finance_tx_seq')::bigint AS n`, []);
-    await query(
-      `INSERT INTO finance_transactions (
-        id, tx_no, tx_date, fy_code, tx_type, category, party, description, amount,
-        account_id, payment_mode, reference_no, source_type, source_record_id, related_employee_id, created_by
-      ) VALUES ($1,$2,$3,$4,'Reimbursement','Employee Reimbursement',$5,$6,$7,$8,$9,$10,'reimbursement',$11,$12,$13)`,
-      [
-        `ftx_reimb_${reimbId}`,
-        `TX-${fyCode}-${String(txSeq?.rows[0]?.n || Date.now()).padStart(6, "0")}`,
-        paymentDate,
-        fyCode,
-        claim.paid_to,
-        `Reimbursement for ${claim.claim_no}`,
-        amount,
-        accountId,
-        payMode,
-        body.reference_no ? String(body.reference_no).trim() : null,
-        reimbId,
-        claim.employee_profile_id,
-        auth.user.email,
-      ]
-    );
+      const approvedAmt = Number(claim.approved_amount ?? claim.amount);
+      const alreadyPaid = Number(claim.reimbursed_amount || 0);
+      const remaining = Math.max(0, Number((approvedAmt - alreadyPaid).toFixed(2)));
+      const amount = body.amount !== undefined && body.amount !== null ? Number(body.amount) : remaining;
+      if (!Number.isFinite(amount) || amount <= 0) {
+        return { status: 400, body: { error: "Positive reimbursement amount is required." } };
+      }
+      if (amount > remaining + 0.01) {
+        return { status: 400, body: { error: `Reimbursement ₹${amount} exceeds remaining payable ₹${remaining}.` } };
+      }
 
-    if (claim.user_id) {
-      await query(
-        `INSERT INTO erp_notifications (id, target_user_id, title, message, module, record_ref)
-         VALUES ($1,$2,'Reimbursement Recorded',$3,'expenses',$4)`,
-        [`notif_${Date.now()}`, claim.user_id, `₹${amount.toFixed(2)} reimbursed for ${claim.claim_no} (${newReimbStatus}).`, claimId]
+      const reimbId = `reimb_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+      await client.query(
+        `INSERT INTO expense_reimbursements (
+          id, claim_id, employee_profile_id, payment_date, fy_code, amount, payment_mode, account_id, reference_no, notes, recorded_by, idempotency_key
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+        [
+          reimbId,
+          claimId,
+          claim.employee_profile_id,
+          paymentDate,
+          fyCode,
+          amount,
+          payMode,
+          accountId,
+          referenceNo ? String(referenceNo).trim() : null,
+          notes,
+          auth.user.email,
+          idempotencyKey,
+        ]
       );
-    }
 
-    await logAudit(auth.user.userId, "EXPENSE_REIMBURSED", { claimNo: claim.claim_no, amount, newReimbStatus }, { actorName: auth.user.name, module: "expenses", recordRef: claim.claim_no, outcome: "SUCCESS" });
-    return NextResponse.json({ success: true, id: reimbId, reimbursement_status: newReimbStatus, reimbursed_amount: newPaid });
+      const newPaid = Number((alreadyPaid + amount).toFixed(2));
+      const newReimbStatus = newPaid >= approvedAmt - 0.01 ? "Reimbursed" : "Partially Reimbursed";
+      await client.query(
+        `UPDATE expense_claims SET reimbursed_amount = $1, reimbursement_status = $2, updated_at = NOW(), version = COALESCE(version, 1) + 1 WHERE id = $3`,
+        [newPaid, newReimbStatus, claimId]
+      );
+
+      // Record cash/bank outflow WITHOUT creating a second expense (tx_type = 'Reimbursement')
+      const txSeq = await client.query(`SELECT nextval('finance_tx_seq')::bigint AS n`, []);
+      await client.query(
+        `INSERT INTO finance_transactions (
+          id, tx_no, tx_date, fy_code, tx_type, category, party, description, amount,
+          account_id, payment_mode, reference_no, source_type, source_record_id, related_employee_id, created_by, idempotency_key
+        ) VALUES ($1,$2,$3,$4,'Reimbursement','Employee Reimbursement',$5,$6,$7,$8,$9,$10,'reimbursement',$11,$12,$13,$14)`,
+        [
+          `ftx_reimb_${reimbId}`,
+          `TX-${fyCode}-${String(txSeq.rows[0]?.n || Date.now()).padStart(6, "0")}`,
+          paymentDate,
+          fyCode,
+          claim.paid_to,
+          `Reimbursement for ${claim.claim_no}`,
+          amount,
+          accountId,
+          payMode,
+          referenceNo ? String(referenceNo).trim() : null,
+          reimbId,
+          claim.employee_profile_id,
+          auth.user.email,
+          idempotencyKey ? `${idempotencyKey}:tx` : null,
+        ]
+      );
+
+      if (claim.user_id) {
+        await client.query(
+          `INSERT INTO erp_notifications (id, target_user_id, title, message, module, record_ref)
+           VALUES ($1,$2,'Reimbursement Recorded',$3,'expenses',$4)`,
+          [`notif_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`, claim.user_id, `₹${amount.toFixed(2)} reimbursed for ${claim.claim_no} (${newReimbStatus}).`, claimId]
+        );
+      }
+
+      const respBody = { success: true, id: reimbId, reimbursement_status: newReimbStatus, reimbursed_amount: newPaid };
+      await saveIdempotencyResult(client, {
+        key: idempotencyKey,
+        scope: "expense_reimbursement",
+        userId: auth.user.userId,
+        requestHash: idem.requestHash,
+        status: 200,
+        body: respBody,
+      });
+
+      return { status: 200, body: respBody, replayed: false, claimNo: claim.claim_no, amount, newReimbStatus };
+    });
+
+    if (txResult.status !== 200) {
+      return NextResponse.json(txResult.body, { status: txResult.status });
+    }
+    if (!txResult.replayed) {
+      await logAudit(auth.user.userId, "EXPENSE_REIMBURSED", { claimNo: txResult.claimNo, amount: txResult.amount, newReimbStatus: txResult.newReimbStatus }, { actorName: auth.user.name, module: "expenses", recordRef: txResult.claimNo, outcome: "SUCCESS" });
+    }
+    return NextResponse.json(txResult.body);
   } catch (err: any) {
+    if (err instanceof IdempotencyConflictError) {
+      return NextResponse.json({ error: err.message, code: err.code }, { status: 409 });
+    }
     console.error("Failed to record reimbursement:", err);
     return NextResponse.json({ error: "Failed to record reimbursement." }, { status: 500 });
   }

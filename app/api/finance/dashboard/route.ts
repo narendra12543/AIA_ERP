@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { query, initDb } from "@/lib/db";
 import { authenticateRequest } from "@/lib/auth";
+import { hasPermission } from "@/lib/permissions";
 import { getCurrentFY, getFYDateRange, normalizeFYCode } from "@/lib/financial-year";
 
 export const dynamic = "force-dynamic";
@@ -12,9 +13,8 @@ export async function GET(req: NextRequest) {
   }
 
   const canFinance =
-    auth.user.role === "Admin" ||
-    auth.user.permissions.includes("finance.dashboard") ||
-    auth.user.permissions.includes("overview.view");
+    hasPermission(auth.user, "finance.dashboard") ||
+    hasPermission(auth.user, "overview.view");
   if (!canFinance) {
     return NextResponse.json({ error: "Forbidden", code: "FORBIDDEN" }, { status: 403 });
   }
@@ -245,6 +245,15 @@ export async function GET(req: NextRequest) {
       fyParams
     );
 
+    const hideCost = Boolean(auth.user.confidentialFields?.hide_manufacturing_cost);
+    const hideProfit = Boolean(auth.user.confidentialFields?.hide_profit_margins);
+    const safeClientSummary = (clientSumRes?.rows || []).map((c: any) => {
+      if (!hideCost && !hideProfit) return c;
+      const copy = { ...c };
+      delete copy.total_cost;
+      return copy;
+    });
+
     return NextResponse.json({
       tableMissing: false,
       selectedFY: fyParam,
@@ -259,13 +268,11 @@ export async function GET(req: NextRequest) {
         selectedFYOutstanding: Number(recvAll.fy_outstanding || 0),
         lifetimeOutstanding: Number(recvAll.lifetime_outstanding || 0),
         productSales: Number(ord.product_sales || 0),
-        directProjectCosts: directCosts,
-        grossProfit,
+        ...(hideCost ? {} : { directProjectCosts: directCosts }),
+        ...(hideProfit ? {} : { grossProfit, maintenanceProfit: maintProfit, netProfit }),
         maintenanceRevenue: Number(ord.maint_revenue || 0),
-        maintenanceProfit: maintProfit,
         operatingExpenses,
         otherIncome,
-        netProfit,
         cashBalance,
         pendingReimbursements: Number(expSum.pending_reimbursements || 0),
         pendingExpenseApprovals: Number(expSum.pending_approvals || 0),
@@ -276,7 +283,7 @@ export async function GET(req: NextRequest) {
       },
       monthlySeries: monthlyRes?.rows || [],
       expenseByCategory: expByCatRes?.rows || [],
-      clientSummary: clientSumRes?.rows || [],
+      clientSummary: safeClientSummary,
       outstandingOrders: outstandingOrdersRes?.rows || [],
     });
   } catch (err: any) {

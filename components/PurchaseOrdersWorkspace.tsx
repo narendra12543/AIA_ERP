@@ -251,7 +251,7 @@ export default function PurchaseOrdersWorkspace({
         {/* Admin PO Approval Queue */}
         {isAdmin && pendingApprovalList.length > 0 && (
           <div className={`p-3 rounded-lg border space-y-2.5 ${subCardBg}`}>
-            <div className="flex items-center justify-between">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-semibold">
                 <ShieldCheck className="w-4 h-4 text-amber-400" />
                 <span>Pending Purchase Order Approvals ({pendingApprovalList.length})</span>

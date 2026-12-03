@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { query, initDb, getDbPool } from "@/lib/db";
 import { authenticateRequest, logAudit } from "@/lib/auth";
 import { getCurrentBusinessDate, getFYDateRange, getFYFromDate, normalizeFYCode } from "@/lib/financial-year";
+import { ConcurrencyConflictError, withTransaction } from "@/lib/db-integrity";
+import { redactOrderConfidentialFields } from "@/lib/permissions";
 import {
   CostingValidationError,
   computeOrderItemCosting,
@@ -115,7 +117,10 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    return NextResponse.json({ items: orders, orders, tableMissing: false });
+    const safeOrders = orders.map((o: any) =>
+      redactOrderConfidentialFields(o, auth.user.confidentialFields)
+    );
+    return NextResponse.json({ items: safeOrders, orders: safeOrders, tableMissing: false });
   } catch (err: any) {
     console.error("Failed to fetch finance orders:", err);
     return NextResponse.json({ error: "Failed to load orders." }, { status: 500 });
@@ -303,10 +308,6 @@ export async function PUT(req: NextRequest) {
     const id = String(body.id || "").trim();
     if (!id) return NextResponse.json({ error: "Order id required." }, { status: 400 });
 
-    const oRes = await query(`SELECT * FROM finance_orders WHERE id = $1`, [id]);
-    const existing = oRes?.rows[0];
-    if (!existing) return NextResponse.json({ error: "Order not found." }, { status: 404 });
-
     const hasItemsArray = Array.isArray(body.items);
     if (hasItemsArray && body.items.length === 0) {
       return NextResponse.json({ error: "At least one product row is required." }, { status: 400 });
@@ -316,50 +317,67 @@ export async function PUT(req: NextRequest) {
       ? body.items.map((it: any, idx: number) => computeOrderItemCosting(it, idx))
       : null;
 
-    let nextBasic: number | null = null;
-    let nextGstRate: number | null = null;
-    let nextGstAmt: number | null = null;
-    let nextTotal: number | null = null;
-
-    if (computedItems) {
-      const totals = computeOrderTotals(
-        computedItems,
-        body.gst_rate !== undefined ? body.gst_rate : existing.gst_rate ?? 18,
-        existing.basic_value
-      );
-      nextBasic = totals.basic_value;
-      nextGstRate = totals.gst_rate;
-      nextGstAmt = totals.gst_amount;
-      nextTotal = totals.total_order_value;
-    } else if (body.basic_value !== undefined || body.gst_rate !== undefined) {
-      const totals = computeOrderTotals(
-        [],
-        body.gst_rate !== undefined ? body.gst_rate : existing.gst_rate ?? 18,
-        body.basic_value !== undefined ? body.basic_value : existing.basic_value
-      );
-      nextBasic = totals.basic_value;
-      nextGstRate = totals.gst_rate;
-      nextGstAmt = totals.gst_amount;
-      nextTotal = totals.total_order_value;
-    }
-
-    if (body.order_status === "Financially Closed") {
-      const pRes = await query(`SELECT COALESCE(SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END), 0)::numeric AS paid FROM finance_customer_payments WHERE order_id=$1`, [id]);
-      const paid = Number(pRes?.rows[0]?.paid || 0);
-      const targetTotal = nextTotal !== null ? nextTotal : Number(existing.total_order_value);
-      if (paid + 1 < targetTotal) {
-        return NextResponse.json({ error: "Cannot mark Financially Closed while outstanding balance remains." }, { status: 400 });
+    const txResult = await withTransaction(async (client) => {
+      const oRes = await client.query(`SELECT * FROM finance_orders WHERE id = $1 FOR UPDATE`, [id]);
+      const existing = oRes.rows[0];
+      if (!existing) {
+        return { status: 404 as const, body: { error: "Order not found." } };
       }
-    }
 
-    const pool = getDbPool();
-    if (!pool) {
-      return NextResponse.json({ error: "Database unavailable." }, { status: 503 });
-    }
-    const client = await pool.connect();
-    try {
-      await client.query("BEGIN");
-      await client.query(
+      if (body.expected_version !== undefined && body.expected_version !== null) {
+        const currentVersion = Number(existing.version ?? 1);
+        if (Number(body.expected_version) !== currentVersion) {
+          throw new ConcurrencyConflictError(
+            "Order was modified by another user. Please reload before saving.",
+            currentVersion,
+            { ...existing, version: currentVersion }
+          );
+        }
+      }
+
+      let nextBasic: number | null = null;
+      let nextGstRate: number | null = null;
+      let nextGstAmt: number | null = null;
+      let nextTotal: number | null = null;
+
+      if (computedItems) {
+        const totals = computeOrderTotals(
+          computedItems,
+          body.gst_rate !== undefined ? body.gst_rate : existing.gst_rate ?? 18,
+          existing.basic_value
+        );
+        nextBasic = totals.basic_value;
+        nextGstRate = totals.gst_rate;
+        nextGstAmt = totals.gst_amount;
+        nextTotal = totals.total_order_value;
+      } else if (body.basic_value !== undefined || body.gst_rate !== undefined) {
+        const totals = computeOrderTotals(
+          [],
+          body.gst_rate !== undefined ? body.gst_rate : existing.gst_rate ?? 18,
+          body.basic_value !== undefined ? body.basic_value : existing.basic_value
+        );
+        nextBasic = totals.basic_value;
+        nextGstRate = totals.gst_rate;
+        nextGstAmt = totals.gst_amount;
+        nextTotal = totals.total_order_value;
+      }
+
+      if (body.order_status === "Financially Closed") {
+        const pRes = await client.query(
+          `SELECT COALESCE(SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END), 0)::numeric AS paid FROM finance_customer_payments WHERE order_id=$1`,
+          [id]
+        );
+        const paid = Number(pRes.rows[0]?.paid || 0);
+        const targetTotal = nextTotal !== null ? nextTotal : Number(existing.total_order_value);
+        if (paid + 1 < targetTotal) {
+          return {
+            status: 400 as const,
+            body: { error: "Cannot mark Financially Closed while outstanding balance remains." },
+          };
+        }
+      }
+
+      const updRes = await client.query(
         `UPDATE finance_orders SET
            order_status = COALESCE($1, order_status),
            invoice_status = COALESCE($2, invoice_status),
@@ -376,8 +394,10 @@ export async function PUT(req: NextRequest) {
            gst_amount = COALESCE($13, gst_amount),
            total_order_value = COALESCE($14, total_order_value),
            updated_by = $15,
-           updated_at = CURRENT_TIMESTAMP
-         WHERE id = $16`,
+           updated_at = CURRENT_TIMESTAMP,
+           version = COALESCE(version, 1) + 1
+         WHERE id = $16
+         RETURNING version`,
         [
           body.order_status || null,
           body.invoice_status || null,
@@ -427,17 +447,26 @@ export async function PUT(req: NextRequest) {
         }
       }
 
-      await client.query("COMMIT");
-    } catch (txErr) {
-      await client.query("ROLLBACK");
-      throw txErr;
-    } finally {
-      client.release();
+      return {
+        status: 200 as const,
+        body: { success: true, version: Number(updRes.rows[0]?.version ?? 1) },
+        orderNo: existing.order_no,
+      };
+    });
+
+    if (txResult.status !== 200) {
+      return NextResponse.json(txResult.body, { status: txResult.status });
     }
 
-    await logAudit(auth.user.userId, "FINANCE_ORDER_UPDATED", { orderNo: existing.order_no, order_status: body.order_status }, { actorName: auth.user.name, module: "finance_orders", recordRef: existing.order_no, outcome: "SUCCESS" });
-    return NextResponse.json({ success: true });
+    await logAudit(auth.user.userId, "FINANCE_ORDER_UPDATED", { orderNo: txResult.orderNo, order_status: body.order_status }, { actorName: auth.user.name, module: "finance_orders", recordRef: txResult.orderNo, outcome: "SUCCESS" });
+    return NextResponse.json(txResult.body);
   } catch (err: any) {
+    if (err instanceof ConcurrencyConflictError) {
+      return NextResponse.json(
+        { error: err.message, code: err.code, serverRecord: err.serverRecord },
+        { status: 409 }
+      );
+    }
     if (err instanceof CostingValidationError) {
       return NextResponse.json({ error: err.message }, { status: 400 });
     }

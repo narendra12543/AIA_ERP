@@ -106,6 +106,9 @@ export default function FinanceOperationsView({
   // Add / Edit Order Modal
   const [orderModalOpen, setOrderModalOpen] = useState(false);
   const [editingOrderId, setEditingOrderId] = useState<string | null>(null);
+  const [editingOrderVersion, setEditingOrderVersion] = useState<number | null>(null);
+  const payIdemKeyRef = useRef<string | null>(null);
+  const reimbIdemKeyRef = useRef<string | null>(null);
   const [orderMode, setOrderMode] = useState<"quotation" | "manual">("quotation");
   const [quoteSearch, setQuoteSearch] = useState("");
   const [selectedQuoteId, setSelectedQuoteId] = useState("");
@@ -368,6 +371,7 @@ export default function FinanceOperationsView({
 
   const openNewOrderModal = (mode: "quotation" | "manual") => {
     setEditingOrderId(null);
+    setEditingOrderVersion(null);
     setOrderMode(mode);
     setQuoteSearch("");
     setSelectedQuoteId("");
@@ -405,6 +409,7 @@ export default function FinanceOperationsView({
 
   const openEditOrderModal = (o: any) => {
     setEditingOrderId(o.id);
+    setEditingOrderVersion(o.version !== undefined && o.version !== null ? Number(o.version) : 1);
     setOrderMode(o.quotation_no ? "quotation" : "manual");
     setOrdClientId(o.client_id || "");
     setOrdClientName(o.client_name || "");
@@ -550,6 +555,7 @@ export default function FinanceOperationsView({
     try {
       const payload = {
         id: editingOrderId || undefined,
+        expected_version: editingOrderId ? editingOrderVersion ?? undefined : undefined,
         client_id: ordClientId || null,
         client_name: ordClientName.trim(),
         quotation_no: ordQuotationNo.trim() || null,
@@ -588,6 +594,14 @@ export default function FinanceOperationsView({
       });
       const json = await res.json();
       if (!res.ok) {
+        if (res.status === 409 && json.code === "CONCURRENCY_CONFLICT") {
+          setNotice({
+            type: "err",
+            text: `${json.error || "Order was modified by another user."} Your unsaved inputs are preserved—close and reopen the order or copy your edits before retrying.`,
+          });
+          await loadFinanceData();
+          return;
+        }
         setNotice({ type: "err", text: json.error || "Failed to save order." });
         return;
       }
@@ -632,11 +646,22 @@ export default function FinanceOperationsView({
     e.preventDefault();
     if (!payOrderId || !payAmount) return;
     setNotice(null);
+    if (!payIdemKeyRef.current) {
+      payIdemKeyRef.current =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? `pay_${crypto.randomUUID()}`
+          : `pay_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    }
+    const idemKey = payIdemKeyRef.current;
     try {
       const res = await fetch("/api/finance/payments", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": idemKey,
+        },
         body: JSON.stringify({
+          idempotency_key: idemKey,
           order_id: payOrderId,
           amount: Number(payAmount),
           payment_date: payDate,
@@ -649,9 +674,11 @@ export default function FinanceOperationsView({
       });
       const json = await res.json();
       if (!res.ok) {
+        if (res.status !== 409) payIdemKeyRef.current = null;
         setNotice({ type: "err", text: json.error || "Failed to record payment." });
         return;
       }
+      payIdemKeyRef.current = null;
       setNotice({ type: "ok", text: "Customer payment recorded and ledger updated." });
       setPayAmount("");
       setPayRef("");
@@ -726,11 +753,22 @@ export default function FinanceOperationsView({
     if (!reimburseModalClaim) return;
     setNotice(null);
     const amt = Number(reimbAmount || reimburseModalClaim.approved_amount || reimburseModalClaim.amount);
+    if (!reimbIdemKeyRef.current) {
+      reimbIdemKeyRef.current =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? `reimb_${crypto.randomUUID()}`
+          : `reimb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    }
+    const idemKey = reimbIdemKeyRef.current;
     try {
       const res = await fetch("/api/expenses/reimbursements", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": idemKey,
+        },
         body: JSON.stringify({
+          idempotency_key: idemKey,
           claim_id: reimburseModalClaim.id,
           amount: amt,
           account_id: reimbAccountId || "acc_bank_main",
@@ -741,9 +779,11 @@ export default function FinanceOperationsView({
       });
       const json = await res.json();
       if (!res.ok) {
+        if (res.status !== 409) reimbIdemKeyRef.current = null;
         setNotice({ type: "err", text: json.error || "Reimbursement failed." });
         return;
       }
+      reimbIdemKeyRef.current = null;
       setNotice({ type: "ok", text: "Reimbursement recorded and employee notified." });
       setReimburseModalClaim(null);
       setReimbRef("");

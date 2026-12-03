@@ -373,16 +373,13 @@ export default function Overview({
   }, [currentUser?.role, financeData?.kpis?.pendingPoApprovalsCount, financeData?.outstandingOrders, filteredQuotes]);
 
   return (
-    <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-5">
+    <div className="p-3.5 sm:p-5 max-w-7xl mx-auto space-y-4">
       {/* 1. Compact Page Heading & Contextual FY Filter */}
-      <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b pb-4 ${isDark ? "border-[#2A2C30]" : "border-[#E2E4E8]"}`}>
+      <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b pb-3 ${isDark ? "border-[#2A2C30]" : "border-[#E2E4E8]"}`}>
         <div>
-          <h2 className={`text-[22px] font-semibold tracking-tight ${textHeader}`}>
+          <h2 className={`text-[19px] font-semibold tracking-tight ${textHeader}`}>
             aDash
           </h2>
-          {/* <p className={`text-[13px] mt-0.5 ${textMuted}`}>
-            Business performance and operational summary.
-          </p> */}
         </div>
 
         {/* Filter & Quick Actions */}
@@ -428,33 +425,33 @@ export default function Overview({
       </div>
 
       {/* 2. 4-Column Enterprise KPI Cards (Exact Required Order) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         {/* KPI 1: Total Quotation Value (Incl. GST, deduplicated by latest revision) */}
-        <div className={`p-4 rounded-lg border min-w-0 ${cardBg}`}>
-          <div className="flex items-center justify-between mb-2">
+        <div className={`p-3.5 rounded-lg border min-w-0 ${cardBg}`}>
+          <div className="flex items-center justify-between mb-1.5">
             <span className={`text-[12px] font-medium ${textMuted}`}>Total Quotation Value</span>
             <FileText className={`w-4 h-4 shrink-0 ${textMuted}`} />
           </div>
-          <div className={`text-[20px] sm:text-[22px] font-semibold tabular-nums tracking-tight break-words ${textHeader}`}>
+          <div className={`text-[18px] sm:text-[20px] font-semibold tabular-nums tracking-tight break-words ${textHeader}`}>
             {inr.format(metrics.totalQuotationValue).replace(/\.00$/, "")}
           </div>
-          <p className={`text-[11px] ${textMuted} mt-1.5 tabular-nums`}>
+          <p className={`text-[11px] ${textMuted} mt-1 tabular-nums`}>
             {metrics.totalCount} Quotations &bull; Incl. GST
           </p>
         </div>
 
         {/* KPI 2: Total Turnover (Excl. GST) */}
-        <div className={`p-4 rounded-lg border min-w-0 ${cardBg}`}>
-          <div className="flex items-center justify-between mb-2">
+        <div className={`p-3.5 rounded-lg border min-w-0 ${cardBg}`}>
+          <div className="flex items-center justify-between mb-1.5">
             <span className={`text-[12px] font-medium ${textMuted}`}>Total Turnover (Excl. GST)</span>
             <TrendingUp className={`w-4 h-4 shrink-0 ${textMuted}`} />
           </div>
           {financeLoading && financeLoadedFY !== selectedFY ? (
-            <div data-testid="overview-kpi-skeleton" className="h-7 w-28 rounded bg-zinc-700/30 animate-pulse my-0.5" />
+            <div data-testid="overview-kpi-skeleton" className="h-6 w-28 rounded bg-zinc-700/30 animate-pulse my-0.5" />
           ) : financeError && !financeData?.kpis ? (
             <div className="text-xs text-rose-400 font-medium">Data unavailable</div>
           ) : (
-            <div className={`text-[20px] sm:text-[22px] font-semibold tabular-nums tracking-tight break-words ${textHeader}`}>
+            <div className={`text-[18px] sm:text-[20px] font-semibold tabular-nums tracking-tight break-words ${textHeader}`}>
               {inr.format(financeData?.kpis ? financeData.kpis.basicTurnover : 0).replace(/\.00$/, "")}
             </div>
           )}

@@ -2,6 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { query, initDb } from "@/lib/db";
 import { authenticateRequest, logAudit } from "@/lib/auth";
 import { getCurrentBusinessDate, getFYDateRange, getFYFromDate, normalizeFYCode } from "@/lib/financial-year";
+import {
+  IdempotencyConflictError,
+  checkIdempotency,
+  saveIdempotencyResult,
+  withTransaction,
+} from "@/lib/db-integrity";
 
 export const dynamic = "force-dynamic";
 
@@ -59,40 +65,73 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const action = String(body.action || "record");
+    const idempotencyKey =
+      String(req.headers.get("idempotency-key") || body.idempotency_key || "").trim() || null;
 
     if (action === "reverse") {
       const payId = String(body.payment_id || "").trim();
-      const origRes = await query(`SELECT * FROM finance_customer_payments WHERE id = $1`, [payId]);
-      const orig = origRes?.rows[0];
-      if (!orig || orig.status !== "Posted") {
-        return NextResponse.json({ error: "Payment not found or already reversed." }, { status: 404 });
-      }
-      const revDate = getCurrentBusinessDate();
-      const revFy = getFYFromDate(revDate);
-      const revId = `fpay_rev_${Date.now()}`;
-      await query(`UPDATE finance_customer_payments SET status = 'Reversed' WHERE id = $1`, [payId]);
-      await query(
-        `INSERT INTO finance_customer_payments (
-          id, order_id, client_id, payment_date, fy_code, amount, payment_type, payment_mode,
-          account_id, transaction_ref, notes, status, reversal_of_id, recorded_by
-        ) VALUES ($1,$2,$3,$4,$5,$6,'Reversal',$7,$8,$9,$10,'Posted',$11,$12)`,
-        [
-          revId,
-          orig.order_id,
-          orig.client_id,
-          revDate,
-          revFy,
-          -Math.abs(Number(orig.amount)),
-          orig.payment_mode,
-          orig.account_id || "acc_bank_main",
-          orig.transaction_ref,
-          body.reason || `Reversal of ${payId}`,
+      const txResult = await withTransaction(async (client) => {
+        const idem = await checkIdempotency(client, idempotencyKey, "finance_payment_reverse", auth.user.userId, {
+          action,
           payId,
-          auth.user.email,
-        ]
-      );
-      await logAudit(auth.user.userId, "PAYMENT_REVERSED", { payId, amount: orig.amount }, { actorName: auth.user.name, module: "finance_payments", recordRef: payId, outcome: "SUCCESS" });
-      return NextResponse.json({ success: true, reversal_id: revId });
+          reason: body.reason || null,
+        });
+        if (idem.replay) {
+          return { status: idem.status, body: idem.body, replayed: true };
+        }
+
+        const origRes = await client.query(
+          `SELECT * FROM finance_customer_payments WHERE id = $1 FOR UPDATE`,
+          [payId]
+        );
+        const orig = origRes.rows[0];
+        if (!orig || orig.status !== "Posted") {
+          return { status: 404, body: { error: "Payment not found or already reversed." } };
+        }
+        const revDate = getCurrentBusinessDate();
+        const revFy = getFYFromDate(revDate);
+        const revId = `fpay_rev_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+        await client.query(`UPDATE finance_customer_payments SET status = 'Reversed' WHERE id = $1`, [payId]);
+        await client.query(
+          `INSERT INTO finance_customer_payments (
+            id, order_id, client_id, payment_date, fy_code, amount, payment_type, payment_mode,
+            account_id, transaction_ref, notes, status, reversal_of_id, recorded_by, idempotency_key
+          ) VALUES ($1,$2,$3,$4,$5,$6,'Reversal',$7,$8,$9,$10,'Posted',$11,$12,$13)`,
+          [
+            revId,
+            orig.order_id,
+            orig.client_id,
+            revDate,
+            revFy,
+            -Math.abs(Number(orig.amount)),
+            orig.payment_mode,
+            orig.account_id || "acc_bank_main",
+            orig.transaction_ref,
+            body.reason || `Reversal of ${payId}`,
+            payId,
+            auth.user.email,
+            idempotencyKey,
+          ]
+        );
+        const respBody = { success: true, reversal_id: revId };
+        await saveIdempotencyResult(client, {
+          key: idempotencyKey,
+          scope: "finance_payment_reverse",
+          userId: auth.user.userId,
+          requestHash: idem.requestHash,
+          status: 200,
+          body: respBody,
+        });
+        return { status: 200, body: respBody, replayed: false, amount: orig.amount };
+      });
+
+      if (txResult.status !== 200) {
+        return NextResponse.json(txResult.body, { status: txResult.status });
+      }
+      if (!txResult.replayed) {
+        await logAudit(auth.user.userId, "PAYMENT_REVERSED", { payId, amount: txResult.amount }, { actorName: auth.user.name, module: "finance_payments", recordRef: payId, outcome: "SUCCESS" });
+      }
+      return NextResponse.json(txResult.body);
     }
 
     const orderId = String(body.order_id || body.orderId || "").trim();
@@ -101,83 +140,128 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Valid order_id and non-zero amount are required." }, { status: 400 });
     }
 
-    const oRes = await query(`SELECT id, order_no, client_id, client_name, total_order_value FROM finance_orders WHERE id = $1`, [orderId]);
-    const order = oRes?.rows[0];
-    if (!order) return NextResponse.json({ error: "Financial order not found." }, { status: 404 });
-
-    if (amount > 0 && !body.allowOverpayment) {
-      const paidRes = await query(
-        `SELECT COALESCE(SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END), 0)::numeric AS paid FROM finance_customer_payments WHERE order_id = $1`,
-        [orderId]
-      );
-      const alreadyPaid = Number(paidRes?.rows[0]?.paid || 0);
-      const outstanding = Math.max(0, Number(order.total_order_value) - alreadyPaid);
-      if (amount > outstanding + 0.01) {
-        return NextResponse.json(
-          { error: `Payment ₹${amount.toFixed(2)} exceeds remaining order balance ₹${outstanding.toFixed(2)}.`, code: "OVERPAYMENT" },
-          { status: 400 }
-        );
-      }
-    }
-
     const rawDate = body.payment_date || body.paymentDate;
     const paymentDate =
       rawDate && /^\d{4}-\d{2}-\d{2}$/.test(String(rawDate))
         ? String(rawDate)
         : getCurrentBusinessDate();
     const fyCode = getFYFromDate(paymentDate);
-    const payId = `fpay_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
     const payMode = String(body.payment_mode || body.paymentMode || "Bank Transfer");
     const accountId = String(body.account_id || body.accountId || "acc_bank_main");
     const txRef = body.transaction_ref || body.referenceNo || null;
+    const payType = String(body.payment_type || body.paymentType || "Progress Payment");
+    const notes = body.notes ? String(body.notes).trim() : null;
 
-    await query(
-      `INSERT INTO finance_customer_payments (
-        id, order_id, client_id, payment_date, fy_code, amount, payment_type, payment_mode,
-        account_id, transaction_ref, notes, status, recorded_by
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'Posted',$12)`,
-      [
-        payId,
+    const txResult = await withTransaction(async (client) => {
+      const idem = await checkIdempotency(client, idempotencyKey, "finance_payment", auth.user.userId, {
         orderId,
-        order.client_id,
-        paymentDate,
-        fyCode,
         amount,
-        String(body.payment_type || body.paymentType || "Progress Payment"),
+        paymentDate,
         payMode,
         accountId,
-        txRef ? String(txRef).trim() : null,
-        body.notes ? String(body.notes).trim() : null,
-        auth.user.email,
-      ]
-    );
+        txRef: txRef ? String(txRef).trim() : null,
+        payType,
+        notes,
+      });
+      if (idem.replay) {
+        return { status: idem.status, body: idem.body, replayed: true };
+      }
 
-    const txSeq = await query(`SELECT nextval('finance_tx_seq')::bigint AS n`, []);
-    await query(
-      `INSERT INTO finance_transactions (
-        id, tx_no, tx_date, fy_code, tx_type, category, party, description, amount,
-        account_id, payment_mode, reference_no, source_type, source_record_id, related_order_id, created_by
-      ) VALUES ($1,$2,$3,$4,'Customer Receipt','Customer Payment',$5,$6,$7,$8,$9,$10,'customer_payment',$11,$12,$13)`,
-      [
-        `ftx_pay_${payId}`,
-        `TX-${fyCode}-${String(txSeq?.rows[0]?.n || Date.now()).padStart(6, "0")}`,
-        paymentDate,
-        fyCode,
-        order.client_name,
-        `Receipt for ${order.order_no}`,
-        amount,
-        accountId,
-        payMode,
-        txRef ? String(txRef).trim() : null,
-        payId,
-        orderId,
-        auth.user.email,
-      ]
-    );
+      const oRes = await client.query(
+        `SELECT id, order_no, client_id, client_name, total_order_value FROM finance_orders WHERE id = $1 FOR UPDATE`,
+        [orderId]
+      );
+      const order = oRes.rows[0];
+      if (!order) {
+        return { status: 404, body: { error: "Financial order not found." } };
+      }
 
-    await logAudit(auth.user.userId, "PAYMENT_RECORDED", { orderNo: order.order_no, amount, paymentDate }, { actorName: auth.user.name, module: "finance_payments", recordRef: order.order_no, outcome: "SUCCESS" });
-    return NextResponse.json({ success: true, id: payId });
+      if (amount > 0 && !body.allowOverpayment) {
+        const paidRes = await client.query(
+          `SELECT COALESCE(SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END), 0)::numeric AS paid FROM finance_customer_payments WHERE order_id = $1`,
+          [orderId]
+        );
+        const alreadyPaid = Number(paidRes.rows[0]?.paid || 0);
+        const outstanding = Math.max(0, Number(order.total_order_value) - alreadyPaid);
+        if (amount > outstanding + 0.01) {
+          return {
+            status: 400,
+            body: { error: `Payment ₹${amount.toFixed(2)} exceeds remaining order balance ₹${outstanding.toFixed(2)}.`, code: "OVERPAYMENT" },
+          };
+        }
+      }
+
+      const payId = `fpay_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+      await client.query(
+        `INSERT INTO finance_customer_payments (
+          id, order_id, client_id, payment_date, fy_code, amount, payment_type, payment_mode,
+          account_id, transaction_ref, notes, status, recorded_by, idempotency_key
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'Posted',$12,$13)`,
+        [
+          payId,
+          orderId,
+          order.client_id,
+          paymentDate,
+          fyCode,
+          amount,
+          payType,
+          payMode,
+          accountId,
+          txRef ? String(txRef).trim() : null,
+          notes,
+          auth.user.email,
+          idempotencyKey,
+        ]
+      );
+
+      const txSeq = await client.query(`SELECT nextval('finance_tx_seq')::bigint AS n`, []);
+      await client.query(
+        `INSERT INTO finance_transactions (
+          id, tx_no, tx_date, fy_code, tx_type, category, party, description, amount,
+          account_id, payment_mode, reference_no, source_type, source_record_id, related_order_id, created_by, idempotency_key
+        ) VALUES ($1,$2,$3,$4,'Customer Receipt','Customer Payment',$5,$6,$7,$8,$9,$10,'customer_payment',$11,$12,$13,$14)`,
+        [
+          `ftx_pay_${payId}`,
+          `TX-${fyCode}-${String(txSeq.rows[0]?.n || Date.now()).padStart(6, "0")}`,
+          paymentDate,
+          fyCode,
+          order.client_name,
+          `Receipt for ${order.order_no}`,
+          amount,
+          accountId,
+          payMode,
+          txRef ? String(txRef).trim() : null,
+          payId,
+          orderId,
+          auth.user.email,
+          idempotencyKey ? `${idempotencyKey}:tx` : null,
+        ]
+      );
+
+      const respBody = { success: true, id: payId };
+      await saveIdempotencyResult(client, {
+        key: idempotencyKey,
+        scope: "finance_payment",
+        userId: auth.user.userId,
+        requestHash: idem.requestHash,
+        status: 200,
+        body: respBody,
+      });
+
+      return { status: 200, body: respBody, replayed: false, orderNo: order.order_no };
+    });
+
+    if (txResult.status !== 200) {
+      return NextResponse.json(txResult.body, { status: txResult.status });
+    }
+    if (!txResult.replayed) {
+      await logAudit(auth.user.userId, "PAYMENT_RECORDED", { orderNo: txResult.orderNo, amount, paymentDate }, { actorName: auth.user.name, module: "finance_payments", recordRef: txResult.orderNo, outcome: "SUCCESS" });
+    }
+    return NextResponse.json(txResult.body);
   } catch (err: any) {
+    if (err instanceof IdempotencyConflictError) {
+      return NextResponse.json({ error: err.message, code: err.code }, { status: 409 });
+    }
     console.error("Failed to record payment:", err);
     return NextResponse.json({ error: "Failed to record payment." }, { status: 500 });
   }

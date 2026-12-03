@@ -1,20 +1,13 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useCallback } from "react";
+import dynamic from "next/dynamic";
 import { AlertTriangle } from "lucide-react";
 import Sidebar, { AppView } from "../components/Sidebar";
 import Header from "../components/Header";
-import Overview from "../components/Overview";
-import QuotationSystem from "../components/QuotationSystem";
-import UserManagementModal from "../components/UserManagementModal";
-import VendorManagementModal from "../components/VendorManagementModal";
-import PasswordChangeModal from "../components/PasswordChangeModal";
-import AuditLogsModal from "../components/AuditLogsModal";
-import MailCenter, { MailComposeSeed } from "../components/MailCenter";
-import AdminSettingsView from "../components/AdminSettingsView";
-import FinanceOperationsView from "../components/FinanceOperationsView";
-import StaffPortalView, { StaffPortalTab } from "../components/StaffPortalView";
-import PurchaseOrdersWorkspace from "../components/PurchaseOrdersWorkspace";
+import RecordPresenceBanner from "../components/RecordPresenceBanner";
+import type { MailComposeSeed } from "../components/MailCenter";
+import type { StaffPortalTab } from "../components/StaffPortalView";
 import { FinancialYearProvider } from "../contexts/FinancialYearContext";
 import { SystemRefreshProvider, CoreRefreshResult } from "../contexts/SystemRefreshContext";
 import Page1Technical from "../components/Page1Technical";
@@ -23,6 +16,24 @@ import ProformaInvoice from "../components/ProformaInvoice";
 import TaxInvoice from "../components/TaxInvoice";
 import PurchaseOrderComponent from "../components/PurchaseOrder";
 import LoginScreen from "../components/LoginScreen";
+
+const WorkspaceFallback = () => (
+  <div className="flex items-center justify-center min-h-[240px] text-xs text-zinc-400">
+    Loading workspace...
+  </div>
+);
+
+const Overview = dynamic(() => import("../components/Overview"), { loading: WorkspaceFallback });
+const QuotationSystem = dynamic(() => import("../components/QuotationSystem"), { loading: WorkspaceFallback });
+const PurchaseOrdersWorkspace = dynamic(() => import("../components/PurchaseOrdersWorkspace"), { loading: WorkspaceFallback });
+const FinanceOperationsView = dynamic(() => import("../components/FinanceOperationsView"), { loading: WorkspaceFallback });
+const StaffPortalView = dynamic(() => import("../components/StaffPortalView"), { loading: WorkspaceFallback });
+const MailCenter = dynamic(() => import("../components/MailCenter"), { loading: WorkspaceFallback });
+const AdminSettingsView = dynamic(() => import("../components/AdminSettingsView"), { loading: WorkspaceFallback });
+const UserManagementModal = dynamic(() => import("../components/UserManagementModal"), { ssr: false });
+const VendorManagementModal = dynamic(() => import("../components/VendorManagementModal"), { ssr: false });
+const PasswordChangeModal = dynamic(() => import("../components/PasswordChangeModal"), { ssr: false });
+const AuditLogsModal = dynamic(() => import("../components/AuditLogsModal"), { ssr: false });
 import { CompanyInfo, PurchaseOrder as POType, Quotation, SpecProfile, User, Vendor } from "../lib/types";
 import { hasPermission, normalizeRole } from "../lib/permissions";
 import { initialData } from "../lib/mock-data";
@@ -78,6 +89,27 @@ export default function Home() {
   const quoteDirtyRef = useRef<boolean>(false);
   const currentQuoteRef = useRef<Quotation>(currentQuote);
   currentQuoteRef.current = currentQuote;
+  const persistedQuoteIdsRef = useRef<Set<string>>(new Set());
+  const [navHistory, setNavHistory] = useState<AppView[]>([]);
+  const [quoteViewOnly, setQuoteViewOnly] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPopState = (ev: PopStateEvent) => {
+      const target = ev.state?.avenView as AppView | undefined;
+      if (target) {
+        setQuoteViewOnly(false);
+        setCurrentView(target);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+  const [quoteConflict, setQuoteConflict] = useState<{
+    message: string;
+    localQuote: Quotation;
+    serverQuote: Quotation;
+  } | null>(null);
   const [specProfiles, setSpecProfiles] = useState<SpecProfile[]>(initialData.spec_profiles);
   const [sessionExpiredMsg, setSessionExpiredMsg] = useState<string>("");
   const [sessionSecondsLeft, setSessionSecondsLeft] = useState<number>(1200);
@@ -116,100 +148,125 @@ export default function Home() {
 
   // PDF Export Status
   const [exportStatus, setExportStatus] = useState<string>("");
+  const loadPersistentInFlightRef = useRef<Promise<void> | null>(null);
+  const specsLoadedRef = useRef<boolean>(false);
+  const usersLoadedRef = useRef<boolean>(false);
 
-  // Helper to load persistent records from API with tab-scoped token (parallelized)
+  // Helper to load persistent records from API with tab-scoped token (deduplicated & view-aware)
   async function loadPersistentData(token?: string, userObj?: User | null) {
-    const headers: HeadersInit = token ? { "x-tab-session": token } : {};
-    const targetUser = userObj ?? currentUser;
-    const role = targetUser ? normalizeRole(targetUser.role) : "";
-    const allowQuotes =
-      !targetUser ||
-      hasPermission(targetUser, "quotations.view_all") ||
-      hasPermission(targetUser, "quotations.view_own");
-    const allowVendors =
-      !targetUser ||
-      role === "Admin" ||
-      hasPermission(targetUser, "purchase_order.create") ||
-      hasPermission(targetUser, "purchase_order.view_all") ||
-      hasPermission(targetUser, "purchase_order.view_own") ||
-      hasPermission(targetUser, "purchase_order.approve") ||
-      hasPermission(targetUser, "quotations.view_all");
-    const allowSpecs =
-      !targetUser ||
-      hasPermission(targetUser, "quotations.view_all") ||
-      hasPermission(targetUser, "quotations.view_own");
+    if (loadPersistentInFlightRef.current) {
+      return loadPersistentInFlightRef.current;
+    }
 
-    await Promise.allSettled([
-      ...(allowQuotes
-        ? [
-            (async () => {
-              try {
-                const qRes = await fetch("/api/quotes", { headers });
-                if (qRes.ok) {
-                  const qData = await qRes.json();
-                  if (Array.isArray(qData) && qData.length > 0) {
-                    setQuotations(qData);
-                    setCurrentQuote(qData[0]);
+    const runLoad = async () => {
+      const headers: HeadersInit = token ? { "x-tab-session": token } : {};
+      const targetUser = userObj ?? currentUser;
+      const role = targetUser ? normalizeRole(targetUser.role) : "";
+      const allowQuotes =
+        !targetUser ||
+        hasPermission(targetUser, "quotations.view_all") ||
+        hasPermission(targetUser, "quotations.view_own");
+      const allowVendors =
+        !targetUser ||
+        role === "Admin" ||
+        hasPermission(targetUser, "purchase_order.create") ||
+        hasPermission(targetUser, "purchase_order.view_all") ||
+        hasPermission(targetUser, "purchase_order.view_own") ||
+        hasPermission(targetUser, "purchase_order.approve") ||
+        hasPermission(targetUser, "quotations.view_all");
+
+      await Promise.allSettled([
+        ...(allowQuotes
+          ? [
+              (async () => {
+                try {
+                  const qRes = await fetch("/api/quotes", { headers });
+                  if (qRes.ok) {
+                    const qData = await qRes.json();
+                    if (Array.isArray(qData) && qData.length > 0) {
+                      persistedQuoteIdsRef.current = new Set(
+                        qData.map((q: any) => String(q.id || "")).filter(Boolean)
+                      );
+                      setQuotations(qData);
+                      setCurrentQuote(qData[0]);
+                    }
                   }
+                } catch (e) {
+                  console.warn("Could not load quotes from API", e);
                 }
-              } catch (e) {
-                console.warn("Could not load quotes from API", e);
-              }
-            })(),
-          ]
-        : []),
-      (async () => {
-        try {
-          const cRes = await fetch("/api/company", { headers });
-          if (cRes.ok) {
-            const cData = await cRes.json();
-            if (cData && cData.name) setCompany(cData);
+              })(),
+            ]
+          : []),
+        (async () => {
+          try {
+            const cRes = await fetch("/api/company", { headers });
+            if (cRes.ok) {
+              const cData = await cRes.json();
+              if (cData && cData.name) setCompany(cData);
+            }
+          } catch (e) {
+            console.warn("Could not load company from API", e);
           }
-        } catch (e) {
-          console.warn("Could not load company from API", e);
-        }
-      })(),
-      ...(allowVendors
-        ? [
-            (async () => {
-              try {
-                const vRes = await fetch("/api/vendors", { headers });
-                if (vRes.ok) {
-                  const vData = await vRes.json();
-                  if (Array.isArray(vData) && vData.length > 0) setVendors(vData);
+        })(),
+        ...(allowVendors
+          ? [
+              (async () => {
+                try {
+                  const vRes = await fetch("/api/vendors", { headers });
+                  if (vRes.ok) {
+                    const vData = await vRes.json();
+                    if (Array.isArray(vData) && vData.length > 0) setVendors(vData);
+                  }
+                } catch (e) {
+                  console.warn("Could not load vendors from API", e);
                 }
-              } catch (e) {
-                console.warn("Could not load vendors from API", e);
-              }
-            })(),
-          ]
-        : []),
-    ]);
+              })(),
+            ]
+          : []),
+      ]);
+    };
 
-    if (allowSpecs) {
-      try {
-        const sRes = await fetch("/api/spec-profiles", { headers });
-        if (sRes.ok) {
-          const sData = await sRes.json();
-          if (Array.isArray(sData) && sData.length > 0) setSpecProfiles(sData);
-        }
-      } catch (e) {
-        console.warn("Could not load spec profiles from API", e);
-      }
-    }
-
-    if (role === "Admin") {
-      try {
-        const uRes = await fetch("/api/users", { headers });
-        if (uRes.ok) {
-          const uData = await uRes.json();
-          if (Array.isArray(uData) && uData.length > 0) setUsers(uData);
-        }
-      } catch (e) {
-        console.warn("Could not load users from API", e);
-      }
-    }
+    const p = runLoad().finally(() => {
+      loadPersistentInFlightRef.current = null;
+    });
+    loadPersistentInFlightRef.current = p;
+    return p;
   }
+
+  // Lazy-load spec profiles and users only when entering a workspace that uses them
+  useEffect(() => {
+    if (!currentUser || mustChangePassword) return;
+    let token = "";
+    try {
+      const raw = sessionStorage.getItem("aven_tab_session");
+      if (raw) token = JSON.parse(raw)?.token || "";
+    } catch {}
+    const headers: HeadersInit = token ? { "x-tab-session": token } : {};
+
+    if (
+      currentView === "quotation" &&
+      !specsLoadedRef.current &&
+      (hasPermission(currentUser, "quotations.view_all") || hasPermission(currentUser, "quotations.view_own"))
+    ) {
+      specsLoadedRef.current = true;
+      fetch("/api/spec-profiles", { headers })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((sData) => {
+          if (Array.isArray(sData) && sData.length > 0) setSpecProfiles(sData);
+        })
+        .catch(() => {});
+    }
+
+    if (currentView === "settings" && !usersLoadedRef.current && normalizeRole(currentUser.role) === "Admin") {
+      usersLoadedRef.current = true;
+      fetch("/api/users", { headers })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((uData) => {
+          if (Array.isArray(uData) && uData.length > 0) setUsers(uData);
+        })
+        .catch(() => {});
+    }
+  }, [currentUser, currentView, mustChangePassword]);
 
   // Strict Tab-Level Authentication Check (Section 6)
   // When a new tab is opened in the browser, sessionStorage is empty by browser architecture.
@@ -374,7 +431,7 @@ export default function Home() {
   }
 
   // Update & Persist Quotation
-  async function handleSaveQuotation(quote: Quotation) {
+  async function handleSaveQuotation(quote: Quotation, forceOverwrite = false) {
     const idx = quotations.findIndex(
       (q) => q.id === quote.id || q.quotation_no === quote.quotation_no
     );
@@ -389,12 +446,50 @@ export default function Home() {
     setCurrentQuote(quote);
     quoteDirtyRef.current = false;
 
+    const isExisting = persistedQuoteIdsRef.current.has(quote.id);
     try {
-      await fetch("/api/quotes", {
-        method: "PUT",
+      const payload: any = { ...quote };
+      if (!isExisting) {
+        payload.auto_number = true;
+      } else if (forceOverwrite && quoteConflict?.serverQuote) {
+        payload.expected_version = (quoteConflict.serverQuote as any).version;
+      } else if ((quote as any).version !== undefined) {
+        payload.expected_version = (quote as any).version;
+      }
+
+      const res = await fetch("/api/quotes", {
+        method: isExisting ? "PUT" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(quote),
+        body: JSON.stringify(payload),
       });
+      const data = await res.json().catch(() => null);
+
+      if (res.status === 409 && data?.code === "CONCURRENCY_CONFLICT") {
+        setQuoteConflict({
+          message:
+            data.error ||
+            "This quotation was modified by another user while you were editing.",
+          localQuote: quote,
+          serverQuote: data.serverRecord || quote,
+        });
+        return;
+      }
+
+      if (res.ok && data) {
+        persistedQuoteIdsRef.current.add(quote.id);
+        setQuoteConflict(null);
+        const syncedQuote: Quotation = {
+          ...quote,
+          ...(data.quotation_no ? { quotation_no: data.quotation_no } : {}),
+          ...(data.version !== undefined ? { version: data.version } : {}),
+        } as Quotation;
+        setQuotations((prev) =>
+          prev.map((q) => (q.id === quote.id ? syncedQuote : q))
+        );
+        if (currentQuoteRef.current?.id === quote.id) {
+          setCurrentQuote(syncedQuote);
+        }
+      }
     } catch (e) {
       console.warn("Failed to persist quote to database", e);
     }
@@ -832,41 +927,45 @@ export default function Home() {
         return { sessionValid: false, failed: ["session"] };
       }
 
-      // 2. Role-safe parallel refresh of shared core ERP datasets
+      // 2. Refresh only shared core datasets relevant to the active workspace
       const role = normalizeRole(latestUser.role);
-      const allowQuotes =
-        hasPermission(latestUser, "quotations.view_all") ||
-        hasPermission(latestUser, "quotations.view_own");
-      const allowVendors =
-        role === "Admin" ||
-        hasPermission(latestUser, "purchase_order.create") ||
-        hasPermission(latestUser, "purchase_order.view_all") ||
-        hasPermission(latestUser, "purchase_order.view_own") ||
-        hasPermission(latestUser, "purchase_order.approve") ||
-        hasPermission(latestUser, "quotations.view_all");
-      const allowSpecs =
-        hasPermission(latestUser, "quotations.view_all") ||
-        hasPermission(latestUser, "quotations.view_own");
-      const allowUsers = role === "Admin";
+      const needsQuotes =
+        (currentView === "overview" || currentView === "quotation" || currentView === "purchase_orders" || currentView === "finance") &&
+        (hasPermission(latestUser, "quotations.view_all") || hasPermission(latestUser, "quotations.view_own"));
+      const needsVendors =
+        (currentView === "purchase_orders" || currentView === "quotation" || currentView === "overview") &&
+        (role === "Admin" ||
+          hasPermission(latestUser, "purchase_order.create") ||
+          hasPermission(latestUser, "purchase_order.view_all") ||
+          hasPermission(latestUser, "purchase_order.view_own") ||
+          hasPermission(latestUser, "purchase_order.approve") ||
+          hasPermission(latestUser, "quotations.view_all"));
+      const needsSpecs =
+        currentView === "quotation" &&
+        (hasPermission(latestUser, "quotations.view_all") || hasPermission(latestUser, "quotations.view_own"));
+      const needsUsers = currentView === "settings" && role === "Admin";
 
-      const tasks: Promise<void>[] = [
-        (async () => {
-          try {
-            const cRes = await fetch("/api/company", { cache: "no-store", signal, headers });
-            if (cRes.ok) {
-              const cData = await cRes.json();
-              if (cData && cData.name) setCompany(cData);
-            } else {
+      const tasks: Promise<void>[] = [];
+      if (currentView === "settings" || currentView === "quotation" || currentView === "purchase_orders") {
+        tasks.push(
+          (async () => {
+            try {
+              const cRes = await fetch("/api/company", { cache: "no-store", signal, headers });
+              if (cRes.ok) {
+                const cData = await cRes.json();
+                if (cData && cData.name) setCompany(cData);
+              } else {
+                failed.push("company");
+              }
+            } catch (e) {
+              if ((e as Error)?.name === "AbortError") throw e;
               failed.push("company");
             }
-          } catch (e) {
-            if ((e as Error)?.name === "AbortError") throw e;
-            failed.push("company");
-          }
-        })(),
-      ];
+          })()
+        );
+      }
 
-      if (allowQuotes) {
+      if (needsQuotes) {
         tasks.push(
           (async () => {
             try {
@@ -894,7 +993,7 @@ export default function Home() {
         );
       }
 
-      if (allowVendors) {
+      if (needsVendors) {
         tasks.push(
           (async () => {
             try {
@@ -913,7 +1012,7 @@ export default function Home() {
         );
       }
 
-      if (allowSpecs) {
+      if (needsSpecs) {
         tasks.push(
           (async () => {
             try {
@@ -932,7 +1031,7 @@ export default function Home() {
         );
       }
 
-      if (allowUsers) {
+      if (needsUsers) {
         tasks.push(
           (async () => {
             try {
@@ -1093,9 +1192,7 @@ export default function Home() {
       {/* ============================================================ */}
       <div
         id="screen_app_root"
-        className={`${
-          effectiveView === "mail" ? "min-h-screen lg:h-screen lg:overflow-hidden" : "min-h-screen"
-        } flex ${
+        className={`h-dvh overflow-hidden flex ${
           effectiveView === "quotation"
             ? theme === "dark"
               ? "bg-[#09090b] text-zinc-100"
@@ -1109,6 +1206,22 @@ export default function Home() {
         <Sidebar
           currentView={effectiveView}
           onSelectView={(v) => {
+            if (effectiveView === "quotation" && v !== "quotation" && quoteDirtyRef.current) {
+              if (typeof window !== "undefined" && !window.confirm("You have unsaved changes in this quotation. Leave without saving?")) {
+                setMobileMenuOpen(false);
+                return;
+              }
+              quoteDirtyRef.current = false;
+            }
+            if (v !== effectiveView) {
+              setNavHistory((prev) => [...prev.slice(-15), effectiveView]);
+              if (typeof window !== "undefined") {
+                try {
+                  window.history.pushState({ avenView: v }, "");
+                } catch {}
+              }
+            }
+            setQuoteViewOnly(false);
             setCurrentView(v);
             setMobileMenuOpen(false);
           }}
@@ -1137,15 +1250,33 @@ export default function Home() {
           onOpenVendorManagement={() => setIsVendorModalOpen(true)}
         />
 
-        {/* Main App Content */}
+        {/* Main App Content (Fixed Header + Independently Scrollable Workspace) */}
         <main
           className={`flex-1 ml-0 ${
             sidebarCollapsed ? "md:ml-[68px]" : "md:ml-64"
-          } transition-[margin-left] duration-250 ease-out flex flex-col min-w-0 w-full overflow-x-hidden ${
-            effectiveView === "mail" ? "lg:h-full lg:min-h-0 lg:overflow-hidden" : ""
-          }`}
+          } transition-[margin-left] duration-250 ease-out flex flex-col min-w-0 min-h-0 h-full w-full overflow-hidden`}
         >
           <Header
+            canGoBack={effectiveView !== "overview" && effectiveView !== "staff_portal"}
+            onBack={() => {
+              if (effectiveView === "quotation" && quoteDirtyRef.current) {
+                if (typeof window !== "undefined" && !window.confirm("You have unsaved changes in this quotation. Leave without saving?")) {
+                  return;
+                }
+                quoteDirtyRef.current = false;
+              }
+              setQuoteViewOnly(false);
+              const fallbackView: AppView = hasPermission(currentUser, "overview.view")
+                ? "overview"
+                : "staff_portal";
+              if (navHistory.length > 0) {
+                const prev = navHistory[navHistory.length - 1];
+                setNavHistory((h) => h.slice(0, -1));
+                setCurrentView(prev);
+              } else {
+                setCurrentView(fallbackView);
+              }
+            }}
             title={
               effectiveView === "overview"
                 ? "aDash"
@@ -1191,6 +1322,15 @@ export default function Home() {
             onLogout={handleLogout}
           />
 
+          <div
+            data-testid="workspace-scroll-container"
+            className={`flex-1 min-h-0 w-full ${
+              effectiveView === "mail"
+                ? "flex flex-col overflow-y-auto lg:overflow-hidden"
+                : "overflow-y-auto overscroll-y-contain"
+            }`}
+          >
+
           {/* Password Expiry Reminder Banner (<= 5 days remaining) */}
           {showPasswordExpiryBanner && (
             <div className="mx-3 sm:mx-6 mt-3 px-4 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-300 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 no-print">
@@ -1225,6 +1365,54 @@ export default function Home() {
               >
                 ✕
               </button>
+            </div>
+          )}
+
+          {/* Quotation Optimistic Concurrency Conflict Banner */}
+          {quoteConflict && (
+            <div className="mx-3 sm:mx-6 mt-3 px-4 py-2.5 rounded-xl bg-rose-500/15 border border-rose-500/50 text-rose-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 no-print">
+              <span>
+                <strong>Save Conflict:</strong> {quoteConflict.message} Your unsaved changes are preserved.
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  onClick={() => {
+                    const latest = quoteConflict.serverQuote;
+                    setQuotations((prev) =>
+                      prev.map((q) => (q.id === latest.id ? latest : q))
+                    );
+                    setCurrentQuote(latest);
+                    setQuoteConflict(null);
+                  }}
+                  className="px-3 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-white font-semibold text-[11px] cursor-pointer"
+                >
+                  Reload Latest
+                </button>
+                <button
+                  onClick={() => {
+                    const serverVer = (quoteConflict.serverQuote as any)?.version ?? "newer";
+                    if (
+                      typeof window !== "undefined" &&
+                      !window.confirm(
+                        `Another user saved version ${serverVer} of this quotation. Overwrite their changes with yours?`
+                      )
+                    ) {
+                      return;
+                    }
+                    handleSaveQuotation(quoteConflict.localQuote, true);
+                  }}
+                  className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold text-[11px] cursor-pointer"
+                >
+                  Overwrite with My Changes
+                </button>
+                <button
+                  onClick={() => setQuoteConflict(null)}
+                  className="px-1.5 py-1 text-rose-300 hover:text-white cursor-pointer"
+                  aria-label="Dismiss conflict banner"
+                >
+                  ✕
+                </button>
+              </div>
             </div>
           )}
 
@@ -1351,32 +1539,67 @@ export default function Home() {
             </div>
           ) : (
             <div className="w-full flex-1 flex flex-col">
-              <QuotationSystem
-                currentQuote={currentQuote}
-                company={company}
-                allQuotations={quotations}
-                specProfiles={specProfiles}
-                theme={theme}
-                vendors={vendors}
-                canExportPdf={canExportPdf}
-                canSendEmail={canSendEmail}
-                onEmailDocument={(docKind) => openMailForQuotation(currentQuote, docKind)}
-                onOpenVendorModal={() => setIsVendorModalOpen(true)}
-                onUpdateSpecProfiles={(profs) => setSpecProfiles(profs)}
-                onUpdateQuote={(q) => {
-                  quoteDirtyRef.current = q.id === currentQuote.id || q.quotation_no === currentQuote.quotation_no;
-                  setCurrentQuote(q);
-                }}
-                onSaveQuote={handleSaveQuotation}
-                onNewQuote={handleNewQuotation}
-                onReviseQuote={handleReviseQuotation}
-                onDeleteQuote={handleDeleteQuotation}
-                onUpdateCompany={handleUpdateCompany}
+              {currentQuote?.id && (
+                <RecordPresenceBanner
+                  recordType="quotation"
+                  recordId={currentQuote.id}
+                  mode="edit"
+                  knownVersion={(currentQuote as any).version ?? null}
+                  theme={theme}
+                  viewOnly={quoteViewOnly}
+                  onSetViewOnly={setQuoteViewOnly}
+                  onReloadLatest={async () => {
+                    if (
+                      quoteDirtyRef.current &&
+                      typeof window !== "undefined" &&
+                      !window.confirm("Reloading latest version will discard your unsaved edits. Continue?")
+                    ) {
+                      return;
+                    }
+                    try {
+                      const res = await fetch(`/api/quotes?id=${encodeURIComponent(currentQuote.id)}`);
+                      if (res.ok) {
+                        const latest = await res.json();
+                        if (latest?.id) {
+                          quoteDirtyRef.current = false;
+                          setQuoteConflict(null);
+                          setQuotations((prev) => prev.map((q) => (q.id === latest.id ? latest : q)));
+                          setCurrentQuote(latest);
+                        }
+                      }
+                    } catch {}
+                  }}
+                />
+              )}
+              <div className={quoteViewOnly ? "pointer-events-none opacity-85 select-text" : ""}>
+                <QuotationSystem
+                  currentQuote={currentQuote}
+                  company={company}
+                  allQuotations={quotations}
+                  specProfiles={specProfiles}
+                  theme={theme}
+                  vendors={vendors}
+                  canExportPdf={canExportPdf}
+                  canSendEmail={canSendEmail}
+                  onEmailDocument={(docKind) => openMailForQuotation(currentQuote, docKind)}
+                  onOpenVendorModal={() => setIsVendorModalOpen(true)}
+                  onUpdateSpecProfiles={(profs) => setSpecProfiles(profs)}
+                  onUpdateQuote={(q) => {
+                    quoteDirtyRef.current = q.id === currentQuote.id || q.quotation_no === currentQuote.quotation_no;
+                    setCurrentQuote(q);
+                  }}
+                  onSaveQuote={handleSaveQuotation}
+                  onNewQuote={handleNewQuotation}
+                  onReviseQuote={handleReviseQuotation}
+                  onDeleteQuote={handleDeleteQuotation}
+                  onUpdateCompany={handleUpdateCompany}
                 onPrintBothPages={handleExportQuotation}
                 onPrintSinglePage={handleExportSinglePage}
               />
+              </div>
             </div>
           )}
+          </div>
 
           {/* Toast Notification for Export Progress */}
           {exportStatus && (
