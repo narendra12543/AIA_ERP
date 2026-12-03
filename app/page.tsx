@@ -423,10 +423,20 @@ export default function Home() {
     }
   }
 
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    document.documentElement.classList.toggle("light", theme === "light");
+  }, [theme]);
+
   function handleToggleTheme(newTheme: "dark" | "light") {
     setTheme(newTheme);
     if (typeof window !== "undefined") {
       localStorage.setItem("aven_theme", newTheme);
+    }
+    if (typeof document !== "undefined") {
+      document.documentElement.classList.toggle("dark", newTheme === "dark");
+      document.documentElement.classList.toggle("light", newTheme === "light");
     }
   }
 
@@ -1324,7 +1334,7 @@ export default function Home() {
 
           <div
             data-testid="workspace-scroll-container"
-            className={`flex-1 min-h-0 w-full ${
+            className={`flex-1 min-h-0 min-w-0 w-full ${
               effectiveView === "mail"
                 ? "flex flex-col overflow-y-auto lg:overflow-hidden"
                 : "overflow-y-auto overscroll-y-contain"
@@ -1333,17 +1343,17 @@ export default function Home() {
 
           {/* Password Expiry Reminder Banner (<= 5 days remaining) */}
           {showPasswordExpiryBanner && (
-            <div className="mx-3 sm:mx-6 mt-3 px-4 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/40 text-amber-300 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 no-print">
+            <div className="mx-3 sm:mx-6 mt-3 px-4 py-2.5 rounded-[8px] bg-amber-500/10 border border-amber-500/40 text-amber-700 dark:text-amber-300 text-[12px] leading-[18px] flex flex-col sm:flex-row sm:items-center justify-between gap-2 no-print">
               <span>
-                <strong>Password Expiry Reminder:</strong> Your password expires in{" "}
-                <strong>
+                <strong className="font-semibold">Password Expiry Reminder:</strong> Your password expires in{" "}
+                <strong className="font-semibold">
                   {daysUntilPasswordExpiry} day{daysUntilPasswordExpiry === 1 ? "" : "s"}
                 </strong>
                 . Update it early to avoid interruption.
               </span>
               <button
                 onClick={() => setIsChangePasswordOpen(true)}
-                className="px-3 py-1 rounded-lg bg-amber-500 text-black font-bold text-[11px] cursor-pointer self-start sm:self-auto"
+                className="px-3 py-1 rounded-[6px] bg-amber-500 text-zinc-950 font-medium text-[12px] cursor-pointer self-start sm:self-auto"
               >
                 Change Password
               </button>
@@ -1352,11 +1362,11 @@ export default function Home() {
 
           {/* 5-Minute Inactivity Session Warning Banner */}
           {showSessionWarning && (
-            <div className="fixed top-18 right-6 z-50 bg-rose-950/95 border border-rose-500/80 text-rose-200 px-4 py-3 rounded-xl shadow-2xl flex items-center gap-3 backdrop-blur-md animate-in fade-in slide-in-from-top-2 no-print">
+            <div className="fixed top-18 right-6 z-50 bg-rose-950/95 border border-rose-500/80 text-rose-200 px-4 py-3 rounded-[8px] shadow-2xl flex items-center gap-3 backdrop-blur-md animate-in fade-in slide-in-from-top-2 no-print">
               <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0" />
               <div>
-                <p className="text-xs font-bold text-white">Session Expiry Warning</p>
-                <p className="text-[11px] text-rose-300">Your session will expire in 5 minutes due to inactivity.</p>
+                <p className="text-[12px] leading-[18px] font-semibold text-white">Session Expiry Warning</p>
+                <p className="text-[11px] leading-[16px] text-rose-300">Your session will expire in 5 minutes due to inactivity.</p>
               </div>
               <button
                 onClick={() => setShowSessionWarning(false)}

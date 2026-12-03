@@ -72,7 +72,7 @@ export default function AuditLogsModal({ isOpen, onClose, theme = "dark" }: Audi
               <ShieldAlert className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-sm sm:text-base font-bold">Security &amp; Activity Audit Logs</h2>
+              <h2 className="text-sm sm:text-base font-semibold">Security &amp; Activity Audit Logs</h2>
               <p className="text-[11px] text-zinc-400">
                 Total Events: {total} &bull; Passwords, tokens, and secrets are never logged
               </p>
@@ -120,7 +120,7 @@ export default function AuditLogsModal({ isOpen, onClose, theme = "dark" }: Audi
           </select>
           <button
             onClick={() => fetchLogs(1)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 text-black font-bold cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 text-black font-medium cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>Refresh</span>
@@ -132,11 +132,11 @@ export default function AuditLogsModal({ isOpen, onClose, theme = "dark" }: Audi
           <table className="w-full text-left border-collapse text-xs">
             <thead className={isDark ? "bg-zinc-900 text-zinc-300" : "bg-zinc-100 text-zinc-700"}>
               <tr>
-                <th className="p-2.5 font-bold">Timestamp</th>
-                <th className="p-2.5 font-bold">Actor</th>
-                <th className="p-2.5 font-bold">Action</th>
-                <th className="p-2.5 font-bold">Module / Ref</th>
-                <th className="p-2.5 font-bold">Outcome</th>
+                <th className="p-2.5 font-medium">Timestamp</th>
+                <th className="p-2.5 font-medium">Actor</th>
+                <th className="p-2.5 font-medium">Action</th>
+                <th className="p-2.5 font-medium">Module / Ref</th>
+                <th className="p-2.5 font-medium">Outcome</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-800/70">

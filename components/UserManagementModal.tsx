@@ -263,7 +263,7 @@ export default function UserManagementModal({
               <Shield className="w-5 h-5 text-amber-400" />
             </div>
             <div>
-              <h2 className="text-sm sm:text-base font-bold text-white tracking-wide">
+              <h2 className="text-sm sm:text-base font-semibold text-white tracking-wide">
                 User Management &amp; RBAC Permissions
               </h2>
               <p className="text-[10px] sm:text-xs text-zinc-400">
@@ -295,7 +295,7 @@ export default function UserManagementModal({
             <span className="text-xs font-semibold text-zinc-300">System Accounts ({users.length})</span>
             <button
               onClick={() => setShowAddForm(!showAddForm)}
-              className="flex items-center gap-1.5 text-xs font-bold bg-white text-black px-3 py-1.5 rounded-lg hover:bg-zinc-200 transition cursor-pointer"
+              className="flex items-center gap-1.5 text-xs font-medium bg-white text-black px-3 py-1.5 rounded-lg hover:bg-zinc-200 transition cursor-pointer"
             >
               <UserPlus className="w-3.5 h-3.5" />
               <span>{showAddForm ? "Cancel" : "Add User"}</span>
@@ -304,7 +304,7 @@ export default function UserManagementModal({
 
           {showAddForm && (
             <form onSubmit={handleCreateUser} className="p-3 sm:p-4 bg-zinc-900 border border-zinc-800 rounded-lg space-y-3">
-              <h3 className="text-xs font-bold text-white uppercase tracking-wider">Create New Account</h3>
+              <h3 className="text-xs font-semibold text-white uppercase tracking-wider">Create New Account</h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <div>
                   <label className="block text-[11px] font-semibold text-zinc-400 mb-1">Full Name</label>
@@ -401,7 +401,7 @@ export default function UserManagementModal({
                 <button
                   type="submit"
                   disabled={busy}
-                  className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold px-4 py-2 rounded-lg cursor-pointer"
+                  className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium px-4 py-2 rounded-lg cursor-pointer"
                 >
                   <Check className="w-3.5 h-3.5" />
                   <span>Create Account</span>
@@ -414,7 +414,7 @@ export default function UserManagementModal({
           {resetTargetUser && (
             <form onSubmit={submitTempPassword} className="p-3 bg-amber-950/20 border border-amber-700/40 rounded-lg space-y-2 text-xs">
               <div className="flex items-center justify-between">
-                <span className="font-bold text-amber-300">
+                <span className="font-medium text-amber-300">
                   Admin Password Recovery for {resetTargetUser.name} ({resetTargetUser.email})
                 </span>
                 <button type="button" onClick={() => setResetTargetUser(null)} className="text-zinc-400 hover:text-white">
@@ -435,7 +435,7 @@ export default function UserManagementModal({
                 <button
                   type="submit"
                   disabled={busy}
-                  className="bg-amber-500 hover:bg-amber-400 text-black font-bold px-4 py-1.5 rounded cursor-pointer"
+                  className="bg-amber-500 hover:bg-amber-400 text-black font-medium px-4 py-1.5 rounded cursor-pointer"
                 >
                   Set &amp; Force Change
                 </button>
@@ -448,7 +448,7 @@ export default function UserManagementModal({
             <div className="p-3 sm:p-4 bg-zinc-900 border border-indigo-500/40 rounded-lg space-y-3">
               <div className="flex items-center justify-between border-b border-zinc-800 pb-2">
                 <div>
-                  <h3 className="text-xs font-bold text-white">
+                  <h3 className="text-xs font-semibold text-white">
                     Configure Staff Permissions — {editingPermUser.name}
                   </h3>
                   <p className="text-[10px] text-zinc-400">{editingPermUser.email}</p>
@@ -464,7 +464,7 @@ export default function UserManagementModal({
                   return (
                     <div key={group.category} className="p-2.5 rounded-lg bg-black/50 border border-zinc-800 space-y-2">
                       <div className="flex items-center justify-between gap-2 border-b border-zinc-800/70 pb-1.5">
-                        <span className="text-[11px] font-bold text-amber-400">{group.category}</span>
+                        <span className="text-[11px] font-medium text-amber-400">{group.category}</span>
                         <div className="flex items-center gap-2 text-[10px]">
                           <button
                             type="button"
@@ -528,7 +528,7 @@ export default function UserManagementModal({
                   type="button"
                   onClick={savePermissions}
                   disabled={busy}
-                  className="px-4 py-1.5 text-xs font-bold rounded bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer"
+                  className="px-4 py-1.5 text-xs font-medium rounded bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer"
                 >
                   Save Staff Permissions
                 </button>
@@ -550,12 +550,12 @@ export default function UserManagementModal({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-8 h-8 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center font-bold text-xs text-white shrink-0">
+                      <div className="w-8 h-8 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center font-medium text-xs text-white shrink-0">
                         {u.name.slice(0, 2).toUpperCase()}
                       </div>
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-xs font-bold text-white truncate">{u.name}</span>
+                          <span className="text-xs font-medium text-white truncate">{u.name}</span>
                           {isSelf && (
                             <span className="text-[9px] bg-sky-500/10 text-sky-400 border border-sky-500/30 px-1.5 py-0.5 rounded">
                               You

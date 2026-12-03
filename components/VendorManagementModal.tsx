@@ -322,7 +322,7 @@ export default function VendorManagementModal({
               <Building2 className="w-5 h-5 text-amber-500" />
             </div>
             <div>
-              <h2 className="text-sm sm:text-base font-bold">Enterprise Vendor Master Management (PO Suppliers)</h2>
+              <h2 className="text-sm sm:text-base font-semibold">Enterprise Vendor Master Management (PO Suppliers)</h2>
               <p className="text-[11px] opacity-65">Strictly separated from Quotation Clients · Sequence: AIA-VND-XXXXXX</p>
             </div>
           </div>
@@ -333,7 +333,7 @@ export default function VendorManagementModal({
                   resetForm();
                   setIsEditing(true);
                 }}
-                className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-bold text-xs cursor-pointer flex items-center gap-1.5"
+                className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-medium text-xs cursor-pointer flex items-center gap-1.5"
               >
                 <Plus className="w-4 h-4" /> Add Vendor
               </button>
@@ -349,7 +349,7 @@ export default function VendorManagementModal({
           {isEditing ? (
             <form onSubmit={handleSave} className="space-y-4">
               <div className="flex items-center justify-between">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-amber-400">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-400">
                   {editingId ? `Edit Vendor ${vendorCode || ""}` : "Register New Enterprise Vendor (Auto-generates AIA-VND-XXXXXX)"}
                 </h3>
                 <button type="button" onClick={() => setIsEditing(false)} className="text-xs opacity-70 hover:opacity-100 cursor-pointer">
@@ -359,7 +359,7 @@ export default function VendorManagementModal({
 
               {/* Section 1: Basic Vendor Info */}
               <div className={`p-4 rounded-xl border space-y-3 ${cardBg}`}>
-                <div className="text-xs font-bold">1. Basic Vendor Information</div>
+                <div className="text-xs font-medium">1. Basic Vendor Information</div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-[11px] font-semibold mb-1 opacity-75">Legal Company Name *</label>
@@ -416,7 +416,7 @@ export default function VendorManagementModal({
               {/* Section 2 & 3: Address & Tax */}
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 <div className={`p-4 rounded-xl border space-y-3 ${cardBg}`}>
-                  <div className="text-xs font-bold">2. Registered Address</div>
+                  <div className="text-xs font-medium">2. Registered Address</div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="sm:col-span-2">
                       <label className="block text-[11px] font-semibold mb-1 opacity-75">Address Line 1</label>
@@ -442,7 +442,7 @@ export default function VendorManagementModal({
                 </div>
 
                 <div className={`p-4 rounded-xl border space-y-3 ${cardBg}`}>
-                  <div className="text-xs font-bold">3. Tax, Registration & Commercial Terms</div>
+                  <div className="text-xs font-medium">3. Tax, Registration & Commercial Terms</div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-[11px] font-semibold mb-1 opacity-75">GST Type</label>
@@ -479,7 +479,7 @@ export default function VendorManagementModal({
               {/* Section 4 & 5: Bank & Supporting Documents (Permission-Gated) */}
               {canViewBank && (
                 <div className={`p-4 rounded-xl border space-y-3 ${cardBg}`}>
-                  <div className="text-xs font-bold">4. Bank Details & Supporting KYC Documents (Encrypted & Permission-Protected)</div>
+                  <div className="text-xs font-medium">4. Bank Details & Supporting KYC Documents (Encrypted & Permission-Protected)</div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                     <input placeholder="Account Holder Name" value={bankHolder} onChange={(e) => setBankHolder(e.target.value)} className={`h-9 px-3 rounded-lg border text-xs ${inputCls}`} />
                     <input placeholder="Bank Name" value={bankName} onChange={(e) => setBankName(e.target.value)} className={`h-9 px-3 rounded-lg border text-xs ${inputCls}`} />
@@ -507,7 +507,7 @@ export default function VendorManagementModal({
                 <button type="button" onClick={() => setIsEditing(false)} className="px-4 py-2 rounded-lg border border-zinc-700 text-xs font-semibold cursor-pointer">
                   Cancel
                 </button>
-                <button type="submit" className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer">
+                <button type="submit" className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium cursor-pointer">
                   {editingId ? "Update Vendor" : "Register Vendor"}
                 </button>
               </div>
@@ -566,7 +566,7 @@ export default function VendorManagementModal({
                     ) : (
                       paginated.map((v) => (
                         <tr key={v.id} className="hover:bg-zinc-900/40">
-                          <td className="py-2.5 px-3 font-mono font-bold text-amber-400 whitespace-nowrap">
+                          <td className="py-2.5 px-3 font-mono font-medium text-amber-400 whitespace-nowrap">
                             {v.vendor_code || "AIA-VND-LEGACY"}
                           </td>
                           <td className="py-2.5 px-3 font-semibold">{v.name}</td>
@@ -577,7 +577,7 @@ export default function VendorManagementModal({
                           </td>
                           <td className="py-2.5 px-3 font-mono">{v.gstin || "Unregistered"}</td>
                           <td className="py-2.5 px-3 text-center">
-                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
                               (v.approval_status || "Approved") === "Approved"
                                 ? "bg-emerald-500/15 text-emerald-400"
                                 : v.approval_status === "Rejected"
@@ -588,7 +588,7 @@ export default function VendorManagementModal({
                             </span>
                           </td>
                           <td className="py-2.5 px-3 text-center">
-                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
                               (v.operational_status || "Active") === "Active"
                                 ? "bg-sky-500/15 text-sky-400"
                                 : "bg-zinc-700/40 text-zinc-400"
@@ -601,7 +601,7 @@ export default function VendorManagementModal({
                               {onSelectVendor && (v.approval_status || "Approved") === "Approved" && (v.operational_status || "Active") === "Active" && (
                                 <button
                                   onClick={() => { onSelectVendor(v); onClose(); }}
-                                  className="px-2 py-1 rounded bg-amber-500 text-black font-bold text-[10px] cursor-pointer"
+                                  className="px-2 py-1 rounded bg-amber-500 text-black font-medium text-[10px] cursor-pointer"
                                   title="Select for Purchase Order"
                                 >
                                   Select

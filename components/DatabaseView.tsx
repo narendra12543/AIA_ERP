@@ -146,7 +146,7 @@ export default function DatabaseView({
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b pb-4 border-zinc-800">
         <div>
-          <h2 className={`text-base sm:text-lg font-bold flex items-center gap-2 ${textHeader}`}>
+          <h2 className={`text-base sm:text-lg font-semibold flex items-center gap-2 ${textHeader}`}>
             <FileText className="w-5 h-5 text-amber-500" />
             <span>AIA ERP Quotation Master Database</span>
             <span className="text-xs px-2.5 py-0.5 rounded-full font-medium bg-zinc-800 text-zinc-300">
@@ -182,7 +182,7 @@ export default function DatabaseView({
 
           <button
             onClick={exportCSV}
-            className="flex items-center gap-1.5 bg-zinc-800 hover:bg-zinc-700 text-white font-bold text-xs px-3 py-1.5 rounded-lg transition shadow-xs cursor-pointer"
+            className="flex items-center gap-1.5 bg-zinc-800 hover:bg-zinc-700 text-white font-medium text-xs px-3 py-1.5 rounded-lg transition shadow-xs cursor-pointer"
             title="Export filtered records as CSV spreadsheet"
           >
             <Download className="w-3.5 h-3.5" />
@@ -201,7 +201,7 @@ export default function DatabaseView({
       {/* Table (Status column intentionally removed per Section 4 instruction) */}
       <div className="border border-zinc-800 rounded-lg overflow-x-auto w-full">
         <table className="w-full min-w-[850px] text-left text-xs border-collapse">
-          <thead className="bg-zinc-900 border-b border-zinc-800 text-zinc-400 uppercase text-[10px] font-bold">
+          <thead className="bg-zinc-900 border-b border-zinc-800 text-zinc-400 uppercase text-[10px] font-medium">
             <tr>
               <th className="py-2.5 px-3">Quotation No</th>
               <th className="py-2.5 px-3">Date</th>
@@ -227,14 +227,14 @@ export default function DatabaseView({
                   onClick={() => onSelectQuotation(q)}
                   className={`transition cursor-pointer group ${rowHover}`}
                 >
-                  <td className="py-2.5 px-3 font-mono font-bold text-white group-hover:text-amber-400">
+                  <td className="py-2.5 px-3 font-mono font-medium text-white group-hover:text-amber-400">
                     {q.quotation_no}
                   </td>
                   <td className="py-2.5 px-3 font-mono text-zinc-400">
                     {formatIsoToDdMmYyyy(q.date)}
                   </td>
                   <td className="py-2.5 px-3 font-semibold text-zinc-100 max-w-[260px] break-words">
-                    <div className="font-bold text-zinc-100 leading-tight">{q.client_name || "Client Name"}</div>
+                    <div className="font-medium text-zinc-100 leading-tight">{q.client_name || "Client Name"}</div>
                     {q.client_contact && (
                       <div className="text-[10px] text-zinc-400 font-mono mt-0.5">Ph: {q.client_contact}</div>
                     )}
@@ -253,7 +253,7 @@ export default function DatabaseView({
                   <td className="py-2.5 px-3 text-right font-mono text-zinc-400">
                     {inr.format(q.tax_amount || 0)}
                   </td>
-                  <td className="py-2.5 px-3 text-right font-mono font-bold text-white">
+                  <td className="py-2.5 px-3 text-right font-mono font-medium text-white">
                     {inr.format(q.total || 0)}
                   </td>
                   <td className="py-2.5 px-3 text-center" onClick={(e) => e.stopPropagation()}>
@@ -348,7 +348,7 @@ export default function DatabaseView({
             <div className="flex items-center justify-between border-b border-zinc-800 pb-3">
               <div className="flex items-center gap-2 text-rose-400">
                 <AlertTriangle className="w-5 h-5 shrink-0" />
-                <h3 className="text-sm font-bold">Confirm Quotation Deletion</h3>
+                <h3 className="text-sm font-semibold">Confirm Quotation Deletion</h3>
               </div>
               <button
                 onClick={() => setDeleteConfirmQuote(null)}
@@ -376,7 +376,7 @@ export default function DatabaseView({
               </button>
               <button
                 onClick={confirmDelete}
-                className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white transition shadow-sm cursor-pointer"
+                className="px-3.5 py-1.5 rounded-lg text-xs font-medium bg-rose-600 hover:bg-rose-500 text-white transition shadow-sm cursor-pointer"
               >
                 Delete Quotation
               </button>

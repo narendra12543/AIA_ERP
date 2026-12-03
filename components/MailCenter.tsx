@@ -227,6 +227,26 @@ export default function MailCenter({
 
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+
+  // Lock background workspace scrolling & support Escape key when aMail mobile drawer is open
+  useEffect(() => {
+    if (!mobileDrawerOpen || typeof document === "undefined") return;
+    const prevBodyOverflow = document.body.style.overflow;
+    const ws = document.querySelector('[data-testid="workspace-scroll-container"]') as HTMLElement | null;
+    const prevWsOverflow = ws ? ws.style.overflow : "";
+    document.body.style.overflow = "hidden";
+    if (ws) ws.style.overflow = "hidden";
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileDrawerOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = prevBodyOverflow;
+      if (ws) ws.style.overflow = prevWsOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [mobileDrawerOpen]);
   const [mailSidebarCollapsed, setMailSidebarCollapsed] = useState(false);
   const [mailSidebarWidth, setMailSidebarWidth] = useState<number>(224);
   const [mailListWidth, setMailListWidth] = useState<number | null>(null);
@@ -1301,20 +1321,34 @@ export default function MailCenter({
             </button>
 
             <div className="hidden lg:flex items-center gap-2 shrink-0">
-              <Mail className="w-4 h-4 text-amber-400" />
-              <span className="text-sm font-bold">aMail</span>
+              <Mail className="w-4 h-4 text-amber-500" />
+              <span className="text-[15px] leading-[22px] font-semibold">aMail</span>
             </div>
 
-            {/* Mobile compact active mailbox + current folder label */}
-            <div className="lg:hidden flex items-center gap-1.5 min-w-0">
+            {/* Mobile compact active mailbox + full email / folder */}
+            <button
+              type="button"
+              onClick={() => setMobileDrawerOpen(true)}
+              className="lg:hidden flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+              title={activeMailbox?.email_address || shortMbxTitle}
+            >
               <span
                 className={`w-2 h-2 rounded-full shrink-0 ${
-                  activeMailbox?.connection_status === "Connected" ? "bg-emerald-400" : "bg-amber-400"
+                  activeMailbox?.connection_status === "Connected" ? "bg-emerald-500" : "bg-amber-500"
                 }`}
               />
-              <span className="text-xs font-bold truncate">{shortMbxTitle}</span>
-              <span className="text-[11px] opacity-60 truncate">&bull; {currentLocationLabel}</span>
-            </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-[13px] leading-[18px] font-medium truncate">{shortMbxTitle}</span>
+                  <span className="text-[11px] leading-[16px] text-zinc-500 dark:text-zinc-400 shrink-0">&bull; {currentLocationLabel}</span>
+                </div>
+                {activeMailbox?.email_address && (
+                  <div className="text-[11px] leading-[14px] text-zinc-500 dark:text-zinc-400 truncate">
+                    {activeMailbox.email_address}
+                  </div>
+                )}
+              </div>
+            </button>
 
             {/* Desktop single canonical Mailbox Dropdown */}
             {mailboxes.length > 0 && (
@@ -1482,38 +1516,86 @@ export default function MailCenter({
         )}
       </div>
 
-      {/* MOBILE UNIFIED HAMBURGER DRAWER (<lg) */}
+      {/* MOBILE UNIFIED HAMBURGER DRAWER (<lg) — Fixed Header + Scrollable Body */}
       {mobileDrawerOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
+        <div
+          className="fixed inset-0 z-50 lg:hidden flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label="aMail navigation"
+        >
           <div
-            className="fixed inset-0 bg-black/60 backdrop-blur-xs"
+            className="fixed inset-0 bg-black/65 backdrop-blur-[2px]"
             onClick={() => setMobileDrawerOpen(false)}
           />
-          <div className={`relative z-10 w-72 max-w-[85vw] h-full p-3 border-r flex flex-col gap-3 overflow-y-auto ${cardCls}`}>
-            <div className="flex items-center justify-between pb-2 border-b border-zinc-800/40">
-              <span className="text-xs font-bold flex items-center gap-1.5">
-                <Mail className="w-4 h-4 text-amber-400" /> aMail
+          <div
+            data-testid="amail-mobile-drawer"
+            className={`relative z-10 w-[85vw] max-w-[320px] h-[100dvh] border-r flex flex-col overflow-hidden ${cardCls}`}
+          >
+            {/* Fixed Drawer Header (Never Scrolls Out of View) */}
+            <div
+              data-testid="amail-mobile-drawer-header"
+              className={`shrink-0 flex items-center justify-between px-4 py-3 border-b ${
+                isDark ? "border-zinc-800 bg-[#111216]" : "border-zinc-200 bg-white"
+              }`}
+            >
+              <span className="text-[15px] leading-[22px] font-semibold flex items-center gap-2">
+                <Mail className="w-4 h-4 text-amber-500 shrink-0" />
+                <span>aMail</span>
               </span>
               <button
                 type="button"
+                data-testid="amail-mobile-drawer-close"
                 onClick={() => setMobileDrawerOpen(false)}
-                className="p-1 rounded hover:bg-zinc-800 cursor-pointer"
+                className={`min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-[6px] transition-colors cursor-pointer ${
+                  isDark ? "text-zinc-400 hover:text-white hover:bg-zinc-800" : "text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100"
+                }`}
                 aria-label="Close Mail Menu"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Single Mobile Mailbox Dropdown */}
-            {mailboxes.length > 0 && (
-              <div className="space-y-1">
-                <div className="text-[10px] font-bold uppercase tracking-wider opacity-60 px-1">Mailbox</div>
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`w-2 h-2 rounded-full shrink-0 ${
-                      activeMailbox?.connection_status === "Connected" ? "bg-emerald-400" : "bg-amber-400"
-                    }`}
-                  />
+            {/* Independently Scrollable Drawer Body */}
+            <div
+              data-testid="amail-mobile-drawer-body"
+              className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 pb-[calc(20px+env(safe-area-inset-bottom,0px))] space-y-4"
+            >
+              {/* Responsive Mobile Mailbox Selector (Full Email Visible, Zero Clipping) */}
+              {mailboxes.length > 0 && (
+                <div className={`p-2.5 rounded-[8px] border space-y-2 ${isDark ? "bg-zinc-900/60 border-zinc-800" : "bg-zinc-50 border-zinc-200"}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] leading-[16px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                      Mailbox
+                    </span>
+                    <span className={`inline-flex items-center gap-1.5 text-[11px] leading-[16px] font-medium ${
+                      activeMailbox?.connection_status === "Connected"
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : "text-amber-600 dark:text-amber-400"
+                    }`}>
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          activeMailbox?.connection_status === "Connected" ? "bg-emerald-500" : "bg-amber-500"
+                        }`}
+                      />
+                      {activeMailbox?.connection_status || "Pending"}
+                    </span>
+                  </div>
+
+                  {activeMailbox && (
+                    <div className="min-w-0">
+                      <div className="text-[13px] leading-[18px] font-medium truncate">
+                        {shortMbxTitle}
+                      </div>
+                      <div
+                        data-testid="amail-mobile-active-email"
+                        className="text-[12px] leading-[18px] text-zinc-500 dark:text-zinc-400 break-all"
+                      >
+                        {activeMailbox.email_address}
+                      </div>
+                    </div>
+                  )}
+
                   <select
                     aria-label="Mobile Select Mailbox"
                     value={activeMailbox?.id || ""}
@@ -1527,141 +1609,143 @@ export default function MailCenter({
                         setMobileDrawerOpen(false);
                       }
                     }}
-                    className={`flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border text-xs font-semibold ${inputCls}`}
+                    className={`w-full min-w-0 min-h-[44px] px-2.5 py-2 rounded-[6px] border text-[16px] md:text-[13px] font-normal ${inputCls}`}
                   >
                     {mailboxes.map((m) => {
                       const s = String(m.email_address || "").split("@")[0];
                       const lbl = s.charAt(0).toUpperCase() + s.slice(1);
                       return (
                         <option key={m.id} value={m.id}>
-                          {lbl} — {m.email_address}
+                          {lbl} ({m.email_address})
                         </option>
                       );
                     })}
                   </select>
                 </div>
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={handleOpenBlankCompose}
-              className="w-full py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Send className="w-3.5 h-3.5" /> Compose
-            </button>
-
-            {/* Individual Zoho Provider Folders */}
-            <div className="space-y-0.5">
-              <div className="text-[10px] font-bold uppercase tracking-wider opacity-60 px-1 pb-1">
-                Mail Folders
-              </div>
-              {loadingFolders && folders.length === 0 ? (
-                <div className="px-2 py-1.5 text-[11px] opacity-60">Loading folders...</div>
-              ) : folders.length === 0 ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setClientMode(false);
-                    setActiveTab("inbox");
-                    setMobileDrawerOpen(false);
-                  }}
-                  className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-2 cursor-pointer ${
-                    activeTab === "inbox" ? "bg-amber-500/15 text-amber-400 font-semibold" : "hover:bg-zinc-800/40"
-                  }`}
-                >
-                  <Inbox className="w-3.5 h-3.5" /> Inbox
-                </button>
-              ) : (
-                folders.map((f) => {
-                  const Icon = getZohoFolderIcon(f);
-                  const isAct = activeTab === "inbox" && !clientMode && activeFolderId === f.folderId;
-                  return (
-                    <button
-                      key={f.folderId}
-                      type="button"
-                      onClick={() => {
-                        setActiveFolderId(f.folderId);
-                        setClientMode(false);
-                        setActiveTab("inbox");
-                        setMobileDrawerOpen(false);
-                      }}
-                      className={`w-full px-2.5 py-1.5 rounded-lg text-xs flex items-center justify-between gap-2 cursor-pointer ${
-                        isAct ? "bg-amber-500/15 text-amber-400 font-semibold" : "hover:bg-zinc-800/40"
-                      }`}
-                    >
-                      <span className="flex items-center gap-2 min-w-0">
-                        <Icon className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">{f.folderName}</span>
-                      </span>
-                      {f.unreadCount > 0 && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500 text-zinc-950 font-bold">
-                          {f.unreadCount}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })
               )}
-            </div>
 
-            {/* ERP Tools (clearly distinguished from Zoho folders) */}
-            <div className="space-y-0.5 pt-2 border-t border-zinc-800/40">
-              <div className="text-[10px] font-bold uppercase tracking-wider opacity-60 px-1 pb-1">
-                ERP Tools
-              </div>
-              {(
-                [
-                  { id: "drafts", label: `ERP Drafts (${drafts.length})`, icon: FileEdit },
-                  { id: "history", label: `ERP Sent History (${history.length})`, icon: Clock },
-                  { id: "templates", label: `ERP Templates (${templates.length})`, icon: FileText },
-                  { id: "signatures", label: `Signatures (${signatures.length})`, icon: PenTool },
-                ] as const
-              ).map((item) => {
-                const Icon = item.icon;
-                return (
+              <button
+                type="button"
+                onClick={handleOpenBlankCompose}
+                className="w-full min-h-[44px] py-2 rounded-[6px] bg-amber-500 hover:bg-amber-400 text-zinc-950 text-[13px] leading-[20px] font-medium flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Send className="w-4 h-4" /> Compose
+              </button>
+
+              {/* Individual Zoho Provider Folders */}
+              <div className="space-y-1">
+                <div className="text-[11px] leading-[16px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400 px-1 pb-1">
+                  Mail Folders
+                </div>
+                {loadingFolders && folders.length === 0 ? (
+                  <div className="px-2 py-2 text-[12px] text-zinc-500 dark:text-zinc-400">Loading folders...</div>
+                ) : folders.length === 0 ? (
                   <button
-                    key={item.id}
                     type="button"
                     onClick={() => {
                       setClientMode(false);
-                      setActiveTab(item.id);
+                      setActiveTab("inbox");
                       setMobileDrawerOpen(false);
                     }}
-                    className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer flex items-center gap-2 ${
-                      activeTab === item.id ? "bg-amber-500/15 text-amber-400 font-semibold" : "hover:bg-zinc-800/40"
+                    className={`w-full min-h-[40px] px-2.5 py-2 rounded-[6px] text-[13px] leading-[20px] font-medium flex items-center gap-2 cursor-pointer ${
+                      activeTab === "inbox" ? "bg-amber-500/15 text-amber-600 dark:text-amber-400" : "hover:bg-zinc-100 dark:hover:bg-zinc-800/60"
                     }`}
                   >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span>{item.label}</span>
+                    <Inbox className="w-4 h-4" /> Inbox
                   </button>
-                );
-              })}
-              <button
-                type="button"
-                onClick={() => {
-                  setClientMode(true);
-                  setActiveTab("inbox");
-                  setMobileDrawerOpen(false);
-                }}
-                className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer flex items-center gap-2 ${
-                  activeTab === "inbox" && clientMode ? "bg-amber-500/15 text-amber-400 font-semibold" : "hover:bg-zinc-800/40"
-                }`}
-              >
-                <UserCheck className="w-3.5 h-3.5 shrink-0" /> Client Emails
-              </button>
-              {canEditSettings && onOpenAdminSettings && (
+                ) : (
+                  folders.map((f) => {
+                    const Icon = getZohoFolderIcon(f);
+                    const isAct = activeTab === "inbox" && !clientMode && activeFolderId === f.folderId;
+                    return (
+                      <button
+                        key={f.folderId}
+                        type="button"
+                        onClick={() => {
+                          setActiveFolderId(f.folderId);
+                          setClientMode(false);
+                          setActiveTab("inbox");
+                          setMobileDrawerOpen(false);
+                        }}
+                        className={`w-full min-h-[40px] px-2.5 py-2 rounded-[6px] text-[13px] leading-[20px] font-medium flex items-center justify-between gap-2 cursor-pointer ${
+                          isAct ? "bg-amber-500/15 text-amber-600 dark:text-amber-400" : "hover:bg-zinc-100 dark:hover:bg-zinc-800/60"
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <Icon className="w-4 h-4 shrink-0" />
+                          <span className="truncate">{f.folderName}</span>
+                        </span>
+                        {f.unreadCount > 0 && (
+                          <span className="text-[11px] leading-[16px] px-1.5 py-0.5 rounded-full bg-amber-500 text-zinc-950 font-medium tabular-nums">
+                            {f.unreadCount}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* ERP Tools (clearly distinguished from Zoho folders) */}
+              <div className="space-y-1 pt-3 border-t border-zinc-200 dark:border-zinc-800">
+                <div className="text-[11px] leading-[16px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400 px-1 pb-1">
+                  ERP Tools
+                </div>
+                {(
+                  [
+                    { id: "drafts", label: `ERP Drafts (${drafts.length})`, icon: FileEdit },
+                    { id: "history", label: `ERP Sent History (${history.length})`, icon: Clock },
+                    { id: "templates", label: `ERP Templates (${templates.length})`, icon: FileText },
+                    { id: "signatures", label: `Signatures (${signatures.length})`, icon: PenTool },
+                  ] as const
+                ).map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        setClientMode(false);
+                        setActiveTab(item.id);
+                        setMobileDrawerOpen(false);
+                      }}
+                      className={`w-full min-h-[40px] text-left px-2.5 py-2 rounded-[6px] text-[13px] leading-[20px] font-medium cursor-pointer flex items-center gap-2 ${
+                        activeTab === item.id ? "bg-amber-500/15 text-amber-600 dark:text-amber-400" : "hover:bg-zinc-100 dark:hover:bg-zinc-800/60"
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
                 <button
                   type="button"
                   onClick={() => {
+                    setClientMode(true);
+                    setActiveTab("inbox");
                     setMobileDrawerOpen(false);
-                    onOpenAdminSettings();
                   }}
-                  className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer hover:bg-zinc-800/40 flex items-center gap-2 text-amber-400"
+                  className={`w-full min-h-[40px] text-left px-2.5 py-2 rounded-[6px] text-[13px] leading-[20px] font-medium cursor-pointer flex items-center gap-2 ${
+                    activeTab === "inbox" && clientMode ? "bg-amber-500/15 text-amber-600 dark:text-amber-400" : "hover:bg-zinc-100 dark:hover:bg-zinc-800/60"
+                  }`}
                 >
-                  <Settings className="w-3.5 h-3.5 shrink-0" /> Manage Mail Accounts
+                  <UserCheck className="w-4 h-4 shrink-0" />
+                  <span className="truncate">Client Emails</span>
                 </button>
-              )}
+                {canEditSettings && onOpenAdminSettings && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileDrawerOpen(false);
+                      onOpenAdminSettings();
+                    }}
+                    className="w-full min-h-[40px] text-left px-2.5 py-2 rounded-[6px] text-[13px] leading-[20px] font-medium cursor-pointer hover:bg-zinc-100 dark:hover:bg-zinc-800/60 flex items-center gap-2 text-amber-600 dark:text-amber-400"
+                  >
+                    <Settings className="w-4 h-4 shrink-0" />
+                    <span className="truncate">Manage Mail Accounts</span>
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>
@@ -1698,7 +1782,7 @@ export default function MailCenter({
             type="button"
             onClick={handleOpenBlankCompose}
             title="Compose New Email"
-            className={`w-full py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer shrink-0 ${
+            className={`w-full py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer shrink-0 ${
               mailSidebarCollapsed ? "px-0" : "px-3"
             }`}
           >
@@ -1709,7 +1793,7 @@ export default function MailCenter({
           {/* Individual Zoho Provider Folders */}
           <div className="space-y-0.5 flex-1 overflow-y-auto min-h-0 overscroll-contain pr-0.5">
             {!mailSidebarCollapsed && (
-              <div className="text-[10px] font-bold uppercase tracking-wider opacity-60 px-2 py-1">
+              <div className="text-[10px] font-medium uppercase tracking-wider opacity-60 px-2 py-1">
                 Mail Folders
               </div>
             )}
@@ -1751,7 +1835,7 @@ export default function MailCenter({
                       {!mailSidebarCollapsed && <span className="truncate">{f.folderName}</span>}
                     </span>
                     {!mailSidebarCollapsed && f.unreadCount > 0 && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500 text-zinc-950 font-bold shrink-0">
+                      <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500 text-zinc-950 font-medium shrink-0">
                         {f.unreadCount}
                       </span>
                     )}
@@ -1763,7 +1847,7 @@ export default function MailCenter({
             {/* ERP Tools */}
             <div className="pt-2 mt-2 border-t border-zinc-800/40 space-y-0.5">
               {!mailSidebarCollapsed && (
-                <div className="text-[10px] font-bold uppercase tracking-wider opacity-60 px-2 py-1">
+                <div className="text-[10px] font-medium uppercase tracking-wider opacity-60 px-2 py-1">
                   ERP Tools
                 </div>
               )}
@@ -1878,7 +1962,7 @@ export default function MailCenter({
                   type="button"
                   disabled={sending}
                   onClick={handleSendEmail}
-                  className="px-4 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white cursor-pointer flex items-center gap-1.5"
+                  className="px-4 py-1.5 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white cursor-pointer flex items-center gap-1.5"
                 >
                   <Send className="w-3.5 h-3.5" /> {sending ? "Sending..." : "Send"}
                 </button>
@@ -2373,7 +2457,7 @@ export default function MailCenter({
                     <button
                       type="button"
                       onClick={() => (editor?.chain().focus() as any).setMark("textStyle", { fontSize: "8pt" }).run()}
-                      className="px-1.5 py-1 rounded hover:bg-emerald-500/20 text-[10px] font-bold cursor-pointer"
+                      className="px-1.5 py-1 rounded hover:bg-emerald-500/20 text-[10px] font-medium cursor-pointer"
                       title="Subscript / Small"
                     >
                       X₂
@@ -2381,7 +2465,7 @@ export default function MailCenter({
                     <button
                       type="button"
                       onClick={() => (editor?.chain().focus() as any).setMark("textStyle", { fontSize: "9pt" }).run()}
-                      className="px-1.5 py-1 rounded hover:bg-emerald-500/20 text-[10px] font-bold cursor-pointer"
+                      className="px-1.5 py-1 rounded hover:bg-emerald-500/20 text-[10px] font-medium cursor-pointer"
                       title="Superscript / Note"
                     >
                       X²
@@ -2564,7 +2648,7 @@ export default function MailCenter({
             {aiDiff && (
               <div className="p-4 rounded-xl border border-indigo-500/40 bg-indigo-500/10 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-bold text-indigo-300">
+                  <div className="flex items-center gap-2 text-xs font-medium text-indigo-300">
                     <Sparkles className="w-4 h-4" />
                     AI Suggestion Review ({aiDiff.mode} · {aiDiff.providerUsed})
                   </div>
@@ -2595,11 +2679,11 @@ export default function MailCenter({
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
                   <div className={`p-3 rounded-lg border ${isDark ? "bg-zinc-950 border-zinc-800" : "bg-white border-slate-200"}`}>
-                    <div className="text-[10px] font-bold uppercase opacity-60 mb-1">Original</div>
+                    <div className="text-[10px] font-medium uppercase opacity-60 mb-1">Original</div>
                     <div className="whitespace-pre-wrap">{aiDiff.originalText}</div>
                   </div>
                   <div className={`p-3 rounded-lg border ${isDark ? "bg-zinc-950 border-indigo-500/40" : "bg-white border-indigo-300"}`}>
-                    <div className="text-[10px] font-bold uppercase text-indigo-400 mb-1">AI Improved</div>
+                    <div className="text-[10px] font-medium uppercase text-indigo-400 mb-1">AI Improved</div>
                     <div className="whitespace-pre-wrap">{aiDiff.improvedText}</div>
                   </div>
                 </div>
@@ -2758,7 +2842,7 @@ export default function MailCenter({
                 }`}
               >
                 <div className="min-w-0">
-                  <div className="text-xs font-bold truncate">{d.subject || "(No subject)"}</div>
+                  <div className="text-xs font-medium truncate">{d.subject || "(No subject)"}</div>
                   <div className="text-[11px] opacity-70 truncate">
                     To: {d.to_emails || "Unspecified"} · {d.document_type || "General"}
                   </div>
@@ -2840,7 +2924,7 @@ export default function MailCenter({
                   <tr key={h.id} className={`border-b ${isDark ? "border-zinc-800/70" : "border-slate-100"}`}>
                     <td className="py-2.5 pr-3">
                       <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-medium uppercase ${
                           h.status === "sent" ? "bg-emerald-500/15 text-emerald-400" : "bg-rose-500/15 text-rose-400"
                         }`}
                       >
@@ -2867,7 +2951,7 @@ export default function MailCenter({
       {activeTab === "templates" && (
         <div className={`${cardCls} rounded-xl p-4 space-y-4`}>
           <div className="flex items-center justify-between">
-            <h3 className="text-xs font-bold uppercase tracking-wider opacity-75">
+            <h3 className="text-xs font-semibold uppercase tracking-wider opacity-75">
               B2B Email Templates ({templates.length})
             </h3>
             {canManageTemplates && (
@@ -2938,7 +3022,7 @@ export default function MailCenter({
               >
                 <div>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold">{t.name}</span>
+                    <span className="text-xs font-medium">{t.name}</span>
                     <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400">{t.category}</span>
                   </div>
                   <div className="text-[11px] opacity-70 mt-1 truncate">{t.subject_template || t.subject}</div>
@@ -2983,7 +3067,7 @@ export default function MailCenter({
           <div className="bg-white text-zinc-900 rounded-xl max-w-3xl w-full max-h-[85vh] flex flex-col overflow-hidden shadow-2xl">
             <div className="px-4 py-3 border-b flex items-center justify-between bg-slate-50">
               <div>
-                <div className="text-xs font-bold">{subject || "(No Subject)"}</div>
+                <div className="text-xs font-medium">{subject || "(No Subject)"}</div>
                 <div className="text-[11px] text-slate-500">
                   To: {[...toChips, ...parseEmailList(toInput)].join(", ") || "-"}
                 </div>
