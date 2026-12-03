@@ -64,9 +64,23 @@ export default function Header({
             : "bg-white/95 border-[#E2E4E8] text-[#18181B]"
         } backdrop-blur-md flex items-center justify-between gap-2 sm:gap-3 z-30 no-print select-none`}
       >
-        {/* Left: Top Quick Actions Row (Back Arrow | Quick Refresh) above Menu + AVEN360 Branding Row */}
-        <div className="flex flex-col justify-center min-w-0">
-          <div className="flex items-center gap-2 h-7 md:h-[22px]">
+        {/* Left: Mobile Hamburger + Compact Quick Actions (Back | Refresh) + Stacked Branding */}
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={onToggleMobileMenu}
+            className={`inline-flex items-center justify-center min-w-[36px] min-h-[36px] -ml-1.5 rounded-md md:hidden shrink-0 transition-colors duration-150 cursor-pointer ${
+              isDark
+                ? "text-[#A1A1AA] hover:bg-[#1D1F23] hover:text-[#F4F4F5]"
+                : "text-[#71717A] hover:bg-zinc-100 hover:text-[#18181B]"
+            }`}
+            aria-label="Toggle navigation drawer"
+            title="Open menu"
+          >
+            <Menu className="w-4 h-4" />
+          </button>
+
+          <div className="flex items-center gap-1.5 shrink-0">
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
@@ -75,7 +89,7 @@ export default function Header({
                   onClick={canGoBack && onBack ? onBack : undefined}
                   disabled={!canGoBack || !onBack}
                   aria-label="Back"
-                  className={`inline-flex items-center justify-center min-w-[32px] min-h-[28px] md:min-w-0 md:min-h-0 p-1 md:p-0.5 rounded transition-colors duration-150 ${
+                  className={`inline-flex items-center justify-center min-w-[30px] min-h-[30px] md:min-w-[24px] md:min-h-[24px] p-1 md:p-0.5 rounded transition-colors duration-150 ${
                     canGoBack && onBack
                       ? isDark
                         ? "text-[#A1A1AA] hover:text-amber-400 cursor-pointer"
@@ -103,7 +117,7 @@ export default function Header({
                     disabled={effectiveIsRefreshing}
                     aria-label="Quick Refresh"
                     aria-busy={effectiveIsRefreshing}
-                    className={`inline-flex items-center justify-center min-w-[32px] min-h-[28px] md:min-w-0 md:min-h-0 p-1 md:p-0.5 rounded transition-colors duration-150 disabled:opacity-60 cursor-pointer ${
+                    className={`inline-flex items-center justify-center min-w-[30px] min-h-[30px] md:min-w-[24px] md:min-h-[24px] p-1 md:p-0.5 rounded transition-colors duration-150 disabled:opacity-60 cursor-pointer ${
                       isDark
                         ? "text-[#A1A1AA] hover:text-amber-400"
                         : "text-[#71717A] hover:text-amber-600"
@@ -117,36 +131,21 @@ export default function Header({
             )}
           </div>
 
-          <div className="flex items-center gap-2 min-w-0">
-            <button
-              type="button"
-              onClick={onToggleMobileMenu}
-              className={`inline-flex items-center justify-center min-w-[36px] min-h-[36px] -ml-1.5 rounded-md md:hidden transition-colors duration-150 cursor-pointer ${
-                isDark
-                  ? "text-[#A1A1AA] hover:bg-[#1D1F23] hover:text-[#F4F4F5]"
-                  : "text-[#71717A] hover:bg-zinc-100 hover:text-[#18181B]"
+          <div className="min-w-0 flex flex-col justify-center">
+            <span
+              className={`block text-[14px] sm:text-[15px] font-semibold tracking-tight leading-tight truncate ${
+                isDark ? "text-[#F4F4F5]" : "text-[#18181B]"
               }`}
-              aria-label="Toggle navigation drawer"
-              title="Open menu"
             >
-              <Menu className="w-4 h-4" />
-            </button>
-            <div className="min-w-0 truncate">
-              <span
-                className={`block text-[14px] sm:text-[15px] font-semibold tracking-tight leading-tight truncate ${
-                  isDark ? "text-[#F4F4F5]" : "text-[#18181B]"
-                }`}
-              >
-                Aven360 ERP
-              </span>
-              <span
-                className={`hidden sm:block text-[10px] font-normal leading-tight truncate ${
-                  isDark ? "text-[#A1A1AA]" : "text-[#71717A]"
-                }`}
-              >
-                Enterprise Management System
-              </span>
-            </div>
+              Aven360 ERP
+            </span>
+            <span
+              className={`hidden sm:block text-[10px] font-normal leading-tight truncate ${
+                isDark ? "text-[#A1A1AA]" : "text-[#71717A]"
+              }`}
+            >
+              Enterprise Management System
+            </span>
           </div>
         </div>
 
