@@ -58,14 +58,14 @@ export default function Header({
   return (
     <TooltipProvider delayDuration={150}>
       <header
-        className={`shrink-0 px-3 sm:px-6 py-1 sm:py-1.5 border-b ${
+        className={`shrink-0 px-2.5 sm:px-6 py-1.5 border-b ${
           isDark
             ? "bg-[#101113]/95 border-[#2A2C30] text-[#F4F4F5]"
             : "bg-white/95 border-[#E2E4E8] text-[#18181B]"
-        } backdrop-blur-md flex items-center justify-between gap-2 sm:gap-3 z-30 no-print select-none`}
+        } backdrop-blur-md flex items-center justify-between gap-1.5 sm:gap-3 z-30 no-print select-none`}
       >
         {/* Left: Mobile Hamburger + Compact Quick Actions (Back | Refresh) + Stacked Branding */}
-        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+        <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
           <button
             type="button"
             onClick={onToggleMobileMenu}
@@ -133,14 +133,14 @@ export default function Header({
 
           <div className="min-w-0 flex flex-col justify-center">
             <span
-              className={`block text-[14px] sm:text-[15px] font-semibold tracking-tight leading-tight truncate ${
+              className={`block text-[16px] leading-[22px] font-semibold tracking-[-0.01em] truncate ${
                 isDark ? "text-[#F4F4F5]" : "text-[#18181B]"
               }`}
             >
               Aven360 ERP
             </span>
             <span
-              className={`hidden sm:block text-[10px] font-normal leading-tight truncate ${
+              className={`hidden sm:block text-[11px] leading-[16px] font-normal truncate ${
                 isDark ? "text-[#A1A1AA]" : "text-[#71717A]"
               }`}
             >
@@ -166,8 +166,8 @@ export default function Header({
                 className={`${
                   isDark
                     ? "bg-zinc-900 border-zinc-800 text-zinc-200 placeholder-zinc-500 focus:border-amber-500/60"
-                    : "bg-zinc-100 border-zinc-300 text-zinc-900 placeholder-zinc-400 focus:border-blue-500"
-                } border rounded-lg pl-8 pr-3 py-1.5 text-xs w-48 lg:w-64 focus:outline-none transition-colors duration-150`}
+                    : "bg-zinc-100 border-zinc-300 text-zinc-900 placeholder-zinc-400 focus:border-amber-500"
+                } h-[36px] border rounded-[6px] pl-8 pr-3 text-[13px] leading-[20px] font-normal w-48 lg:w-64 focus:outline-none transition-colors duration-150`}
               />
             </div>
           )}
@@ -176,14 +176,14 @@ export default function Header({
           <div
             className={`relative flex items-center ${
               isDark ? "bg-zinc-900/90 border-zinc-800" : "bg-zinc-100 border-zinc-300"
-            } border rounded-full p-0.5 text-xs`}
+            } border rounded-full p-0.5 text-[12px] leading-[18px]`}
           >
             <button
               type="button"
               onClick={() => onToggleTheme("dark")}
-              className={`relative z-10 flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1 rounded-full transition-all duration-200 font-medium cursor-pointer ${
+              className={`relative z-10 flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1 rounded-full transition-colors duration-150 font-medium cursor-pointer ${
                 theme === "dark"
-                  ? "bg-zinc-800 text-white font-semibold shadow-sm"
+                  ? "bg-zinc-800 text-white"
                   : isDark
                   ? "text-zinc-400 hover:text-white"
                   : "text-zinc-500 hover:text-black"
@@ -196,9 +196,9 @@ export default function Header({
             <button
               type="button"
               onClick={() => onToggleTheme("light")}
-              className={`relative z-10 flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1 rounded-full transition-all duration-200 font-medium cursor-pointer ${
+              className={`relative z-10 flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1 rounded-full transition-colors duration-150 font-medium cursor-pointer ${
                 theme === "light"
-                  ? "bg-white text-black font-semibold shadow-sm"
+                  ? "bg-white text-zinc-900 shadow-sm"
                   : isDark
                   ? "text-zinc-400 hover:text-white"
                   : "text-zinc-500 hover:text-black"
@@ -253,9 +253,9 @@ export default function Header({
             <Tooltip>
               <TooltipTrigger asChild>
                 <div
-                  className={`flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-full border text-[10px] sm:text-[11px] font-mono font-semibold transition-colors ${
+                  className={`flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-full border text-[11px] leading-[16px] font-medium tabular-nums transition-colors ${
                     sessionSecondsLeft <= 300
-                      ? "bg-rose-500/10 border-rose-500/40 text-rose-400 animate-pulse"
+                      ? "bg-rose-500/10 border-rose-500/40 text-rose-500 dark:text-rose-400 animate-pulse"
                       : isDark
                       ? "bg-zinc-900 border-zinc-800 text-zinc-300"
                       : "bg-zinc-100 border-zinc-200 text-zinc-700"
@@ -286,7 +286,7 @@ export default function Header({
                 aria-label="Account menu"
               >
                 <div
-                  className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full border flex items-center justify-center font-bold text-[10px] sm:text-xs ${
+                  className={`w-6 h-6 sm:w-7 sm:h-7 rounded-full border flex items-center justify-center font-medium text-[10px] sm:text-xs ${
                     isDark ? "bg-zinc-800 border-zinc-700 text-white" : "bg-white border-zinc-300 text-zinc-900"
                   }`}
                 >
@@ -299,7 +299,7 @@ export default function Header({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <div className="px-2.5 py-1.5">
-                <p className="text-xs font-bold truncate">{currentUser?.name || "AVEN User"}</p>
+                <p className="text-xs font-medium truncate">{currentUser?.name || "AVEN User"}</p>
                 <p className="text-[10px] text-zinc-400 truncate">{currentUser?.email || ""}</p>
               </div>
               <DropdownMenuSeparator />

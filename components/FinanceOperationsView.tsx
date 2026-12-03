@@ -38,6 +38,9 @@ import { useRegisterModuleRefresh } from "../contexts/SystemRefreshContext";
 import { inr } from "../lib/vba-engine";
 import { useFinancialYear } from "../contexts/FinancialYearContext";
 import { formatFYLabel, getCurrentBusinessDate, listAvailableFYs } from "../lib/financial-year";
+import { PageHeader } from "./ui/page-header";
+import { MetricCard } from "./ui/metric-card";
+import { formatINR } from "../lib/format";
 
 export type FinanceTab =
   | "dashboard"
@@ -975,57 +978,53 @@ export default function FinanceOperationsView({
   const maxMonthVal = Math.max(1, ...monthlySeries.map((x: any) => Math.max(Number(x.turnover || 0), Number(x.expenses || 0))));
 
   return (
-    <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-5">
-      {/* Compact Page Heading + Global FY Selector */}
-      <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b pb-4 ${borderCol}`}>
-        <div>
-          <h2 className={`text-[22px] font-semibold tracking-tight ${textHeader}`}>
-            aFinance
-          </h2>
-          {/* <p className={`text-[13px] mt-0.5 ${textMuted}`}>
-            Confirmed orders, receivables, project costing, expenses and financial reporting &bull; {formatFYLabel(selectedFY)}
-          </p> */}
-        </div>
-
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className={`flex items-center gap-1.5 border rounded-md px-2.5 h-9 text-[13px] ${subCardBg} ${textHeader}`}>
-            <Calendar className={`w-3.5 h-3.5 ${textMuted}`} />
-            <select
-              aria-label="Finance Financial Year"
-              value={selectedFY}
-              onChange={(e) => {
-                setSelectedFY(e.target.value);
-                setOrderPage(1);
-              }}
-              className="bg-transparent text-[13px] focus:outline-none cursor-pointer"
-            >
-              {availableFYs.map((fy) => (
-                <option key={fy} value={fy} className={isDark ? "bg-[#17181B] text-[#F4F4F5]" : "bg-white text-[#18181B]"}>
-                  {fy === currentFY ? `${formatFYLabel(fy)} (Current)` : formatFYLabel(fy)}
+    <div className="p-3 sm:p-4 md:p-6 max-w-7xl mx-auto space-y-5">
+      {/* Standardized Page Heading + Global FY Selector */}
+      <PageHeader
+        title="aFinance"
+        description={`Confirmed orders, receivables, project costing & expenses • ${formatFYLabel(selectedFY)}`}
+        className={`border-b pb-4 ${borderCol}`}
+        actions={
+          <>
+            <div className={`flex items-center gap-1.5 border rounded-[6px] px-2.5 h-[44px] md:h-[36px] text-[13px] ${subCardBg} ${textHeader}`}>
+              <Calendar className={`w-4 h-4 ${textMuted}`} />
+              <select
+                aria-label="Finance Financial Year"
+                value={selectedFY}
+                onChange={(e) => {
+                  setSelectedFY(e.target.value);
+                  setOrderPage(1);
+                }}
+                className="bg-transparent text-[13px] focus:outline-none cursor-pointer"
+              >
+                {availableFYs.map((fy) => (
+                  <option key={fy} value={fy} className={isDark ? "bg-[#17181B] text-[#F4F4F5]" : "bg-white text-[#18181B]"}>
+                    {fy === currentFY ? `${formatFYLabel(fy)} (Current)` : formatFYLabel(fy)}
+                  </option>
+                ))}
+                <option value="ALL" className={isDark ? "bg-[#17181B] text-[#F4F4F5]" : "bg-white text-[#18181B]"}>
+                  All Financial Years
                 </option>
-              ))}
-              <option value="ALL" className={isDark ? "bg-[#17181B] text-[#F4F4F5]" : "bg-white text-[#18181B]"}>
-                All Financial Years
-              </option>
-            </select>
-          </div>
-          {selectedFY !== currentFY && (
+              </select>
+            </div>
+            {selectedFY !== currentFY && (
+              <button
+                onClick={resetToCurrentFY}
+                className={`h-[44px] md:h-[36px] px-3 rounded-[6px] border text-[12px] font-medium cursor-pointer ${subCardBg} ${textHeader}`}
+              >
+                Reset FY
+              </button>
+            )}
             <button
-              onClick={resetToCurrentFY}
-              className={`h-9 px-3 rounded-md border text-[12px] font-medium cursor-pointer ${subCardBg} ${textHeader}`}
+              onClick={loadFinanceData}
+              className={`h-[44px] w-[44px] md:h-[36px] md:w-[36px] flex items-center justify-center rounded-[6px] border cursor-pointer ${subCardBg} ${textMuted}`}
+              title="Refresh Finance Data"
             >
-              Reset FY
+              <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
             </button>
-          )}
-          <button
-            onClick={loadFinanceData}
-            className={`h-9 w-9 flex items-center justify-center rounded-md border cursor-pointer ${subCardBg} ${textMuted}`}
-            title="Refresh Finance Data"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-          </button>
-        </div>
-      </div>
+          </>
+        }
+      />
 
       {/* Sub-navigation */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
@@ -1072,40 +1071,30 @@ export default function FinanceOperationsView({
       {/* 1. FINANCIAL DASHBOARD */}
       {activeTab === "dashboard" && (
         <div className="space-y-5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className={`p-4 rounded-lg border ${cardBg}`}>
-              <p className={`text-[12px] font-medium ${textMuted}`}>Basic Turnover (Excl. GST)</p>
-              <p className={`text-[22px] font-semibold tabular-nums mt-1 ${textHeader}`}>{inr.format(k.basicTurnover || 0)}</p>
-              <p className={`text-[11px] mt-1 tabular-nums ${textMuted}`}>
-                GST Incl: {inr.format(k.gstInclusiveValue || 0)} &bull; {k.convertedOrders || 0} Orders
-              </p>
-            </div>
-            <div className={`p-4 rounded-lg border ${cardBg}`}>
-              <p className={`text-[12px] font-medium ${textMuted}`}>Customer Received</p>
-              <p className={`text-[22px] font-semibold tabular-nums mt-1 ${textHeader}`}>{inr.format(k.customerReceived || 0)}</p>
-              <p className={`text-[11px] mt-1 tabular-nums ${textMuted}`}>
-                Outstanding:{" "}
-                <span className={(k.selectedFYOutstanding || 0) > 0 ? "text-rose-500 font-medium" : ""}>
-                  {inr.format(k.selectedFYOutstanding || 0)}
-                </span>
-              </p>
-            </div>
-            <div className={`p-4 rounded-lg border ${cardBg}`}>
-              <p className={`text-[12px] font-medium ${textMuted}`}>Gross Profit</p>
-              <p className={`text-[22px] font-semibold tabular-nums mt-1 ${(k.grossProfit || 0) < 0 ? "text-rose-500" : textHeader}`}>
-                {inr.format(k.grossProfit || 0)}
-              </p>
-              <p className={`text-[11px] mt-1 tabular-nums ${textMuted}`}>Direct Costs: {inr.format(k.directProjectCosts || 0)}</p>
-            </div>
-            <div className={`p-4 rounded-lg border ${cardBg}`}>
-              <p className={`text-[12px] font-medium ${textMuted}`}>Net Profit</p>
-              <p className={`text-[22px] font-semibold tabular-nums mt-1 ${(k.netProfit || 0) < 0 ? "text-rose-500" : "text-emerald-500"}`}>
-                {inr.format(k.netProfit || 0)}
-              </p>
-              <p className={`text-[11px] mt-1 tabular-nums ${textMuted}`}>
-                Approved Expenses: {inr.format(k.operatingExpenses || 0)}
-              </p>
-            </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
+            <MetricCard
+              label="Basic Turnover (Excl. GST)"
+              value={formatINR(k.basicTurnover || 0)}
+              helper={`GST Incl: ${formatINR(k.gstInclusiveValue || 0)} • ${k.convertedOrders || 0} Orders`}
+            />
+            <MetricCard
+              label="Customer Received"
+              value={formatINR(k.customerReceived || 0)}
+              helper={`Outstanding: ${formatINR(k.selectedFYOutstanding || 0)}`}
+              tone={(k.selectedFYOutstanding || 0) > 0 ? "warning" : "default"}
+            />
+            <MetricCard
+              label="Gross Profit"
+              value={formatINR(k.grossProfit || 0)}
+              helper={`Direct Costs: ${formatINR(k.directProjectCosts || 0)}`}
+              tone={(k.grossProfit || 0) < 0 ? "danger" : "default"}
+            />
+            <MetricCard
+              label="Net Profit"
+              value={formatINR(k.netProfit || 0)}
+              helper={`Approved Expenses: ${formatINR(k.operatingExpenses || 0)}`}
+              tone={(k.netProfit || 0) < 0 ? "danger" : "success"}
+            />
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">

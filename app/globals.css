@@ -7,6 +7,9 @@
   --foreground: #fafafa;
   --card: #111216;
   --card-foreground: #fafafa;
+  --surface-elevated: #14151a;
+  --sidebar-bg: #0e0f12;
+  --header-bg: #0e0f12;
   --popover: #111216;
   --popover-foreground: #fafafa;
   --primary: #f59e0b;
@@ -22,13 +25,40 @@
   --input: #27272a;
   --ring: #f59e0b;
 
-  /* AVEN360 Enterprise Workspace Tokens (App-Scoped) */
-  --aven-font-body: 13.5px;
-  --aven-font-table: 12.5px;
-  --aven-control-h: 34px;
+  /* AVEN360 Enterprise Design System Tokens */
+  --aven-font-sans: var(--font-inter), Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --aven-font-body: 13px;
+  --aven-font-table: 13px;
+  --aven-control-h: 36px;
+  --aven-control-h-sm: 32px;
   --aven-touch-target: 44px;
   --aven-radius: 6px;
-  --aven-radius-lg: 8px;
+  --aven-radius-card: 8px;
+  --aven-radius-dialog: 12px;
+}
+
+html.light {
+  --background: #f8fafc;
+  --foreground: #09090b;
+  --card: #ffffff;
+  --card-foreground: #09090b;
+  --surface-elevated: #ffffff;
+  --sidebar-bg: #ffffff;
+  --header-bg: #ffffff;
+  --popover: #ffffff;
+  --popover-foreground: #09090b;
+  --primary: #d97706;
+  --primary-foreground: #ffffff;
+  --secondary: #f4f4f5;
+  --secondary-foreground: #18181b;
+  --muted: #f4f4f5;
+  --muted-foreground: #52525b;
+  --accent: #f4f4f5;
+  --accent-foreground: #18181b;
+  --destructive: #e11d48;
+  --border: #e4e4e7;
+  --input: #d4d4d8;
+  --ring: #d97706;
 }
 
 @keyframes avenFadeUp {
@@ -114,14 +144,77 @@
   }
 }
 
+html,
 body {
   background-color: var(--background);
   color: var(--foreground);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  overflow-x: hidden;
+  font-family: var(--aven-font-sans);
+  overflow-x: clip;
+  max-width: 100%;
+  -webkit-text-size-adjust: 100%;
 }
 
-/* Application-scoped accessibility & mobile input ergonomics (isolated from .a4-sheet) */
+/* Application-scoped typography & accessibility (strictly isolated from .a4-sheet and email HTML) */
+#screen_app_root {
+  font-family: var(--aven-font-sans);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+#screen_app_root .a4-sheet,
+#screen_app_root .a4-sheet *,
+#dedicated_print_root,
+#dedicated_print_root *,
+.aven-email-content,
+.aven-email-content * {
+  font-feature-settings: normal;
+}
+
+.aven-page-title {
+  font-size: 18px;
+  line-height: 26px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+@media (min-width: 768px) {
+  .aven-page-title {
+    font-size: 20px;
+    line-height: 28px;
+  }
+}
+
+.aven-section-heading {
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.aven-subsection-heading {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+}
+
+.aven-card-heading {
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+}
+
+.aven-kpi-amount {
+  font-size: 22px;
+  line-height: 30px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+@media (min-width: 768px) {
+  .aven-kpi-amount {
+    font-size: 24px;
+    line-height: 32px;
+  }
+}
+
 #screen_app_root button:focus-visible,
 #screen_app_root a:focus-visible,
 #screen_app_root input:focus-visible,
@@ -131,10 +224,27 @@ body {
   outline-offset: 2px;
 }
 
-@media (max-width: 640px) {
-  #screen_app_root input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
-  #screen_app_root select,
-  #screen_app_root textarea {
+/* Native iOS date/time/select overflow containment */
+#screen_app_root input:not(.a4-sheet *),
+#screen_app_root select:not(.a4-sheet *),
+#screen_app_root textarea:not(.a4-sheet *) {
+  max-width: 100%;
+  min-width: 0;
+}
+
+#screen_app_root input[type="date"]:not(.a4-sheet *),
+#screen_app_root input[type="datetime-local"]:not(.a4-sheet *),
+#screen_app_root input[type="month"]:not(.a4-sheet *) {
+  display: block;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}
+
+@media (max-width: 767px) {
+  #screen_app_root input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not(.a4-sheet *),
+  #screen_app_root select:not(.a4-sheet *),
+  #screen_app_root textarea:not(.a4-sheet *) {
     font-size: 16px;
   }
 }
@@ -201,14 +311,42 @@ body {
   display: none;
 }
 
-/* aQuote Sub-Tabs Shell Fixes (Scoped Outside Protected QuotationSystem.tsx) */
+/* aQuote Sub-Tabs & Mobile Containment Fixes (Scoped Outside Protected QuotationSystem.tsx) */
+#screen_app_root .aquote-workspace-shell,
+#screen_app_root .aquote-workspace-shell > div {
+  min-width: 0;
+  max-width: 100%;
+}
+
 #screen_app_root .aquote-workspace-shell > div > div.sticky {
   top: 0px !important;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x;
   scrollbar-width: none;
   -ms-overflow-style: none;
 }
+
 #screen_app_root .aquote-workspace-shell > div > div.sticky::-webkit-scrollbar {
   display: none;
+}
+
+/* Prevent wide tables, grid children, date inputs, or A4 document previews inside aQuote from expanding the app */
+@media screen {
+  #screen_app_root .aquote-workspace-shell > div > div:not(.sticky) {
+    max-width: 100%;
+    min-width: 0;
+  }
+  #screen_app_root .aquote-workspace-shell .grid > *:not(.a4-sheet *),
+  #screen_app_root .aquote-workspace-shell .flex > *:not(.a4-sheet *):not(button) {
+    min-width: 0;
+  }
+  #screen_app_root .aquote-workspace-shell .overflow-x-auto {
+    max-width: 100%;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+  }
 }
 @media (min-width: 1024px) {
   #screen_app_root .aquote-workspace-shell > div > div.sticky {

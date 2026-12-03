@@ -122,25 +122,23 @@ export default function Sidebar({
         onClick={onClick}
         className={`group relative w-full flex items-center ${
           isCollapsed ? "justify-center px-2" : "gap-3 px-3"
-        } py-2.5 min-h-[40px] rounded-lg text-xs font-medium transition-all duration-150 ease-in-out cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70 ${
+        } py-2 min-h-[40px] rounded-[6px] text-[13px] leading-[20px] font-medium transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70 ${
           active
             ? isDark
-              ? "bg-zinc-800/95 text-white font-semibold border border-zinc-700/70 shadow-sm"
-              : "bg-blue-50 text-blue-700 font-bold border border-blue-200 shadow-sm"
+              ? "bg-zinc-800/95 text-white border border-zinc-700/70"
+              : "bg-amber-500/10 text-amber-900 border border-amber-500/30"
             : isDark
             ? "text-zinc-400 hover:text-white hover:bg-zinc-900/90 border border-transparent"
             : "text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 border border-transparent"
         }`}
       >
         <span
-          className={`absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full transition-all duration-200 ${
-            active ? (isDark ? "bg-amber-500 opacity-100 scale-y-100" : "bg-blue-600 opacity-100 scale-y-100") : "opacity-0 scale-y-50"
+          className={`absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full transition-opacity duration-150 ${
+            active ? "bg-amber-500 opacity-100" : "opacity-0"
           }`}
           aria-hidden="true"
         />
-        <span className="shrink-0 transition-transform duration-150 ease-in-out group-hover:scale-105 group-active:scale-95">
-          {icon}
-        </span>
+        <span className="shrink-0">{icon}</span>
         {!isCollapsed && <span className="truncate">{label}</span>}
       </button>
     );
@@ -158,23 +156,23 @@ export default function Sidebar({
 
   function renderSidebarBody(isCollapsed: boolean, isMobileSheet = false) {
     return (
-      <div className="flex flex-col justify-between h-full">
-        <div>
+      <div className="flex flex-col justify-between h-full min-h-0">
+        <div className="flex-1 min-h-0 overflow-y-auto">
           {/* Brand Header */}
           <div
-            className={`h-16 ${
+            className={`h-14 ${
               isCollapsed ? "px-2 justify-center" : "px-4 justify-between"
-            } border-b ${isDark ? "border-zinc-800" : "border-zinc-200"} flex items-center gap-2.5`}
+            } border-b ${isDark ? "border-zinc-800" : "border-zinc-200"} flex items-center gap-2.5 shrink-0`}
           >
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-9 h-9 rounded-lg bg-zinc-900 text-white border border-zinc-700 flex items-center justify-center font-black text-base tracking-tighter shadow-sm shrink-0">
+              <div className="w-8 h-8 rounded-[6px] bg-zinc-900 text-white border border-zinc-700 flex items-center justify-center font-semibold text-[15px] tracking-tight shrink-0">
                 A
               </div>
               {!isCollapsed && (
                 <div className="flex-1 min-w-0">
-                  <h1 className={`text-xs font-black tracking-wider uppercase truncate ${isDark ? "text-white" : "text-zinc-900"}`}>
+                  <span className={`block text-[15px] leading-[22px] font-semibold tracking-tight truncate ${isDark ? "text-white" : "text-zinc-900"}`}>
                     Aven360
-                  </h1>
+                  </span>
                   {/* <p className={`text-[10px] font-medium truncate ${isDark ? "text-zinc-400" : "text-zinc-500"}`}>
                     Master ERP &amp; Quotations
                   </p> */}
@@ -224,7 +222,7 @@ export default function Sidebar({
           {/* Navigation Section */}
           <nav className="px-2.5 py-4 space-y-1" aria-label="Primary Workspace Navigation">
             {!isCollapsed && (
-              <p className={`px-3 text-[10px] font-bold tracking-wider uppercase mb-2 ${isDark ? "text-zinc-500" : "text-zinc-500"}`}>
+              <p className={`px-3 text-[11px] leading-[16px] font-medium tracking-wider uppercase mb-2 ${isDark ? "text-zinc-500" : "text-zinc-500"}`}>
                 {isStaffOnly ? (canonicalRole === "Store" ? "Store Portal" : "Staff Portal") : "Workspace"}
               </p>
             )}
@@ -416,7 +414,7 @@ export default function Sidebar({
               <div className="flex items-center justify-between gap-2 mb-2">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div
-                    className={`w-8 h-8 rounded-full border flex items-center justify-center font-bold text-xs uppercase shrink-0 ${
+                    className={`w-8 h-8 rounded-full border flex items-center justify-center font-semibold text-[12px] uppercase shrink-0 ${
                       isDark ? "bg-zinc-800 border-zinc-700 text-white" : "bg-white border-zinc-300 text-zinc-900"
                     }`}
                   >
@@ -496,7 +494,7 @@ export default function Sidebar({
     <TooltipProvider delayDuration={150}>
       {/* Desktop Persistent Collapsible Sidebar */}
       <aside
-        className={`hidden md:flex flex-col h-screen fixed left-0 top-0 z-40 select-none border-r transition-[width] duration-250 ease-out overflow-hidden no-print ${
+        className={`hidden md:flex flex-col h-[100dvh] fixed left-0 top-0 z-40 select-none border-r transition-[width] duration-200 ease-out overflow-hidden no-print ${
           collapsed ? "w-[68px]" : "w-64"
         } ${isDark ? "bg-[#09090b] border-zinc-800 text-zinc-100" : "bg-white border-zinc-200 text-zinc-900"}`}
       >

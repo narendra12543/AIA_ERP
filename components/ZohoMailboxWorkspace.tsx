@@ -752,7 +752,7 @@ export default function ZohoMailboxWorkspace({
 
                   <div className="flex items-start justify-between gap-3 flex-wrap">
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-9 h-9 rounded-full bg-amber-500/20 border border-amber-500/30 text-amber-400 flex items-center justify-center text-xs font-bold shrink-0">
+                      <div className="w-9 h-9 rounded-full bg-amber-500/20 border border-amber-500/30 text-amber-500 dark:text-amber-400 flex items-center justify-center text-[12px] font-semibold shrink-0">
                         {getInitials(sender.name || sender.email)}
                       </div>
                       <div className="min-w-0">
@@ -828,7 +828,7 @@ export default function ZohoMailboxWorkspace({
                     <p className="text-xs text-zinc-500">Loading message body...</p>
                   ) : (
                     <div
-                      className="prose prose-sm max-w-none break-words overflow-x-auto"
+                      className="aven-email-content prose prose-sm max-w-none break-words overflow-x-auto"
                       dangerouslySetInnerHTML={{ __html: activeMessage.htmlContent || "" }}
                     />
                   )}

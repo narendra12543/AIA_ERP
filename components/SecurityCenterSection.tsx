@@ -159,7 +159,7 @@ export default function SecurityCenterSection({ theme, onOpenUserManagement }: S
       <div className={`${cardCls} rounded-xl p-5 space-y-3`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="text-sm font-bold flex items-center gap-2">
+            <h3 className="text-sm font-semibold flex items-center gap-2">
               <KeyRound className="w-4 h-4 text-emerald-500" /> Two-Factor Authentication (TOTP MFA)
             </h3>
             <p className="text-[11px] opacity-70">
@@ -168,7 +168,7 @@ export default function SecurityCenterSection({ theme, onOpenUserManagement }: S
           </div>
           <div className="flex gap-2">
             {!data?.currentUserMfaEnabled && !mfaSetup && (
-              <button onClick={startMfaEnrollment} className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer">
+              <button onClick={startMfaEnrollment} className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium cursor-pointer">
                 Enroll Authenticator (2FA)
               </button>
             )}
@@ -195,7 +195,7 @@ export default function SecurityCenterSection({ theme, onOpenUserManagement }: S
               </div>
               <div className="flex gap-2">
                 <button type="button" onClick={() => setMfaSetup(null)} className="px-3 py-1.5 rounded-lg border border-zinc-700 text-xs cursor-pointer">Cancel</button>
-                <button type="submit" className="px-4 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold cursor-pointer">Verify &amp; Activate MFA</button>
+                <button type="submit" className="px-4 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-medium cursor-pointer">Verify &amp; Activate MFA</button>
               </div>
             </div>
           </form>
@@ -203,7 +203,7 @@ export default function SecurityCenterSection({ theme, onOpenUserManagement }: S
 
         {recoveryCodes && (
           <div className="p-4 rounded-xl border border-amber-500/40 bg-amber-500/10 space-y-2">
-            <div className="text-xs font-bold text-amber-300">Single-Use MFA Recovery Codes (Shown Once — Save Securely Now)</div>
+            <div className="text-xs font-medium text-amber-300">Single-Use MFA Recovery Codes (Shown Once — Save Securely Now)</div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-xs">
               {recoveryCodes.map((c) => (
                 <div key={c} className="px-2 py-1 rounded bg-zinc-950 border border-zinc-800 text-center">{c}</div>
@@ -216,7 +216,7 @@ export default function SecurityCenterSection({ theme, onOpenUserManagement }: S
       {/* 2. Pending Account Approvals */}
       <div className={`${cardCls} rounded-xl p-5 space-y-3`}>
         <div className="flex items-center justify-between">
-          <h3 className="text-sm font-bold flex items-center gap-2">
+          <h3 className="text-sm font-semibold flex items-center gap-2">
             <Users className="w-4 h-4 text-amber-400" /> User Access &amp; Pending Approvals ({pendingUsers.length} Pending)
           </h3>
           <button onClick={onOpenUserManagement} className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold cursor-pointer">
@@ -230,7 +230,7 @@ export default function SecurityCenterSection({ theme, onOpenUserManagement }: S
             {pendingUsers.map((u: any) => (
               <div key={u.id} className="p-3 rounded-lg border border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div>
-                  <span className="font-bold">{u.name}</span> ({u.email}) · Role: {u.role}
+                  <span className="font-medium">{u.name}</span> ({u.email}) · Role: {u.role}
                 </div>
                 <div className="flex gap-2">
                   <button onClick={() => handleUserApproval(u.id, "approve")} className="px-3 py-1 rounded bg-emerald-600 text-white font-semibold cursor-pointer">Approve &amp; Activate</button>
@@ -244,7 +244,7 @@ export default function SecurityCenterSection({ theme, onOpenUserManagement }: S
 
       {/* 3. Device Management */}
       <div className={`${cardCls} rounded-xl p-5 space-y-3 overflow-x-auto`}>
-        <h3 className="text-sm font-bold flex items-center gap-2">
+        <h3 className="text-sm font-semibold flex items-center gap-2">
           <Smartphone className="w-4 h-4 text-sky-400" /> Trusted &amp; Pending Devices ({devices.length})
         </h3>
         {devices.length === 0 ? (
@@ -286,7 +286,7 @@ export default function SecurityCenterSection({ theme, onOpenUserManagement }: S
       {/* 4. Active Sessions & Security Alerts */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div className={`${cardCls} rounded-xl p-5 space-y-3`}>
-          <h3 className="text-sm font-bold flex items-center gap-2">
+          <h3 className="text-sm font-semibold flex items-center gap-2">
             <ShieldCheck className="w-4 h-4 text-emerald-400" /> Active Sessions ({sessions.length})
           </h3>
           <div className="space-y-2 max-h-64 overflow-y-auto">
@@ -308,7 +308,7 @@ export default function SecurityCenterSection({ theme, onOpenUserManagement }: S
         </div>
 
         <div className={`${cardCls} rounded-xl p-5 space-y-3`}>
-          <h3 className="text-sm font-bold flex items-center gap-2">
+          <h3 className="text-sm font-semibold flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-rose-400" /> Security Alerts ({alerts.filter((a: any) => !a.acknowledged).length} Unread)
           </h3>
           <div className="space-y-2 max-h-64 overflow-y-auto">
@@ -318,7 +318,7 @@ export default function SecurityCenterSection({ theme, onOpenUserManagement }: S
               alerts.map((a: any) => (
                 <div key={a.id} className="p-2.5 rounded-lg border border-zinc-800 flex items-start justify-between gap-2 text-xs">
                   <div>
-                    <div className="font-bold">{a.title}</div>
+                    <div className="font-medium">{a.title}</div>
                     <div className="text-[11px] opacity-75">{a.message}</div>
                   </div>
                   {!a.acknowledged && (

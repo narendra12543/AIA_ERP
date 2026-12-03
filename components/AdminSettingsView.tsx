@@ -23,6 +23,8 @@ import { useRegisterModuleRefresh } from "../contexts/SystemRefreshContext";
 import SecurityCenterSection from "./SecurityCenterSection";
 import AdminMailAccountsSection from "./AdminMailAccountsSection";
 import AdminRolesAndOrgSection from "./AdminRolesAndOrgSection";
+import { PageHeader } from "./ui/page-header";
+import { AVEN_SURFACES } from "../lib/design-system";
 
 interface AdminSettingsViewProps {
   theme: "dark" | "light";
@@ -262,29 +264,25 @@ export default function AdminSettingsView({
     : "bg-slate-50 border-slate-300 text-zinc-900 placeholder-zinc-400";
 
   return (
-    <div className="p-3 sm:p-6 space-y-4 max-w-[1400px] mx-auto w-full min-w-0">
+    <div className="p-3 sm:p-4 md:p-6 space-y-5 max-w-[1400px] mx-auto w-full min-w-0">
       {/* Header */}
-      <div className={`${cardCls} rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3`}>
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-lg bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center shrink-0">
-            <Settings className="w-5 h-5 text-indigo-400" />
-          </div>
-          <div className="min-w-0">
-            <h2 className="text-base font-bold truncate">aAdmin — Integration & Security Settings</h2>
-            <p className={`text-xs truncate ${isDark ? "text-zinc-400" : "text-slate-500"}`}>
-              Signed in as {currentUser.email} · Encrypted server-side configuration
-            </p>
-          </div>
-        </div>
-        <button
-          onClick={loadSettings}
-          disabled={loading}
-          className={`px-3 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer self-start sm:self-auto ${
-            isDark ? "border-zinc-700 hover:bg-zinc-800" : "border-slate-300 hover:bg-slate-100"
-          }`}
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
-        </button>
+      <div className={`${AVEN_SURFACES.card} p-3 sm:p-4`}>
+        <PageHeader
+          title="aAdmin — Integration & Security Settings"
+          description={`Signed in as ${currentUser.email} · Encrypted server-side configuration`}
+          icon={<Settings className="w-4 h-4" />}
+          actions={
+            <button
+              onClick={loadSettings}
+              disabled={loading}
+              className={`h-[44px] md:h-[36px] px-3 rounded-[6px] border text-[13px] font-medium flex items-center gap-1.5 cursor-pointer ${
+                isDark ? "border-zinc-700 hover:bg-zinc-800" : "border-slate-300 hover:bg-slate-100"
+              }`}
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} /> Refresh
+            </button>
+          }
+        />
       </div>
 
       {/* Navigation Tabs */}
@@ -353,7 +351,7 @@ export default function AdminSettingsView({
         <form onSubmit={handleSaveAi} className={`${cardCls} rounded-xl p-4 sm:p-5 space-y-4`}>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-zinc-800/60">
             <div>
-              <h3 className="text-sm font-bold">AI Email Assistant Configuration</h3>
+              <h3 className="text-sm font-semibold">AI Email Assistant Configuration</h3>
               <p className="text-[11px] opacity-70">
                 Free-tier provider chain with automatic sensitive data redaction (GSTIN/PAN/IFSC/Bank)
               </p>
@@ -462,7 +460,7 @@ export default function AdminSettingsView({
             <button
               type="submit"
               disabled={saving}
-              className="px-4 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer flex items-center gap-1.5"
+              className="px-4 py-1.5 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer flex items-center gap-1.5"
             >
               <Save className="w-3.5 h-3.5" /> Save AI Settings
             </button>
@@ -474,7 +472,7 @@ export default function AdminSettingsView({
       {activeSection === "infra" && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className={`${cardCls} rounded-xl p-5 space-y-2`}>
-            <div className="flex items-center gap-2 font-bold text-sm">
+            <div className="flex items-center gap-2 font-medium text-sm">
               <Database className="w-4 h-4 text-emerald-500" /> Neon PostgreSQL Connection
             </div>
             <p className="text-xs opacity-75">Read-only environment status (credentials never exposed in UI).</p>
@@ -485,7 +483,7 @@ export default function AdminSettingsView({
             </div>
           </div>
           <div className={`${cardCls} rounded-xl p-5 space-y-2`}>
-            <div className="flex items-center gap-2 font-bold text-sm">
+            <div className="flex items-center gap-2 font-medium text-sm">
               <Cloud className="w-4 h-4 text-sky-400" /> Cloudinary Image Storage
             </div>
             <p className="text-xs opacity-75">Read-only environment status (API secrets remain server-side).</p>
@@ -501,7 +499,7 @@ export default function AdminSettingsView({
       {/* 4. COMPANY PROFILE SUMMARY */}
       {activeSection === "company" && (
         <div className={`${cardCls} rounded-xl p-5 space-y-2 text-xs`}>
-          <h3 className="text-sm font-bold mb-2">Active Company Profile</h3>
+          <h3 className="text-sm font-semibold mb-2">Active Company Profile</h3>
           <div><strong>Name:</strong> {company.name}</div>
           <div><strong>GSTIN:</strong> {company.gstin}</div>
           <div><strong>Email:</strong> {company.email}</div>
@@ -520,7 +518,7 @@ export default function AdminSettingsView({
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
               <div className="p-3 rounded-lg border border-zinc-800">
                 <div className="opacity-65">Password Expiry Policy</div>
-                <div className="font-bold mt-1">
+                <div className="font-medium mt-1">
                   {infra?.security.enablePasswordExpiry
                     ? `${infra.security.passwordExpiryDays} Days Mandatory`
                     : "Disabled"}
@@ -528,19 +526,19 @@ export default function AdminSettingsView({
               </div>
               <div className="p-3 rounded-lg border border-zinc-800">
                 <div className="opacity-65">RBAC Enforcement</div>
-                <div className="font-bold mt-1">
+                <div className="font-medium mt-1">
                   {infra?.security.enableRbacEnforcement ? "Active (Default-Deny)" : "Disabled"}
                 </div>
               </div>
               <div className="p-3 rounded-lg border border-zinc-800">
                 <div className="opacity-65">Encryption Key Mode</div>
-                <div className="font-bold mt-1">
+                <div className="font-medium mt-1">
                   {infra?.security.encryptionKeyExplicit ? "SETTINGS_ENCRYPTION_KEY" : "Derived Server Key"}
                 </div>
               </div>
               <div className="p-3 rounded-lg border border-zinc-800">
                 <div className="opacity-65">Session Timeout</div>
-                <div className="font-bold mt-1">Admin 20m / Staff 15m</div>
+                <div className="font-medium mt-1">Admin 20m / Staff 15m</div>
               </div>
             </div>
             <div className="flex flex-wrap gap-2">

@@ -123,7 +123,7 @@ export default function PasswordChangeModal({
               <KeyRound className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-sm sm:text-base font-bold">
+              <h2 className="text-sm sm:text-base font-semibold">
                 {forced ? "Mandatory Password Update Required" : "Change Password"}
               </h2>
               <p className={`text-[11px] mt-0.5 ${isDark ? "text-zinc-400" : "text-zinc-500"}`}>
@@ -271,7 +271,7 @@ export default function PasswordChangeModal({
             <button
               type="submit"
               disabled={isSubmitting || !passwordsMatch || newPassword.length < 12}
-              className="flex-1 flex items-center justify-center gap-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-black font-bold py-2.5 px-4 rounded-lg transition cursor-pointer min-h-[42px]"
+              className="flex-1 flex items-center justify-center gap-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-black font-medium py-2.5 px-4 rounded-lg transition cursor-pointer min-h-[42px]"
             >
               {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
               <span>{isSubmitting ? "Updating..." : "Update Password & Continue"}</span>

@@ -15,6 +15,9 @@ import { useRegisterModuleRefresh } from "../contexts/SystemRefreshContext";
 import { hasPermission, normalizeRole } from "../lib/permissions";
 import { inr } from "../lib/vba-engine";
 import PurchaseOrderForm from "./PurchaseOrderForm";
+import { PageHeader } from "./ui/page-header";
+import { StatusBadge } from "./ui/status-badge";
+import { AVEN_SURFACES } from "../lib/design-system";
 
 interface PurchaseOrdersWorkspaceProps {
   theme: "dark" | "light";
@@ -174,40 +177,26 @@ export default function PurchaseOrdersWorkspace({
   };
 
   return (
-    <div className="p-3 sm:p-6 max-w-7xl mx-auto space-y-4">
+    <div className="p-3 sm:p-4 md:p-6 max-w-7xl mx-auto space-y-5">
       {/* Approval Status & Action Bar */}
-      <div className={`p-4 rounded-xl border ${cardBg} space-y-3`}>
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-semibold">Purchase Order Workflow</h2>
-              <span
-                className={`text-[11px] font-semibold px-2 py-0.5 rounded-full border ${
-                  approvalStatus === "Approved"
-                    ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
-                    : approvalStatus === "Pending Approval"
-                    ? "bg-amber-500/10 text-amber-400 border-amber-500/30"
-                    : approvalStatus === "Rejected"
-                    ? "bg-rose-500/10 text-rose-400 border-rose-500/30"
-                    : approvalStatus === "Changes Requested"
-                    ? "bg-sky-500/10 text-sky-400 border-sky-500/30"
-                    : "bg-zinc-500/10 text-zinc-400 border-zinc-500/30"
-                }`}
-              >
-                {isAdmin && approvalStatus === "Draft" ? "Admin Direct Authority" : approvalStatus}
-              </span>
-            </div>
-            <p className={`text-xs mt-1 ${textMuted}`}>
-              {!isApproved
-                ? "Admin approval required. Official PO generation, PDF download, printing, and email attachment are blocked until approved."
-                : "Approved for official PO generation, PDF download, and email dispatch."}
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={loadPos}
+      <div className={`${AVEN_SURFACES.card} p-3 sm:p-4 space-y-3`}>
+        <PageHeader
+          title="Purchase Order Workflow"
+          description={
+            !isApproved
+              ? "Admin approval required. Official PO generation, PDF download, printing, and email attachment are blocked until approved."
+              : "Approved for official PO generation, PDF download, and email dispatch."
+          }
+          badge={
+            <StatusBadge
+              status={isAdmin && approvalStatus === "Draft" ? "Admin Direct Authority" : approvalStatus}
+            />
+          }
+          actions={
+            <>
+              <button
+                type="button"
+                onClick={loadPos}
               disabled={loading}
               className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] rounded-lg border text-xs font-medium cursor-pointer ${subCardBg}`}
             >
@@ -220,14 +209,15 @@ export default function PurchaseOrdersWorkspace({
                 type="button"
                 onClick={handleSubmitForApproval}
                 disabled={busyAction}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 h-[44px] md:h-[36px] rounded-[6px] bg-amber-500 hover:bg-amber-400 text-zinc-950 text-[13px] font-medium cursor-pointer disabled:opacity-50"
               >
                 <Send className="w-3.5 h-3.5" />
                 <span>{busyAction ? "Submitting..." : "Submit for Approval"}</span>
               </button>
             )}
-          </div>
-        </div>
+            </>
+          }
+        />
 
         {activeDbPo?.approval_remarks && (
           <div className={`p-2.5 rounded-lg border text-xs ${subCardBg}`}>
@@ -261,7 +251,7 @@ export default function PurchaseOrdersWorkspace({
                 value={remarks}
                 onChange={(e) => setRemarks(e.target.value)}
                 placeholder="Optional approval / rejection remarks..."
-                className={`px-2.5 py-1.5 rounded border text-xs w-64 ${
+                className={`px-2.5 py-1.5 rounded-[6px] border text-[13px] w-full sm:w-64 ${
                   isDark ? "bg-black border-zinc-700 text-white" : "bg-white border-zinc-300 text-zinc-900"
                 }`}
               />
