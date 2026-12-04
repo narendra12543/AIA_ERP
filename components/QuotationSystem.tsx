@@ -608,7 +608,7 @@ export default function QuotationSystem({
           </button>
 
           {/* Tab 6: Purchase Order */}
-          <button
+          {/* <button
             onClick={() => setActiveTab("po")}
             className={`flex items-center gap-2 px-4 py-2.5 rounded-t-lg transition border-b-2 font-bold cursor-pointer ${
               activeTab === "po"
@@ -622,10 +622,10 @@ export default function QuotationSystem({
           >
             <ShoppingCart className="w-4 h-4" />
             <span>Purchase Order</span>
-          </button>
+          </button> */}
 
           {/* Tab 7: Database */}
-          <button
+          {/* <button
             onClick={() => setActiveTab("database")}
             className={`flex items-center gap-2 px-4 py-2.5 rounded-t-lg transition border-b-2 font-bold cursor-pointer ${
               activeTab === "database"
@@ -639,7 +639,7 @@ export default function QuotationSystem({
           >
             <Database className="w-4 h-4" />
             <span>Database</span>
-          </button>
+          </button> */}
 
           {/* Tab 8: Spec Profiles */}
           <button
@@ -660,7 +660,7 @@ export default function QuotationSystem({
         </div>
 
         {/* Right Tab PDF Quick Action */}
-        <div className="flex items-center gap-2 pb-2 shrink-0">
+        {/* <div className="flex items-center gap-2 pb-2 shrink-0">
           {activeTab === "pi" ? (
             <button
               onClick={() => onPrintSinglePage("pi")}
@@ -698,7 +698,7 @@ export default function QuotationSystem({
               <span>Save Quotation (PDF)</span>
             </button>
           )}
-        </div>
+        </div> */}
       </div>
 
       {/* ============================================================ */}

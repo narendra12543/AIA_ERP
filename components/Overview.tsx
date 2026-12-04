@@ -415,13 +415,13 @@ export default function Overview({
               </button>
             )}
 
-            <button
+            {/* <button
               onClick={onNewQuotation}
               className={AVEN_SURFACES.neutralBtn}
             >
               <Plus className="w-3.5 h-3.5" />
               <span>New Quotation</span>
-            </button>
+            </button> */}
           </>
         }
       />
