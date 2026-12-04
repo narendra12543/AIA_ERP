@@ -68,7 +68,7 @@ export default function AuditLogsModal({ isOpen, onClose, theme = "dark" }: Audi
       >
         <div className="flex items-center justify-between border-b border-zinc-800 pb-3 mb-4 shrink-0">
           <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-400">
+            <div className="p-2 rounded-lg bg-[#F4F4F5] dark:bg-[#202023] border border-[#D4D4D8] dark:border-[#38383D] text-[#52525B] dark:text-[#A1A1AA]">
               <ShieldAlert className="w-5 h-5" />
             </div>
             <div>
@@ -120,7 +120,7 @@ export default function AuditLogsModal({ isOpen, onClose, theme = "dark" }: Audi
           </select>
           <button
             onClick={() => fetchLogs(1)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 text-black font-medium cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D] font-medium cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>Refresh</span>
@@ -155,7 +155,7 @@ export default function AuditLogsModal({ isOpen, onClose, theme = "dark" }: Audi
                     <td className="p-2.5">
                       <span className="font-semibold">{log.actor_name || log.user_id || "System"}</span>
                     </td>
-                    <td className="p-2.5 font-mono text-[11px] text-amber-400">{log.action}</td>
+                    <td className="p-2.5 font-mono text-[11px] text-[#52525B] dark:text-[#A1A1AA]">{log.action}</td>
                     <td className="p-2.5 text-[11px]">
                       {log.module || "-"} {log.record_ref ? `(${log.record_ref})` : ""}
                     </td>

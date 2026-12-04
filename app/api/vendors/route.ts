@@ -1,9 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import fs from "fs";
-import path from "path";
-import { initialVendors } from "../../../lib/sample-data";
 import { Vendor } from "../../../lib/types";
-import { query, initDb, isProduction } from "../../../lib/db";
+import { query, initDb, isDbConfigured } from "../../../lib/db";
 import { authenticateRequest, logAudit } from "../../../lib/auth";
 import { hasPermission } from "../../../lib/permissions";
 import { decryptSecret, encryptSecret } from "../../../lib/crypto";
@@ -12,23 +9,15 @@ import { ConcurrencyConflictError, withTransaction } from "../../../lib/db-integ
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
-const dataFilePath = path.join(process.cwd(), "data", "vendors.json");
-
-function getStoredVendors(): Vendor[] {
-  try {
-    if (fs.existsSync(dataFilePath)) {
-      return JSON.parse(fs.readFileSync(dataFilePath, "utf-8"));
-    }
-  } catch {}
-  return initialVendors;
-}
-
-function saveStoredVendors(vendors: Vendor[]): void {
-  try {
-    const dir = path.dirname(dataFilePath);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(dataFilePath, JSON.stringify(vendors, null, 2), "utf-8");
-  } catch {}
+function dbUnavailableResponse(details?: string) {
+  return NextResponse.json(
+    {
+      error: "DATABASE_UNAVAILABLE: Persistent PostgreSQL database is not configured or unreachable.",
+      code: "DATABASE_UNAVAILABLE",
+      ...(details ? { details } : {}),
+    },
+    { status: 503 }
+  );
 }
 
 function maskAccountNo(plain: string): string {
@@ -70,36 +59,25 @@ export async function GET(req: NextRequest) {
     hasPermission(auth.user, "vendors.bank_view") &&
     !auth.user.confidentialFields?.hide_vendor_bank;
 
-  if (isProduction && !process.env.DATABASE_URL) {
-    return NextResponse.json(
-      { error: "DATABASE_UNAVAILABLE: DATABASE_URL is required in production.", code: "DATABASE_UNAVAILABLE" },
-      { status: 503 }
+  if (!isDbConfigured()) {
+    return dbUnavailableResponse();
+  }
+
+  try {
+    await initDb();
+    const res = await query(
+      `SELECT vendor_code, approval_status, operational_status, registered_at,
+              bank_account_holder, bank_name, bank_branch, bank_account_no_enc, bank_ifsc, documents, data
+       FROM vendors
+       ORDER BY updated_at DESC`
     );
-  }
-
-  if (process.env.DATABASE_URL) {
-    try {
-      await initDb();
-      const res = await query(
-        `SELECT vendor_code, approval_status, operational_status, registered_at,
-                bank_account_holder, bank_name, bank_branch, bank_account_no_enc, bank_ifsc, documents, data
-         FROM vendors
-         ORDER BY updated_at DESC`
-      );
-      if (res) {
-        return NextResponse.json(res.rows.map((r: any) => sanitizeVendorForResponse(r, canViewBank)));
-      }
-    } catch (err: any) {
-      if (isProduction) {
-        return NextResponse.json(
-          { error: "DATABASE_UNAVAILABLE: Failed to read vendors.", details: err.message },
-          { status: 503 }
-        );
-      }
+    if (!res) {
+      return dbUnavailableResponse("Failed to read vendors from database.");
     }
+    return NextResponse.json(res.rows.map((r: any) => sanitizeVendorForResponse(r, canViewBank)));
+  } catch (err: any) {
+    return dbUnavailableResponse(err.message);
   }
-
-  return NextResponse.json(getStoredVendors());
 }
 
 export async function POST(req: NextRequest) {
@@ -109,20 +87,20 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    if (!isDbConfigured()) {
+      return dbUnavailableResponse();
+    }
+
     const body = await req.json();
     const canApprove = hasPermission(auth.user, "vendors.approve");
     const bankAccountPlain = String(body.bank_account_no || "").trim();
     const bankAccountEnc = bankAccountPlain ? encryptSecret(bankAccountPlain) : "";
 
+    await initDb();
     let vendorCode = body.vendor_code ? String(body.vendor_code).trim() : "";
-    if (process.env.DATABASE_URL) {
-      await initDb();
-      if (!vendorCode) {
-        const seqRes = await query(`SELECT 'AIA-VND-' || LPAD(nextval('vendor_code_seq')::text, 6, '0') AS code`);
-        vendorCode = seqRes?.rows[0]?.code || `AIA-VND-${Date.now().toString().slice(-6)}`;
-      }
-    } else if (!vendorCode) {
-      vendorCode = `AIA-VND-${Date.now().toString().slice(-6)}`;
+    if (!vendorCode) {
+      const seqRes = await query(`SELECT 'AIA-VND-' || LPAD(nextval('vendor_code_seq')::text, 6, '0') AS code`);
+      vendorCode = seqRes?.rows[0]?.code || `AIA-VND-${Date.now().toString().slice(-6)}`;
     }
 
     const newVendor: Vendor = {
@@ -174,62 +152,55 @@ export async function POST(req: NextRequest) {
       created_at: new Date().toISOString().slice(0, 10),
     };
 
-    if (process.env.DATABASE_URL) {
-      const res = await query(
-        `INSERT INTO vendors (
-           id, vendor_code, name, trade_name, vendor_type, category, constitution,
-           contact_person, designation, phone, alt_phone, email, alt_email, website,
-           gst_type, gstin, pan, udyam_no, cin, address, address_line2, city, district,
-           state, state_code, pincode, country, payment_terms, credit_period, currency,
-           lead_time, freight_terms, preferred, remarks,
-           bank_account_holder, bank_name, bank_branch, bank_account_no_enc, bank_ifsc,
-           documents, approval_status, operational_status, data
-         ) VALUES (
-           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,
-           $21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43
-         )
-         ON CONFLICT (id) DO UPDATE SET
-           name = EXCLUDED.name,
-           phone = EXCLUDED.phone,
-           email = EXCLUDED.email,
-           gstin = EXCLUDED.gstin,
-           address = EXCLUDED.address,
-           state = EXCLUDED.state,
-           data = EXCLUDED.data,
-           updated_at = CURRENT_TIMESTAMP
-         RETURNING id, vendor_code`,
-        [
-          newVendor.id, newVendor.vendor_code, newVendor.name, newVendor.trade_name, newVendor.vendor_type,
-          newVendor.category, newVendor.constitution, newVendor.contact_person, newVendor.designation,
-          newVendor.phone, newVendor.alt_phone, newVendor.email, newVendor.alt_email, newVendor.website,
-          newVendor.gst_type, newVendor.gstin, newVendor.pan, newVendor.udyam_no, newVendor.cin,
-          newVendor.address, newVendor.address_line2, newVendor.city, newVendor.district,
-          newVendor.state, newVendor.state_code, newVendor.pincode, newVendor.country,
-          newVendor.payment_terms, newVendor.credit_period, newVendor.currency,
-          newVendor.lead_time, newVendor.freight_terms, newVendor.preferred, newVendor.remarks,
-          newVendor.bank_account_holder, newVendor.bank_name, newVendor.bank_branch, bankAccountEnc, newVendor.bank_ifsc,
-          JSON.stringify(newVendor.documents || []), newVendor.approval_status, newVendor.operational_status,
-          JSON.stringify(newVendor),
-        ]
-      );
+    const res = await query(
+      `INSERT INTO vendors (
+         id, vendor_code, name, trade_name, vendor_type, category, constitution,
+         contact_person, designation, phone, alt_phone, email, alt_email, website,
+         gst_type, gstin, pan, udyam_no, cin, address, address_line2, city, district,
+         state, state_code, pincode, country, payment_terms, credit_period, currency,
+         lead_time, freight_terms, preferred, remarks,
+         bank_account_holder, bank_name, bank_branch, bank_account_no_enc, bank_ifsc,
+         documents, approval_status, operational_status, data
+       ) VALUES (
+         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,
+         $21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43
+       )
+       ON CONFLICT (id) DO UPDATE SET
+         name = EXCLUDED.name,
+         phone = EXCLUDED.phone,
+         email = EXCLUDED.email,
+         gstin = EXCLUDED.gstin,
+         address = EXCLUDED.address,
+         state = EXCLUDED.state,
+         data = EXCLUDED.data,
+         updated_at = CURRENT_TIMESTAMP
+       RETURNING id, vendor_code`,
+      [
+        newVendor.id, newVendor.vendor_code, newVendor.name, newVendor.trade_name, newVendor.vendor_type,
+        newVendor.category, newVendor.constitution, newVendor.contact_person, newVendor.designation,
+        newVendor.phone, newVendor.alt_phone, newVendor.email, newVendor.alt_email, newVendor.website,
+        newVendor.gst_type, newVendor.gstin, newVendor.pan, newVendor.udyam_no, newVendor.cin,
+        newVendor.address, newVendor.address_line2, newVendor.city, newVendor.district,
+        newVendor.state, newVendor.state_code, newVendor.pincode, newVendor.country,
+        newVendor.payment_terms, newVendor.credit_period, newVendor.currency,
+        newVendor.lead_time, newVendor.freight_terms, newVendor.preferred, newVendor.remarks,
+        newVendor.bank_account_holder, newVendor.bank_name, newVendor.bank_branch, bankAccountEnc, newVendor.bank_ifsc,
+        JSON.stringify(newVendor.documents || []), newVendor.approval_status, newVendor.operational_status,
+        JSON.stringify(newVendor),
+      ]
+    );
 
-      if (!res) {
-        return NextResponse.json({ error: "DATABASE_UNAVAILABLE: Failed to persist vendor." }, { status: 503 });
-      }
-
-      await logAudit("VENDOR_CREATED", auth.user.email, `Registered vendor ${newVendor.vendor_code} (${newVendor.name})`, {
-        actorName: auth.user.name,
-        module: "vendors",
-        recordRef: newVendor.vendor_code,
-        outcome: "success",
-      });
-      return NextResponse.json({ success: true, vendor: newVendor });
+    if (!res) {
+      return dbUnavailableResponse("Failed to persist vendor.");
     }
 
-    const vendors = getStoredVendors();
-    vendors.unshift(newVendor);
-    saveStoredVendors(vendors);
-    return NextResponse.json({ success: true, vendor: newVendor, vendors });
+    await logAudit("VENDOR_CREATED", auth.user.email, `Registered vendor ${newVendor.vendor_code} (${newVendor.name})`, {
+      actorName: auth.user.name,
+      module: "vendors",
+      recordRef: newVendor.vendor_code,
+      outcome: "success",
+    });
+    return NextResponse.json({ success: true, vendor: newVendor });
   } catch (err: any) {
     if (err instanceof ConcurrencyConflictError) {
       return NextResponse.json(
@@ -251,107 +222,102 @@ export async function PUT(req: NextRequest) {
   }
 
   try {
+    if (!isDbConfigured()) {
+      return dbUnavailableResponse();
+    }
+
     const body = await req.json();
     const canApprove = hasPermission(auth.user, "vendors.approve");
 
-    if (process.env.DATABASE_URL) {
-      await initDb();
-      const expectedVersion =
-        body.expected_version !== undefined
-          ? Number(body.expected_version)
-          : body.version !== undefined
-          ? Number(body.version)
-          : undefined;
+    await initDb();
+    const expectedVersion =
+      body.expected_version !== undefined
+        ? Number(body.expected_version)
+        : body.version !== undefined
+        ? Number(body.version)
+        : undefined;
 
-      const merged = await withTransaction(async (client) => {
-        const existingRes = await client.query(
-          `SELECT vendor_code, approval_status, operational_status, bank_account_no_enc, COALESCE(version, 1) AS version, data
-           FROM vendors WHERE id = $1 FOR UPDATE`,
-          [body.id]
+    const merged = await withTransaction(async (client) => {
+      const existingRes = await client.query(
+        `SELECT vendor_code, approval_status, operational_status, bank_account_no_enc, COALESCE(version, 1) AS version, data
+         FROM vendors WHERE id = $1 FOR UPDATE`,
+        [body.id]
+      );
+      if (existingRes.rows.length === 0) {
+        throw new Error("NOT_FOUND");
+      }
+      const existing = existingRes.rows[0];
+      const currentVer = Number(existing.version || 1);
+      if (expectedVersion !== undefined && Number.isFinite(expectedVersion) && currentVer !== expectedVersion) {
+        throw new ConcurrencyConflictError(
+          `Vendor ${existing.vendor_code} was modified by another user (v${currentVer}).`,
+          currentVer,
+          { ...(existing.data || {}), version: currentVer }
         );
-        if (existingRes.rows.length === 0) {
-          throw new Error("NOT_FOUND");
-        }
-        const existing = existingRes.rows[0];
-        const currentVer = Number(existing.version || 1);
-        if (expectedVersion !== undefined && Number.isFinite(expectedVersion) && currentVer !== expectedVersion) {
-          throw new ConcurrencyConflictError(
-            `Vendor ${existing.vendor_code} was modified by another user (v${currentVer}).`,
-            currentVer,
-            { ...(existing.data || {}), version: currentVer }
-          );
-        }
+      }
 
-        const vendorCode = existing.vendor_code;
-        const nextVer = currentVer + 1;
-        const nextApproval =
-          body.approval_status && body.approval_status !== existing.approval_status
-            ? canApprove
-              ? body.approval_status
-              : existing.approval_status
-            : existing.approval_status;
-        const nextOperational =
-          body.operational_status && body.operational_status !== existing.operational_status
-            ? canApprove
-              ? body.operational_status
-              : existing.operational_status
-            : existing.operational_status;
+      const vendorCode = existing.vendor_code;
+      const nextVer = currentVer + 1;
+      const nextApproval =
+        body.approval_status && body.approval_status !== existing.approval_status
+          ? canApprove
+            ? body.approval_status
+            : existing.approval_status
+          : existing.approval_status;
+      const nextOperational =
+        body.operational_status && body.operational_status !== existing.operational_status
+          ? canApprove
+            ? body.operational_status
+            : existing.operational_status
+          : existing.operational_status;
 
-        const bankAccountPlain = typeof body.bank_account_no === "string" ? body.bank_account_no.trim() : "";
-        const bankAccountEnc = bankAccountPlain && !bankAccountPlain.includes("*")
-          ? encryptSecret(bankAccountPlain)
-          : existing.bank_account_no_enc || "";
+      const bankAccountPlain = typeof body.bank_account_no === "string" ? body.bank_account_no.trim() : "";
+      const bankAccountEnc = bankAccountPlain && !bankAccountPlain.includes("*")
+        ? encryptSecret(bankAccountPlain)
+        : existing.bank_account_no_enc || "";
 
-        const nextVendor: Vendor & { version?: number } = {
-          ...(existing.data || {}),
-          ...body,
-          vendor_code: vendorCode,
-          version: nextVer,
-          approval_status: nextApproval,
-          operational_status: nextOperational,
-          bank_account_no_masked: bankAccountPlain ? maskAccountNo(bankAccountPlain) : (existing.data?.bank_account_no_masked || ""),
-        };
-        delete nextVendor.bank_account_no;
+      const nextVendor: Vendor & { version?: number } = {
+        ...(existing.data || {}),
+        ...body,
+        vendor_code: vendorCode,
+        version: nextVer,
+        approval_status: nextApproval,
+        operational_status: nextOperational,
+        bank_account_no_masked: bankAccountPlain ? maskAccountNo(bankAccountPlain) : (existing.data?.bank_account_no_masked || ""),
+      };
+      delete nextVendor.bank_account_no;
 
-        await client.query(
-          `UPDATE vendors SET
-             name = $1, trade_name = $2, vendor_type = $3, category = $4, constitution = $5,
-             contact_person = $6, designation = $7, phone = $8, alt_phone = $9, email = $10, alt_email = $11, website = $12,
-             gst_type = $13, gstin = $14, pan = $15, udyam_no = $16, cin = $17,
-             address = $18, address_line2 = $19, city = $20, district = $21, state = $22, state_code = $23, pincode = $24, country = $25,
-             payment_terms = $26, credit_period = $27, currency = $28, lead_time = $29, freight_terms = $30, preferred = $31, remarks = $32,
-             bank_account_holder = $33, bank_name = $34, bank_branch = $35, bank_account_no_enc = $36, bank_ifsc = $37,
-             documents = $38, approval_status = $39, operational_status = $40, data = $41, version = $42, updated_at = CURRENT_TIMESTAMP
-           WHERE id = $43`,
-          [
-            nextVendor.name, nextVendor.trade_name || "", nextVendor.vendor_type || "", nextVendor.category || "", nextVendor.constitution || "",
-            nextVendor.contact_person || "", nextVendor.designation || "", nextVendor.phone || "", nextVendor.alt_phone || "", nextVendor.email || "", nextVendor.alt_email || "", nextVendor.website || "",
-            nextVendor.gst_type || "", nextVendor.gstin || "", nextVendor.pan || "", nextVendor.udyam_no || "", nextVendor.cin || "",
-            nextVendor.address || "", nextVendor.address_line2 || "", nextVendor.city || "", nextVendor.district || "", nextVendor.state || "", nextVendor.state_code || "", nextVendor.pincode || "", nextVendor.country || "India",
-            nextVendor.payment_terms || "", nextVendor.credit_period || "", nextVendor.currency || "INR", nextVendor.lead_time || "", nextVendor.freight_terms || "", Boolean(nextVendor.preferred), nextVendor.remarks || "",
-            nextVendor.bank_account_holder || "", nextVendor.bank_name || "", nextVendor.bank_branch || "", bankAccountEnc, nextVendor.bank_ifsc || "",
-            JSON.stringify(nextVendor.documents || []), nextApproval, nextOperational, JSON.stringify(nextVendor), nextVer, body.id,
-          ]
-        );
-        return nextVendor;
-      });
+      await client.query(
+        `UPDATE vendors SET
+           name = $1, trade_name = $2, vendor_type = $3, category = $4, constitution = $5,
+           contact_person = $6, designation = $7, phone = $8, alt_phone = $9, email = $10, alt_email = $11, website = $12,
+           gst_type = $13, gstin = $14, pan = $15, udyam_no = $16, cin = $17,
+           address = $18, address_line2 = $19, city = $20, district = $21, state = $22, state_code = $23, pincode = $24, country = $25,
+           payment_terms = $26, credit_period = $27, currency = $28, lead_time = $29, freight_terms = $30, preferred = $31, remarks = $32,
+           bank_account_holder = $33, bank_name = $34, bank_branch = $35, bank_account_no_enc = $36, bank_ifsc = $37,
+           documents = $38, approval_status = $39, operational_status = $40, data = $41, version = $42, updated_at = CURRENT_TIMESTAMP
+         WHERE id = $43`,
+        [
+          nextVendor.name, nextVendor.trade_name || "", nextVendor.vendor_type || "", nextVendor.category || "", nextVendor.constitution || "",
+          nextVendor.contact_person || "", nextVendor.designation || "", nextVendor.phone || "", nextVendor.alt_phone || "", nextVendor.email || "", nextVendor.alt_email || "", nextVendor.website || "",
+          nextVendor.gst_type || "", nextVendor.gstin || "", nextVendor.pan || "", nextVendor.udyam_no || "", nextVendor.cin || "",
+          nextVendor.address || "", nextVendor.address_line2 || "", nextVendor.city || "", nextVendor.district || "", nextVendor.state || "", nextVendor.state_code || "", nextVendor.pincode || "", nextVendor.country || "India",
+          nextVendor.payment_terms || "", nextVendor.credit_period || "", nextVendor.currency || "INR", nextVendor.lead_time || "", nextVendor.freight_terms || "", Boolean(nextVendor.preferred), nextVendor.remarks || "",
+          nextVendor.bank_account_holder || "", nextVendor.bank_name || "", nextVendor.bank_branch || "", bankAccountEnc, nextVendor.bank_ifsc || "",
+          JSON.stringify(nextVendor.documents || []), nextApproval, nextOperational, JSON.stringify(nextVendor), nextVer, body.id,
+        ]
+      );
+      return nextVendor;
+    });
 
-      await logAudit("VENDOR_UPDATED", auth.user.email, `Updated vendor ${merged.vendor_code} (${merged.name})`, {
-        actorName: auth.user.name,
-        module: "vendors",
-        recordRef: merged.vendor_code,
-        outcome: "success",
-      });
+    await logAudit("VENDOR_UPDATED", auth.user.email, `Updated vendor ${merged.vendor_code} (${merged.name})`, {
+      actorName: auth.user.name,
+      module: "vendors",
+      recordRef: merged.vendor_code,
+      outcome: "success",
+    });
 
-      return NextResponse.json({ success: true, vendor: merged });
-    }
-
-    const vendors = getStoredVendors();
-    const idx = vendors.findIndex((v) => v.id === body.id);
-    if (idx === -1) return NextResponse.json({ success: false, error: "Vendor not found" }, { status: 404 });
-    vendors[idx] = { ...vendors[idx], ...body, vendor_code: vendors[idx].vendor_code };
-    saveStoredVendors(vendors);
-    return NextResponse.json({ success: true, vendor: vendors[idx], vendors });
+    return NextResponse.json({ success: true, vendor: merged });
   } catch (err: any) {
     if (err instanceof ConcurrencyConflictError) {
       return NextResponse.json(
@@ -373,25 +339,26 @@ export async function DELETE(req: NextRequest) {
   }
 
   try {
+    if (!isDbConfigured()) {
+      return dbUnavailableResponse();
+    }
+
     const { searchParams } = new URL(req.url);
     const id = searchParams.get("id");
     if (!id) return NextResponse.json({ success: false, error: "Vendor ID is required" }, { status: 400 });
 
-    if (process.env.DATABASE_URL) {
-      await initDb();
-      await query("DELETE FROM vendors WHERE id = $1", [id]);
-      await logAudit("VENDOR_DELETED", auth.user.email, `Deleted vendor ${id}`, {
-        actorName: auth.user.name,
-        module: "vendors",
-        recordRef: id,
-        outcome: "success",
-      });
-      return NextResponse.json({ success: true });
+    await initDb();
+    const res = await query("DELETE FROM vendors WHERE id = $1", [id]);
+    if (!res) {
+      return dbUnavailableResponse("Failed to delete vendor from database.");
     }
-
-    const vendors = getStoredVendors().filter((v) => v.id !== id);
-    saveStoredVendors(vendors);
-    return NextResponse.json({ success: true, vendors });
+    await logAudit("VENDOR_DELETED", auth.user.email, `Deleted vendor ${id}`, {
+      actorName: auth.user.name,
+      module: "vendors",
+      recordRef: id,
+      outcome: "success",
+    });
+    return NextResponse.json({ success: true });
   } catch (err: any) {
     if (err instanceof ConcurrencyConflictError) {
       return NextResponse.json(

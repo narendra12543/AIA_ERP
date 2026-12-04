@@ -119,7 +119,7 @@ export default function PasswordChangeModal({
       >
         <div className="flex items-start justify-between gap-3 pb-4 border-b border-zinc-800/60 mb-4">
           <div className="flex items-center gap-3">
-            <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-500">
+            <div className="p-2 rounded-xl bg-[#F4F4F5] dark:bg-[#202023] border border-[#D4D4D8] dark:border-[#38383D] text-[#52525B] dark:text-[#A1A1AA]">
               <KeyRound className="w-5 h-5" />
             </div>
             <div>

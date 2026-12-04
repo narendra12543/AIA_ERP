@@ -147,7 +147,7 @@ export default function DatabaseView({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b pb-4 border-zinc-800">
         <div>
           <h2 className={`text-base sm:text-lg font-semibold flex items-center gap-2 ${textHeader}`}>
-            <FileText className="w-5 h-5 text-amber-500" />
+            <FileText className="w-5 h-5 text-[#52525B] dark:text-[#A1A1AA]" />
             <span>AIA ERP Quotation Master Database</span>
             <span className="text-xs px-2.5 py-0.5 rounded-full font-medium bg-zinc-800 text-zinc-300">
               {filtered.length} Records
@@ -227,7 +227,7 @@ export default function DatabaseView({
                   onClick={() => onSelectQuotation(q)}
                   className={`transition cursor-pointer group ${rowHover}`}
                 >
-                  <td className="py-2.5 px-3 font-mono font-medium text-white group-hover:text-amber-400">
+                  <td className="py-2.5 px-3 font-mono font-medium text-white group-hover:text-[#52525B] dark:text-[#A1A1AA]">
                     {q.quotation_no}
                   </td>
                   <td className="py-2.5 px-3 font-mono text-zinc-400">
@@ -273,7 +273,7 @@ export default function DatabaseView({
                       {/* 2. Edit in Workspace */}
                       <button
                         onClick={() => onSelectQuotation(q)}
-                        className="p-1.5 text-zinc-400 hover:text-amber-400 hover:bg-zinc-800 rounded transition cursor-pointer"
+                        className="p-1.5 text-zinc-400 hover:text-[#52525B] dark:text-[#A1A1AA] hover:bg-zinc-800 rounded transition cursor-pointer"
                         title="Edit Quotation in Dashboard"
                       >
                         <Edit className="w-3.5 h-3.5" />
@@ -283,7 +283,7 @@ export default function DatabaseView({
                       {onReviseQuotation && (
                         <button
                           onClick={() => onReviseQuotation(q)}
-                          className="p-1.5 text-zinc-400 hover:text-blue-400 hover:bg-zinc-800 rounded transition cursor-pointer"
+                          className="p-1.5 text-zinc-400 hover:text-[#52525B] dark:text-[#A1A1AA] hover:bg-zinc-800 rounded transition cursor-pointer"
                           title="Create Revision (-R1)"
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
@@ -307,7 +307,7 @@ export default function DatabaseView({
                       {/* 5. Zoho Email */}
                       <button
                         onClick={() => handleEmail(q)}
-                        className="p-1.5 text-zinc-400 hover:text-purple-400 hover:bg-zinc-800 rounded transition cursor-pointer"
+                        className="p-1.5 text-zinc-400 hover:text-[#52525B] dark:text-[#A1A1AA] hover:bg-zinc-800 rounded transition cursor-pointer"
                         title="Send Email via Zoho"
                       >
                         <Mail className="w-3.5 h-3.5" />

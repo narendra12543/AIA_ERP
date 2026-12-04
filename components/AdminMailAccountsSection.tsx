@@ -181,7 +181,7 @@ export default function AdminMailAccountsSection({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div>
           <h3 className="text-sm font-semibold flex items-center gap-2">
-            <Mail className="w-4 h-4 text-amber-400" />
+            <Mail className="w-4 h-4 text-[#52525B] dark:text-[#A1A1AA]" />
             <span>Zoho Mail OAuth Accounts &amp; Mailbox RBAC</span>
           </h3>
           {/* <p className={`text-xs mt-0.5 ${mutedCls}`}>
@@ -199,7 +199,7 @@ export default function AdminMailAccountsSection({
       </div>
 
       {zohoConfig && !zohoConfig.configured && (
-        <div className="p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-300 text-xs space-y-1">
+        <div className="p-3 rounded-lg border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] text-[#52525B] dark:text-[#A1A1AA] text-xs space-y-1">
           <div className="font-semibold flex items-center gap-1.5">
             <AlertTriangle className="w-4 h-4" />
             <span>Zoho OAuth Setup Required (ZOHO_CLIENT_ID / ZOHO_CLIENT_SECRET missing)</span>
@@ -234,7 +234,7 @@ export default function AdminMailAccountsSection({
                   {mbx.connection_status}
                 </span>
                 <span className={`text-[10px] px-1.5 py-0.5 rounded border ${cardCls}`}>{mbx.mailbox_type}</span>
-                {mbx.is_default && <span className="text-[10px] text-amber-400 font-semibold">Default</span>}
+                {mbx.is_default && <span className="text-[10px] text-[#52525B] dark:text-[#A1A1AA] font-semibold">Default</span>}
                 {!mbx.is_enabled && <span className="text-[10px] text-rose-400 font-semibold">Disabled</span>}
               </div>
               <div className={`text-[11px] ${mutedCls}`}>
@@ -252,7 +252,7 @@ export default function AdminMailAccountsSection({
                 type="button"
                 disabled={busyId === mbx.id}
                 onClick={() => handleConnectOAuth(mbx.id)}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] font-semibold cursor-pointer"
               >
                 <Link2 className="w-3.5 h-3.5" />
                 <span>{mbx.connection_status === "Connected" ? "Reconnect" : "Connect Zoho"}</span>
@@ -341,7 +341,7 @@ export default function AdminMailAccountsSection({
       {/* Role & Employee Mailbox Permissions */}
       <div className={`p-3 rounded-lg border space-y-2.5 ${subCls}`}>
         <div className="text-xs font-semibold flex items-center gap-1.5">
-          <Shield className="w-3.5 h-3.5 text-amber-400" />
+          <Shield className="w-3.5 h-3.5 text-[#52525B] dark:text-[#A1A1AA]" />
           <span>Mailbox Access Assignments</span>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
@@ -373,7 +373,7 @@ export default function AdminMailAccountsSection({
           <button
             type="button"
             onClick={() => handleAssignPermission(false)}
-            className="px-3 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold cursor-pointer"
+            className="px-3 py-1.5 rounded border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] font-semibold cursor-pointer"
           >
             Grant Access
           </button>

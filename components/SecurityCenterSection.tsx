@@ -168,7 +168,7 @@ export default function SecurityCenterSection({ theme, onOpenUserManagement }: S
           </div>
           <div className="flex gap-2">
             {!data?.currentUserMfaEnabled && !mfaSetup && (
-              <button onClick={startMfaEnrollment} className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium cursor-pointer">
+              <button onClick={startMfaEnrollment} className="px-3.5 py-1.5 rounded-lg border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-xs font-medium cursor-pointer">
                 Enroll Authenticator (2FA)
               </button>
             )}
@@ -202,8 +202,8 @@ export default function SecurityCenterSection({ theme, onOpenUserManagement }: S
         )}
 
         {recoveryCodes && (
-          <div className="p-4 rounded-xl border border-amber-500/40 bg-amber-500/10 space-y-2">
-            <div className="text-xs font-medium text-amber-300">Single-Use MFA Recovery Codes (Shown Once — Save Securely Now)</div>
+          <div className="p-4 rounded-xl border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] space-y-2">
+            <div className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA]">Single-Use MFA Recovery Codes (Shown Once — Save Securely Now)</div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-xs">
               {recoveryCodes.map((c) => (
                 <div key={c} className="px-2 py-1 rounded bg-zinc-950 border border-zinc-800 text-center">{c}</div>
@@ -217,9 +217,9 @@ export default function SecurityCenterSection({ theme, onOpenUserManagement }: S
       <div className={`${cardCls} rounded-xl p-5 space-y-3`}>
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold flex items-center gap-2">
-            <Users className="w-4 h-4 text-amber-400" /> User Access &amp; Pending Approvals ({pendingUsers.length} Pending)
+            <Users className="w-4 h-4 text-[#52525B] dark:text-[#A1A1AA]" /> User Access &amp; Pending Approvals ({pendingUsers.length} Pending)
           </h3>
-          <button onClick={onOpenUserManagement} className="px-3 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-semibold cursor-pointer">
+          <button onClick={onOpenUserManagement} className="px-3 py-1.5 rounded-lg bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D] text-xs font-semibold cursor-pointer">
             Open Full User Management
           </button>
         </div>
@@ -272,7 +272,7 @@ export default function SecurityCenterSection({ theme, onOpenUserManagement }: S
                       <button onClick={() => handleSecurityAction({ action: "approve_device", deviceId: d.id })} className="px-2 py-1 rounded bg-emerald-600 text-white text-[11px] cursor-pointer">Approve</button>
                     )}
                     {d.approval_status === "Approved" && (
-                      <button onClick={() => handleSecurityAction({ action: "revoke_device", deviceId: d.id })} className="px-2 py-1 rounded bg-amber-600/20 text-amber-400 text-[11px] cursor-pointer">Revoke</button>
+                      <button onClick={() => handleSecurityAction({ action: "revoke_device", deviceId: d.id })} className="px-2 py-1 rounded bg-amber-600/20 text-[#52525B] dark:text-[#A1A1AA] text-[11px] cursor-pointer">Revoke</button>
                     )}
                     <button onClick={() => handleSecurityAction({ action: "block_device", deviceId: d.id })} className="px-2 py-1 rounded bg-rose-600/20 text-rose-400 text-[11px] cursor-pointer">Block</button>
                   </td>

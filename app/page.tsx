@@ -90,6 +90,7 @@ export default function Home() {
   const currentQuoteRef = useRef<Quotation>(currentQuote);
   currentQuoteRef.current = currentQuote;
   const persistedQuoteIdsRef = useRef<Set<string>>(new Set());
+  const quoteSaveSeqRef = useRef<number>(0);
   const [navHistory, setNavHistory] = useState<AppView[]>([]);
   const [quoteViewOnly, setQuoteViewOnly] = useState<boolean>(false);
 
@@ -442,6 +443,7 @@ export default function Home() {
 
   // Update & Persist Quotation
   async function handleSaveQuotation(quote: Quotation, forceOverwrite = false) {
+    const saveSeq = ++quoteSaveSeqRef.current;
     const idx = quotations.findIndex(
       (q) => q.id === quote.id || q.quotation_no === quote.quotation_no
     );
@@ -454,7 +456,6 @@ export default function Home() {
     }
     setQuotations(copy);
     setCurrentQuote(quote);
-    quoteDirtyRef.current = false;
 
     const isExisting = persistedQuoteIdsRef.current.has(quote.id);
     try {
@@ -474,6 +475,11 @@ export default function Home() {
       });
       const data = await res.json().catch(() => null);
 
+      // Prevent stale background save responses from overwriting newer edits/saves
+      if (saveSeq !== quoteSaveSeqRef.current) {
+        return;
+      }
+
       if (res.status === 409 && data?.code === "CONCURRENCY_CONFLICT") {
         setQuoteConflict({
           message:
@@ -486,17 +492,35 @@ export default function Home() {
       }
 
       if (res.ok && data) {
+        const serverQuote =
+          data.quote && typeof data.quote === "object"
+            ? data.quote
+            : typeof data.id === "string" || data.version !== undefined || data.quotation_no
+            ? data
+            : null;
+        if (!serverQuote) {
+          return;
+        }
+        const resolvedId = serverQuote.id || quote.id;
         persistedQuoteIdsRef.current.add(quote.id);
+        if (resolvedId) persistedQuoteIdsRef.current.add(resolvedId);
         setQuoteConflict(null);
+        quoteDirtyRef.current = false;
+
         const syncedQuote: Quotation = {
           ...quote,
-          ...(data.quotation_no ? { quotation_no: data.quotation_no } : {}),
-          ...(data.version !== undefined ? { version: data.version } : {}),
+          ...(resolvedId ? { id: resolvedId } : {}),
+          ...(serverQuote.quotation_no ? { quotation_no: serverQuote.quotation_no } : {}),
+          ...(serverQuote.version !== undefined ? { version: Number(serverQuote.version) } : {}),
         } as Quotation;
+
         setQuotations((prev) =>
-          prev.map((q) => (q.id === quote.id ? syncedQuote : q))
+          prev.map((q) => (q.id === quote.id || q.id === resolvedId ? syncedQuote : q))
         );
-        if (currentQuoteRef.current?.id === quote.id) {
+        if (
+          currentQuoteRef.current?.id === quote.id ||
+          currentQuoteRef.current?.id === resolvedId
+        ) {
           setCurrentQuote(syncedQuote);
         }
       }
@@ -1256,6 +1280,7 @@ export default function Home() {
           }}
           onLogout={handleLogout}
           isOpen={mobileMenuOpen}
+          onOpen={() => setMobileMenuOpen(true)}
           onClose={() => setMobileMenuOpen(false)}
           onOpenVendorManagement={() => setIsVendorModalOpen(true)}
         />
@@ -1380,21 +1405,23 @@ export default function Home() {
 
           {/* Quotation Optimistic Concurrency Conflict Banner */}
           {quoteConflict && (
-            <div className="mx-3 sm:mx-6 mt-3 px-4 py-2.5 rounded-xl bg-rose-500/15 border border-rose-500/50 text-rose-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 no-print">
+            <div className="mx-3 sm:mx-6 mt-3 px-3 py-2 rounded-[8px] bg-[#F4F4F5] dark:bg-[#202023] border border-[#D4D4D8] dark:border-[#38383D] text-[#18181B] dark:text-[#E4E4E7] text-[12px] leading-[18px] flex flex-col sm:flex-row sm:items-center justify-between gap-2 no-print">
               <span>
-                <strong>Save Conflict:</strong> {quoteConflict.message} Your unsaved changes are preserved.
+                <strong className="font-semibold">Save Conflict:</strong> {quoteConflict.message} Your unsaved changes are preserved.
               </span>
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   onClick={() => {
                     const latest = quoteConflict.serverQuote;
+                    if (latest?.id) persistedQuoteIdsRef.current.add(latest.id);
+                    quoteDirtyRef.current = false;
                     setQuotations((prev) =>
                       prev.map((q) => (q.id === latest.id ? latest : q))
                     );
                     setCurrentQuote(latest);
                     setQuoteConflict(null);
                   }}
-                  className="px-3 py-1 rounded-lg bg-slate-700 hover:bg-slate-600 text-white font-semibold text-[11px] cursor-pointer"
+                  className="h-[30px] px-2.5 rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#FFFFFF] dark:bg-[#18181B] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] font-medium text-[12px] cursor-pointer"
                 >
                   Reload Latest
                 </button>
@@ -1411,13 +1438,13 @@ export default function Home() {
                     }
                     handleSaveQuotation(quoteConflict.localQuote, true);
                   }}
-                  className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold text-[11px] cursor-pointer"
+                  className="h-[30px] px-2.5 rounded-[6px] border border-rose-500/40 bg-transparent hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 font-medium text-[12px] cursor-pointer"
                 >
                   Overwrite with My Changes
                 </button>
                 <button
                   onClick={() => setQuoteConflict(null)}
-                  className="px-1.5 py-1 text-rose-300 hover:text-white cursor-pointer"
+                  className="px-1.5 py-1 text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#E4E4E7] cursor-pointer"
                   aria-label="Dismiss conflict banner"
                 >
                   ✕

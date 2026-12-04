@@ -6,8 +6,8 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   if (!isDbConfigured()) {
     return NextResponse.json(
-      { ok: true, db: "not_configured", timestamp: new Date().toISOString() },
-      { status: 200 }
+      { ok: false, db: "not_configured", code: "DATABASE_UNAVAILABLE", timestamp: new Date().toISOString() },
+      { status: 503 }
     );
   }
 

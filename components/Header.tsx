@@ -60,8 +60,8 @@ export default function Header({
       <header
         className={`shrink-0 px-2.5 sm:px-6 py-1.5 border-b ${
           isDark
-            ? "bg-[#101113]/95 border-[#2A2C30] text-[#F4F4F5]"
-            : "bg-white/95 border-[#E2E4E8] text-[#18181B]"
+            ? "bg-[#18181B]/95 border-[#303036] text-[#E4E4E7]"
+            : "bg-[#FFFFFF]/95 border-[#E4E4E7] text-[#18181B]"
         } backdrop-blur-md flex items-center justify-between gap-1.5 sm:gap-3 z-30 no-print select-none`}
       >
         {/* Left: Mobile Hamburger + Compact Quick Actions (Back | Refresh) + Stacked Branding */}
@@ -69,10 +69,10 @@ export default function Header({
           <button
             type="button"
             onClick={onToggleMobileMenu}
-            className={`inline-flex items-center justify-center min-w-[36px] min-h-[36px] -ml-1.5 rounded-md md:hidden shrink-0 transition-colors duration-150 cursor-pointer ${
+            className={`inline-flex items-center justify-center min-w-[36px] min-h-[36px] -ml-1 rounded-[6px] md:hidden shrink-0 transition-colors duration-150 cursor-pointer ${
               isDark
-                ? "text-[#A1A1AA] hover:bg-[#1D1F23] hover:text-[#F4F4F5]"
-                : "text-[#71717A] hover:bg-zinc-100 hover:text-[#18181B]"
+                ? "text-[#A1A1AA] hover:bg-[#27272A] hover:text-[#E4E4E7]"
+                : "text-[#52525B] hover:bg-[#EDEDF0] hover:text-[#18181B]"
             }`}
             aria-label="Toggle navigation drawer"
             title="Open menu"
@@ -80,7 +80,7 @@ export default function Header({
             <Menu className="w-4 h-4" />
           </button>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
@@ -89,14 +89,14 @@ export default function Header({
                   onClick={canGoBack && onBack ? onBack : undefined}
                   disabled={!canGoBack || !onBack}
                   aria-label="Back"
-                  className={`inline-flex items-center justify-center min-w-[30px] min-h-[30px] md:min-w-[24px] md:min-h-[24px] p-1 md:p-0.5 rounded transition-colors duration-150 ${
+                  className={`inline-flex items-center justify-center min-w-[30px] min-h-[30px] md:min-w-[28px] md:min-h-[28px] p-1 rounded-[6px] transition-colors duration-150 ${
                     canGoBack && onBack
                       ? isDark
-                        ? "text-[#A1A1AA] hover:text-amber-400 cursor-pointer"
-                        : "text-[#71717A] hover:text-amber-600 cursor-pointer"
+                        ? "text-[#A1A1AA] hover:text-[#E4E4E7] hover:bg-[#27272A] cursor-pointer"
+                        : "text-[#52525B] hover:text-[#18181B] hover:bg-[#EDEDF0] cursor-pointer"
                       : isDark
-                      ? "text-zinc-700 cursor-default"
-                      : "text-zinc-300 cursor-default"
+                      ? "text-[#38383D] cursor-default"
+                      : "text-[#D4D4D8] cursor-default"
                   }`}
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
@@ -117,13 +117,13 @@ export default function Header({
                     disabled={effectiveIsRefreshing}
                     aria-label="Quick Refresh"
                     aria-busy={effectiveIsRefreshing}
-                    className={`inline-flex items-center justify-center min-w-[30px] min-h-[30px] md:min-w-[24px] md:min-h-[24px] p-1 md:p-0.5 rounded transition-colors duration-150 disabled:opacity-60 cursor-pointer ${
+                    className={`inline-flex items-center justify-center min-w-[30px] min-h-[30px] md:min-w-[28px] md:min-h-[28px] p-1 rounded-[6px] transition-colors duration-150 disabled:opacity-60 cursor-pointer ${
                       isDark
-                        ? "text-[#A1A1AA] hover:text-amber-400"
-                        : "text-[#71717A] hover:text-amber-600"
+                        ? "text-[#A1A1AA] hover:text-[#E4E4E7] hover:bg-[#27272A]"
+                        : "text-[#52525B] hover:text-[#18181B] hover:bg-[#EDEDF0]"
                     }`}
                   >
-                    <RefreshCw className={`w-3.5 h-3.5 ${effectiveIsRefreshing ? "animate-spin text-amber-400" : ""}`} />
+                    <RefreshCw className={`w-3.5 h-3.5 ${effectiveIsRefreshing ? "animate-spin" : ""}`} />
                   </button>
                 </TooltipTrigger>
                 <TooltipContent side="bottom">Quick Refresh</TooltipContent>
@@ -133,15 +133,15 @@ export default function Header({
 
           <div className="min-w-0 flex flex-col justify-center">
             <span
-              className={`block text-[16px] leading-[22px] font-semibold tracking-[-0.01em] truncate ${
-                isDark ? "text-[#F4F4F5]" : "text-[#18181B]"
+              className={`block text-[15px] md:text-[16px] leading-[22px] font-semibold tracking-[-0.01em] truncate ${
+                isDark ? "text-[#E4E4E7]" : "text-[#18181B]"
               }`}
             >
               Aven360 ERP
             </span>
             <span
-              className={`hidden sm:block text-[11px] leading-[16px] font-normal truncate ${
-                isDark ? "text-[#A1A1AA]" : "text-[#71717A]"
+              className={`hidden sm:block text-[11px] leading-[15px] font-normal truncate ${
+                isDark ? "text-[#A1A1AA]" : "text-[#52525B]"
               }`}
             >
               Enterprise Management System
@@ -165,9 +165,9 @@ export default function Header({
                 placeholder="Search records..."
                 className={`${
                   isDark
-                    ? "bg-zinc-900 border-zinc-800 text-zinc-200 placeholder-zinc-500 focus:border-amber-500/60"
-                    : "bg-zinc-100 border-zinc-300 text-zinc-900 placeholder-zinc-400 focus:border-amber-500"
-                } h-[36px] border rounded-[6px] pl-8 pr-3 text-[13px] leading-[20px] font-normal w-48 lg:w-64 focus:outline-none transition-colors duration-150`}
+                    ? "bg-[#101012] border-[#38383D] text-[#E4E4E7] placeholder-[#71717A] focus:border-[#71717A]"
+                    : "bg-[#F4F4F5] border-[#D4D4D8] text-[#18181B] placeholder-[#71717A] focus:border-[#71717A]"
+                } h-[32px] border rounded-[6px] pl-8 pr-3 text-[12px] leading-[16px] font-normal w-48 lg:w-64 focus:outline-none transition-colors duration-150`}
               />
             </div>
           )}
@@ -175,37 +175,37 @@ export default function Header({
           {/* Sliding Theme Toggle Pill */}
           <div
             className={`relative flex items-center ${
-              isDark ? "bg-zinc-900/90 border-zinc-800" : "bg-zinc-100 border-zinc-300"
-            } border rounded-full p-0.5 text-[12px] leading-[18px]`}
+              isDark ? "bg-[#202023] border-[#303036]" : "bg-[#F4F4F5] border-[#E4E4E7]"
+            } border rounded-[6px] p-0.5 text-[12px] leading-[16px]`}
           >
             <button
               type="button"
               onClick={() => onToggleTheme("dark")}
-              className={`relative z-10 flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1 rounded-full transition-colors duration-150 font-medium cursor-pointer ${
+              className={`relative z-10 flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-[5px] transition-colors duration-150 font-medium cursor-pointer ${
                 theme === "dark"
-                  ? "bg-zinc-800 text-white"
+                  ? "bg-[#27272A] text-[#E4E4E7]"
                   : isDark
-                  ? "text-zinc-400 hover:text-white"
-                  : "text-zinc-500 hover:text-black"
+                  ? "text-[#A1A1AA] hover:text-[#E4E4E7]"
+                  : "text-[#52525B] hover:text-[#18181B]"
               }`}
               title="Dark mode"
             >
-              <Moon className="w-3.5 h-3.5 text-indigo-400" />
+              <Moon className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Dark</span>
             </button>
             <button
               type="button"
               onClick={() => onToggleTheme("light")}
-              className={`relative z-10 flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1 rounded-full transition-colors duration-150 font-medium cursor-pointer ${
+              className={`relative z-10 flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-[5px] transition-colors duration-150 font-medium cursor-pointer ${
                 theme === "light"
-                  ? "bg-white text-zinc-900 shadow-sm"
+                  ? "bg-[#FFFFFF] text-[#18181B] shadow-sm"
                   : isDark
-                  ? "text-zinc-400 hover:text-white"
-                  : "text-zinc-500 hover:text-black"
+                  ? "text-[#A1A1AA] hover:text-[#E4E4E7]"
+                  : "text-[#52525B] hover:text-[#18181B]"
               }`}
               title="Light mode"
             >
-              <Sun className="w-3.5 h-3.5 text-amber-500" />
+              <Sun className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Light</span>
             </button>
           </div>
@@ -253,15 +253,15 @@ export default function Header({
             <Tooltip>
               <TooltipTrigger asChild>
                 <div
-                  className={`flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-full border text-[11px] leading-[16px] font-medium tabular-nums transition-colors ${
+                  className={`flex items-center gap-1 sm:gap-1.5 px-2 py-1 rounded-[6px] border text-[11px] leading-[16px] font-medium tabular-nums transition-colors ${
                     sessionSecondsLeft <= 300
-                      ? "bg-rose-500/10 border-rose-500/40 text-rose-500 dark:text-rose-400 animate-pulse"
+                      ? "bg-rose-500/10 border-rose-500/40 text-rose-500 dark:text-rose-400"
                       : isDark
-                      ? "bg-zinc-900 border-zinc-800 text-zinc-300"
-                      : "bg-zinc-100 border-zinc-200 text-zinc-700"
+                      ? "bg-[#202023] border-[#303036] text-[#A1A1AA]"
+                      : "bg-[#F4F4F5] border-[#E4E4E7] text-[#52525B]"
                   }`}
                 >
-                  <Clock className={`w-3 h-3 ${sessionSecondsLeft <= 300 ? "text-rose-400" : "text-amber-400"}`} />
+                  <Clock className={`w-3 h-3 ${sessionSecondsLeft <= 300 ? "text-rose-500" : ""}`} />
                   <span>
                     <span className="hidden md:inline">Session </span>
                     {String(Math.floor(sessionSecondsLeft / 60)).padStart(2, "0")}:

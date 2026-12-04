@@ -3,9 +3,9 @@ import localFont from "next/font/local";
 import { Toaster } from "sonner";
 import "./globals.css";
 
-const inter = localFont({
-  src: "./fonts/InterVariable.woff2",
-  variable: "--font-inter",
+const geistSans = localFont({
+  src: "./fonts/Geist-Variable.woff2",
+  variable: "--font-geist-sans",
   display: "swap",
   weight: "100 900",
 });
@@ -33,8 +33,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className={`${inter.variable} dark`}>
-      <body className="font-sans bg-[#09090b] text-zinc-100 min-h-[100dvh] antialiased selection:bg-zinc-800 selection:text-white">
+    <html lang="en" className={`${geistSans.variable} dark`}>
+      <body className="font-sans bg-[#F7F7F8] dark:bg-[#101012] text-[#18181B] dark:text-[#E4E4E7] min-h-[100dvh] antialiased selection:bg-[#27272A] selection:text-white">
         {children}
         <Toaster richColors position="bottom-right" />
       </body>

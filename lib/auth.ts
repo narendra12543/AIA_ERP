@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { NextRequest } from "next/server";
-import { query, initDb, isProduction } from "./db";
+import { query, initDb, isProduction, isDbConfigured, getDbPool } from "./db";
 import { User } from "./types";
 import { isTrustedAppOrigin } from "./app-origin";
 import {
@@ -575,8 +575,33 @@ export async function authenticateRequest(
     return { error: "Unauthorized: Missing authentication credentials", status: 401 };
   }
 
+  if (!isDbConfigured()) {
+    return {
+      error: "DATABASE_UNAVAILABLE: Database service is currently unavailable.",
+      status: 503,
+      code: "DATABASE_UNAVAILABLE",
+    };
+  }
+
   const session = await verifySession(token);
   if (!session) {
+    try {
+      const pool = getDbPool();
+      if (!pool) {
+        return {
+          error: "DATABASE_UNAVAILABLE: Database service is currently unavailable.",
+          status: 503,
+          code: "DATABASE_UNAVAILABLE",
+        };
+      }
+      await pool.query("SELECT 1");
+    } catch {
+      return {
+        error: "DATABASE_UNAVAILABLE: Database service is currently unavailable.",
+        status: 503,
+        code: "DATABASE_UNAVAILABLE",
+      };
+    }
     return { error: "Unauthorized: Invalid or expired session", status: 401 };
   }
 

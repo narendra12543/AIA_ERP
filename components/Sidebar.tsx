@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   LayoutDashboard,
   FileText,
@@ -21,12 +21,12 @@ import {
   Bell,
   UserCircle,
   ShoppingCart,
+  X,
 } from "lucide-react";
 import { User } from "../lib/types";
 import { hasPermission, normalizeRole } from "../lib/permissions";
 import type { StaffPortalTab } from "./StaffPortalView";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/tooltip";
-import { Sheet, SheetContent } from "./ui/sheet";
 import { Separator } from "./ui/separator";
 import { Badge } from "./ui/badge";
 
@@ -47,6 +47,7 @@ interface SidebarProps {
   onOpenChangePassword?: () => void;
   onLogout: () => void;
   isOpen?: boolean;
+  onOpen?: () => void;
   onClose?: () => void;
 }
 
@@ -65,6 +66,7 @@ export default function Sidebar({
   onOpenChangePassword,
   onLogout,
   isOpen = false,
+  onOpen,
   onClose,
 }: SidebarProps) {
   const isDark = theme === "dark";
@@ -121,23 +123,17 @@ export default function Sidebar({
         type="button"
         onClick={onClick}
         className={`group relative w-full flex items-center ${
-          isCollapsed ? "justify-center px-2" : "gap-3 px-3"
-        } py-2 min-h-[40px] rounded-[6px] text-[13px] leading-[20px] font-medium transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/70 ${
+          isCollapsed ? "justify-center px-2" : "gap-2.5 px-2.5"
+        } py-1.5 min-h-[36px] md:min-h-[34px] rounded-[6px] text-[13px] leading-[18px] font-medium transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#71717A] ${
           active
             ? isDark
-              ? "bg-zinc-800/95 text-white border border-zinc-700/70"
-              : "bg-amber-500/10 text-amber-900 border border-amber-500/30"
+              ? "bg-[#27272A] text-[#E4E4E7]"
+              : "bg-[#EDEDF0] text-[#18181B]"
             : isDark
-            ? "text-zinc-400 hover:text-white hover:bg-zinc-900/90 border border-transparent"
-            : "text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 border border-transparent"
+            ? "text-[#A1A1AA] hover:text-[#E4E4E7] hover:bg-[#202023]"
+            : "text-[#52525B] hover:text-[#18181B] hover:bg-[#F4F4F5]"
         }`}
       >
-        <span
-          className={`absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full transition-opacity duration-150 ${
-            active ? "bg-amber-500 opacity-100" : "opacity-0"
-          }`}
-          aria-hidden="true"
-        />
         <span className="shrink-0">{icon}</span>
         {!isCollapsed && <span className="truncate">{label}</span>}
       </button>
@@ -157,48 +153,64 @@ export default function Sidebar({
   function renderSidebarBody(isCollapsed: boolean, isMobileSheet = false) {
     return (
       <div className="flex flex-col justify-between h-full min-h-0">
-        <div className="flex-1 min-h-0 overflow-y-auto">
-          {/* Brand Header */}
-          <div
-            className={`h-14 ${
-              isCollapsed ? "px-2 justify-center" : "px-4 justify-between"
-            } border-b ${isDark ? "border-zinc-800" : "border-zinc-200"} flex items-center gap-2.5 shrink-0`}
-          >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-[6px] bg-zinc-900 text-white border border-zinc-700 flex items-center justify-center font-semibold text-[15px] tracking-tight shrink-0">
-                A
-              </div>
-              {!isCollapsed && (
-                <div className="flex-1 min-w-0">
-                  <span className={`block text-[15px] leading-[22px] font-semibold tracking-tight truncate ${isDark ? "text-white" : "text-zinc-900"}`}>
-                    Aven360
-                  </span>
-                  {/* <p className={`text-[10px] font-medium truncate ${isDark ? "text-zinc-400" : "text-zinc-500"}`}>
-                    Master ERP &amp; Quotations
-                  </p> */}
-                </div>
-              )}
+        {/* Fixed Top Brand Header */}
+        <div
+          className={`h-13 py-2.5 ${
+            isCollapsed ? "px-2 justify-center" : "px-3.5 justify-between"
+          } border-b ${isDark ? "border-[#303036]" : "border-[#E4E4E7]"} flex items-center gap-2.5 shrink-0`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div
+              className={`w-7 h-7 rounded-[6px] border flex items-center justify-center font-semibold text-[13px] tracking-tight shrink-0 ${
+                isDark
+                  ? "bg-[#202023] text-[#E4E4E7] border-[#38383D]"
+                  : "bg-[#F4F4F5] text-[#18181B] border-[#D4D4D8]"
+              }`}
+            >
+              A
             </div>
-
-            {!isMobileSheet && onToggleCollapse && !isCollapsed && (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    onClick={onToggleCollapse}
-                    className={`hidden md:inline-flex p-1.5 rounded-lg transition-colors duration-150 cursor-pointer ${
-                      isDark ? "text-zinc-400 hover:text-white hover:bg-zinc-800" : "text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100"
-                    }`}
-                    aria-label="Collapse sidebar"
-                  >
-                    <PanelLeftClose className="w-4 h-4" />
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent side="right">Collapse Sidebar</TooltipContent>
-              </Tooltip>
+            {!isCollapsed && (
+              <div className="flex-1 min-w-0">
+                <span className={`block text-[15px] leading-[20px] font-semibold tracking-tight truncate ${isDark ? "text-[#E4E4E7]" : "text-[#18181B]"}`}>
+                  Aven360
+                </span>
+              </div>
             )}
           </div>
 
+          {isMobileSheet && onClose ? (
+            <button
+              type="button"
+              data-testid="sidebar-mobile-close"
+              onClick={onClose}
+              aria-label="Close navigation drawer"
+              className={`min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-[6px] transition-colors cursor-pointer ${
+                isDark ? "text-[#A1A1AA] hover:text-[#E4E4E7] hover:bg-[#27272A]" : "text-[#52525B] hover:text-[#18181B] hover:bg-[#EDEDF0]"
+              }`}
+            >
+              <X className="w-4 h-4" />
+            </button>
+          ) : !isMobileSheet && onToggleCollapse && !isCollapsed ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  onClick={onToggleCollapse}
+                  className={`hidden md:inline-flex p-1.5 rounded-[6px] transition-colors duration-150 cursor-pointer ${
+                    isDark ? "text-[#A1A1AA] hover:text-[#E4E4E7] hover:bg-[#27272A]" : "text-[#52525B] hover:text-[#18181B] hover:bg-[#EDEDF0]"
+                  }`}
+                  aria-label="Collapse sidebar"
+                >
+                  <PanelLeftClose className="w-4 h-4" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="right">Collapse Sidebar</TooltipContent>
+            </Tooltip>
+          ) : null}
+        </div>
+
+        {/* Independently Scrollable Navigation Area */}
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
           {!isMobileSheet && onToggleCollapse && isCollapsed && (
             <div className="hidden md:flex justify-center pt-2.5">
               <Tooltip>
@@ -206,8 +218,8 @@ export default function Sidebar({
                   <button
                     type="button"
                     onClick={onToggleCollapse}
-                    className={`p-2 rounded-lg transition-colors duration-150 cursor-pointer ${
-                      isDark ? "text-zinc-400 hover:text-white hover:bg-zinc-800" : "text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100"
+                    className={`p-2 rounded-[6px] transition-colors duration-150 cursor-pointer ${
+                      isDark ? "text-[#A1A1AA] hover:text-[#E4E4E7] hover:bg-[#27272A]" : "text-[#52525B] hover:text-[#18181B] hover:bg-[#EDEDF0]"
                     }`}
                     aria-label="Expand sidebar"
                   >
@@ -220,9 +232,9 @@ export default function Sidebar({
           )}
 
           {/* Navigation Section */}
-          <nav className="px-2.5 py-4 space-y-1" aria-label="Primary Workspace Navigation">
+          <nav className="px-2.5 py-3 space-y-0.5" aria-label="Primary Workspace Navigation">
             {!isCollapsed && (
-              <p className={`px-3 text-[11px] leading-[16px] font-medium tracking-wider uppercase mb-2 ${isDark ? "text-zinc-500" : "text-zinc-500"}`}>
+              <p className={`px-2.5 text-[11px] leading-[16px] font-medium tracking-wider uppercase mb-1.5 ${isDark ? "text-[#A1A1AA]" : "text-[#52525B]"}`}>
                 {isStaffOnly ? (canonicalRole === "Store" ? "Store Portal" : "Staff Portal") : "Workspace"}
               </p>
             )}
@@ -338,8 +350,8 @@ export default function Sidebar({
           </nav>
         </div>
 
-        {/* Bottom Utility, Independent aMail, Help & Profile Section */}
-        <div className={`p-2.5 border-t ${isDark ? "border-zinc-800" : "border-zinc-200"} space-y-2`}>
+        {/* Fixed Bottom Utility, Independent aMail, Help & Profile Section */}
+        <div className={`shrink-0 p-2.5 pb-[calc(10px+env(safe-area-inset-bottom,0px))] border-t ${isDark ? "border-[#303036]" : "border-[#E4E4E7]"} space-y-1.5`}>
           {canUseMail && (() => {
             const mailActive = currentView === "mail";
             const mailBtn = (
@@ -350,25 +362,25 @@ export default function Sidebar({
                 aria-label="aMail"
                 aria-current={mailActive ? "page" : undefined}
                 className={`w-full flex items-center ${
-                  isCollapsed ? "justify-center px-2" : "justify-between px-3"
-                } py-1.5 min-h-[36px] rounded-md text-[13px] font-medium border transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
+                  isCollapsed ? "justify-center px-2" : "justify-between px-2.5"
+                } py-1.5 min-h-[34px] rounded-[6px] text-[13px] leading-[18px] font-medium border transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#71717A] ${
                   mailActive
                     ? isDark
-                      ? "bg-amber-500/20 border-amber-500/70 text-amber-200 font-semibold"
-                      : "bg-amber-100 border-amber-500 text-amber-950 font-semibold"
+                      ? "bg-[#27272A] border-[#38383D] text-[#E4E4E7]"
+                      : "bg-[#EDEDF0] border-[#D4D4D8] text-[#18181B]"
                     : isDark
-                    ? "bg-amber-500/10 border-amber-500/30 text-amber-300 hover:bg-amber-500/15 hover:border-amber-500/50 hover:text-amber-200"
-                    : "bg-amber-50 border-amber-300/90 text-amber-800 hover:bg-amber-100/80 hover:border-amber-400"
+                    ? "bg-[#202023] border-[#303036] text-[#E4E4E7] hover:bg-[#27272A]"
+                    : "bg-[#F4F4F5] border-[#E4E4E7] text-[#18181B] hover:bg-[#EDEDF0]"
                 }`}
               >
                 <span className="flex items-center gap-2.5 min-w-0">
-                  <Mail className={`w-4 h-4 shrink-0 ${isDark ? "text-amber-400" : "text-amber-600"}`} />
+                  <Mail className="w-4 h-4 shrink-0" />
                   {!isCollapsed && <span className="truncate">aMail</span>}
                 </span>
                 {!isCollapsed && (
                   <span
-                    className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${
-                      isDark ? "bg-amber-500/15 text-amber-300" : "bg-amber-200/70 text-amber-900"
+                    className={`text-[11px] leading-[15px] font-medium px-1.5 py-0.5 rounded-[5px] border ${
+                      isDark ? "bg-[#18181B] border-[#303036] text-[#A1A1AA]" : "bg-[#FFFFFF] border-[#E4E4E7] text-[#52525B]"
                     }`}
                   >
                     Mail
@@ -388,7 +400,7 @@ export default function Sidebar({
 
           <NavItem
             label="aHelp"
-            icon={<HelpCircle className="w-4 h-4 text-emerald-500" />}
+            icon={<HelpCircle className="w-4 h-4" />}
             onClick={() => handleNav("overview")}
             isCollapsed={isCollapsed}
           />
@@ -400,7 +412,7 @@ export default function Sidebar({
                   <button
                     type="button"
                     onClick={() => onLogout()}
-                    className="p-2 rounded-lg text-rose-500 hover:bg-rose-500/10 border border-rose-500/20 transition-colors cursor-pointer"
+                    className="p-2 rounded-[6px] text-rose-500 hover:bg-rose-500/10 border border-rose-500/30 transition-colors cursor-pointer"
                     aria-label="Sign Out"
                   >
                     <LogOut className="w-4 h-4" />
@@ -410,31 +422,31 @@ export default function Sidebar({
               </Tooltip>
             </div>
           ) : (
-            <div className={`p-3 rounded-xl border ${isDark ? "bg-zinc-900/80 border-zinc-800" : "bg-zinc-50 border-zinc-200"}`}>
-              <div className="flex items-center justify-between gap-2 mb-2">
-                <div className="flex items-center gap-2.5 min-w-0">
+            <div className={`p-2 rounded-[8px] border ${isDark ? "bg-[#202023] border-[#303036]" : "bg-[#F4F4F5] border-[#E4E4E7]"}`}>
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <div className="flex items-center gap-2 min-w-0">
                   <div
-                    className={`w-8 h-8 rounded-full border flex items-center justify-center font-semibold text-[12px] uppercase shrink-0 ${
-                      isDark ? "bg-zinc-800 border-zinc-700 text-white" : "bg-white border-zinc-300 text-zinc-900"
+                    className={`w-7 h-7 rounded-full border flex items-center justify-center font-semibold text-[11px] uppercase shrink-0 ${
+                      isDark ? "bg-[#27272A] border-[#38383D] text-[#E4E4E7]" : "bg-[#FFFFFF] border-[#D4D4D8] text-[#18181B]"
                     }`}
                   >
                     {currentUser?.name?.slice(0, 2) || "NK"}
                   </div>
                   <div className="min-w-0">
-                    <p className={`text-xs font-semibold truncate ${isDark ? "text-white" : "text-zinc-900"}`}>
+                    <p className={`text-[12px] leading-[16px] font-medium truncate ${isDark ? "text-[#E4E4E7]" : "text-[#18181B]"}`}>
                       {currentUser?.name || "Super Admin"}
                     </p>
-                    <p className={`text-[10px] truncate ${isDark ? "text-zinc-400" : "text-zinc-500"}`}>
+                    <p className={`text-[11px] leading-[15px] truncate ${isDark ? "text-[#A1A1AA]" : "text-[#52525B]"}`}>
                       {currentUser?.email || "sales@avenautomation.in"}
                     </p>
                   </div>
                 </div>
-                <Badge variant="secondary" className="shrink-0 text-[9px] px-1.5 py-0.5 rounded">
+                <Badge variant="secondary" className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-[5px]">
                   {currentUser?.role || "Admin"}
                 </Badge>
               </div>
 
-              <Separator className="my-2" />
+              <Separator className="my-1.5" />
 
               <div className="flex flex-wrap items-center gap-1.5">
                 {canManageUsers && (
@@ -444,10 +456,10 @@ export default function Sidebar({
                       onOpenUserManagement();
                       if (onClose) onClose();
                     }}
-                    className={`flex-1 flex items-center justify-center gap-1.5 py-1.5 text-[10px] font-medium rounded-md border transition-colors cursor-pointer ${
+                    className={`flex-1 flex items-center justify-center gap-1.5 py-1 text-[11px] font-medium rounded-[5px] border transition-colors cursor-pointer ${
                       isDark
-                        ? "text-zinc-300 hover:text-white bg-zinc-800/60 hover:bg-zinc-800 border-zinc-700/50"
-                        : "text-zinc-700 hover:text-black bg-white hover:bg-zinc-100 border-zinc-300"
+                        ? "text-[#E4E4E7] hover:bg-[#27272A] bg-[#18181B] border-[#38383D]"
+                        : "text-[#18181B] hover:bg-[#EDEDF0] bg-[#FFFFFF] border-[#D4D4D8]"
                     }`}
                     title="Manage Users & Roles"
                   >
@@ -462,10 +474,10 @@ export default function Sidebar({
                       onOpenChangePassword();
                       if (onClose) onClose();
                     }}
-                    className={`flex items-center justify-center gap-1 py-1.5 px-2 text-[10px] font-medium rounded-md border transition-colors cursor-pointer ${
+                    className={`flex items-center justify-center gap-1 py-1 px-2 text-[11px] font-medium rounded-[5px] border transition-colors cursor-pointer ${
                       isDark
-                        ? "text-zinc-300 hover:text-white bg-zinc-800/60 hover:bg-zinc-800 border-zinc-700/50"
-                        : "text-zinc-700 hover:text-black bg-white hover:bg-zinc-100 border-zinc-300"
+                        ? "text-[#E4E4E7] hover:bg-[#27272A] bg-[#18181B] border-[#38383D]"
+                        : "text-[#18181B] hover:bg-[#EDEDF0] bg-[#FFFFFF] border-[#D4D4D8]"
                     }`}
                     title="Change Password"
                   >
@@ -476,7 +488,7 @@ export default function Sidebar({
                 <button
                   type="button"
                   onClick={() => onLogout()}
-                  className="flex items-center justify-center gap-1.5 py-1.5 px-2.5 text-[10px] font-semibold text-rose-500 hover:text-rose-400 bg-rose-500/10 hover:bg-rose-500/15 rounded-md border border-rose-500/30 transition-colors cursor-pointer"
+                  className="flex items-center justify-center gap-1 py-1 px-2 text-[11px] font-medium text-rose-500 hover:bg-rose-500/10 rounded-[5px] border border-rose-500/30 transition-colors cursor-pointer"
                   title="Sign Out"
                 >
                   <LogOut className="w-3 h-3" />
@@ -490,28 +502,163 @@ export default function Sidebar({
     );
   }
 
+  // Interactive Mobile Swipe-to-Open (Left Edge) & Swipe-to-Close (Drawer) State
+  const [dragX, setDragX] = useState<number | null>(null);
+  const dragXRef = useRef<number | null>(null);
+  const swipeRef = useRef<{ startX: number; startY: number; startTime: number; mode: "open" | "close" | null; locked: "h" | "v" | null }>({
+    startX: 0,
+    startY: 0,
+    startTime: 0,
+    mode: null,
+    locked: null,
+  });
+
+  useEffect(() => {
+    if (!isOpen || typeof document === "undefined") return;
+    const prevOverflow = document.body.style.overflow;
+    const ws = document.querySelector('[data-testid="workspace-scroll-container"]') as HTMLElement | null;
+    const prevWsOverflow = ws ? ws.style.overflow : "";
+    document.body.style.overflow = "hidden";
+    if (ws) ws.style.overflow = "hidden";
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && onClose) onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      if (ws) ws.style.overflow = prevWsOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+      dragXRef.current = null;
+      setDragX(null);
+    };
+  }, [isOpen, onClose]);
+
+  const handleEdgeTouchStart = (e: React.TouchEvent) => {
+    if (isOpen || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    swipeRef.current = { startX: t.clientX, startY: t.clientY, startTime: Date.now(), mode: "open", locked: null };
+  };
+
+  const handleEdgeTouchMove = (e: React.TouchEvent) => {
+    const s = swipeRef.current;
+    if (s.mode !== "open" || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - s.startX;
+    const dy = t.clientY - s.startY;
+    if (!s.locked) {
+      if (Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > 8) {
+        s.locked = "v";
+        return;
+      }
+      if (dx > 12 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        s.locked = "h";
+      }
+    }
+    if (s.locked === "h" && dx > 40 && onOpen) {
+      s.mode = null;
+      onOpen();
+    }
+  };
+
+  const handleDrawerTouchStart = (e: React.TouchEvent) => {
+    if (!isOpen || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    swipeRef.current = { startX: t.clientX, startY: t.clientY, startTime: Date.now(), mode: "close", locked: null };
+  };
+
+  const handleDrawerTouchMove = (e: React.TouchEvent) => {
+    const s = swipeRef.current;
+    if (s.mode !== "close" || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - s.startX;
+    const dy = t.clientY - s.startY;
+    if (!s.locked) {
+      if (Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > 8) {
+        s.locked = "v";
+        return;
+      }
+      if (dx < -10 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        s.locked = "h";
+      }
+    }
+    if (s.locked === "h") {
+      const next = Math.min(0, dx);
+      dragXRef.current = next;
+      setDragX(next);
+    }
+  };
+
+  const handleDrawerTouchEnd = () => {
+    const s = swipeRef.current;
+    const curDragX = dragXRef.current;
+    if (s.mode === "close" && curDragX !== null) {
+      const dt = Math.max(1, Date.now() - s.startTime);
+      const velocity = curDragX / dt;
+      if ((curDragX < -72 || velocity < -0.35) && onClose) {
+        onClose();
+      }
+    }
+    swipeRef.current.mode = null;
+    swipeRef.current.locked = null;
+    dragXRef.current = null;
+    setDragX(null);
+  };
+
+  const drawerWidth = 310;
+  const backdropOpacity = dragX !== null ? Math.max(0.05, 1 + dragX / drawerWidth) : 1;
+
   return (
     <TooltipProvider delayDuration={150}>
       {/* Desktop Persistent Collapsible Sidebar */}
       <aside
         className={`hidden md:flex flex-col h-[100dvh] fixed left-0 top-0 z-40 select-none border-r transition-[width] duration-200 ease-out overflow-hidden no-print ${
           collapsed ? "w-[68px]" : "w-64"
-        } ${isDark ? "bg-[#09090b] border-zinc-800 text-zinc-100" : "bg-white border-zinc-200 text-zinc-900"}`}
+        } ${isDark ? "bg-[#18181B] border-[#303036] text-[#E4E4E7]" : "bg-[#FFFFFF] border-[#E4E4E7] text-[#18181B]"}`}
       >
         {renderSidebarBody(collapsed, false)}
       </aside>
 
-      {/* Mobile Accessible Shadcn Sheet Drawer */}
-      <Sheet open={isOpen} onOpenChange={(open) => { if (!open && onClose) onClose(); }}>
-        <SheetContent
-          side="left"
-          className={`p-0 md:hidden ${
-            isDark ? "bg-[#09090b] border-zinc-800 text-zinc-100" : "bg-white border-zinc-200 text-zinc-900"
-          }`}
+      {/* Mobile Safe In-App Left Gesture Area (Swipe Right to Open) */}
+      {!isOpen && onOpen && (
+        <div
+          aria-hidden="true"
+          data-testid="sidebar-swipe-edge"
+          onTouchStart={handleEdgeTouchStart}
+          onTouchMove={handleEdgeTouchMove}
+          className="fixed left-0 top-14 bottom-0 w-5 z-30 md:hidden touch-pan-y"
+        />
+      )}
+
+      {/* Mobile ChatGPT-Inspired Full-Height Swipeable Drawer */}
+      {isOpen && (
+        <div
+          className="fixed inset-0 z-50 md:hidden flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Primary Workspace Navigation"
         >
-          {renderSidebarBody(false, true)}
-        </SheetContent>
-      </Sheet>
+          <div
+            onClick={() => onClose && onClose()}
+            style={{ opacity: backdropOpacity }}
+            className="fixed inset-0 bg-black/55 backdrop-blur-[8px] transition-opacity duration-200"
+          />
+          <div
+            data-testid="sidebar-mobile-drawer"
+            onTouchStart={handleDrawerTouchStart}
+            onTouchMove={handleDrawerTouchMove}
+            onTouchEnd={handleDrawerTouchEnd}
+            style={{
+              transform: dragX !== null ? `translateX(${dragX}px)` : "translateX(0)",
+              transition: dragX !== null ? "none" : "transform 240ms cubic-bezier(0.16, 1, 0.3, 1)",
+            }}
+            className={`relative z-10 w-[86vw] max-w-[320px] h-full border-r flex flex-col overflow-hidden shadow-2xl ${
+              isDark ? "bg-[#18181B] border-[#303036] text-[#E4E4E7]" : "bg-[#FFFFFF] border-[#E4E4E7] text-[#18181B]"
+            }`}
+          >
+            {renderSidebarBody(false, true)}
+          </div>
+        </div>
+      )}
     </TooltipProvider>
   );
 }

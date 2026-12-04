@@ -281,7 +281,7 @@ export default function AdminRolesAndOrgSection({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-semibold flex items-center gap-2">
-              <Building2 className="w-4 h-4 text-amber-500" />
+              <Building2 className="w-4 h-4 text-[#52525B] dark:text-[#A1A1AA]" />
               <span>Departments &amp; Designations</span>
             </h3>
             <p className={`text-xs ${mutedCls}`}>
@@ -323,7 +323,7 @@ export default function AdminRolesAndOrgSection({
               <button
                 type="submit"
                 disabled={busy}
-                className="h-8 px-3 rounded bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold cursor-pointer"
+                className="h-8 px-3 rounded border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-xs font-semibold cursor-pointer"
               >
                 Add
               </button>
@@ -372,7 +372,7 @@ export default function AdminRolesAndOrgSection({
               <button
                 type="submit"
                 disabled={busy}
-                className="h-8 px-3 rounded bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold cursor-pointer"
+                className="h-8 px-3 rounded border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-xs font-semibold cursor-pointer"
               >
                 Add
               </button>
@@ -446,7 +446,7 @@ export default function AdminRolesAndOrgSection({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div>
           <h3 className="text-sm font-semibold flex items-center gap-2">
-            <Shield className="w-4 h-4 text-amber-500" />
+            <Shield className="w-4 h-4 text-[#52525B] dark:text-[#A1A1AA]" />
             <span>Roles &amp; Granular Permissions</span>
           </h3>
           <p className={`text-xs ${mutedCls}`}>
@@ -501,7 +501,7 @@ export default function AdminRolesAndOrgSection({
         <button
           type="submit"
           disabled={busy || !newRoleName.trim()}
-          className="h-8 px-3 rounded bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          className="h-8 px-3 rounded border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
         >
           {cloneSourceId ? <Copy className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
           <span>{cloneSourceId ? "Clone Role" : "Create Role"}</span>
@@ -528,7 +528,7 @@ export default function AdminRolesAndOrgSection({
                   <div className={`text-[11px] ${mutedCls}`}>{r.slug}</div>
                 </td>
                 <td className="p-2">
-                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${r.is_system ? "bg-amber-500/15 text-amber-400" : "bg-zinc-700/40 text-zinc-300"}`}>
+                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${r.is_system ? "bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7]" : "bg-zinc-700/40 text-zinc-300"}`}>
                     {r.is_system ? "System" : "Custom"}
                   </span>
                 </td>
@@ -617,7 +617,7 @@ export default function AdminRolesAndOrgSection({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-64 overflow-y-auto pr-1">
             {permGroups.map((g) => (
               <div key={g.category} className={`p-2.5 rounded border ${cardCls}`}>
-                <p className="text-[11px] font-semibold mb-1.5 text-amber-500">{g.category}</p>
+                <p className="text-[11px] font-semibold mb-1.5 text-[#52525B] dark:text-[#A1A1AA]">{g.category}</p>
                 <div className="space-y-1">
                   {g.items.map((item) => {
                     const checked = draftPerms.includes(item.key);
@@ -656,7 +656,7 @@ export default function AdminRolesAndOrgSection({
               type="button"
               disabled={busy || selectedRole.slug === "Admin"}
               onClick={handleSaveRolePermissions}
-              className="h-8 px-3.5 rounded bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="h-8 px-3.5 rounded border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <Check className="w-3.5 h-3.5" />
               <span>Review &amp; Save Role</span>

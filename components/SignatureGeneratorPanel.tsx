@@ -241,7 +241,7 @@ export default function SignatureGeneratorPanel({
       <div className={`lg:col-span-3 p-3.5 rounded-xl border space-y-3 ${cardCls}`}>
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-semibold flex items-center gap-1.5">
-            <PenTool className="w-3.5 h-3.5 text-amber-400" />
+            <PenTool className="w-3.5 h-3.5 text-[#52525B] dark:text-[#A1A1AA]" />
             <span>Saved Signatures</span>
           </h3>
           <button
@@ -251,7 +251,7 @@ export default function SignatureGeneratorPanel({
               setSigName("New AVEN Signature");
               setCfg(DEFAULT_CFG);
             }}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-500 text-zinc-950 text-[11px] font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D] text-[11px] font-semibold cursor-pointer"
           >
             <Plus className="w-3 h-3" /> New
           </button>
@@ -263,7 +263,7 @@ export default function SignatureGeneratorPanel({
               key={s.id}
               onClick={() => handleSelectSignature(s)}
               className={`p-2 rounded-lg border text-xs cursor-pointer flex items-center justify-between gap-2 ${
-                selectedId === s.id ? "border-amber-500 bg-amber-500/10" : subCls
+                selectedId === s.id ? "border-amber-500 bg-[#F4F4F5] dark:bg-[#202023]" : subCls
               }`}
             >
               <div className="min-w-0">
@@ -298,7 +298,7 @@ export default function SignatureGeneratorPanel({
               type="button"
               onClick={() => setCfg((prev) => ({ ...prev, templateKey: t.key as SignatureTemplateKey }))}
               className={`w-full text-left p-2 rounded-lg border text-xs cursor-pointer transition ${
-                cfg.templateKey === t.key ? "border-amber-500 bg-amber-500/10" : subCls
+                cfg.templateKey === t.key ? "border-amber-500 bg-[#F4F4F5] dark:bg-[#202023]" : subCls
               }`}
             >
               <div className="font-semibold">{t.label}</div>
@@ -393,7 +393,7 @@ export default function SignatureGeneratorPanel({
             <label className={`block text-[10px] font-semibold mb-1 ${mutedCls}`}>Company Logo (Upload or URL)</label>
             <div className="flex flex-wrap items-center gap-2">
               <label className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border text-[11px] font-semibold cursor-pointer ${subCls}`}>
-                <Upload className="w-3.5 h-3.5 text-amber-400" />
+                <Upload className="w-3.5 h-3.5 text-[#52525B] dark:text-[#A1A1AA]" />
                 <span>Upload Logo</span>
                 <input
                   type="file"
@@ -453,7 +453,7 @@ export default function SignatureGeneratorPanel({
           <div className="sm:col-span-2">
             <div className="flex items-center justify-between mb-1">
               <label className={`text-[10px] font-semibold ${mutedCls}`}>Logo Size</label>
-              <span className="text-[11px] font-mono text-amber-400">{cfg.logoHeightPx || 64} px</span>
+              <span className="text-[11px] font-mono text-[#52525B] dark:text-[#A1A1AA]">{cfg.logoHeightPx || 64} px</span>
             </div>
             <div className="flex items-center gap-2">
               <input
@@ -533,7 +533,7 @@ export default function SignatureGeneratorPanel({
           type="button"
           onClick={handleSave}
           disabled={busy}
-          className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-xs cursor-pointer disabled:opacity-50"
+          className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-lg border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] font-semibold text-xs cursor-pointer disabled:opacity-50"
         >
           <Save className="w-4 h-4" />
           <span>{busy ? "Saving..." : "Save Signature & Apply"}</span>
@@ -548,7 +548,7 @@ export default function SignatureGeneratorPanel({
             <button
               type="button"
               onClick={() => setPreviewDevice("desktop")}
-              className={`p-1.5 rounded border cursor-pointer ${previewDevice === "desktop" ? "border-amber-500 text-amber-400" : subCls}`}
+              className={`p-1.5 rounded border cursor-pointer ${previewDevice === "desktop" ? "border-amber-500 text-[#52525B] dark:text-[#A1A1AA]" : subCls}`}
               title="Desktop preview"
             >
               <Monitor className="w-3.5 h-3.5" />
@@ -556,7 +556,7 @@ export default function SignatureGeneratorPanel({
             <button
               type="button"
               onClick={() => setPreviewDevice("mobile")}
-              className={`p-1.5 rounded border cursor-pointer ${previewDevice === "mobile" ? "border-amber-500 text-amber-400" : subCls}`}
+              className={`p-1.5 rounded border cursor-pointer ${previewDevice === "mobile" ? "border-amber-500 text-[#52525B] dark:text-[#A1A1AA]" : subCls}`}
               title="Mobile preview"
             >
               <Smartphone className="w-3.5 h-3.5" />
@@ -572,7 +572,7 @@ export default function SignatureGeneratorPanel({
             <button
               type="button"
               onClick={() => setShowHtml(!showHtml)}
-              className={`p-1.5 rounded border cursor-pointer ${showHtml ? "border-amber-500 text-amber-400" : subCls}`}
+              className={`p-1.5 rounded border cursor-pointer ${showHtml ? "border-amber-500 text-[#52525B] dark:text-[#A1A1AA]" : subCls}`}
               title="View email-compatible HTML"
             >
               <Code2 className="w-3.5 h-3.5" />

@@ -318,8 +318,8 @@ export default function VendorManagementModal({
         {/* Header */}
         <div className="px-5 py-4 border-b border-zinc-800/80 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center">
-              <Building2 className="w-5 h-5 text-amber-500" />
+            <div className="w-9 h-9 rounded-lg bg-[#F4F4F5] dark:bg-[#202023] border border-[#D4D4D8] dark:border-[#38383D] flex items-center justify-center">
+              <Building2 className="w-5 h-5 text-[#52525B] dark:text-[#A1A1AA]" />
             </div>
             <div>
               <h2 className="text-sm sm:text-base font-semibold">Enterprise Vendor Master Management (PO Suppliers)</h2>
@@ -333,7 +333,7 @@ export default function VendorManagementModal({
                   resetForm();
                   setIsEditing(true);
                 }}
-                className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-black font-medium text-xs cursor-pointer flex items-center gap-1.5"
+                className="px-3.5 py-1.5 rounded-lg border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] font-medium text-xs cursor-pointer flex items-center gap-1.5"
               >
                 <Plus className="w-4 h-4" /> Add Vendor
               </button>
@@ -349,7 +349,7 @@ export default function VendorManagementModal({
           {isEditing ? (
             <form onSubmit={handleSave} className="space-y-4">
               <div className="flex items-center justify-between">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-amber-400">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-[#52525B] dark:text-[#A1A1AA]">
                   {editingId ? `Edit Vendor ${vendorCode || ""}` : "Register New Enterprise Vendor (Auto-generates AIA-VND-XXXXXX)"}
                 </h3>
                 <button type="button" onClick={() => setIsEditing(false)} className="text-xs opacity-70 hover:opacity-100 cursor-pointer">
@@ -507,7 +507,7 @@ export default function VendorManagementModal({
                 <button type="button" onClick={() => setIsEditing(false)} className="px-4 py-2 rounded-lg border border-zinc-700 text-xs font-semibold cursor-pointer">
                   Cancel
                 </button>
-                <button type="submit" className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium cursor-pointer">
+                <button type="submit" className="px-5 py-2 rounded-lg border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-xs font-medium cursor-pointer">
                   {editingId ? "Update Vendor" : "Register Vendor"}
                 </button>
               </div>
@@ -566,7 +566,7 @@ export default function VendorManagementModal({
                     ) : (
                       paginated.map((v) => (
                         <tr key={v.id} className="hover:bg-zinc-900/40">
-                          <td className="py-2.5 px-3 font-mono font-medium text-amber-400 whitespace-nowrap">
+                          <td className="py-2.5 px-3 font-mono font-medium text-[#52525B] dark:text-[#A1A1AA] whitespace-nowrap">
                             {v.vendor_code || "AIA-VND-LEGACY"}
                           </td>
                           <td className="py-2.5 px-3 font-semibold">{v.name}</td>
@@ -582,7 +582,7 @@ export default function VendorManagementModal({
                                 ? "bg-emerald-500/15 text-emerald-400"
                                 : v.approval_status === "Rejected"
                                 ? "bg-rose-500/15 text-rose-400"
-                                : "bg-amber-500/15 text-amber-400"
+                                : "bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7]"
                             }`}>
                               {v.approval_status || "Approved"}
                             </span>
@@ -601,7 +601,7 @@ export default function VendorManagementModal({
                               {onSelectVendor && (v.approval_status || "Approved") === "Approved" && (v.operational_status || "Active") === "Active" && (
                                 <button
                                   onClick={() => { onSelectVendor(v); onClose(); }}
-                                  className="px-2 py-1 rounded bg-amber-500 text-black font-medium text-[10px] cursor-pointer"
+                                  className="px-2 py-1 rounded bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D] font-medium text-[10px] cursor-pointer"
                                   title="Select for Purchase Order"
                                 >
                                   Select
@@ -619,7 +619,7 @@ export default function VendorManagementModal({
                               {canApprove && (v.operational_status || "Active") === "Active" && (
                                 <button
                                   onClick={() => onUpdateVendor({ ...v, operational_status: "Inactive" })}
-                                  className="p-1.5 rounded bg-zinc-800 text-zinc-400 hover:text-amber-400 cursor-pointer"
+                                  className="p-1.5 rounded bg-zinc-800 text-zinc-400 hover:text-[#52525B] dark:text-[#A1A1AA] cursor-pointer"
                                   title="Deactivate Vendor"
                                 >
                                   <Ban className="w-3.5 h-3.5" />

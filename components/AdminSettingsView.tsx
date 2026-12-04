@@ -305,7 +305,7 @@ export default function AdminSettingsView({
               onClick={() => setActiveSection(tab.id)}
               className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
                 activeSection === tab.id
-                  ? "bg-indigo-600 text-white"
+                  ? "bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D]"
                   : isDark
                   ? "bg-zinc-900 text-zinc-400 hover:text-white border border-zinc-800"
                   : "bg-white text-slate-600 hover:text-zinc-900 border border-slate-200"
@@ -460,7 +460,7 @@ export default function AdminSettingsView({
             <button
               type="submit"
               disabled={saving}
-              className="px-4 py-1.5 rounded-lg text-xs font-medium bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer flex items-center gap-1.5"
+              className="px-4 py-1.5 rounded-lg text-xs font-medium border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] cursor-pointer flex items-center gap-1.5"
             >
               <Save className="w-3.5 h-3.5" /> Save AI Settings
             </button>
@@ -544,7 +544,7 @@ export default function AdminSettingsView({
             <div className="flex flex-wrap gap-2">
               <button
                 onClick={onOpenUserManagement}
-                className="px-4 py-2 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer flex items-center gap-1.5"
+                className="px-4 py-2 rounded-lg text-xs font-semibold border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] cursor-pointer flex items-center gap-1.5"
               >
                 <Users className="w-4 h-4" /> Manage Users &amp; Role Permissions
               </button>

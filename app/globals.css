@@ -3,62 +3,70 @@
 @tailwind utilities;
 
 :root {
-  --background: #09090b;
-  --foreground: #fafafa;
-  --card: #111216;
-  --card-foreground: #fafafa;
-  --surface-elevated: #14151a;
-  --sidebar-bg: #0e0f12;
-  --header-bg: #0e0f12;
-  --popover: #111216;
-  --popover-foreground: #fafafa;
-  --primary: #f59e0b;
-  --primary-foreground: #09090b;
-  --secondary: #18181b;
-  --secondary-foreground: #fafafa;
-  --muted: #27272a;
-  --muted-foreground: #a1a1aa;
-  --accent: #18181b;
-  --accent-foreground: #fafafa;
-  --destructive: #e11d48;
-  --border: #27272a;
-  --input: #27272a;
-  --ring: #f59e0b;
+  --background: #101012;
+  --foreground: #E4E4E7;
+  --card: #18181B;
+  --card-foreground: #E4E4E7;
+  --surface: #18181B;
+  --surface-secondary: #202023;
+  --surface-hover: #27272A;
+  --surface-elevated: #202023;
+  --sidebar-bg: #18181B;
+  --header-bg: #18181B;
+  --popover: #18181B;
+  --popover-foreground: #E4E4E7;
+  --primary: #E4E4E7;
+  --primary-foreground: #101012;
+  --secondary: #202023;
+  --secondary-foreground: #E4E4E7;
+  --muted: #27272A;
+  --muted-foreground: #A1A1AA;
+  --accent: #27272A;
+  --accent-foreground: #E4E4E7;
+  --destructive: #ef4444;
+  --border: #303036;
+  --border-interactive: #38383D;
+  --input: #38383D;
+  --ring: #71717A;
 
-  /* AVEN360 Enterprise Design System Tokens */
-  --aven-font-sans: var(--font-inter), Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  /* AVEN360 Monochrome Enterprise Design System Tokens */
+  --aven-font-sans: var(--font-geist-sans), Geist, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --aven-font-body: 13px;
   --aven-font-table: 13px;
-  --aven-control-h: 36px;
-  --aven-control-h-sm: 32px;
+  --aven-control-h: 32px;
+  --aven-control-h-sm: 30px;
   --aven-touch-target: 44px;
   --aven-radius: 6px;
   --aven-radius-card: 8px;
-  --aven-radius-dialog: 12px;
+  --aven-radius-dialog: 10px;
 }
 
 html.light {
-  --background: #f8fafc;
-  --foreground: #09090b;
-  --card: #ffffff;
-  --card-foreground: #09090b;
-  --surface-elevated: #ffffff;
-  --sidebar-bg: #ffffff;
-  --header-bg: #ffffff;
-  --popover: #ffffff;
-  --popover-foreground: #09090b;
-  --primary: #d97706;
-  --primary-foreground: #ffffff;
-  --secondary: #f4f4f5;
-  --secondary-foreground: #18181b;
-  --muted: #f4f4f5;
-  --muted-foreground: #52525b;
-  --accent: #f4f4f5;
-  --accent-foreground: #18181b;
-  --destructive: #e11d48;
-  --border: #e4e4e7;
-  --input: #d4d4d8;
-  --ring: #d97706;
+  --background: #F7F7F8;
+  --foreground: #18181B;
+  --card: #FFFFFF;
+  --card-foreground: #18181B;
+  --surface: #FFFFFF;
+  --surface-secondary: #F4F4F5;
+  --surface-hover: #EDEDF0;
+  --surface-elevated: #FFFFFF;
+  --sidebar-bg: #FFFFFF;
+  --header-bg: #FFFFFF;
+  --popover: #FFFFFF;
+  --popover-foreground: #18181B;
+  --primary: #18181B;
+  --primary-foreground: #FFFFFF;
+  --secondary: #F4F4F5;
+  --secondary-foreground: #18181B;
+  --muted: #F4F4F5;
+  --muted-foreground: #52525B;
+  --accent: #EDEDF0;
+  --accent-foreground: #18181B;
+  --destructive: #dc2626;
+  --border: #E4E4E7;
+  --border-interactive: #D4D4D8;
+  --input: #D4D4D8;
+  --ring: #71717A;
 }
 
 @keyframes avenFadeUp {
@@ -157,7 +165,8 @@ body {
 /* Application-scoped typography & accessibility (strictly isolated from .a4-sheet and email HTML) */
 #screen_app_root {
   font-family: var(--aven-font-sans);
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  background-color: var(--background);
+  color: var(--foreground);
 }
 
 #screen_app_root .a4-sheet,
@@ -170,48 +179,59 @@ body {
 }
 
 .aven-page-title {
-  font-size: 18px;
-  line-height: 26px;
+  font-size: 16px;
+  line-height: 22px;
   font-weight: 600;
   letter-spacing: -0.015em;
 }
 @media (min-width: 768px) {
   .aven-page-title {
-    font-size: 20px;
-    line-height: 28px;
+    font-size: 18px;
+    line-height: 24px;
   }
 }
 
 .aven-section-heading {
-  font-size: 15px;
-  line-height: 22px;
-  font-weight: 600;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
   letter-spacing: -0.01em;
+}
+@media (min-width: 768px) {
+  .aven-section-heading {
+    font-size: 14px;
+    line-height: 20px;
+  }
 }
 
 .aven-subsection-heading {
-  font-size: 14px;
-  line-height: 20px;
+  font-size: 13px;
+  line-height: 18px;
   font-weight: 500;
 }
 
 .aven-card-heading {
-  font-size: 13px;
-  line-height: 20px;
+  font-size: 12px;
+  line-height: 18px;
   font-weight: 500;
+}
+@media (min-width: 768px) {
+  .aven-card-heading {
+    font-size: 13px;
+  }
 }
 
 .aven-kpi-amount {
-  font-size: 22px;
-  line-height: 30px;
-  font-weight: 600;
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
 }
 @media (min-width: 768px) {
   .aven-kpi-amount {
-    font-size: 24px;
-    line-height: 32px;
+    font-size: 20px;
+    line-height: 26px;
   }
 }
 
@@ -220,7 +240,7 @@ body {
 #screen_app_root input:focus-visible,
 #screen_app_root select:focus-visible,
 #screen_app_root textarea:focus-visible {
-  outline: 2px solid rgba(245, 158, 11, 0.75);
+  outline: 2px solid rgba(161, 161, 170, 0.7);
   outline-offset: 2px;
 }
 
@@ -382,8 +402,211 @@ body {
   }
 }
 
+/* Scoped Monochrome Neutral Button, Typography & Compact Toolbar System inside Protected aQuote & aPurchase (Screen Only, Never Affects .a4-sheet) */
+@media screen {
+  #screen_app_root .aquote-workspace-shell,
+  #screen_app_root .apurchase-form-shell {
+    font-family: var(--font-geist), "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
+  }
+  #screen_app_root .aquote-workspace-shell *:not(.a4-sheet *),
+  #screen_app_root .apurchase-form-shell *:not(.a4-sheet *) {
+    font-family: inherit !important;
+  }
+  #screen_app_root .aquote-workspace-shell > div > div.sticky {
+    background-color: var(--surface) !important;
+    border-color: var(--border) !important;
+    min-height: 42px;
+    gap: 8px;
+  }
+  #screen_app_root .aquote-workspace-shell > div > div.sticky > button {
+    white-space: nowrap !important;
+    flex-shrink: 0 !important;
+    height: 30px !important;
+    min-height: 30px !important;
+    padding: 0 10px !important;
+    font-size: 12px !important;
+    font-weight: 500 !important;
+    border-radius: 6px !important;
+  }
+  #screen_app_root .aquote-workspace-shell > div > div.sticky > div > button {
+    font-weight: 500 !important;
+    font-size: 12px !important;
+    height: 30px !important;
+    min-height: 30px !important;
+    border-radius: 6px !important;
+    white-space: nowrap !important;
+    transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+  }
+  #screen_app_root .aquote-workspace-shell > div > div:not(.sticky) {
+    padding-top: 12px !important;
+    padding-bottom: 16px !important;
+  }
+  #screen_app_root .aquote-workspace-shell > div > div:not(.sticky) > div.space-y-6 {
+    display: flex;
+    flex-direction: column;
+    gap: 10px !important;
+  }
+  #screen_app_root .aquote-workspace-shell > div > div:not(.sticky) > div.space-y-6 > * {
+    margin-top: 0 !important;
+  }
+  /* Compact Cards & Section Headings inside aQuote & aPurchase */
+  #screen_app_root .aquote-workspace-shell .rounded-xl:not(.a4-sheet *),
+  #screen_app_root .apurchase-form-shell .rounded-xl:not(.a4-sheet *) {
+    border-radius: 6px !important;
+    border-color: var(--border) !important;
+    background-color: var(--surface) !important;
+  }
+  #screen_app_root .aquote-workspace-shell > div > div:not(.sticky) > div > div.border:not(.a4-sheet *),
+  #screen_app_root .apurchase-form-shell > div > div.border:not(.a4-sheet *) {
+    padding: 12px 14px !important;
+  }
+  #screen_app_root .aquote-workspace-shell h2:not(.a4-sheet *),
+  #screen_app_root .aquote-workspace-shell h3:not(.a4-sheet *),
+  #screen_app_root .apurchase-form-shell h2:not(.a4-sheet *),
+  #screen_app_root .apurchase-form-shell h3:not(.a4-sheet *) {
+    font-size: 14px !important;
+    line-height: 20px !important;
+    font-weight: 600 !important;
+    letter-spacing: -0.01em !important;
+    text-transform: none !important;
+  }
+  #screen_app_root .aquote-workspace-shell label:not(.a4-sheet *):not([class*="bg-"]),
+  #screen_app_root .apurchase-form-shell label:not(.a4-sheet *):not([class*="bg-"]) {
+    font-size: 12px !important;
+    line-height: 16px !important;
+    font-weight: 500 !important;
+    color: var(--muted-foreground) !important;
+  }
+  @media (min-width: 768px) {
+    #screen_app_root .aquote-workspace-shell input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not(.a4-sheet *),
+    #screen_app_root .aquote-workspace-shell select:not(.a4-sheet *),
+    #screen_app_root .apurchase-form-shell input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not(.a4-sheet *),
+    #screen_app_root .apurchase-form-shell select:not(.a4-sheet *) {
+      height: 32px !important;
+      min-height: 32px !important;
+      font-size: 13px !important;
+      border-radius: 6px !important;
+    }
+  }
+  /* Desktop single-row compact top status & action toolbar inside aQuote */
+  @media (min-width: 1024px) {
+    #screen_app_root .aquote-workspace-shell > div > div:not(.sticky) > div.space-y-6 > div:first-child {
+      flex-direction: row !important;
+      align-items: center !important;
+      justify-content: space-between !important;
+      gap: 8px !important;
+      padding: 10px 12px !important;
+    }
+    #screen_app_root .aquote-workspace-shell > div > div:not(.sticky) > div.space-y-6 > div:first-child > div:first-child {
+      flex-wrap: wrap !important;
+      align-items: center !important;
+      gap: 8px !important;
+      min-width: 0;
+    }
+    #screen_app_root .aquote-workspace-shell > div > div:not(.sticky) > div.space-y-6 > div:first-child > div:first-child span {
+      white-space: nowrap !important;
+      flex-shrink: 0 !important;
+      min-width: max-content !important;
+    }
+    #screen_app_root .aquote-workspace-shell > div > div:not(.sticky) > div.space-y-6 > div:first-child > div:first-child select {
+      max-width: 210px !important;
+    }
+    #screen_app_root .aquote-workspace-shell > div > div:not(.sticky) > div.space-y-6 > div:first-child > div:last-child {
+      display: flex !important;
+      flex-wrap: nowrap !important;
+      gap: 6px !important;
+      flex-shrink: 0 !important;
+    }
+  }
+  #screen_app_root .aquote-workspace-shell button:not(.a4-sheet *):not([class*="text-rose"]):not([class*="bg-transparent"]):not([role="tab"]),
+  #screen_app_root .apurchase-form-shell button:not(.a4-sheet *):not([class*="text-rose"]):not([class*="bg-transparent"]):not([role="tab"]) {
+    border-radius: 6px !important;
+    font-weight: 500 !important;
+    font-size: 12px !important;
+    height: 32px !important;
+    min-height: 32px !important;
+    padding: 0 10px !important;
+    white-space: nowrap !important;
+  }
+  /* Neutralize bright filled action buttons & decorative/status badges in external aQuote & aPurchase toolbars */
+  #screen_app_root .aquote-workspace-shell span[class*="bg-emerald-"]:not(.a4-sheet *),
+  #screen_app_root .aquote-workspace-shell span[class*="bg-blue-"]:not(.a4-sheet *),
+  #screen_app_root .aquote-workspace-shell span[class*="bg-amber-"]:not(.a4-sheet *),
+  #screen_app_root .aquote-workspace-shell span[class*="bg-purple-"]:not(.a4-sheet *),
+  #screen_app_root .apurchase-form-shell span[class*="bg-emerald-"]:not(.a4-sheet *),
+  #screen_app_root .apurchase-form-shell span[class*="bg-amber-"]:not(.a4-sheet *),
+  #screen_app_root .apurchase-form-shell span[class*="bg-blue-"]:not(.a4-sheet *) {
+    background-color: var(--surface-secondary) !important;
+    color: var(--muted-foreground) !important;
+    border-color: var(--border) !important;
+    font-weight: 500 !important;
+    font-size: 12px !important;
+    border-radius: 5px !important;
+    padding: 3px 8px !important;
+  }
+  #screen_app_root .aquote-workspace-shell button[class*="bg-emerald-"]:not(.a4-sheet *),
+  #screen_app_root .aquote-workspace-shell button[class*="bg-purple-"]:not(.a4-sheet *),
+  #screen_app_root .aquote-workspace-shell button[class*="bg-blue-"]:not(.a4-sheet *),
+  #screen_app_root .aquote-workspace-shell label[class*="bg-blue-"]:not(.a4-sheet *),
+  #screen_app_root .aquote-workspace-shell button[class*="bg-amber-"]:not(.a4-sheet *),
+  #screen_app_root .aquote-workspace-shell button[class*="bg-indigo-"]:not(.a4-sheet *),
+  #screen_app_root .apurchase-form-shell button[class*="bg-emerald-"]:not(.a4-sheet *),
+  #screen_app_root .apurchase-form-shell button[class*="bg-purple-"]:not(.a4-sheet *),
+  #screen_app_root .apurchase-form-shell button[class*="bg-blue-"]:not(.a4-sheet *),
+  #screen_app_root .apurchase-form-shell button[class*="bg-amber-"]:not(.a4-sheet *),
+  #screen_app_root .apurchase-form-shell button[class*="bg-indigo-"]:not(.a4-sheet *) {
+    background-color: var(--surface-secondary) !important;
+    color: var(--foreground) !important;
+    border: 1px solid var(--border-interactive) !important;
+    box-shadow: none !important;
+    font-weight: 500 !important;
+    font-size: 12px !important;
+    min-height: 32px !important;
+    padding-left: 12px !important;
+    padding-right: 12px !important;
+  }
+  #screen_app_root .aquote-workspace-shell button[class*="bg-emerald-"]:hover:not(.a4-sheet *),
+  #screen_app_root .aquote-workspace-shell button[class*="bg-purple-"]:hover:not(.a4-sheet *),
+  #screen_app_root .aquote-workspace-shell button[class*="bg-blue-"]:hover:not(.a4-sheet *),
+  #screen_app_root .aquote-workspace-shell label[class*="bg-blue-"]:hover:not(.a4-sheet *),
+  #screen_app_root .aquote-workspace-shell button[class*="bg-amber-"]:hover:not(.a4-sheet *),
+  #screen_app_root .aquote-workspace-shell button[class*="bg-indigo-"]:hover:not(.a4-sheet *),
+  #screen_app_root .apurchase-form-shell button[class*="bg-emerald-"]:hover:not(.a4-sheet *),
+  #screen_app_root .apurchase-form-shell button[class*="bg-purple-"]:hover:not(.a4-sheet *),
+  #screen_app_root .apurchase-form-shell button[class*="bg-blue-"]:hover:not(.a4-sheet *),
+  #screen_app_root .apurchase-form-shell button[class*="bg-amber-"]:hover:not(.a4-sheet *),
+  #screen_app_root .apurchase-form-shell button[class*="bg-indigo-"]:hover:not(.a4-sheet *) {
+    background-color: var(--surface-hover) !important;
+  }
+  /* Neutralize bright green/amber/purple active tab borders inside aQuote sticky strip */
+  #screen_app_root .aquote-workspace-shell > div > div.sticky button[class*="border-emerald"],
+  #screen_app_root .aquote-workspace-shell > div > div.sticky button[class*="border-amber"],
+  #screen_app_root .aquote-workspace-shell > div > div.sticky button[class*="border-purple"] {
+    border-color: var(--border-interactive) !important;
+    background-color: var(--surface-hover) !important;
+    color: var(--foreground) !important;
+  }
+}
+
 /* Mobile-First Usability Scoping (Strictly Screen Workspace Only — Never Affects A4 Print) */
 @media screen and (max-width: 767px) {
+  #screen_app_root .aquote-workspace-shell > div > div.sticky {
+    overflow-x: hidden;
+  }
+  #screen_app_root .aquote-workspace-shell > div > div.sticky > div {
+    flex: 1 1 0%;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  #screen_app_root .aquote-workspace-shell > div > div.sticky > div::-webkit-scrollbar {
+    display: none;
+  }
+  #screen_app_root .aquote-workspace-shell > div > div.sticky > button {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
   #screen_app_root [data-testid="workspace-scroll-container"] {
     padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
     -webkit-overflow-scrolling: touch;

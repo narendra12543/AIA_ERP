@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { query, initDb, isProduction } from "@/lib/db";
-import { defaultUsers } from "@/lib/sample-data";
+import { query, initDb, isDbConfigured } from "@/lib/db";
 import {
   DEFAULT_PASSWORD_EXPIRY_DAYS,
   authenticateRequest,
@@ -19,6 +18,13 @@ export async function GET(req: NextRequest) {
   const auth = await authenticateRequest(req, { requiredPermission: "users.manage" });
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
+  }
+
+  if (!isDbConfigured()) {
+    return NextResponse.json(
+      { error: "DATABASE_UNAVAILABLE: Persistent PostgreSQL database is not configured or unreachable.", code: "DATABASE_UNAVAILABLE" },
+      { status: 503 }
+    );
   }
 
   try {
@@ -42,50 +48,45 @@ export async function GET(req: NextRequest) {
        ORDER BY u.created_at ASC`
     );
 
-    if (res && res.rows.length > 0) {
-      const sanitized = res.rows.map((r: any) => ({
-        id: r.id,
-        email: r.email,
-        name: r.name,
-        role: normalizeRole(r.role),
-        roleId: r.role_id || null,
-        roleName: r.role_name || normalizeRole(r.role),
-        roleSlug: r.role_slug || normalizeRole(r.role),
-        departmentId: r.department_id || null,
-        departmentName: r.department_name || null,
-        designationId: r.designation_id || null,
-        designationName: r.designation_name || null,
-        reportingManagerId: r.reporting_manager_id || null,
-        recordScopes: r.record_scopes || {},
-        confidentialFields: r.confidential_fields || {},
-        offboardedAt: r.offboarded_at || null,
-        status: r.status || "active",
-        approval_status: r.approval_status || "Pending Approval",
-        approved_by: r.approved_by || null,
-        approved_at: r.approved_at || null,
-        created_by: r.created_by || null,
-        mfa_enabled: Boolean(r.mfa_enabled),
-        permissions: Array.isArray(r.permissions) ? r.permissions : undefined,
-        password_changed_at: r.password_changed_at,
-        password_expires_at: r.password_expires_at,
-        must_change_password: Boolean(r.must_change_password),
-        password_policy_days: Number(r.password_policy_days || DEFAULT_PASSWORD_EXPIRY_DAYS),
-        last_login_at: r.last_login_at,
-        locked_until: r.locked_until && Number(r.locked_until) > Date.now() ? Number(r.locked_until) : null,
-        created_at: r.created_at,
-      }));
-      return NextResponse.json(sanitized);
+    if (!res) {
+      return NextResponse.json(
+        { error: "DATABASE_UNAVAILABLE: Failed to read users from database.", code: "DATABASE_UNAVAILABLE" },
+        { status: 503 }
+      );
     }
 
-    if (isProduction) {
-      return NextResponse.json([]);
-    }
-
-    const safeDefaults = defaultUsers.map(({ password, ...u }) => ({
-      ...u,
-      role: normalizeRole(u.role),
+    const sanitized = res.rows.map((r: any) => ({
+      id: r.id,
+      email: r.email,
+      name: r.name,
+      role: normalizeRole(r.role),
+      roleId: r.role_id || null,
+      roleName: r.role_name || normalizeRole(r.role),
+      roleSlug: r.role_slug || normalizeRole(r.role),
+      departmentId: r.department_id || null,
+      departmentName: r.department_name || null,
+      designationId: r.designation_id || null,
+      designationName: r.designation_name || null,
+      reportingManagerId: r.reporting_manager_id || null,
+      recordScopes: r.record_scopes || {},
+      confidentialFields: r.confidential_fields || {},
+      offboardedAt: r.offboarded_at || null,
+      status: r.status || "active",
+      approval_status: r.approval_status || "Pending Approval",
+      approved_by: r.approved_by || null,
+      approved_at: r.approved_at || null,
+      created_by: r.created_by || null,
+      mfa_enabled: Boolean(r.mfa_enabled),
+      permissions: Array.isArray(r.permissions) ? r.permissions : undefined,
+      password_changed_at: r.password_changed_at,
+      password_expires_at: r.password_expires_at,
+      must_change_password: Boolean(r.must_change_password),
+      password_policy_days: Number(r.password_policy_days || DEFAULT_PASSWORD_EXPIRY_DAYS),
+      last_login_at: r.last_login_at,
+      locked_until: r.locked_until && Number(r.locked_until) > Date.now() ? Number(r.locked_until) : null,
+      created_at: r.created_at,
     }));
-    return NextResponse.json(safeDefaults);
+    return NextResponse.json(sanitized);
   } catch (err: any) {
     return NextResponse.json({ error: "Failed to fetch users" }, { status: 500 });
   }

@@ -34,7 +34,7 @@ import {
   listAvailableFYs,
 } from "../lib/financial-year";
 import { PageHeader, SectionHeader } from "./ui/page-header";
-import { MetricCard } from "./ui/metric-card";
+import { MetricCard, MetricGroup } from "./ui/metric-card";
 import { StatusBadge } from "./ui/status-badge";
 import { formatDisplayDate, formatDisplayTimestamp, formatINR } from "../lib/format";
 import { AVEN_SURFACES, AVEN_TYPOGRAPHY } from "../lib/design-system";
@@ -456,59 +456,59 @@ export default function StaffPortalView({
       case "Approved":
         return "bg-emerald-500/15 text-emerald-400 border-emerald-500/30";
       case "Reimbursed":
-        return "bg-blue-500/15 text-blue-400 border-blue-500/30";
+        return "bg-blue-500/15 text-[#52525B] dark:text-[#A1A1AA] border-blue-500/30";
       case "Rejected":
         return "bg-rose-500/15 text-rose-400 border-rose-500/30";
       case "Submitted":
-        return "bg-amber-500/15 text-amber-400 border-amber-500/30";
+        return "bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border-[#D4D4D8] dark:border-[#38383D]";
       default:
         return "bg-zinc-500/15 text-zinc-400 border-zinc-500/30";
     }
   };
 
   return (
-    <div className="p-3 sm:p-4 md:p-6 max-w-6xl mx-auto space-y-5 md:space-y-6">
+    <div className="px-3 py-3 sm:px-4 sm:py-4 md:px-6 md:py-5 max-w-6xl mx-auto space-y-3 md:space-y-4">
       {/* Standardized Enterprise Page Header */}
       <PageHeader
         title="Staff Expense Portal"
         description={`${currentUser?.name || "Employee"} • ${formatFYLabel(selectedFY)}`}
         badge={
           profile?.employee_id ? (
-            <span className="text-[11px] leading-[16px] font-medium tabular-nums px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/30">
+            <span className="text-[11px] leading-[16px] font-medium tabular-nums px-2 py-0.5 rounded-[5px] bg-[#F4F4F5] dark:bg-[#202023] text-[#52525B] dark:text-[#A1A1AA] border border-[#E4E4E7] dark:border-[#303036]">
               {profile.employee_id}
             </span>
           ) : undefined
         }
-        className="border-b pb-4 border-zinc-200 dark:border-zinc-800"
+        className="border-b pb-3 border-[#E4E4E7] dark:border-[#303036]"
         actions={
           <>
-            <div className={`flex items-center gap-1.5 border rounded-[6px] h-[44px] md:h-[36px] px-2.5 text-[13px] ${subCardBg}`}>
-              <Calendar className="w-4 h-4 text-amber-500 shrink-0" />
+            <div className={`flex items-center gap-1.5 border rounded-[6px] h-[32px] px-2.5 text-[12px] ${subCardBg}`}>
+              <Calendar className="w-3.5 h-3.5 text-[#52525B] dark:text-[#A1A1AA] shrink-0" />
               <select
                 data-testid="expense-fy-select"
                 value={selectedFY}
                 onChange={(e) => setSelectedFY(e.target.value)}
-                className="bg-transparent text-[13px] font-normal focus:outline-none cursor-pointer"
+                className="bg-transparent text-[12px] font-normal focus:outline-none cursor-pointer"
               >
                 {availableFYs.map((fy) => (
-                  <option key={fy} value={fy} className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white">
+                  <option key={fy} value={fy} className="bg-white dark:bg-[#18181B] text-[#18181B] dark:text-[#E4E4E7]">
                     {fy === currentFY ? `${formatFYLabel(fy)} (Current)` : formatFYLabel(fy)}
                   </option>
                 ))}
-                <option value="ALL" className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white">All Financial Years</option>
+                <option value="ALL" className="bg-white dark:bg-[#18181B] text-[#18181B] dark:text-[#E4E4E7]">All Financial Years</option>
               </select>
             </div>
 
-            <div className={`flex items-center gap-1.5 border rounded-[6px] h-[44px] md:h-[36px] px-2.5 text-[13px] ${subCardBg}`}>
+            <div className={`flex items-center gap-1.5 border rounded-[6px] h-[32px] px-2.5 text-[12px] ${subCardBg}`}>
               <select
                 data-testid="expense-month-select"
                 aria-label="Select Expense Month"
                 disabled={selectedFY === "ALL"}
                 value={selectedFY === "ALL" ? "ALL" : selectedMonth}
                 onChange={(e) => setSelectedMonth(e.target.value)}
-                className="bg-transparent text-[13px] font-normal focus:outline-none cursor-pointer disabled:opacity-50"
+                className="bg-transparent text-[12px] font-normal focus:outline-none cursor-pointer disabled:opacity-50"
               >
-                <option value="ALL" className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white">
+                <option value="ALL" className="bg-white dark:bg-[#18181B] text-[#18181B] dark:text-[#E4E4E7]">
                   {selectedFY === "ALL" ? "All Months (Select FY)" : "All Months"}
                 </option>
                 {selectedFY !== "ALL" &&
@@ -517,7 +517,7 @@ export default function StaffPortalView({
                       key={m.monthKey}
                       value={m.monthKey}
                       disabled={m.disabled}
-                      className="bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white disabled:text-zinc-500"
+                      className="bg-white dark:bg-[#18181B] text-[#18181B] dark:text-[#E4E4E7] disabled:text-zinc-500"
                     >
                       {m.label}{m.isCurrentMonth ? " (Current)" : ""}
                     </option>
@@ -530,9 +530,9 @@ export default function StaffPortalView({
               data-testid="export-expense-pdf-btn"
               disabled={exportingPdf}
               onClick={handleExportExpensePdf}
-              className={`inline-flex items-center gap-1.5 border font-medium text-[13px] leading-[20px] h-[44px] md:h-[36px] px-3 rounded-[6px] transition-colors cursor-pointer disabled:opacity-50 ${subCardBg} ${textHeader} hover:border-amber-500/60`}
+              className={AVEN_SURFACES.neutralBtn}
             >
-              <Download className="w-4 h-4 text-amber-500" />
+              <Download className="w-3.5 h-3.5" />
               <span>{exportingPdf ? "Exporting..." : "Export PDF"}</span>
             </button>
 
@@ -541,33 +541,31 @@ export default function StaffPortalView({
                 resetForm();
                 onTabChange("add_expense");
               }}
-              className="inline-flex items-center gap-1.5 bg-amber-500 hover:bg-amber-400 text-zinc-950 font-medium text-[13px] leading-[20px] h-[44px] md:h-[36px] px-3.5 rounded-[6px] transition-colors cursor-pointer"
+              className={AVEN_SURFACES.neutralBtn}
             >
-              <Plus className="w-4 h-4" />
+              <Plus className="w-3.5 h-3.5" />
               <span>Quick Expense</span>
             </button>
           </>
         }
       />
 
-      {/* Standardized Sub-Navigation Tabs */}
+      {/* Standardized Monochrome Sub-Navigation Tabs */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
         {tabs.map((t) => (
           <button
             key={t.id}
             onClick={() => onTabChange(t.id)}
-            className={`px-3 h-[36px] rounded-[6px] text-[13px] leading-[20px] font-medium whitespace-nowrap transition-colors cursor-pointer inline-flex items-center gap-1.5 border ${
+            className={`px-2.5 h-[30px] rounded-[6px] text-[12px] leading-[16px] font-medium whitespace-nowrap transition-colors cursor-pointer inline-flex items-center gap-1.5 border ${
               activeTab === t.id
-                ? "bg-amber-500 text-zinc-950 border-amber-500"
-                : `${subCardBg} ${textMuted} hover:text-zinc-900 dark:hover:text-white`
+                ? "bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border-[#D4D4D8] dark:border-[#38383D]"
+                : `${subCardBg} ${textMuted} hover:text-[#18181B] dark:hover:text-[#E4E4E7]`
             }`}
           >
             <span>{t.label}</span>
             {typeof t.badge === "number" && t.badge > 0 && (
               <span
-                className={`text-[11px] leading-[16px] px-1.5 py-0 rounded-full font-medium tabular-nums ${
-                  activeTab === t.id ? "bg-black/15 text-zinc-950" : "bg-amber-500/15 text-amber-600 dark:text-amber-400"
-                }`}
+                className="text-[11px] leading-[15px] px-1.5 py-0 rounded-[4px] font-medium tabular-nums bg-[#FFFFFF] dark:bg-[#18181B] text-[#52525B] dark:text-[#A1A1AA] border border-[#E4E4E7] dark:border-[#303036]"
               >
                 {t.badge}
               </span>
@@ -602,57 +600,59 @@ export default function StaffPortalView({
 
       {/* TAB 1: DASHBOARD */}
       {activeTab === "dashboard" && (
-        <div className="space-y-5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
+        <div className="space-y-3 md:space-y-4">
+          <MetricGroup>
             <MetricCard
+              grouped
               label="My Total Expenses"
               value={
                 !hasLoadedOnce && loading ? (
-                  <div data-testid="staff-kpi-skeleton" className="h-7 w-28 rounded bg-zinc-500/20 animate-pulse" />
+                  <div data-testid="staff-kpi-skeleton" className="h-6 w-24 rounded bg-zinc-500/20 animate-pulse" />
                 ) : (
                   formatINR(kpis.total)
                 )
               }
               helper={`${claims.length} claims in ${formatFYLabel(selectedFY)}`}
-              icon={<Receipt className="w-4 h-4" />}
+              icon={<Receipt className="w-3.5 h-3.5" />}
             />
 
             <MetricCard
+              grouped
               label="Pending Approval"
               value={
                 !hasLoadedOnce && loading ? (
-                  <div className="h-7 w-24 rounded bg-zinc-500/20 animate-pulse" />
+                  <div className="h-6 w-24 rounded bg-zinc-500/20 animate-pulse" />
                 ) : (
                   formatINR(kpis.pending)
                 )
               }
-              helper="Awaiting Accounts / Admin review"
-              icon={<Clock className="w-4 h-4" />}
-              tone="warning"
+              helper="Awaiting review"
+              icon={<Clock className="w-3.5 h-3.5" />}
             />
 
             <MetricCard
+              grouped
               label="Approved"
               value={
                 !hasLoadedOnce && loading ? (
-                  <div className="h-7 w-24 rounded bg-zinc-500/20 animate-pulse" />
+                  <div className="h-6 w-24 rounded bg-zinc-500/20 animate-pulse" />
                 ) : (
                   formatINR(kpis.approved)
                 )
               }
               helper={`Pending payout: ${formatINR(kpis.pendingReimburse)}`}
-              icon={<CheckCircle2 className="w-4 h-4" />}
+              icon={<CheckCircle2 className="w-3.5 h-3.5" />}
               tone="success"
             />
 
             <MetricCard
+              grouped
               label="Reimbursed"
               value={formatINR(kpis.reimbursed)}
-              helper="Settled to your account"
-              icon={<Wallet className="w-4 h-4" />}
-              tone="info"
+              helper="Settled to account"
+              icon={<Wallet className="w-3.5 h-3.5" />}
             />
-          </div>
+          </MetricGroup>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className={`${AVEN_SURFACES.card} p-3 sm:p-4 space-y-3`}>
@@ -661,7 +661,7 @@ export default function StaffPortalView({
                 actions={
                   <button
                     onClick={() => onTabChange("my_expenses")}
-                    className="text-[12px] leading-[18px] font-medium text-amber-600 dark:text-amber-400 hover:underline cursor-pointer"
+                    className="text-[12px] leading-[18px] font-medium text-[#52525B] dark:text-[#A1A1AA] dark:text-[#52525B] dark:text-[#A1A1AA] hover:underline cursor-pointer"
                   >
                     View all &rarr;
                   </button>
@@ -700,7 +700,7 @@ export default function StaffPortalView({
               <SectionHeader
                 title={
                   <span className="inline-flex items-center gap-1.5">
-                    <Bell className="w-4 h-4 text-amber-500" />
+                    <Bell className="w-4 h-4 text-[#52525B] dark:text-[#A1A1AA]" />
                     <span>Recent Notifications</span>
                   </span>
                 }
@@ -708,7 +708,7 @@ export default function StaffPortalView({
                   unreadCount > 0 ? (
                     <button
                       onClick={() => handleMarkNotifRead()}
-                      className="text-[12px] leading-[18px] font-medium text-amber-600 dark:text-amber-400 hover:underline cursor-pointer"
+                      className="text-[12px] leading-[18px] font-medium text-[#52525B] dark:text-[#A1A1AA] dark:text-[#52525B] dark:text-[#A1A1AA] hover:underline cursor-pointer"
                     >
                       Mark all read
                     </button>
@@ -724,7 +724,7 @@ export default function StaffPortalView({
                       key={n.id}
                       onClick={() => !n.is_read && handleMarkNotifRead(n.id)}
                       className={`p-3 rounded-[6px] border ${subCardBg} ${
-                        !n.is_read ? "border-amber-500/40" : ""
+                        !n.is_read ? "border-[#D4D4D8] dark:border-[#38383D]" : ""
                       } cursor-pointer`}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -752,7 +752,7 @@ export default function StaffPortalView({
               <p className={`text-xs ${textMuted}`}>Enter amount, category, purpose, and optional receipt.</p>
             </div>
             {editingClaimId && (
-              <button onClick={resetForm} className="text-xs text-amber-400 hover:underline cursor-pointer">
+              <button onClick={resetForm} className="text-xs text-[#52525B] dark:text-[#A1A1AA] hover:underline cursor-pointer">
                 Cancel Edit
               </button>
             )}
@@ -830,7 +830,7 @@ export default function StaffPortalView({
           <div>
             <label className={`block text-xs font-semibold mb-1 ${textMuted}`}>Receipt / Bill Photo</label>
             <div className="flex items-center gap-3 flex-wrap">
-              <label className="flex items-center gap-2 px-3.5 py-2 rounded-lg border border-dashed border-amber-500/40 bg-amber-500/5 text-amber-400 text-xs font-semibold cursor-pointer hover:bg-amber-500/10">
+              <label className="flex items-center gap-2 px-3.5 py-2 rounded-lg border border-dashed border-[#D4D4D8] dark:border-[#38383D] bg-amber-500/5 text-[#52525B] dark:text-[#A1A1AA] text-xs font-semibold cursor-pointer hover:bg-[#F4F4F5] dark:bg-[#202023]">
                 <Upload className="w-4 h-4" />
                 <span>{uploadingReceipt ? "Uploading..." : receiptUrl ? "Replace Receipt" : "Upload / Capture Receipt"}</span>
                 <input
@@ -860,7 +860,7 @@ export default function StaffPortalView({
           <button
             type="button"
             onClick={() => setShowOptional(!showOptional)}
-            className={`flex items-center gap-1.5 text-xs font-semibold ${textMuted} hover:text-amber-400 cursor-pointer`}
+            className={`flex items-center gap-1.5 text-xs font-semibold ${textMuted} hover:text-[#52525B] dark:text-[#A1A1AA] cursor-pointer`}
           >
             {showOptional ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
             <span>Optional Details (Vendor, Bill No, Notes)</span>
@@ -915,7 +915,7 @@ export default function StaffPortalView({
               type="button"
               disabled={submitting}
               onClick={() => handleSaveClaim("submit")}
-              className="flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-black text-xs font-medium cursor-pointer"
+              className="flex items-center gap-1.5 px-4 py-2.5 rounded-lg border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-xs font-medium cursor-pointer"
             >
               <Send className="w-3.5 h-3.5" />
               <span>{submitting ? "Submitting..." : "Submit for Approval"}</span>
@@ -967,7 +967,7 @@ export default function StaffPortalView({
                 <div key={c.id} className={`p-3.5 rounded-xl border ${subCardBg} flex flex-col sm:flex-row sm:items-center justify-between gap-3`}>
                   <div className="space-y-1 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-[11px] font-mono font-medium text-amber-400">{c.claim_no}</span>
+                      <span className="text-[11px] font-mono font-medium text-[#52525B] dark:text-[#A1A1AA]">{c.claim_no}</span>
                       <span className={`text-[10px] px-2 py-0.5 rounded-full border ${statusBadge(c.status)}`}>
                         {c.status}
                       </span>
@@ -1013,7 +1013,7 @@ export default function StaffPortalView({
                             setDescription(c.description || "");
                             onTabChange("add_expense");
                           }}
-                          className="text-[11px] px-2.5 py-1 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 font-semibold cursor-pointer"
+                          className="text-[11px] px-2.5 py-1 rounded bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D] font-semibold cursor-pointer"
                         >
                           {c.status === "Rejected" ? "Edit & Resubmit" : "Edit"}
                         </button>
@@ -1073,7 +1073,7 @@ export default function StaffPortalView({
                   {reimbursements.map((r) => (
                     <tr key={r.id}>
                       <td className="py-2.5 pr-3 tabular-nums">{formatDisplayDate(r.paid_date)}</td>
-                      <td className="py-2.5 pr-3 font-medium text-amber-600 dark:text-amber-400 tabular-nums">{r.claim_no || `#${r.claim_id}`}</td>
+                      <td className="py-2.5 pr-3 font-medium text-[#52525B] dark:text-[#A1A1AA] dark:text-[#52525B] dark:text-[#A1A1AA] tabular-nums">{r.claim_no || `#${r.claim_id}`}</td>
                       <td className="py-2.5 pr-3">{r.payment_mode}</td>
                       <td className="py-2.5 pr-3 tabular-nums">{r.reference_no || "—"}</td>
                       <td className="py-2.5 text-right font-medium tabular-nums">{formatINR(r.amount)}</td>
@@ -1095,7 +1095,7 @@ export default function StaffPortalView({
               unreadCount > 0 ? (
                 <button
                   onClick={() => handleMarkNotifRead()}
-                  className="text-[12px] px-3 py-1.5 rounded-[6px] bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-500/30 font-medium cursor-pointer"
+                  className="text-[12px] px-3 py-1.5 rounded-[6px] bg-[#F4F4F5] dark:bg-[#202023] text-[#52525B] dark:text-[#A1A1AA] dark:text-[#52525B] dark:text-[#A1A1AA] border border-[#D4D4D8] dark:border-[#38383D] font-medium cursor-pointer"
                 >
                   Mark all read
                 </button>
@@ -1110,7 +1110,7 @@ export default function StaffPortalView({
                 <div
                   key={n.id}
                   onClick={() => !n.is_read && handleMarkNotifRead(n.id)}
-                  className={`p-3.5 rounded-[6px] border ${subCardBg} ${!n.is_read ? "border-amber-500/40" : ""} cursor-pointer`}
+                  className={`p-3.5 rounded-[6px] border ${subCardBg} ${!n.is_read ? "border-[#D4D4D8] dark:border-[#38383D]" : ""} cursor-pointer`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className={`text-[13px] leading-[20px] font-medium ${textHeader}`}>{n.title}</span>
@@ -1128,7 +1128,7 @@ export default function StaffPortalView({
       {activeTab === "profile" && (
         <div className={`${AVEN_SURFACES.card} p-4 sm:p-5 max-w-xl space-y-4`}>
           <div className="flex items-center gap-3 border-b pb-4 border-zinc-200 dark:border-zinc-800">
-            <div className="w-11 h-11 rounded-full bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-600 dark:text-amber-400">
+            <div className="w-11 h-11 rounded-full bg-[#F4F4F5] dark:bg-[#202023] border border-[#D4D4D8] dark:border-[#38383D] flex items-center justify-center text-[#52525B] dark:text-[#A1A1AA] dark:text-[#52525B] dark:text-[#A1A1AA]">
               <UserIcon className="w-5 h-5" />
             </div>
             <div>
@@ -1140,7 +1140,7 @@ export default function StaffPortalView({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[13px]">
             <div className={`p-3 rounded-[6px] border ${subCardBg}`}>
               <p className={AVEN_TYPOGRAPHY.secondary}>Permanent Employee ID</p>
-              <p className="font-medium text-amber-600 dark:text-amber-400 mt-0.5 tabular-nums">{profile?.employee_id || "Pending Assignment"}</p>
+              <p className="font-medium text-[#52525B] dark:text-[#A1A1AA] dark:text-[#52525B] dark:text-[#A1A1AA] mt-0.5 tabular-nums">{profile?.employee_id || "Pending Assignment"}</p>
             </div>
             <div className={`p-3 rounded-[6px] border ${subCardBg}`}>
               <p className={AVEN_TYPOGRAPHY.secondary}>Role</p>
@@ -1175,7 +1175,7 @@ export default function StaffPortalView({
           <div className="bg-zinc-900 border border-zinc-700 rounded-xl max-w-2xl w-full p-4 space-y-3" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-white">Receipt Preview</span>
-              <button onClick={() => setPreviewReceipt(null)} className="text-xs text-amber-400 cursor-pointer">
+              <button onClick={() => setPreviewReceipt(null)} className="text-xs text-[#52525B] dark:text-[#A1A1AA] cursor-pointer">
                 Close
               </button>
             </div>

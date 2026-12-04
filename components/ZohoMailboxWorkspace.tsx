@@ -346,7 +346,7 @@ export default function ZohoMailboxWorkspace({
             <button
               type="button"
               onClick={handleLoadClientEmails}
-              className="px-3.5 py-1.5 rounded-lg bg-amber-500 text-zinc-950 text-xs font-semibold cursor-pointer"
+              className="px-3.5 py-1.5 rounded-lg bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D] text-xs font-semibold cursor-pointer"
             >
               Find Client Correspondence
             </button>
@@ -377,7 +377,7 @@ export default function ZohoMailboxWorkspace({
       {/* Disconnected State */}
       {activeMailbox && activeMailbox.connection_status !== "Connected" ? (
         <div className={`p-8 rounded-lg border text-center space-y-3 ${cardCls}`}>
-          <Link2 className="w-8 h-8 mx-auto text-amber-400" />
+          <Link2 className="w-8 h-8 mx-auto text-[#52525B] dark:text-[#A1A1AA]" />
           <h3 className="text-sm font-semibold">{activeMailbox.email_address} is {activeMailbox.connection_status}</h3>
           <p className={`text-xs max-w-md mx-auto ${mutedCls}`}>
             {isAdmin
@@ -388,7 +388,7 @@ export default function ZohoMailboxWorkspace({
             <button
               type="button"
               onClick={onOpenAdminSettings}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-500 text-zinc-950 text-xs font-semibold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D] text-xs font-semibold cursor-pointer"
             >
               Open Mail Accounts Settings
             </button>
@@ -494,7 +494,7 @@ export default function ZohoMailboxWorkspace({
                           </div>
                           <div className="flex items-center gap-1 shrink-0">
                             {m.hasAttachment && <Paperclip className="w-3 h-3 text-zinc-400" />}
-                            {m.isStarred && <Star className="w-3 h-3 text-amber-400 fill-amber-400" />}
+                            {m.isStarred && <Star className="w-3 h-3 text-[#52525B] dark:text-[#A1A1AA] fill-amber-400" />}
                             <span className={`text-[10px] ${mutedCls}`}>
                               {m.receivedTime
                                 ? new Date(m.receivedTime).toLocaleDateString(undefined, {
@@ -651,7 +651,7 @@ export default function ZohoMailboxWorkspace({
                   <button
                     type="button"
                     onClick={handleBackToList}
-                    className="lg:hidden inline-flex items-center gap-1 text-xs font-semibold text-amber-400 cursor-pointer"
+                    className="lg:hidden inline-flex items-center gap-1 text-xs font-semibold text-[#52525B] dark:text-[#A1A1AA] cursor-pointer"
                   >
                     <ChevronLeft className="w-4 h-4" /> Back to {activeFolderName}
                   </button>
@@ -738,7 +738,7 @@ export default function ZohoMailboxWorkspace({
                       setLoadingBody(false);
                       handleBackToList();
                     }}
-                    className={`hidden lg:inline-flex p-1.5 rounded border cursor-pointer ${cardCls} hover:border-amber-500/60`}
+                    className={`hidden lg:inline-flex p-1.5 rounded border cursor-pointer ${cardCls} hover:border-[#D4D4D8] dark:border-[#38383D]`}
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -752,7 +752,7 @@ export default function ZohoMailboxWorkspace({
 
                   <div className="flex items-start justify-between gap-3 flex-wrap">
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-9 h-9 rounded-full bg-amber-500/20 border border-amber-500/30 text-amber-500 dark:text-amber-400 flex items-center justify-center text-[12px] font-semibold shrink-0">
+                      <div className="w-9 h-9 rounded-full bg-[#F4F4F5] dark:bg-[#202023] border border-[#D4D4D8] dark:border-[#38383D] text-[#52525B] dark:text-[#A1A1AA] dark:text-[#52525B] dark:text-[#A1A1AA] flex items-center justify-center text-[12px] font-semibold shrink-0">
                         {getInitials(sender.name || sender.email)}
                       </div>
                       <div className="min-w-0">
@@ -809,7 +809,7 @@ export default function ZohoMailboxWorkspace({
                   </div>
 
                   {activeMessage.hasBlockedRemoteImages && !allowRemoteImages && (
-                    <div className="flex items-center justify-between px-2.5 py-1.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[11px]">
+                    <div className="flex items-center justify-between px-2.5 py-1.5 rounded bg-[#F4F4F5] dark:bg-[#202023] border border-[#D4D4D8] dark:border-[#38383D] text-[#52525B] dark:text-[#A1A1AA] text-[11px]">
                       <span>Remote images blocked to protect privacy.</span>
                       <button
                         type="button"
@@ -843,7 +843,7 @@ export default function ZohoMailboxWorkspace({
                         href={`/api/mail/messages?mailboxId=${encodeURIComponent(activeMailbox.id)}&folderId=${encodeURIComponent(activeMessage.folderId)}&messageId=${encodeURIComponent(activeMessage.messageId)}&attachmentId=${encodeURIComponent(att.attachmentId)}&name=${encodeURIComponent(att.attachmentName)}`}
                         className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border text-xs ${cardCls}`}
                       >
-                        <Download className="w-3.5 h-3.5 text-amber-400" />
+                        <Download className="w-3.5 h-3.5 text-[#52525B] dark:text-[#A1A1AA]" />
                         <span>{decodeEmailMetadataText(att.attachmentName)}</span>
                       </a>
                     ))}

@@ -39,7 +39,7 @@ import { inr } from "../lib/vba-engine";
 import { useFinancialYear } from "../contexts/FinancialYearContext";
 import { formatFYLabel, getCurrentBusinessDate, listAvailableFYs } from "../lib/financial-year";
 import { PageHeader } from "./ui/page-header";
-import { MetricCard } from "./ui/metric-card";
+import { MetricCard, MetricGroup } from "./ui/metric-card";
 import { formatINR } from "../lib/format";
 
 export type FinanceTab =
@@ -1027,15 +1027,15 @@ export default function FinanceOperationsView({
       />
 
       {/* Sub-navigation */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
         {tabs.map((t) => (
           <button
             key={t.id}
             onClick={() => setActiveTab(t.id)}
-            className={`h-8 px-3 rounded-md text-[13px] font-medium whitespace-nowrap transition-colors duration-150 cursor-pointer flex items-center gap-1.5 ${
+            className={`h-[30px] px-2.5 rounded-[6px] text-[12px] font-medium whitespace-nowrap transition-colors duration-150 cursor-pointer flex items-center gap-1.5 border ${
               activeTab === t.id
-                ? "bg-amber-500 text-zinc-950"
-                : `${subCardBg} border ${textMuted} hover:${textHeader}`
+                ? "bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border-[#D4D4D8] dark:border-[#38383D]"
+                : `${subCardBg} ${textMuted} hover:text-[#18181B] dark:hover:text-[#E4E4E7]`
             }`}
           >
             {t.icon}
@@ -1070,32 +1070,35 @@ export default function FinanceOperationsView({
 
       {/* 1. FINANCIAL DASHBOARD */}
       {activeTab === "dashboard" && (
-        <div className="space-y-5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
+        <div className="space-y-4">
+          <MetricGroup>
             <MetricCard
+              grouped
               label="Basic Turnover (Excl. GST)"
               value={formatINR(k.basicTurnover || 0)}
               helper={`GST Incl: ${formatINR(k.gstInclusiveValue || 0)} • ${k.convertedOrders || 0} Orders`}
             />
             <MetricCard
+              grouped
               label="Customer Received"
               value={formatINR(k.customerReceived || 0)}
               helper={`Outstanding: ${formatINR(k.selectedFYOutstanding || 0)}`}
-              tone={(k.selectedFYOutstanding || 0) > 0 ? "warning" : "default"}
             />
             <MetricCard
+              grouped
               label="Gross Profit"
               value={formatINR(k.grossProfit || 0)}
               helper={`Direct Costs: ${formatINR(k.directProjectCosts || 0)}`}
               tone={(k.grossProfit || 0) < 0 ? "danger" : "default"}
             />
             <MetricCard
+              grouped
               label="Net Profit"
               value={formatINR(k.netProfit || 0)}
               helper={`Approved Expenses: ${formatINR(k.operatingExpenses || 0)}`}
               tone={(k.netProfit || 0) < 0 ? "danger" : "success"}
             />
-          </div>
+          </MetricGroup>
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
             {/* Monthly Turnover vs Expenses Chart */}
@@ -1232,7 +1235,7 @@ export default function FinanceOperationsView({
 
             <button
               onClick={() => openNewOrderModal("quotation")}
-              className="h-9 px-3.5 rounded-md bg-amber-500 hover:bg-amber-400 text-zinc-950 text-[13px] font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              className="h-9 px-3.5 rounded-md border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[13px] font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <Plus className="w-4 h-4" />
               <span>Add Order</span>
@@ -1293,7 +1296,7 @@ export default function FinanceOperationsView({
                               setPayAmount(String(o.outstanding_amount || ""));
                               setActiveTab("payments");
                             }}
-                            className="px-2 py-1 rounded border border-amber-500/40 text-amber-500 text-[11px] cursor-pointer"
+                            className="px-2 py-1 rounded border border-[#D4D4D8] dark:border-[#38383D] text-[#52525B] dark:text-[#A1A1AA] text-[11px] cursor-pointer"
                           >
                             Pay
                           </button>
@@ -1403,7 +1406,7 @@ export default function FinanceOperationsView({
               </div>
               <div className="flex gap-2">
                 <input type="text" value={payRef} onChange={(e) => setPayRef(e.target.value)} placeholder="UTR / Ref" className={`w-full h-9 px-2.5 rounded-md border text-[13px] ${inputCls}`} />
-                <button type="submit" className="h-9 px-3.5 rounded-md bg-amber-500 hover:bg-amber-400 text-zinc-950 text-[13px] font-medium whitespace-nowrap cursor-pointer">
+                <button type="submit" className="h-9 px-3.5 rounded-md border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[13px] font-medium whitespace-nowrap cursor-pointer">
                   Save
                 </button>
               </div>
@@ -1429,7 +1432,7 @@ export default function FinanceOperationsView({
                 {payments.map((p) => (
                   <tr key={p.id}>
                     <td className="py-2.5 px-3 whitespace-nowrap tabular-nums">
-                      {p.payment_date ? String(p.payment_date).slice(0, 10) : <span className="text-amber-500 text-[11px]">Date Missing (Historical)</span>}
+                      {p.payment_date ? String(p.payment_date).slice(0, 10) : <span className="text-[#52525B] dark:text-[#A1A1AA] text-[11px]">Date Missing (Historical)</span>}
                     </td>
                     <td className="py-2.5 px-3 font-mono text-[12px]">{p.order_no}</td>
                     <td className="py-2.5 px-3">{p.client_name}</td>
@@ -1577,7 +1580,7 @@ export default function FinanceOperationsView({
                                 setReimburseModalClaim(c);
                                 setReimbAmount(String(Number(c.approved_amount ?? c.amount) - Number(c.reimbursed_amount || 0)));
                               }}
-                              className="text-[11px] px-2 py-1 rounded border border-amber-500/40 text-amber-500 cursor-pointer"
+                              className="text-[11px] px-2 py-1 rounded border border-[#D4D4D8] dark:border-[#38383D] text-[#52525B] dark:text-[#A1A1AA] cursor-pointer"
                             >
                               Reimburse
                             </button>
@@ -1622,7 +1625,7 @@ export default function FinanceOperationsView({
                               setReimburseModalClaim(c);
                               setReimbAmount(String(remaining));
                             }}
-                            className="h-8 px-3 rounded-md bg-amber-500 text-zinc-950 text-[12px] font-medium cursor-pointer"
+                            className="h-8 px-3 rounded-md bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D] text-[12px] font-medium cursor-pointer"
                           >
                             Pay Now
                           </button>
@@ -1695,7 +1698,7 @@ export default function FinanceOperationsView({
                 </select>
                 <input type="number" value={newAccOpening} onChange={(e) => setNewAccOpening(e.target.value)} placeholder="Opening ₹" className={`h-9 px-2.5 rounded-md border text-[13px] ${inputCls}`} />
               </div>
-              <button type="submit" className="h-9 px-3.5 rounded-md bg-amber-500 text-zinc-950 text-[13px] font-medium cursor-pointer">
+              <button type="submit" className="h-9 px-3.5 rounded-md bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D] text-[13px] font-medium cursor-pointer">
                 Create Account
               </button>
             </form>
@@ -1718,7 +1721,7 @@ export default function FinanceOperationsView({
                 <input type="number" step="0.01" value={txAmount} onChange={(e) => setTxAmount(e.target.value)} placeholder="Amount ₹" className={`h-9 px-2.5 rounded-md border text-[13px] ${inputCls}`} />
                 <input type="text" value={txDesc} onChange={(e) => setTxDesc(e.target.value)} placeholder="Description" className={`h-9 px-2.5 rounded-md border text-[13px] ${inputCls}`} />
               </div>
-              <button type="submit" className="h-9 px-3.5 rounded-md bg-amber-500 text-zinc-950 text-[13px] font-medium cursor-pointer">
+              <button type="submit" className="h-9 px-3.5 rounded-md bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D] text-[13px] font-medium cursor-pointer">
                 Post Entry
               </button>
             </form>
@@ -1769,7 +1772,7 @@ export default function FinanceOperationsView({
             {onOpenAddEmployee && (
               <button
                 onClick={onOpenAddEmployee}
-                className="h-9 px-3.5 rounded-md bg-amber-500 hover:bg-amber-400 text-zinc-950 text-[13px] font-medium flex items-center gap-1.5 cursor-pointer"
+                className="h-9 px-3.5 rounded-md border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[13px] font-medium flex items-center gap-1.5 cursor-pointer"
               >
                 <UserPlus className="w-4 h-4" />
                 <span>Add Employee</span>
@@ -1783,7 +1786,7 @@ export default function FinanceOperationsView({
               {onOpenAddEmployee && (
                 <button
                   onClick={onOpenAddEmployee}
-                  className="mt-3 h-8 px-3 rounded-md bg-amber-500 text-zinc-950 text-[12px] font-medium cursor-pointer"
+                  className="mt-3 h-8 px-3 rounded-md bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D] text-[12px] font-medium cursor-pointer"
                 >
                   Add Employee
                 </button>
@@ -1857,7 +1860,7 @@ export default function FinanceOperationsView({
             {canExport && (
               <a
                 href={`/api/finance/reports?type=${encodeURIComponent(reportType)}&fy=${encodeURIComponent(selectedFY)}&format=csv`}
-                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md bg-amber-500 text-zinc-950 text-[13px] font-medium"
+                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-md bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D] text-[13px] font-medium"
               >
                 <Download className="w-4 h-4" />
                 <span>Export CSV</span>
@@ -1918,7 +1921,7 @@ export default function FinanceOperationsView({
                   type="button"
                   onClick={() => setOrderMode("quotation")}
                   className={`h-8 px-3 rounded-md text-[12px] font-medium cursor-pointer ${
-                    orderMode === "quotation" ? "bg-amber-500 text-zinc-950" : `${subCardBg} border ${textMuted}`
+                    orderMode === "quotation" ? "bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D]" : `${subCardBg} border ${textMuted}`
                   }`}
                 >
                   From Existing Quotation
@@ -1927,7 +1930,7 @@ export default function FinanceOperationsView({
                   type="button"
                   onClick={() => setOrderMode("manual")}
                   className={`h-8 px-3 rounded-md text-[12px] font-medium cursor-pointer ${
-                    orderMode === "manual" ? "bg-amber-500 text-zinc-950" : `${subCardBg} border ${textMuted}`
+                    orderMode === "manual" ? "bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D]" : `${subCardBg} border ${textMuted}`
                   }`}
                 >
                   Manual Order Entry
@@ -2042,7 +2045,7 @@ export default function FinanceOperationsView({
                         { product_name: "", category: "Automation", qty: 1, selling_price: 0, manufacturing_cost_unit: 0, manufacturing_cost: 0, preserve_total_manufacturing_cost: false, installation_cost: 0, other_cost: 0 },
                       ])
                     }
-                    className="text-[12px] text-amber-500 font-medium cursor-pointer"
+                    className="text-[12px] text-[#52525B] dark:text-[#A1A1AA] font-medium cursor-pointer"
                   >
                     + Add Product Row
                   </button>
@@ -2244,7 +2247,7 @@ export default function FinanceOperationsView({
                 <button type="button" onClick={() => setOrderModalOpen(false)} className={`h-9 px-4 rounded-md border text-[13px] cursor-pointer ${subCardBg}`}>
                   Cancel
                 </button>
-                <button type="submit" disabled={savingOrder} className="h-9 px-4 rounded-md bg-amber-500 hover:bg-amber-400 text-zinc-950 text-[13px] font-medium cursor-pointer">
+                <button type="submit" disabled={savingOrder} className="h-9 px-4 rounded-md border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[13px] font-medium cursor-pointer">
                   {savingOrder ? "Saving..." : "Save Order"}
                 </button>
               </div>
@@ -2269,7 +2272,7 @@ export default function FinanceOperationsView({
             </select>
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setEditingEmployee(null)} className={`h-8 px-3 rounded-md border text-[12px] cursor-pointer ${subCardBg}`}>Cancel</button>
-              <button type="submit" className="h-8 px-3 rounded-md bg-amber-500 text-zinc-950 text-[12px] font-medium cursor-pointer">Save</button>
+              <button type="submit" className="h-8 px-3 rounded-md bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D] text-[12px] font-medium cursor-pointer">Save</button>
             </div>
           </form>
         </div>
@@ -2305,7 +2308,7 @@ export default function FinanceOperationsView({
             </div>
             <div className="flex justify-end gap-2">
               <button onClick={() => setReimburseModalClaim(null)} className={`h-8 px-3 rounded-md border text-[12px] cursor-pointer ${subCardBg}`}>Cancel</button>
-              <button onClick={handleReimburseClaim} className="h-8 px-3 rounded-md bg-amber-500 text-zinc-950 text-[12px] font-medium cursor-pointer">Confirm Payout</button>
+              <button onClick={handleReimburseClaim} className="h-8 px-3 rounded-md bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D] text-[12px] font-medium cursor-pointer">Confirm Payout</button>
             </div>
           </div>
         </div>
@@ -2317,7 +2320,7 @@ export default function FinanceOperationsView({
           <div className={`border rounded-lg max-w-2xl w-full p-4 space-y-3 ${cardBg}`} onClick={(e) => e.stopPropagation()}>
             <div className="flex justify-between">
               <span className={`text-[13px] font-semibold ${textHeader}`}>Receipt Preview</span>
-              <button onClick={() => setPreviewReceipt(null)} className="text-[12px] text-amber-500 cursor-pointer">Close</button>
+              <button onClick={() => setPreviewReceipt(null)} className="text-[12px] text-[#52525B] dark:text-[#A1A1AA] cursor-pointer">Close</button>
             </div>
             {previewReceipt.startsWith("data:application/pdf") || previewReceipt.toLowerCase().endsWith(".pdf") ? (
               <iframe src={previewReceipt} className="w-full h-[65vh] rounded bg-white" />

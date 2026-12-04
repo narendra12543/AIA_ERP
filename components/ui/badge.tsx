@@ -3,15 +3,15 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 const badgeVariants = cva(
-  "inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] leading-[16px] font-medium transition-colors",
+  "inline-flex items-center rounded-[5px] border px-2 py-0.5 text-[11px] leading-[16px] font-medium transition-colors",
   {
     variants: {
       variant: {
-        default: "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400",
+        default: "border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] text-[#18181B] dark:text-[#E4E4E7]",
         success: "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
-        info: "border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-400",
+        info: "border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] text-[#52525B] dark:text-[#A1A1AA]",
         destructive: "border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-400",
-        secondary: "border-zinc-300 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300",
+        secondary: "border-[#E4E4E7] dark:border-[#303036] bg-[#F4F4F5] dark:bg-[#202023] text-[#52525B] dark:text-[#A1A1AA]",
       },
     },
     defaultVariants: {

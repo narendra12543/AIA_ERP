@@ -28,21 +28,21 @@ export function PageHeader({
         className
       )}
     >
-      <div className="flex items-start gap-3 min-w-0">
+      <div className="flex items-start gap-2.5 min-w-0">
         {icon ? (
-          <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] border border-zinc-200 dark:border-zinc-800 bg-zinc-100/80 dark:bg-zinc-900 text-amber-600 dark:text-amber-400">
+          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] border border-[#E4E4E7] dark:border-[#303036] bg-[#F4F4F5] dark:bg-[#202023] text-[#18181B] dark:text-[#E4E4E7]">
             {icon}
           </div>
         ) : null}
         <div className="min-w-0 space-y-0.5">
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className={cn(AVEN_TYPOGRAPHY.pageTitle, "text-zinc-950 dark:text-zinc-50 truncate")}>
+            <h1 className={cn(AVEN_TYPOGRAPHY.pageTitle, "text-[#18181B] dark:text-[#E4E4E7] truncate")}>
               {title}
             </h1>
             {badge}
           </div>
           {description ? (
-            <p className={cn(AVEN_TYPOGRAPHY.secondary, "leading-[18px]")}>{description}</p>
+            <p className={AVEN_TYPOGRAPHY.secondary}>{description}</p>
           ) : null}
         </div>
       </div>

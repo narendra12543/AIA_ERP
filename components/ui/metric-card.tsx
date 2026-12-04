@@ -15,12 +15,32 @@ export interface MetricCardProps {
 }
 
 const TONE_ICON_STYLE: Record<NonNullable<MetricCardProps["tone"]>, string> = {
-  default: "text-zinc-500 dark:text-zinc-400 bg-zinc-100 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800",
+  default: "text-[#52525B] dark:text-[#A1A1AA] bg-[#F4F4F5] dark:bg-[#202023] border-[#E4E4E7] dark:border-[#303036]",
   success: "text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border-emerald-500/20",
-  warning: "text-amber-600 dark:text-amber-400 bg-amber-500/10 border-amber-500/20",
+  warning: "text-[#52525B] dark:text-[#A1A1AA] bg-[#F4F4F5] dark:bg-[#202023] border-[#E4E4E7] dark:border-[#303036]",
   danger: "text-rose-600 dark:text-rose-400 bg-rose-500/10 border-rose-500/20",
-  info: "text-sky-600 dark:text-sky-400 bg-sky-500/10 border-sky-500/20",
+  info: "text-[#52525B] dark:text-[#A1A1AA] bg-[#F4F4F5] dark:bg-[#202023] border-[#E4E4E7] dark:border-[#303036]",
 };
+
+export function MetricGroup({
+  children,
+  className,
+}: {
+  children: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <div
+      className={cn(
+        AVEN_SURFACES.card,
+        "grid grid-cols-2 lg:grid-cols-4 divide-x divide-y lg:divide-y-0 divide-[#E4E4E7] dark:divide-[#303036] overflow-hidden",
+        className
+      )}
+    >
+      {children}
+    </div>
+  );
+}
 
 export function MetricCard({
   label,
@@ -28,29 +48,35 @@ export function MetricCard({
   helper,
   icon,
   tone = "default",
+  grouped = false,
   className,
   onClick,
-}: MetricCardProps) {
+}: MetricCardProps & { grouped?: boolean }) {
   const Component = onClick ? "button" : "div";
   return (
     <Component
       type={onClick ? "button" : undefined}
       onClick={onClick}
       className={cn(
-        AVEN_SURFACES.card,
-        "p-3 sm:p-4 text-left transition-colors",
-        onClick ? "hover:border-amber-500/50 cursor-pointer w-full" : "",
+        grouped
+          ? "p-2.5 sm:p-3 md:p-3.5 text-left transition-colors min-w-0 bg-transparent"
+          : cn(
+              AVEN_SURFACES.card,
+              "p-2.5 sm:p-3 md:p-3.5 text-left transition-colors min-w-0",
+              onClick ? "hover:border-[#D4D4D8] dark:hover:border-[#38383D]" : ""
+            ),
+        onClick ? "cursor-pointer w-full hover:bg-[#F4F4F5]/60 dark:hover:bg-[#202023]/60" : "",
         className
       )}
     >
-      <div className="flex items-start justify-between gap-2">
-        <span className={cn(AVEN_TYPOGRAPHY.cardHeading, "text-zinc-600 dark:text-zinc-400 truncate")}>
+      <div className="flex items-start justify-between gap-1.5 min-w-0">
+        <span className={cn(AVEN_TYPOGRAPHY.cardHeading, "text-[#52525B] dark:text-[#A1A1AA] leading-[16px] break-words")}>
           {label}
         </span>
         {icon ? (
           <span
             className={cn(
-              "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] border",
+              "hidden sm:inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] border",
               TONE_ICON_STYLE[tone]
             )}
           >
@@ -61,13 +87,13 @@ export function MetricCard({
       <div
         className={cn(
           AVEN_TYPOGRAPHY.kpiAmount,
-          "mt-2 text-zinc-950 dark:text-zinc-50 break-words"
+          "mt-1 text-[#18181B] dark:text-[#E4E4E7] break-words"
         )}
       >
         {value}
       </div>
       {helper ? (
-        <div className={cn(AVEN_TYPOGRAPHY.helper, "mt-1 truncate")}>{helper}</div>
+        <div className={cn(AVEN_TYPOGRAPHY.helper, "mt-0.5 truncate")}>{helper}</div>
       ) : null}
     </Component>
   );

@@ -137,7 +137,7 @@ export default function RecordPresenceBanner({
           onClick={() => setDismissedBanner(false)}
           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer ${
             isDark
-              ? "bg-amber-500/10 border-amber-500/30 text-amber-300"
+              ? "bg-[#F4F4F5] dark:bg-[#202023] border-[#D4D4D8] dark:border-[#38383D] text-[#52525B] dark:text-[#A1A1AA]"
               : "bg-amber-50 border-amber-300 text-amber-800"
           }`}
         >
@@ -155,7 +155,7 @@ export default function RecordPresenceBanner({
         hasNewerVersion
           ? "bg-rose-500/15 border-rose-500/40 text-rose-200"
           : isDark
-          ? "bg-amber-500/10 border-amber-500/30 text-amber-200"
+          ? "bg-[#F4F4F5] dark:bg-[#202023] border-[#D4D4D8] dark:border-[#38383D] text-amber-200"
           : "bg-amber-50 border-amber-300 text-amber-900"
       }`}
     >
@@ -167,7 +167,7 @@ export default function RecordPresenceBanner({
               title={`${u.displayName} (${u.mode})`}
               className={`w-6 h-6 rounded-full border flex items-center justify-center text-[10px] font-semibold ${
                 isDark
-                  ? "bg-zinc-900 border-amber-500/50 text-amber-300"
+                  ? "bg-zinc-900 border-[#D4D4D8] dark:border-[#38383D] text-[#52525B] dark:text-[#A1A1AA]"
                   : "bg-white border-amber-400 text-amber-900"
               }`}
             >
@@ -197,7 +197,7 @@ export default function RecordPresenceBanner({
           <button
             type="button"
             onClick={() => onSetViewOnly(false)}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-zinc-950 text-[11px] font-semibold cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[11px] font-semibold cursor-pointer"
           >
             <Pencil className="w-3 h-3" />
             <span>Continue Editing</span>

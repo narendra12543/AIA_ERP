@@ -200,7 +200,7 @@ export default function SpecProfilesView({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 border-b pb-4">
         <div>
           <h2 className={`text-base sm:text-lg font-semibold flex items-center gap-2 ${textHeader}`}>
-            <FileCode2 className="w-5 h-5 text-amber-500" />
+            <FileCode2 className="w-5 h-5 text-[#52525B] dark:text-[#A1A1AA]" />
             <span>Technical Specification Profiles</span>
             <span className={`text-xs px-2.5 py-0.5 rounded-full font-medium ${isDark ? "bg-zinc-800 text-zinc-300" : "bg-zinc-200 text-zinc-700"}`}>
               {profiles.length} Standards
@@ -218,14 +218,14 @@ export default function SpecProfilesView({
               isDark ? "bg-zinc-800 hover:bg-zinc-700 text-white border-zinc-700" : "bg-zinc-100 hover:bg-zinc-200 text-zinc-900 border-zinc-300"
             }`}
           >
-            <Plus className="w-3.5 h-3.5 text-amber-500" />
+            <Plus className="w-3.5 h-3.5 text-[#52525B] dark:text-[#A1A1AA]" />
             <span>New Profile</span>
           </button>
 
           {activeProfile && (
             <button
               onClick={() => onApplyProfile(activeProfile)}
-              className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white font-medium text-xs px-3.5 sm:px-4 py-2 rounded-lg transition shadow-sm cursor-pointer"
+              className="flex items-center gap-2 border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] font-medium text-xs px-3.5 sm:px-4 py-2 rounded-lg transition shadow-sm cursor-pointer"
             >
               <CheckCircle2 className="w-4 h-4" />
               <span>Apply to Current Quote</span>
@@ -289,20 +289,20 @@ export default function SpecProfilesView({
                 <div>
                   <h3 className={`text-sm font-semibold ${textHeader}`}>{activeProfile.name}</h3>
                   <p className={`text-[11px] ${textMuted}`}>
-                    Product: <span className="font-medium text-amber-500">{activeProfile.product || activeProfile.name}</span>
+                    Product: <span className="font-medium text-[#52525B] dark:text-[#A1A1AA]">{activeProfile.product || activeProfile.name}</span>
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
                   <button
                     onClick={handleOpenAddSpec}
-                    className="flex items-center gap-1.5 bg-amber-500 hover:bg-amber-400 text-black font-medium text-xs px-3 py-1.5 rounded-lg transition shadow-sm cursor-pointer"
+                    className="flex items-center gap-1.5 border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] font-medium text-xs px-3 py-1.5 rounded-lg transition shadow-sm cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Add New Spec</span>
                   </button>
                   <button
                     onClick={() => onApplyProfile(activeProfile)}
-                    className="text-xs text-amber-500 hover:text-amber-400 font-medium px-2 py-1"
+                    className="text-xs text-[#52525B] dark:text-[#A1A1AA] hover:text-[#52525B] dark:text-[#A1A1AA] font-medium px-2 py-1"
                   >
                     Use in Quote &rarr;
                   </button>
@@ -332,7 +332,7 @@ export default function SpecProfilesView({
                             <div className="flex items-center justify-center gap-1">
                               <button
                                 onClick={() => handleOpenEditSpec(sKey, sVal)}
-                                className={`p-1 rounded hover:bg-zinc-700/50 transition cursor-pointer ${textMuted} hover:text-amber-400`}
+                                className={`p-1 rounded hover:bg-zinc-700/50 transition cursor-pointer ${textMuted} hover:text-[#52525B] dark:text-[#A1A1AA]`}
                                 title="Edit specification"
                               >
                                 <Edit2 className="w-3 h-3" />
@@ -419,7 +419,7 @@ export default function SpecProfilesView({
                 <button
                   type="submit"
                   disabled={loading}
-                  className="px-4 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-black font-medium cursor-pointer transition flex items-center gap-1.5"
+                  className="px-4 py-1.5 rounded border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] font-medium cursor-pointer transition flex items-center gap-1.5"
                 >
                   <Save className="w-3.5 h-3.5" />
                   <span>{loading ? "Saving..." : "Save Specification"}</span>
@@ -481,7 +481,7 @@ export default function SpecProfilesView({
                 <button
                   type="submit"
                   disabled={loading}
-                  className="px-4 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium cursor-pointer transition flex items-center gap-1.5"
+                  className="px-4 py-1.5 rounded border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] font-medium cursor-pointer transition flex items-center gap-1.5"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>{loading ? "Creating..." : "Create Profile"}</span>

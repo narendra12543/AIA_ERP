@@ -209,7 +209,7 @@ export default function PurchaseOrdersWorkspace({
                 type="button"
                 onClick={handleSubmitForApproval}
                 disabled={busyAction}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 h-[44px] md:h-[36px] rounded-[6px] bg-amber-500 hover:bg-amber-400 text-zinc-950 text-[13px] font-medium cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 h-[44px] md:h-[36px] rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[13px] font-medium cursor-pointer disabled:opacity-50"
               >
                 <Send className="w-3.5 h-3.5" />
                 <span>{busyAction ? "Submitting..." : "Submit for Approval"}</span>
@@ -243,7 +243,7 @@ export default function PurchaseOrdersWorkspace({
           <div className={`p-3 rounded-lg border space-y-2.5 ${subCardBg}`}>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-semibold">
-                <ShieldCheck className="w-4 h-4 text-amber-400" />
+                <ShieldCheck className="w-4 h-4 text-[#52525B] dark:text-[#A1A1AA]" />
                 <span>Pending Purchase Order Approvals ({pendingApprovalList.length})</span>
               </div>
               <input
@@ -285,7 +285,7 @@ export default function PurchaseOrdersWorkspace({
                       type="button"
                       disabled={busyAction}
                       onClick={() => handleAdminDecision(po.id || po.po_number, "approve")}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[11px] font-semibold cursor-pointer"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" /> Approve
                     </button>
@@ -315,13 +315,14 @@ export default function PurchaseOrdersWorkspace({
 
       {/* Unapproved PO Warning Banner */}
       {!isApproved && (
-        <div className="flex items-center gap-2 px-4 py-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-300 text-xs">
+        <div className="flex items-center gap-2 px-4 py-2.5 rounded-lg border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] text-[#52525B] dark:text-[#A1A1AA] text-xs">
           <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>Admin approval required.</span>
         </div>
       )}
 
       {/* Existing Protected Purchase Order Form & Preview (Unmodified) */}
+      <div className="apurchase-form-shell">
       <PurchaseOrderForm
         theme={theme}
         company={company}
@@ -349,6 +350,7 @@ export default function PurchaseOrdersWorkspace({
           if (onEmailPo) onEmailPo(po);
         }}
       />
+      </div>
     </div>
   );
 }

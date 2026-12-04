@@ -260,7 +260,7 @@ export default function UserManagementModal({
         <div className="flex items-center justify-between border-b border-zinc-800 pb-3 sm:pb-4 mb-3 sm:mb-4 shrink-0">
           <div className="flex items-center gap-2.5 sm:gap-3">
             <div className="p-2 bg-zinc-900 border border-zinc-800 rounded-lg">
-              <Shield className="w-5 h-5 text-amber-400" />
+              <Shield className="w-5 h-5 text-[#52525B] dark:text-[#A1A1AA]" />
             </div>
             <div>
               <h2 className="text-sm sm:text-base font-semibold text-white tracking-wide">
@@ -337,7 +337,7 @@ export default function UserManagementModal({
                     <button
                       type="button"
                       onClick={generateStrongPassword}
-                      className="text-[10px] font-semibold text-amber-400 hover:text-amber-300 cursor-pointer"
+                      className="text-[10px] font-semibold text-[#52525B] dark:text-[#A1A1AA] hover:text-[#52525B] dark:text-[#A1A1AA] cursor-pointer"
                     >
                       Generate Strong
                     </button>
@@ -401,7 +401,7 @@ export default function UserManagementModal({
                 <button
                   type="submit"
                   disabled={busy}
-                  className="flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium px-4 py-2 rounded-lg cursor-pointer"
+                  className="flex items-center gap-1.5 border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-xs font-medium px-4 py-2 rounded-lg cursor-pointer"
                 >
                   <Check className="w-3.5 h-3.5" />
                   <span>Create Account</span>
@@ -414,7 +414,7 @@ export default function UserManagementModal({
           {resetTargetUser && (
             <form onSubmit={submitTempPassword} className="p-3 bg-amber-950/20 border border-amber-700/40 rounded-lg space-y-2 text-xs">
               <div className="flex items-center justify-between">
-                <span className="font-medium text-amber-300">
+                <span className="font-medium text-[#52525B] dark:text-[#A1A1AA]">
                   Admin Password Recovery for {resetTargetUser.name} ({resetTargetUser.email})
                 </span>
                 <button type="button" onClick={() => setResetTargetUser(null)} className="text-zinc-400 hover:text-white">
@@ -435,7 +435,7 @@ export default function UserManagementModal({
                 <button
                   type="submit"
                   disabled={busy}
-                  className="bg-amber-500 hover:bg-amber-400 text-black font-medium px-4 py-1.5 rounded cursor-pointer"
+                  className="border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] font-medium px-4 py-1.5 rounded cursor-pointer"
                 >
                   Set &amp; Force Change
                 </button>
@@ -464,7 +464,7 @@ export default function UserManagementModal({
                   return (
                     <div key={group.category} className="p-2.5 rounded-lg bg-black/50 border border-zinc-800 space-y-2">
                       <div className="flex items-center justify-between gap-2 border-b border-zinc-800/70 pb-1.5">
-                        <span className="text-[11px] font-medium text-amber-400">{group.category}</span>
+                        <span className="text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA]">{group.category}</span>
                         <div className="flex items-center gap-2 text-[10px]">
                           <button
                             type="button"
@@ -528,7 +528,7 @@ export default function UserManagementModal({
                   type="button"
                   onClick={savePermissions}
                   disabled={busy}
-                  className="px-4 py-1.5 text-xs font-medium rounded bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer"
+                  className="px-4 py-1.5 text-xs font-medium rounded border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] cursor-pointer"
                 >
                   Save Staff Permissions
                 </button>
@@ -576,7 +576,7 @@ export default function UserManagementModal({
                                 u.approval_status === "Approved"
                                   ? "bg-sky-500/10 text-sky-400 border-sky-500/30"
                                   : u.approval_status === "Pending Approval"
-                                  ? "bg-amber-500/10 text-amber-400 border-amber-500/30"
+                                  ? "bg-[#F4F4F5] dark:bg-[#202023] text-[#52525B] dark:text-[#A1A1AA] border-[#D4D4D8] dark:border-[#38383D]"
                                   : "bg-rose-500/10 text-rose-400 border-rose-500/30"
                               }`}
                             >
@@ -589,7 +589,7 @@ export default function UserManagementModal({
                             </span>
                           )}
                           {isLocked && (
-                            <span className="text-[9px] bg-amber-500/10 text-amber-400 border border-amber-500/30 px-1.5 py-0.5 rounded">
+                            <span className="text-[9px] bg-[#F4F4F5] dark:bg-[#202023] text-[#52525B] dark:text-[#A1A1AA] border border-[#D4D4D8] dark:border-[#38383D] px-1.5 py-0.5 rounded">
                               Locked
                             </span>
                           )}
@@ -654,7 +654,7 @@ export default function UserManagementModal({
                         <button
                           type="button"
                           onClick={() => handleUserAction(u.id, { unlockAccount: true }, `Unlocked ${u.name}.`)}
-                          className="flex items-center gap-1 px-2 py-1 rounded bg-amber-500/10 text-amber-300 border border-amber-500/30 cursor-pointer"
+                          className="flex items-center gap-1 px-2 py-1 rounded bg-[#F4F4F5] dark:bg-[#202023] text-[#52525B] dark:text-[#A1A1AA] border border-[#D4D4D8] dark:border-[#38383D] cursor-pointer"
                         >
                           <Unlock className="w-3 h-3" />
                           <span>Unlock</span>
@@ -728,7 +728,7 @@ export default function UserManagementModal({
                               `Approval revoked for ${u.name}.`
                             )
                           }
-                          className="flex items-center gap-1 px-2 py-1 rounded bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 border border-amber-500/30 cursor-pointer"
+                          className="flex items-center gap-1 px-2 py-1 rounded bg-amber-600/20 hover:bg-amber-600/30 text-[#52525B] dark:text-[#A1A1AA] border border-[#D4D4D8] dark:border-[#38383D] cursor-pointer"
                         >
                           <span>Revoke Approval</span>
                         </button>
@@ -737,7 +737,7 @@ export default function UserManagementModal({
                         <button
                           type="button"
                           onClick={() => handleResetMfa(u)}
-                          className="flex items-center gap-1 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-amber-300 cursor-pointer"
+                          className="flex items-center gap-1 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[#52525B] dark:text-[#A1A1AA] cursor-pointer"
                           title="Reset User MFA & Revoke Sessions"
                         >
                           <Shield className="w-3 h-3" />
@@ -757,7 +757,7 @@ export default function UserManagementModal({
                             }
                             className="flex items-center gap-1 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
                           >
-                            {isInactive ? <UserCheck className="w-3 h-3 text-emerald-400" /> : <UserX className="w-3 h-3 text-amber-400" />}
+                            {isInactive ? <UserCheck className="w-3 h-3 text-emerald-400" /> : <UserX className="w-3 h-3 text-[#52525B] dark:text-[#A1A1AA]" />}
                             <span>{isInactive ? "Activate" : "Deactivate"}</span>
                           </button>
                           <button

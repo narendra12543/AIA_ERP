@@ -31,8 +31,9 @@ import { useRegisterModuleRefresh } from "../contexts/SystemRefreshContext";
 import { inr, formatIsoToDdMmYyyy } from "../lib/vba-engine";
 import { Badge } from "./ui/badge";
 import { PageHeader } from "./ui/page-header";
-import { MetricCard } from "./ui/metric-card";
+import { MetricCard, MetricGroup } from "./ui/metric-card";
 import { formatINR } from "../lib/format";
+import { AVEN_SURFACES } from "../lib/design-system";
 import { useFinancialYear } from "../contexts/FinancialYearContext";
 import { listAvailableFYs, matchesReportingFY, formatFYLabel } from "../lib/financial-year";
 
@@ -160,12 +161,12 @@ export default function Overview({
 
   // Theme tokens (Enterprise Neutral Design System)
   const cardBg = isDark
-    ? "bg-[#17181B] border-[#2A2C30] text-[#F4F4F5]"
-    : "bg-white border-[#E2E4E8] text-[#18181B]";
-  const subCardBg = isDark ? "bg-[#1D1F23] border-[#2A2C30]" : "bg-[#F7F8FA] border-[#E2E4E8]";
-  const textMuted = isDark ? "text-[#A1A1AA]" : "text-[#71717A]";
-  const textHeader = isDark ? "text-[#F4F4F5]" : "text-[#18181B]";
-  const rowHover = isDark ? "hover:bg-[#1D1F23]" : "hover:bg-zinc-100/80";
+    ? "bg-[#18181B] border-[#303036] text-[#E4E4E7]"
+    : "bg-[#FFFFFF] border-[#E4E4E7] text-[#18181B]";
+  const subCardBg = isDark ? "bg-[#202023] border-[#303036]" : "bg-[#F4F4F5] border-[#E4E4E7]";
+  const textMuted = isDark ? "text-[#A1A1AA]" : "text-[#52525B]";
+  const textHeader = isDark ? "text-[#E4E4E7]" : "text-[#18181B]";
+  const rowHover = isDark ? "hover:bg-[#27272A]/60" : "hover:bg-[#EDEDF0]/70";
 
   const availableFYs = useMemo(() => {
     const dates = quotations.map((q) => q.date || "").filter(Boolean);
@@ -376,16 +377,16 @@ export default function Overview({
   }, [currentUser?.role, financeData?.kpis?.pendingPoApprovalsCount, financeData?.outstandingOrders, filteredQuotes]);
 
   return (
-    <div className="p-3 sm:p-4 md:p-6 max-w-7xl mx-auto space-y-5">
+    <div className="px-3 py-3 sm:px-4 sm:py-4 md:px-6 md:py-5 max-w-7xl mx-auto space-y-3 md:space-y-4">
       {/* 1. Standardized Enterprise Page Header */}
       <PageHeader
         title="aDash"
         description={`Executive summary & quotations • ${formatFYLabel(selectedFY)}`}
-        className={`border-b pb-3.5 ${isDark ? "border-[#2A2C30]" : "border-[#E2E4E8]"}`}
+        className={`border-b pb-3 ${isDark ? "border-[#303036]" : "border-[#E4E4E7]"}`}
         actions={
           <>
-            <div className={`flex items-center gap-1.5 border rounded-[6px] px-2.5 h-[44px] md:h-[36px] text-[13px] ${subCardBg} ${textHeader}`}>
-              <Calendar className={`w-4 h-4 ${textMuted}`} />
+            <div className={`flex items-center gap-1.5 border rounded-[6px] px-2.5 h-[32px] text-[12px] ${subCardBg} ${textHeader}`}>
+              <Calendar className={`w-3.5 h-3.5 ${textMuted}`} />
               <select
                 aria-label="Global Financial Year"
                 value={selectedFY}
@@ -393,14 +394,14 @@ export default function Overview({
                   setSelectedFY(e.target.value);
                   setCurrentPage(1);
                 }}
-                className="bg-transparent text-[13px] focus:outline-none cursor-pointer"
+                className="bg-transparent text-[12px] focus:outline-none cursor-pointer"
               >
                 {availableFYs.map((fy) => (
-                  <option key={fy} value={fy} className={isDark ? "bg-[#17181B] text-[#F4F4F5]" : "bg-white text-[#18181B]"}>
+                  <option key={fy} value={fy} className={isDark ? "bg-[#18181B] text-[#E4E4E7]" : "bg-white text-[#18181B]"}>
                     {fy === currentFY ? `${formatFYLabel(fy)} (Current)` : formatFYLabel(fy)}
                   </option>
                 ))}
-                <option value="ALL" className={isDark ? "bg-[#17181B] text-[#F4F4F5]" : "bg-white text-[#18181B]"}>
+                <option value="ALL" className={isDark ? "bg-[#18181B] text-[#E4E4E7]" : "bg-white text-[#18181B]"}>
                   All Financial Years ({quotations.length})
                 </option>
               </select>
@@ -408,7 +409,7 @@ export default function Overview({
             {selectedFY !== currentFY && (
               <button
                 onClick={resetToCurrentFY}
-                className={`h-[44px] md:h-[36px] px-3 rounded-[6px] border text-[12px] font-medium transition-colors duration-150 cursor-pointer ${subCardBg} ${textHeader}`}
+                className={AVEN_SURFACES.neutralBtn}
               >
                 Reset to {formatFYLabel(currentFY)}
               </button>
@@ -416,31 +417,33 @@ export default function Overview({
 
             <button
               onClick={onNewQuotation}
-              className="flex items-center gap-1.5 bg-amber-500 hover:bg-amber-400 text-zinc-950 font-medium text-[13px] h-[44px] md:h-[36px] px-3.5 rounded-[6px] transition-colors duration-150 cursor-pointer"
+              className={AVEN_SURFACES.neutralBtn}
             >
-              <Plus className="w-4 h-4" />
+              <Plus className="w-3.5 h-3.5" />
               <span>New Quotation</span>
             </button>
           </>
         }
       />
 
-      {/* 2. 4-Column Enterprise KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
+      {/* 2. Grouped Compact KPI Strip (2x2 on Mobile, 4-col on Desktop) */}
+      <MetricGroup>
         <MetricCard
+          grouped
           label="Total Quotation Value"
           value={formatINR(metrics.totalQuotationValue)}
           helper={`${metrics.totalCount} Quotations • Incl. GST`}
-          icon={<FileText className="w-4 h-4" />}
+          icon={<FileText className="w-3.5 h-3.5" />}
         />
 
         <MetricCard
+          grouped
           label="Total Turnover (Excl. GST)"
           value={
             financeLoading && financeLoadedFY !== selectedFY ? (
-              <div data-testid="overview-kpi-skeleton" className="h-7 w-28 rounded bg-zinc-500/20 animate-pulse" />
+              <div data-testid="overview-kpi-skeleton" className="h-6 w-24 rounded bg-zinc-500/20 animate-pulse" />
             ) : financeError && !financeData?.kpis ? (
-              <span className="text-[13px] font-medium text-rose-500">Data unavailable</span>
+              <span className="text-[12px] font-medium text-rose-500">Data unavailable</span>
             ) : (
               formatINR(financeData?.kpis ? financeData.kpis.basicTurnover : 0)
             )
@@ -452,16 +455,17 @@ export default function Overview({
               ? `${financeData.kpis.convertedOrders} Confirmed Orders`
               : "Finance & Operations Turnover"
           }
-          icon={<TrendingUp className="w-4 h-4" />}
+          icon={<TrendingUp className="w-3.5 h-3.5" />}
         />
 
         <MetricCard
+          grouped
           label="Outstanding Receivables"
           value={
             financeLoading && financeLoadedFY !== selectedFY ? (
-              <div className="h-7 w-28 rounded bg-zinc-500/20 animate-pulse" />
+              <div className="h-6 w-24 rounded bg-zinc-500/20 animate-pulse" />
             ) : financeError && !financeData?.kpis ? (
-              <span className="text-[13px] font-medium text-rose-500">Data unavailable</span>
+              <span className="text-[12px] font-medium text-rose-500">Data unavailable</span>
             ) : (
               formatINR(financeData?.kpis ? financeData.kpis.selectedFYOutstanding : 0)
             )
@@ -475,17 +479,18 @@ export default function Overview({
                     : ""
                 }`
           }
-          icon={<AlertCircle className="w-4 h-4" />}
+          icon={<AlertCircle className="w-3.5 h-3.5" />}
           tone={(financeData?.kpis?.selectedFYOutstanding || 0) > 0 ? "warning" : "default"}
         />
 
         <MetricCard
+          grouped
           label="Net Profit"
           value={
             financeLoading && financeLoadedFY !== selectedFY ? (
-              <div className="h-7 w-28 rounded bg-zinc-500/20 animate-pulse" />
+              <div className="h-6 w-24 rounded bg-zinc-500/20 animate-pulse" />
             ) : financeError && !financeData?.kpis ? (
-              <span className="text-[13px] font-medium text-rose-500">Data unavailable</span>
+              <span className="text-[12px] font-medium text-rose-500">Data unavailable</span>
             ) : (
               formatINR(financeData?.kpis ? financeData.kpis.netProfit : 0)
             )
@@ -495,10 +500,10 @@ export default function Overview({
               ? "Loading expenses..."
               : `Expenses: ${formatINR(financeData?.kpis ? financeData.kpis.operatingExpenses : 0)}`
           }
-          icon={<Wallet className="w-4 h-4" />}
+          icon={<Wallet className="w-3.5 h-3.5" />}
           tone={financeData?.kpis && financeData.kpis.netProfit < 0 ? "danger" : "success"}
         />
-      </div>
+      </MetricGroup>
 
       {/* Compact Secondary Finance Strip when Finance & Operations data is active */}
       {financeData?.kpis && (
@@ -519,7 +524,7 @@ export default function Overview({
           </div>
           <div
             onClick={onNavigateFinance}
-            className={`px-4 py-3 rounded-lg border ${cardBg} flex items-center justify-between ${onNavigateFinance ? "cursor-pointer hover:border-amber-500/50" : ""}`}
+            className={`px-4 py-3 rounded-lg border ${cardBg} flex items-center justify-between ${onNavigateFinance ? "cursor-pointer hover:border-[#D4D4D8] dark:border-[#38383D]" : ""}`}
           >
             <div>
               <p className={`text-[11px] font-medium ${textMuted}`}>Pending Expense Approvals</p>
@@ -597,10 +602,10 @@ export default function Overview({
           <div>
             <div className="border-b pb-3 mb-3 border-zinc-800 flex items-center justify-between">
               <h2 className={`text-sm font-semibold flex items-center gap-2 ${textHeader}`}>
-                <AlertCircle className="w-4 h-4 text-amber-500" />
+                <AlertCircle className="w-4 h-4 text-[#52525B] dark:text-[#A1A1AA]" />
                 <span>Action Required</span>
               </h2>
-              <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/30 font-medium">
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#F4F4F5] dark:bg-[#202023] text-[#52525B] dark:text-[#A1A1AA] border border-[#D4D4D8] dark:border-[#38383D] font-medium">
                 {actionItems.length} Pending
               </span>
             </div>
@@ -636,7 +641,7 @@ export default function Overview({
                         {inr.format(item.amount)}
                       </span>
                     ) : (
-                      <span className="text-[9px] font-medium px-1.5 py-0.5 rounded bg-zinc-800 text-amber-400 border border-zinc-700 shrink-0">
+                      <span className="text-[9px] font-medium px-1.5 py-0.5 rounded bg-zinc-800 text-[#52525B] dark:text-[#A1A1AA] border border-zinc-700 shrink-0">
                         {item.type === "po_approval" ? "Review" : "Fix"}
                       </span>
                     )}
@@ -663,7 +668,7 @@ export default function Overview({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b pb-3 border-zinc-800/70">
           <div>
             <h2 className={`text-sm font-semibold flex items-center gap-2 ${textHeader}`}>
-              <Clock className="w-4 h-4 text-blue-400" />
+              <Clock className="w-4 h-4 text-[#52525B] dark:text-[#A1A1AA]" />
               <span>All Quotations &amp; Commercial Proposals</span>
             </h2>
             {/* <p className={`text-[11px] mt-0.5 ${textMuted}`}>
@@ -751,9 +756,9 @@ export default function Overview({
                     onClick={() => onOpenQuotation(q)}
                     className={`transition cursor-pointer group ${rowHover}`}
                   >
-                    <td className={`py-2.5 px-3 font-mono font-medium whitespace-nowrap group-hover:text-amber-400 ${isDark ? "text-white" : "text-zinc-900"}`}>
+                    <td className={`py-2.5 px-3 font-mono font-medium whitespace-nowrap group-hover:text-[#52525B] dark:text-[#A1A1AA] ${isDark ? "text-white" : "text-zinc-900"}`}>
                       <div className="flex items-center gap-2 whitespace-nowrap">
-                        <FileText className="w-3.5 h-3.5 text-zinc-400 group-hover:text-amber-400 shrink-0" />
+                        <FileText className="w-3.5 h-3.5 text-zinc-400 group-hover:text-[#52525B] dark:text-[#A1A1AA] shrink-0" />
                         <span className="whitespace-nowrap">{q.quotation_no}</span>
                       </div>
                     </td>
@@ -846,7 +851,7 @@ export default function Overview({
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className={`text-xs font-mono font-medium ${isDark ? "text-amber-400" : "text-blue-700"}`}>
+                    <div className={`text-xs font-mono font-medium ${isDark ? "text-[#52525B] dark:text-[#A1A1AA]" : "text-blue-700"}`}>
                       {q.quotation_no}
                     </div>
                     <div className={`text-xs font-semibold truncate ${isDark ? "text-white" : "text-zinc-900"}`}>
@@ -874,7 +879,7 @@ export default function Overview({
                     {canExportPdf && onPrintQuotation && (
                       <button
                         onClick={() => onPrintQuotation(q)}
-                        className="px-2.5 py-1.5 min-h-[36px] rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold transition-colors cursor-pointer"
+                        className="px-2.5 py-1.5 min-h-[36px] rounded-md border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[11px] font-semibold transition-colors cursor-pointer"
                       >
                         PDF
                       </button>
