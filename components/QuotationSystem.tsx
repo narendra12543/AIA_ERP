@@ -1165,6 +1165,208 @@ export default function QuotationSystem({
               </div>
             </div>
 
+            {/* Section 2: Items Table Editor */}
+            <div className={`${cardBg} border rounded-xl p-5 space-y-4`}>
+              <div className="flex items-center justify-between border-b pb-2">
+                <h3 className={`text-xs font-black uppercase tracking-wider ${isDark ? "text-white" : "text-zinc-900"}`}>
+                  COMMERCIAL LINE ITEMS ({currentQuote.items.length})
+                </h3>
+                <button
+                  onClick={addItem}
+                  className={`flex items-center gap-1.5 ${isDark ? "bg-zinc-800 hover:bg-zinc-700 text-white border-zinc-700" : "bg-zinc-100 hover:bg-zinc-200 text-zinc-900 border-zinc-300 shadow-sm"} font-bold text-xs px-3 py-1.5 rounded-lg border transition cursor-pointer`}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Line Item</span>
+                </button>
+              </div>
+
+              <div className={`border ${isDark ? "border-zinc-800" : "border-zinc-300"} rounded-lg overflow-x-auto w-full shadow-sm`}>
+                <table className="w-full min-w-[920px] text-xs text-left">
+                  <thead className={`${isDark ? "bg-zinc-900 text-zinc-400 border-zinc-800" : "bg-zinc-100 text-zinc-600 border-zinc-300"} font-bold uppercase text-[10px] border-b`}>
+                    <tr>
+                      <th className="py-2.5 px-3 w-10 text-center">#</th>
+                      <th className="py-2.5 px-3 min-w-[340px]">Item Name & Multiline Bullets</th>
+                      <th className="py-2.5 px-3 w-28">HSN/SAC</th>
+                      <th className="py-2.5 px-3 w-36">Size(Mtr)</th>
+                      <th className="py-2.5 px-3 w-20 text-center">Quantity</th>
+                      <th className="py-2.5 px-3 w-20 text-center">Unit</th>
+                      <th className="py-2.5 px-3 w-32 text-right">Price/Unit (₹)</th>
+                      <th className="py-2.5 px-3 w-36 text-right">Amount (₹)</th>
+                      <th className="py-2.5 px-2 w-10 text-center"></th>
+                    </tr>
+                  </thead>
+                  <tbody className={`divide-y ${isDark ? "divide-zinc-800" : "divide-zinc-200"}`}>
+                    {currentQuote.items.map((it, idx) => (
+                      <tr key={it.id || idx} className={isDark ? "hover:bg-zinc-900/40" : "hover:bg-zinc-50"}>
+                        <td className={`py-2 px-3 text-center font-bold ${labelColor}`}>
+                          {idx + 1}
+                        </td>
+                        <td className="py-2 px-3 min-w-[340px]">
+                          <div className="space-y-1.5">
+                            <textarea
+                              ref={(el) => {
+                                commercialItemRefs.current[idx] = el;
+                              }}
+                              rows={4}
+                              value={it.name}
+                              onChange={(e) => handleItemChange(idx, "name", e.target.value)}
+                              onKeyDown={(e) => handleBulletKeyDown(e, it.name, (val) => handleItemChange(idx, "name", val))}
+                              placeholder="Motorised Sliding Folding Gate&#10;• Outer Frame: MS Square Tube - 72 x 72 mm&#10;• Intermediate Tubes: MS Square Tube"
+                              className={`w-full min-w-[320px] ${inputBg} border rounded p-2.5 text-xs leading-relaxed focus:ring-1 focus:ring-emerald-500`}
+                            />
+                            <div className="flex items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  insertBulletAtCursor(
+                                    commercialItemRefs.current[idx] || null,
+                                    it.name || "",
+                                    (val) => handleItemChange(idx, "name", val)
+                                  )
+                                }
+                                className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded border transition-colors duration-150 cursor-pointer ${
+                                  isDark
+                                    ? "border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
+                                    : "border-zinc-300 bg-zinc-50 text-zinc-700 hover:bg-zinc-100"
+                                }`}
+                                title="Insert a bullet point at cursor (Line 1 stays Item Name)"
+                              >
+                                <Plus className="w-2.5 h-2.5" /> Add Bullet
+                              </button>
+                              {/* <span className={`text-[10px] ${labelColor}`}>Line 1 = Product Name</span> */}
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-2 px-3">
+                          <input
+                            type="text"
+                            value={it.hsn || ""}
+                            onChange={(e) => handleItemChange(idx, "hsn", e.target.value)}
+                            className={`w-full ${inputBg} border rounded px-2 py-1 font-mono text-xs`}
+                          />
+                        </td>
+                        <td className="py-2 px-3">
+                          <input
+                            type="text"
+                            value={it.size || ""}
+                            onChange={(e) => handleItemChange(idx, "size", e.target.value)}
+                            placeholder="l(5.5) mtr x h(1.8) mtr"
+                            className={`w-full ${inputBg} border rounded px-2 py-1 text-xs`}
+                          />
+                        </td>
+                        <td className="py-2 px-3">
+                          <input
+                            type="number"
+                            min="1"
+                            value={it.qty === 0 ? "" : it.qty}
+                            placeholder="1"
+                            onChange={(e) => handleItemChange(idx, "qty", e.target.value)}
+                            className={`w-full ${inputBg} border rounded px-2 py-1 text-center font-bold text-xs`}
+                          />
+                        </td>
+                        <td className="py-2 px-3">
+                          <input
+                            type="text"
+                            value={it.unit || "Nos"}
+                            placeholder="Nos"
+                            onChange={(e) => handleItemChange(idx, "unit", e.target.value)}
+                            className={`w-full ${inputBg} border rounded px-2 py-1 text-center text-xs`}
+                          />
+                        </td>
+                        <td className="py-2 px-3">
+                          <input
+                            type="number"
+                            value={it.price === 0 ? "" : it.price}
+                            placeholder="0"
+                            onChange={(e) => handleItemChange(idx, "price", e.target.value)}
+                            className={`w-full ${inputBg} border rounded px-2 py-1 text-right font-mono text-xs`}
+                          />
+                        </td>
+                        <td className={`py-2 px-3 text-right font-mono font-bold text-xs ${isDark ? "text-white" : "text-zinc-900"}`}>
+                          {inr.format(it.amount || 0)}
+                        </td>
+                        <td className="py-2 px-2 text-center">
+                          {currentQuote.items.length > 1 && (
+                            <button
+                              onClick={() => deleteItem(idx)}
+                              className="text-zinc-500 hover:text-red-500 p-1 transition cursor-pointer"
+                              title="Delete Item"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Section 3: Terms & Financial Summary */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-2">
+              <div className={`${cardBg} border rounded-xl p-5 space-y-2`}>
+                <div className="flex items-center justify-between">
+                  <label className={`block text-xs font-bold uppercase tracking-wider ${isDark ? "text-white" : "text-zinc-900"}`}>
+                    TERMS TEXT (EACH BULLET ON A NEW LINE)
+                  </label>
+                  {/* <span className="text-[10px] text-zinc-400 font-normal">Auto-adds bullets on Enter</span> */}
+                </div>
+                <textarea
+                  rows={8}
+                  value={currentQuote.terms}
+                  onChange={(e) => updateField("terms", e.target.value)}
+                  onKeyDown={(e) => handleBulletKeyDown(e, currentQuote.terms || "", (val) => updateField("terms", val))}
+                  className={`w-full ${inputBg} border rounded-lg p-3 text-xs leading-relaxed focus:ring-1 focus:ring-emerald-500`}
+                />
+              </div>
+
+              {/* Financial Box */}
+              <div className={`${cardBg} border rounded-xl p-5 space-y-3 text-xs`}>
+                <h4 className={`font-bold uppercase tracking-wider text-xs border-b pb-2 ${isDark ? "text-white border-zinc-800" : "text-zinc-900 border-zinc-200"}`}>
+                  FINANCIAL TOTALS & TAX BREAKDOWN
+                </h4>
+                <div className={`flex justify-between ${labelColor}`}>
+                  <span>Sub Total:</span>
+                  <span className={`font-mono font-bold ${isDark ? "text-white" : "text-zinc-900"}`}>{inr.format(currentQuote.subtotal || 0)}</span>
+                </div>
+                {currentQuote.is_maharashtra ? (
+                  <>
+                    <div className={`flex justify-between ${labelColor}`}>
+                      <span>CGST (9.0%):</span>
+                      <span className="font-mono">{inr.format(currentQuote.cgst || 0)}</span>
+                    </div>
+                    <div className={`flex justify-between ${labelColor}`}>
+                      <span>SGST (9.0%):</span>
+                      <span className="font-mono">{inr.format(currentQuote.sgst || 0)}</span>
+                    </div>
+                  </>
+                ) : (
+                  <div className={`flex justify-between ${labelColor}`}>
+                    <span>IGST (18.0%):</span>
+                    <span className="font-mono font-bold text-blue-500">{inr.format(currentQuote.igst || 0)}</span>
+                  </div>
+                )}
+                <div className={`flex justify-between ${labelColor}`}>
+                  <span>Round off:</span>
+                  <span className="font-mono">
+                    {currentQuote.round_off !== undefined
+                      ? (currentQuote.round_off >= 0 ? "+₹ " : "₹ ") + currentQuote.round_off.toFixed(2)
+                      : "₹ 0.00"}
+                  </span>
+                </div>
+                <div className={`flex justify-between font-black text-sm pt-2 border-t ${isDark ? "border-zinc-800 text-white" : "border-zinc-200 text-zinc-900"}`}>
+                  <span>Grand Total:</span>
+                  <span className="font-mono text-emerald-500">
+                    {inr.format(currentQuote.total || 0)}
+                  </span>
+                </div>
+                <p className={`text-[11px] ${labelColor} italic pt-1 leading-tight`}>
+                  In Words: {currentQuote.amount_words}
+                </p>
+              </div>
+            </div>
+
             {/* Section 1c: ORDER, PROFORMA & TAX INVOICE DETAILS (AUTO-LINKED TO ACTIVE QUOTATION) */}
             <div className={`${cardBg} border rounded-xl p-5 space-y-4`}>
               <div className="border-b pb-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -1488,208 +1690,6 @@ export default function QuotationSystem({
                     className={`w-full ${inputBg} border rounded px-2.5 py-1.5`}
                   />
                 </div>
-              </div>
-            </div>
-
-            {/* Section 2: Items Table Editor */}
-            <div className={`${cardBg} border rounded-xl p-5 space-y-4`}>
-              <div className="flex items-center justify-between border-b pb-2">
-                <h3 className={`text-xs font-black uppercase tracking-wider ${isDark ? "text-white" : "text-zinc-900"}`}>
-                  COMMERCIAL LINE ITEMS ({currentQuote.items.length})
-                </h3>
-                <button
-                  onClick={addItem}
-                  className={`flex items-center gap-1.5 ${isDark ? "bg-zinc-800 hover:bg-zinc-700 text-white border-zinc-700" : "bg-zinc-100 hover:bg-zinc-200 text-zinc-900 border-zinc-300 shadow-sm"} font-bold text-xs px-3 py-1.5 rounded-lg border transition cursor-pointer`}
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Line Item</span>
-                </button>
-              </div>
-
-              <div className={`border ${isDark ? "border-zinc-800" : "border-zinc-300"} rounded-lg overflow-x-auto w-full shadow-sm`}>
-                <table className="w-full min-w-[920px] text-xs text-left">
-                  <thead className={`${isDark ? "bg-zinc-900 text-zinc-400 border-zinc-800" : "bg-zinc-100 text-zinc-600 border-zinc-300"} font-bold uppercase text-[10px] border-b`}>
-                    <tr>
-                      <th className="py-2.5 px-3 w-10 text-center">#</th>
-                      <th className="py-2.5 px-3 min-w-[340px]">Item Name & Multiline Bullets</th>
-                      <th className="py-2.5 px-3 w-28">HSN/SAC</th>
-                      <th className="py-2.5 px-3 w-36">Size(Mtr)</th>
-                      <th className="py-2.5 px-3 w-20 text-center">Quantity</th>
-                      <th className="py-2.5 px-3 w-20 text-center">Unit</th>
-                      <th className="py-2.5 px-3 w-32 text-right">Price/Unit (₹)</th>
-                      <th className="py-2.5 px-3 w-36 text-right">Amount (₹)</th>
-                      <th className="py-2.5 px-2 w-10 text-center"></th>
-                    </tr>
-                  </thead>
-                  <tbody className={`divide-y ${isDark ? "divide-zinc-800" : "divide-zinc-200"}`}>
-                    {currentQuote.items.map((it, idx) => (
-                      <tr key={it.id || idx} className={isDark ? "hover:bg-zinc-900/40" : "hover:bg-zinc-50"}>
-                        <td className={`py-2 px-3 text-center font-bold ${labelColor}`}>
-                          {idx + 1}
-                        </td>
-                        <td className="py-2 px-3 min-w-[340px]">
-                          <div className="space-y-1.5">
-                            <textarea
-                              ref={(el) => {
-                                commercialItemRefs.current[idx] = el;
-                              }}
-                              rows={4}
-                              value={it.name}
-                              onChange={(e) => handleItemChange(idx, "name", e.target.value)}
-                              onKeyDown={(e) => handleBulletKeyDown(e, it.name, (val) => handleItemChange(idx, "name", val))}
-                              placeholder="Motorised Sliding Folding Gate&#10;• Outer Frame: MS Square Tube - 72 x 72 mm&#10;• Intermediate Tubes: MS Square Tube"
-                              className={`w-full min-w-[320px] ${inputBg} border rounded p-2.5 text-xs leading-relaxed focus:ring-1 focus:ring-emerald-500`}
-                            />
-                            <div className="flex items-center justify-between gap-2">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  insertBulletAtCursor(
-                                    commercialItemRefs.current[idx] || null,
-                                    it.name || "",
-                                    (val) => handleItemChange(idx, "name", val)
-                                  )
-                                }
-                                className={`inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-0.5 rounded border transition-colors duration-150 cursor-pointer ${
-                                  isDark
-                                    ? "border-zinc-700 bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
-                                    : "border-zinc-300 bg-zinc-50 text-zinc-700 hover:bg-zinc-100"
-                                }`}
-                                title="Insert a bullet point at cursor (Line 1 stays Item Name)"
-                              >
-                                <Plus className="w-2.5 h-2.5" /> Add Bullet
-                              </button>
-                              {/* <span className={`text-[10px] ${labelColor}`}>Line 1 = Product Name</span> */}
-                            </div>
-                          </div>
-                        </td>
-                        <td className="py-2 px-3">
-                          <input
-                            type="text"
-                            value={it.hsn || ""}
-                            onChange={(e) => handleItemChange(idx, "hsn", e.target.value)}
-                            className={`w-full ${inputBg} border rounded px-2 py-1 font-mono text-xs`}
-                          />
-                        </td>
-                        <td className="py-2 px-3">
-                          <input
-                            type="text"
-                            value={it.size || ""}
-                            onChange={(e) => handleItemChange(idx, "size", e.target.value)}
-                            placeholder="l(5.5) mtr x h(1.8) mtr"
-                            className={`w-full ${inputBg} border rounded px-2 py-1 text-xs`}
-                          />
-                        </td>
-                        <td className="py-2 px-3">
-                          <input
-                            type="number"
-                            min="1"
-                            value={it.qty === 0 ? "" : it.qty}
-                            placeholder="1"
-                            onChange={(e) => handleItemChange(idx, "qty", e.target.value)}
-                            className={`w-full ${inputBg} border rounded px-2 py-1 text-center font-bold text-xs`}
-                          />
-                        </td>
-                        <td className="py-2 px-3">
-                          <input
-                            type="text"
-                            value={it.unit || "Nos"}
-                            placeholder="Nos"
-                            onChange={(e) => handleItemChange(idx, "unit", e.target.value)}
-                            className={`w-full ${inputBg} border rounded px-2 py-1 text-center text-xs`}
-                          />
-                        </td>
-                        <td className="py-2 px-3">
-                          <input
-                            type="number"
-                            value={it.price === 0 ? "" : it.price}
-                            placeholder="0"
-                            onChange={(e) => handleItemChange(idx, "price", e.target.value)}
-                            className={`w-full ${inputBg} border rounded px-2 py-1 text-right font-mono text-xs`}
-                          />
-                        </td>
-                        <td className={`py-2 px-3 text-right font-mono font-bold text-xs ${isDark ? "text-white" : "text-zinc-900"}`}>
-                          {inr.format(it.amount || 0)}
-                        </td>
-                        <td className="py-2 px-2 text-center">
-                          {currentQuote.items.length > 1 && (
-                            <button
-                              onClick={() => deleteItem(idx)}
-                              className="text-zinc-500 hover:text-red-500 p-1 transition cursor-pointer"
-                              title="Delete Item"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* Section 3: Terms & Financial Summary */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-2">
-              <div className={`${cardBg} border rounded-xl p-5 space-y-2`}>
-                <div className="flex items-center justify-between">
-                  <label className={`block text-xs font-bold uppercase tracking-wider ${isDark ? "text-white" : "text-zinc-900"}`}>
-                    TERMS TEXT (EACH BULLET ON A NEW LINE)
-                  </label>
-                  {/* <span className="text-[10px] text-zinc-400 font-normal">Auto-adds bullets on Enter</span> */}
-                </div>
-                <textarea
-                  rows={8}
-                  value={currentQuote.terms}
-                  onChange={(e) => updateField("terms", e.target.value)}
-                  onKeyDown={(e) => handleBulletKeyDown(e, currentQuote.terms || "", (val) => updateField("terms", val))}
-                  className={`w-full ${inputBg} border rounded-lg p-3 text-xs leading-relaxed focus:ring-1 focus:ring-emerald-500`}
-                />
-              </div>
-
-              {/* Financial Box */}
-              <div className={`${cardBg} border rounded-xl p-5 space-y-3 text-xs`}>
-                <h4 className={`font-bold uppercase tracking-wider text-xs border-b pb-2 ${isDark ? "text-white border-zinc-800" : "text-zinc-900 border-zinc-200"}`}>
-                  FINANCIAL TOTALS & TAX BREAKDOWN
-                </h4>
-                <div className={`flex justify-between ${labelColor}`}>
-                  <span>Sub Total:</span>
-                  <span className={`font-mono font-bold ${isDark ? "text-white" : "text-zinc-900"}`}>{inr.format(currentQuote.subtotal || 0)}</span>
-                </div>
-                {currentQuote.is_maharashtra ? (
-                  <>
-                    <div className={`flex justify-between ${labelColor}`}>
-                      <span>CGST (9.0%):</span>
-                      <span className="font-mono">{inr.format(currentQuote.cgst || 0)}</span>
-                    </div>
-                    <div className={`flex justify-between ${labelColor}`}>
-                      <span>SGST (9.0%):</span>
-                      <span className="font-mono">{inr.format(currentQuote.sgst || 0)}</span>
-                    </div>
-                  </>
-                ) : (
-                  <div className={`flex justify-between ${labelColor}`}>
-                    <span>IGST (18.0%):</span>
-                    <span className="font-mono font-bold text-blue-500">{inr.format(currentQuote.igst || 0)}</span>
-                  </div>
-                )}
-                <div className={`flex justify-between ${labelColor}`}>
-                  <span>Round off:</span>
-                  <span className="font-mono">
-                    {currentQuote.round_off !== undefined
-                      ? (currentQuote.round_off >= 0 ? "+₹ " : "₹ ") + currentQuote.round_off.toFixed(2)
-                      : "₹ 0.00"}
-                  </span>
-                </div>
-                <div className={`flex justify-between font-black text-sm pt-2 border-t ${isDark ? "border-zinc-800 text-white" : "border-zinc-200 text-zinc-900"}`}>
-                  <span>Grand Total:</span>
-                  <span className="font-mono text-emerald-500">
-                    {inr.format(currentQuote.total || 0)}
-                  </span>
-                </div>
-                <p className={`text-[11px] ${labelColor} italic pt-1 leading-tight`}>
-                  In Words: {currentQuote.amount_words}
-                </p>
               </div>
             </div>
           </div>
