@@ -5,6 +5,7 @@ import {
   CostingValidationError,
   computeOrderItemCosting,
   computeOrderTotals,
+  normalizeOrderProductName,
   round2,
 } from "../lib/finance-costing";
 import {
@@ -108,8 +109,11 @@ export default function FinanceOperationsView({
 
   // Add / Edit Order Modal
   const [orderModalOpen, setOrderModalOpen] = useState(false);
+  const [orderModalError, setOrderModalError] = useState<string | null>(null);
   const [editingOrderId, setEditingOrderId] = useState<string | null>(null);
   const [editingOrderVersion, setEditingOrderVersion] = useState<number | null>(null);
+  const orderIdemKeyRef = useRef<string | null>(null);
+  const savingOrderRef = useRef(false);
   const payIdemKeyRef = useRef<string | null>(null);
   const reimbIdemKeyRef = useRef<string | null>(null);
   const [orderMode, setOrderMode] = useState<"quotation" | "manual">("quotation");
@@ -373,6 +377,9 @@ export default function FinanceOperationsView({
   }, [quotations, quoteSearch]);
 
   const openNewOrderModal = (mode: "quotation" | "manual") => {
+    orderIdemKeyRef.current = null;
+    savingOrderRef.current = false;
+    setOrderModalError(null);
     setEditingOrderId(null);
     setEditingOrderVersion(null);
     setOrderMode(mode);
@@ -411,6 +418,9 @@ export default function FinanceOperationsView({
   };
 
   const openEditOrderModal = (o: any) => {
+    orderIdemKeyRef.current = null;
+    savingOrderRef.current = false;
+    setOrderModalError(null);
     setEditingOrderId(o.id);
     setEditingOrderVersion(o.version !== undefined && o.version !== null ? Number(o.version) : 1);
     setOrderMode(o.quotation_no ? "quotation" : "manual");
@@ -472,12 +482,17 @@ export default function FinanceOperationsView({
     if (!q) return;
     setSelectedQuoteSnapshot(q);
     setOrdQuotationNo(q.quotation_no || "");
-    setOrdClientName(q.client_name || "");
+    setOrdClientName(String(q.client_name || "").replace(/\s+/g, " ").trim().slice(0, 255));
     setOrdClientContact(q.client_contact || "");
     setOrdClientEmail(q.client_email || "");
     setOrdClientGstin(q.client_gstin || "");
     setOrdClientAddress(q.client_address || "");
-    setOrdProjectName(q.product_type || q.subject || q.items?.[0]?.name?.split(/\r?\n/)[0] || "");
+    setOrdProjectName(
+      normalizeOrderProductName(
+        q.product_type || q.subject || q.items?.[0]?.name || "Automation Order",
+        255
+      )
+    );
     setOrdProjectDesc(q.subject || "");
     setOrdCustPoNo(q.client_po_no || "");
     setOrdCustPoDate(q.client_po_date || "");
@@ -492,7 +507,7 @@ export default function FinanceOperationsView({
     setOrdClientId(matchedClient?.id || "");
 
     const qItems: OrderItemDraft[] = (q.items || []).map((it) => ({
-      product_name: String(it.name || "").split(/\r?\n/)[0].trim() || "Product",
+      product_name: normalizeOrderProductName(it.name || "Product", 255),
       category: q.product_type || "Automation",
       qty: Number(it.qty || 1),
       selling_price: Number(it.price || 0),
@@ -545,26 +560,58 @@ export default function FinanceOperationsView({
 
   const handleSaveOrder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!ordClientName.trim() || !ordProjectName.trim()) {
-      setNotice({ type: "err", text: "Client Name and Project Name are required." });
+    if (savingOrderRef.current) return;
+
+    const cleanClientName = ordClientName.replace(/\s+/g, " ").trim();
+    const cleanProjectName = ordProjectName.replace(/\s+/g, " ").trim();
+    if (!cleanClientName || !cleanProjectName) {
+      const msg = "Client Name and Project Name are required.";
+      setOrderModalError(msg);
+      setNotice({ type: "err", text: msg });
+      return;
+    }
+    if (cleanClientName.length > 255) {
+      const msg = `Client Name must be 255 characters or fewer (currently ${cleanClientName.length}).`;
+      setOrderModalError(msg);
+      setNotice({ type: "err", text: msg });
+      return;
+    }
+    if (cleanProjectName.length > 255) {
+      const msg = `Project Name must be 255 characters or fewer (currently ${cleanProjectName.length}).`;
+      setOrderModalError(msg);
+      setNotice({ type: "err", text: msg });
       return;
     }
     if (orderPreviewTotals.error) {
+      setOrderModalError(orderPreviewTotals.error);
       setNotice({ type: "err", text: orderPreviewTotals.error });
       return;
     }
+
+    savingOrderRef.current = true;
     setSavingOrder(true);
+    setOrderModalError(null);
     setNotice(null);
+
+    if (!editingOrderId && !orderIdemKeyRef.current) {
+      orderIdemKeyRef.current =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? `ord_${crypto.randomUUID()}`
+          : `ord_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    }
+    const idemKey = !editingOrderId ? orderIdemKeyRef.current : null;
+
     try {
       const payload = {
         id: editingOrderId || undefined,
+        idempotency_key: idemKey || undefined,
         expected_version: editingOrderId ? editingOrderVersion ?? undefined : undefined,
         client_id: ordClientId || null,
-        client_name: ordClientName.trim(),
+        client_name: cleanClientName,
         quotation_no: ordQuotationNo.trim() || null,
         quotation_snapshot: selectedQuoteSnapshot || null,
         order_date: ordDate,
-        project_name: ordProjectName.trim(),
+        project_name: cleanProjectName,
         project_description: ordProjectDesc.trim() || null,
         customer_po_no: ordCustPoNo.trim() || null,
         customer_po_date: ordCustPoDate || null,
@@ -577,7 +624,10 @@ export default function FinanceOperationsView({
         pi_number: ordPiNo.trim() || null,
         tax_invoice_number: ordTiNo.trim() || null,
         invoice_status: ordInvoiceStatus,
-        items: ordItems,
+        items: ordItems.map((it) => ({
+          ...it,
+          product_name: normalizeOrderProductName(it.product_name, 255),
+        })),
         maintenance: maintRequired
           ? {
               required: true,
@@ -592,22 +642,31 @@ export default function FinanceOperationsView({
 
       const res = await fetch("/api/finance/orders", {
         method: editingOrderId ? "PUT" : "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(idemKey ? { "Idempotency-Key": idemKey } : {}),
+        },
         body: JSON.stringify(payload),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (!editingOrderId && res.status !== 409) {
+          orderIdemKeyRef.current = null;
+        }
         if (res.status === 409 && json.code === "CONCURRENCY_CONFLICT") {
-          setNotice({
-            type: "err",
-            text: `${json.error || "Order was modified by another user."} Your unsaved inputs are preserved—close and reopen the order or copy your edits before retrying.`,
-          });
+          const msg = `${json.error || "Order was modified by another user."} Your unsaved inputs are preserved—close and reopen the order or copy your edits before retrying.`;
+          setOrderModalError(msg);
+          setNotice({ type: "err", text: msg });
           await loadFinanceData();
           return;
         }
-        setNotice({ type: "err", text: json.error || "Failed to save order." });
+        const msg = json.error || `Failed to save order (HTTP ${res.status}).`;
+        setOrderModalError(msg);
+        setNotice({ type: "err", text: msg });
         return;
       }
+      orderIdemKeyRef.current = null;
+      setOrderModalError(null);
       setNotice({
         type: "ok",
         text: editingOrderId ? "Order updated." : `Confirmed order ${json.order_no || ""} created.`,
@@ -615,8 +674,11 @@ export default function FinanceOperationsView({
       setOrderModalOpen(false);
       await loadFinanceData();
     } catch {
-      setNotice({ type: "err", text: "Network error saving order." });
+      const msg = "Network error saving order. Your entered details are preserved—please retry.";
+      setOrderModalError(msg);
+      setNotice({ type: "err", text: msg });
     } finally {
+      savingOrderRef.current = false;
       setSavingOrder(false);
     }
   };
@@ -2242,6 +2304,19 @@ export default function FinanceOperationsView({
                   </div>
                 )}
               </div>
+
+              {orderModalError && (
+                <div className="rounded-md border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-400 flex items-start justify-between gap-2">
+                  <span>{orderModalError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setOrderModalError(null)}
+                    className="text-rose-400 hover:text-rose-300 text-xs font-medium cursor-pointer"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
 
               <div className={`flex justify-end gap-2 pt-3 border-t ${borderCol}`}>
                 <button type="button" onClick={() => setOrderModalOpen(false)} className={`h-9 px-4 rounded-md border text-[13px] cursor-pointer ${subCardBg}`}>

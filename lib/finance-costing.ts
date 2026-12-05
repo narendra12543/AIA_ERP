@@ -65,6 +65,20 @@ export function round2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
+/**
+ * Extracts a concise, normalized single-line product title (<= 255 chars)
+ * from quotation/manual line item text, stripping wide alignment padding and
+ * inline bullet spec lists that belong in quotation descriptions.
+ */
+export function normalizeOrderProductName(rawName: unknown, maxLength = 255): string {
+  const firstLine = String(rawName ?? "").split(/\r?\n/)[0] || "";
+  const primarySegment = firstLine.split(/\s{4,}|•/)[0] || firstLine;
+  const collapsed = primarySegment.replace(/\s+/g, " ").trim();
+  const base = collapsed || firstLine.replace(/\s+/g, " ").trim() || "Item";
+  if (base.length <= maxLength) return base;
+  return base.slice(0, maxLength).trim();
+}
+
 export function parseFiniteNonNeg(
   value: unknown,
   fieldLabel: string,
@@ -92,10 +106,7 @@ export function computeOrderItemCosting(
   rowIndex = 0
 ): ComputedOrderItem {
   const rowTag = `Row ${rowIndex + 1}`;
-  const productName =
-    String(input.product_name || input.name || "Item")
-      .split(/\r?\n/)[0]
-      .trim() || "Item";
+  const productName = normalizeOrderProductName(input.product_name || input.name || "Item", 255);
 
   const qty = round2(parseFiniteNonNeg(input.qty, `${rowTag} Quantity`, false));
   const sellingPrice = round2(

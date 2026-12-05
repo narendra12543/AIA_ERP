@@ -1,15 +1,73 @@
 import { NextRequest, NextResponse } from "next/server";
-import { query, initDb, getDbPool } from "@/lib/db";
+import { query, initDb, isDbConfigured } from "@/lib/db";
 import { authenticateRequest, logAudit } from "@/lib/auth";
 import { getCurrentBusinessDate, getFYDateRange, getFYFromDate, normalizeFYCode } from "@/lib/financial-year";
-import { ConcurrencyConflictError, withTransaction } from "@/lib/db-integrity";
+import {
+  ConcurrencyConflictError,
+  IdempotencyConflictError,
+  checkIdempotency,
+  saveIdempotencyResult,
+  withTransaction,
+} from "@/lib/db-integrity";
 import { redactOrderConfidentialFields } from "@/lib/permissions";
 import {
   CostingValidationError,
   computeOrderItemCosting,
   computeOrderTotals,
+  normalizeOrderProductName,
   round2,
 } from "@/lib/finance-costing";
+
+function collapseCleanText(val: unknown): string {
+  return String(val ?? "").replace(/\s+/g, " ").trim();
+}
+
+function enforceMaxLen(val: string | null, maxLen: number, label: string): string | null {
+  if (val === null) return null;
+  if (val.length > maxLen) {
+    throw new CostingValidationError(`${label} must be ${maxLen} characters or fewer (received ${val.length}).`);
+  }
+  return val;
+}
+
+function mapFinanceOrderDbError(err: any, fallbackMessage: string): NextResponse {
+  if (err instanceof CostingValidationError) {
+    return NextResponse.json({ error: err.message, code: "VALIDATION_ERROR" }, { status: 400 });
+  }
+  if (err instanceof IdempotencyConflictError) {
+    return NextResponse.json({ error: err.message, code: err.code }, { status: 409 });
+  }
+  if (err instanceof ConcurrencyConflictError) {
+    return NextResponse.json(
+      { error: err.message, code: err.code, serverRecord: err.serverRecord },
+      { status: 409 }
+    );
+  }
+  const pgCode = err?.code;
+  if (pgCode === "22001") {
+    return NextResponse.json(
+      {
+        error: "One of the text fields exceeds the maximum database length (255 characters for names/items or 120 characters for reference numbers). Please shorten the text and retry.",
+        code: "VALUE_TOO_LONG",
+      },
+      { status: 400 }
+    );
+  }
+  if (pgCode === "23505") {
+    return NextResponse.json(
+      { error: "A finance order with this order number already exists. Please refresh and try again.", code: "DUPLICATE_ORDER" },
+      { status: 409 }
+    );
+  }
+  if (pgCode === "22P02" || pgCode === "23503") {
+    return NextResponse.json(
+      { error: "Invalid date, number, or reference value in order details. Please check your inputs.", code: "INVALID_INPUT" },
+      { status: 400 }
+    );
+  }
+  console.error(fallbackMessage, err);
+  return NextResponse.json({ error: fallbackMessage }, { status: 500 });
+}
 
 export const dynamic = "force-dynamic";
 
@@ -134,26 +192,28 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    if (!isDbConfigured()) {
+      return NextResponse.json({ error: "Database unavailable.", code: "DATABASE_UNAVAILABLE" }, { status: 503 });
+    }
+    await initDb();
+
     const body = await req.json();
-    const clientName = String(body.client_name || "").trim();
-    const projectName = String(body.project_name || "").trim();
+    const clientName = collapseCleanText(body.client_name);
+    const projectName = collapseCleanText(body.project_name);
     if (!clientName || !projectName) {
       return NextResponse.json({ error: "Client Name and Project Name are required." }, { status: 400 });
     }
+    enforceMaxLen(clientName, 255, "Client Name");
+    enforceMaxLen(projectName, 255, "Project Name");
 
-    const quotationNo = body.quotation_no ? String(body.quotation_no).trim() : null;
-    if (quotationNo && !body.allowMultipleFromQuotation) {
-      const dup = await query(
-        `SELECT id, order_no FROM finance_orders WHERE quotation_no = $1 AND order_status <> 'Cancelled'`,
-        [quotationNo]
-      );
-      if (dup && dup.rows.length > 0) {
-        return NextResponse.json(
-          { error: `Quotation ${quotationNo} is already converted to ${dup.rows[0].order_no}.` },
-          { status: 409 }
-        );
-      }
-    }
+    const quotationNo = enforceMaxLen(body.quotation_no ? collapseCleanText(body.quotation_no) : null, 100, "Quotation No");
+    const customerPoNo = enforceMaxLen(body.customer_po_no ? collapseCleanText(body.customer_po_no) : null, 120, "Customer PO No");
+    const piNumber = enforceMaxLen(body.pi_number ? collapseCleanText(body.pi_number) : null, 120, "PI Number");
+    const taxInvoiceNumber = enforceMaxLen(body.tax_invoice_number ? collapseCleanText(body.tax_invoice_number) : null, 120, "Tax Invoice Number");
+    const paymentTerms = enforceMaxLen(body.payment_terms ? collapseCleanText(body.payment_terms) : "Advance", 120, "Payment Terms") || "Advance";
+    const clientId = enforceMaxLen(body.client_id ? collapseCleanText(body.client_id) : null, 100, "Client ID");
+    const invoiceStatus = enforceMaxLen(body.invoice_status ? collapseCleanText(body.invoice_status) : "Not Generated", 60, "Invoice Status") || "Not Generated";
+    const orderStatus = enforceMaxLen(body.order_status ? collapseCleanText(body.order_status) : "Confirmed", 60, "Order Status") || "Confirmed";
 
     const orderDate =
       body.order_date && /^\d{4}-\d{2}-\d{2}$/.test(String(body.order_date))
@@ -161,18 +221,20 @@ export async function POST(req: NextRequest) {
         : getCurrentBusinessDate();
     const fyCode = getFYFromDate(orderDate);
 
-    // Check period lock
-    const lockRes = await query(`SELECT is_locked FROM finance_period_locks WHERE fy_code = $1`, [fyCode]);
-    if (lockRes?.rows[0]?.is_locked) {
-      return NextResponse.json({ error: `Financial Year ${fyCode} is locked.` }, { status: 403 });
-    }
-
-    const seqRes = await query(`SELECT nextval('finance_order_seq')::bigint AS n`, []);
-    const orderNo = `${fyCode}-AIA-ORD_${String(seqRes?.rows[0]?.n || Date.now()).padStart(6, "0")}`;
-    const id = `ford_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-
     const itemsInput = Array.isArray(body.items) ? body.items : [];
-    const computedItems = itemsInput.map((it: any, idx: number) => computeOrderItemCosting(it, idx));
+    const computedItems = itemsInput.map((it: any, idx: number) => {
+      const normalized = computeOrderItemCosting(
+        {
+          ...it,
+          product_name: normalizeOrderProductName(it?.product_name ?? it?.name ?? "Item", 255),
+        },
+        idx
+      );
+      if (normalized.category && normalized.category.length > 120) {
+        normalized.category = normalized.category.slice(0, 120).trim();
+      }
+      return normalized;
+    });
     const computedTotals = computeOrderTotals(computedItems, body.gst_rate ?? 18, body.basic_value);
     const {
       basic_value: basicValue,
@@ -181,13 +243,58 @@ export async function POST(req: NextRequest) {
       total_order_value: totalOrderValue,
     } = computedTotals;
 
-    const pool = getDbPool();
-    if (!pool) {
-      return NextResponse.json({ error: "Database unavailable." }, { status: 503 });
-    }
-    const client = await pool.connect();
-    try {
-      await client.query("BEGIN");
+    const idempotencyKey =
+      String(req.headers.get("idempotency-key") || body.idempotency_key || "").trim() || null;
+
+    const txResult = await withTransaction(async (client) => {
+      const idem = await checkIdempotency(
+        client,
+        idempotencyKey,
+        "finance_order_create",
+        auth.user.userId,
+        {
+          clientId,
+          clientName,
+          quotationNo,
+          orderDate,
+          projectName,
+          basicValue,
+          gstRate,
+          items: computedItems,
+        }
+      );
+      if (idem.replay) {
+        return { status: idem.status, body: idem.body, replayed: true };
+      }
+
+      if (quotationNo && !body.allowMultipleFromQuotation) {
+        const dup = await client.query(
+          `SELECT id, order_no FROM finance_orders WHERE quotation_no = $1 AND order_status <> 'Cancelled' LIMIT 1`,
+          [quotationNo]
+        );
+        if (dup.rows.length > 0) {
+          return {
+            status: 409 as const,
+            body: { error: `Quotation ${quotationNo} is already converted to ${dup.rows[0].order_no}.`, code: "QUOTATION_ALREADY_CONVERTED" },
+            replayed: false,
+          };
+        }
+      }
+
+      // Check period lock inside transaction before consuming sequence
+      const lockRes = await client.query(`SELECT is_locked FROM finance_period_locks WHERE fy_code = $1`, [fyCode]);
+      if (lockRes.rows[0]?.is_locked) {
+        return {
+          status: 403 as const,
+          body: { error: `Financial Year ${fyCode} is locked.` },
+          replayed: false,
+        };
+      }
+
+      const seqRes = await client.query(`SELECT nextval('finance_order_seq')::bigint AS n`, []);
+      const orderNo = `${fyCode}-AIA-ORD_${String(seqRes.rows[0]?.n || Date.now()).padStart(6, "0")}`;
+      const id = `ford_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
       await client.query(
         `INSERT INTO finance_orders (
           id, order_no, client_id, client_name, quotation_no, quotation_snapshot,
@@ -201,11 +308,11 @@ export async function POST(req: NextRequest) {
         [
           id,
           orderNo,
-          body.client_id || null,
+          clientId,
           clientName,
           quotationNo,
           body.quotation_snapshot ? JSON.stringify(body.quotation_snapshot) : null,
-          body.customer_po_no || null,
+          customerPoNo,
           body.customer_po_date || null,
           orderDate,
           fyCode,
@@ -215,18 +322,18 @@ export async function POST(req: NextRequest) {
           gstRate,
           gstAmount,
           totalOrderValue,
-          body.pi_number || null,
+          piNumber,
           body.pi_date || null,
           Number(body.pi_amount) || 0,
-          body.tax_invoice_number || null,
+          taxInvoiceNumber,
           body.tax_invoice_date || null,
           Number(body.tax_invoice_amount) || 0,
-          body.invoice_status || "Not Generated",
-          body.payment_terms || "Advance",
+          invoiceStatus,
+          paymentTerms,
           body.payment_due_date || null,
-          body.order_status || "Confirmed",
+          orderStatus,
           body.remarks || null,
-          auth.user.email,
+          String(auth.user.email || "").slice(0, 150),
         ]
       );
 
@@ -267,10 +374,10 @@ export async function POST(req: NextRequest) {
           [
             `fmr_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
             id,
-            body.maintenance.maintenance_type || "AMC",
+            enforceMaxLen(collapseCleanText(body.maintenance.maintenance_type || "AMC"), 80, "Maintenance Type"),
             body.maintenance.start_date || null,
             body.maintenance.end_date || null,
-            body.maintenance.status || "Active",
+            enforceMaxLen(collapseCleanText(body.maintenance.status || "Active"), 60, "Maintenance Status"),
             mRev,
             mCost,
             mProfit,
@@ -278,22 +385,30 @@ export async function POST(req: NextRequest) {
           ]
         );
       }
-      await client.query("COMMIT");
-    } catch (txErr) {
-      await client.query("ROLLBACK");
-      throw txErr;
-    } finally {
-      client.release();
+
+      const respBody = { success: true, id, order_no: orderNo, totals: computedTotals };
+      await saveIdempotencyResult(client, {
+        key: idempotencyKey,
+        scope: "finance_order_create",
+        userId: auth.user.userId,
+        requestHash: idem.requestHash,
+        status: 200,
+        body: respBody,
+      });
+
+      return { status: 200 as const, body: respBody, replayed: false, orderNo };
+    });
+
+    if (txResult.status !== 200) {
+      return NextResponse.json(txResult.body, { status: txResult.status });
     }
 
-    await logAudit(auth.user.userId, "FINANCE_ORDER_CREATED", { orderNo, clientName, basicValue, totalOrderValue }, { actorName: auth.user.name, module: "finance_orders", recordRef: orderNo, outcome: "SUCCESS" });
-    return NextResponse.json({ success: true, id, order_no: orderNo, totals: computedTotals });
-  } catch (err: any) {
-    if (err instanceof CostingValidationError) {
-      return NextResponse.json({ error: err.message }, { status: 400 });
+    if (!txResult.replayed && txResult.orderNo) {
+      await logAudit(auth.user.userId, "FINANCE_ORDER_CREATED", { orderNo: txResult.orderNo, clientName, basicValue, totalOrderValue }, { actorName: auth.user.name, module: "finance_orders", recordRef: txResult.orderNo, outcome: "SUCCESS" });
     }
-    console.error("Failed to create finance order:", err);
-    return NextResponse.json({ error: "Failed to create finance order." }, { status: 500 });
+    return NextResponse.json(txResult.body);
+  } catch (err: any) {
+    return mapFinanceOrderDbError(err, "Failed to create finance order.");
   }
 }
 
@@ -304,9 +419,31 @@ export async function PUT(req: NextRequest) {
   }
 
   try {
+    if (!isDbConfigured()) {
+      return NextResponse.json({ error: "Database unavailable.", code: "DATABASE_UNAVAILABLE" }, { status: 503 });
+    }
+    await initDb();
+
     const body = await req.json();
     const id = String(body.id || "").trim();
     if (!id) return NextResponse.json({ error: "Order id required." }, { status: 400 });
+
+    const nextProjectName =
+      body.project_name !== undefined && body.project_name !== null
+        ? enforceMaxLen(collapseCleanText(body.project_name), 255, "Project Name")
+        : null;
+    const nextCustPoNo =
+      body.customer_po_no !== undefined && body.customer_po_no !== null
+        ? enforceMaxLen(collapseCleanText(body.customer_po_no) || null, 120, "Customer PO No")
+        : null;
+    const nextPiNumber =
+      body.pi_number !== undefined && body.pi_number !== null
+        ? enforceMaxLen(collapseCleanText(body.pi_number) || null, 120, "PI Number")
+        : null;
+    const nextTaxInvNo =
+      body.tax_invoice_number !== undefined && body.tax_invoice_number !== null
+        ? enforceMaxLen(collapseCleanText(body.tax_invoice_number) || null, 120, "Tax Invoice Number")
+        : null;
 
     const hasItemsArray = Array.isArray(body.items);
     if (hasItemsArray && body.items.length === 0) {
@@ -314,7 +451,19 @@ export async function PUT(req: NextRequest) {
     }
 
     const computedItems = hasItemsArray
-      ? body.items.map((it: any, idx: number) => computeOrderItemCosting(it, idx))
+      ? body.items.map((it: any, idx: number) => {
+          const normalized = computeOrderItemCosting(
+            {
+              ...it,
+              product_name: normalizeOrderProductName(it?.product_name ?? it?.name ?? "Item", 255),
+            },
+            idx
+          );
+          if (normalized.category && normalized.category.length > 120) {
+            normalized.category = normalized.category.slice(0, 120).trim();
+          }
+          return normalized;
+        })
       : null;
 
     const txResult = await withTransaction(async (client) => {
@@ -401,19 +550,19 @@ export async function PUT(req: NextRequest) {
         [
           body.order_status || null,
           body.invoice_status || null,
-          body.tax_invoice_number !== undefined ? body.tax_invoice_number : null,
+          nextTaxInvNo,
           body.completion_date !== undefined ? body.completion_date : null,
           body.remarks !== undefined ? body.remarks : null,
-          body.project_name || null,
+          nextProjectName,
           body.project_description !== undefined ? body.project_description : null,
-          body.customer_po_no !== undefined ? body.customer_po_no : null,
+          nextCustPoNo,
           body.customer_po_date !== undefined ? body.customer_po_date : null,
-          body.pi_number !== undefined ? body.pi_number : null,
+          nextPiNumber,
           nextBasic,
           nextGstRate,
           nextGstAmt,
           nextTotal,
-          auth.user.email,
+          String(auth.user.email || "").slice(0, 150),
           id,
         ]
       );
@@ -461,15 +610,6 @@ export async function PUT(req: NextRequest) {
     await logAudit(auth.user.userId, "FINANCE_ORDER_UPDATED", { orderNo: txResult.orderNo, order_status: body.order_status }, { actorName: auth.user.name, module: "finance_orders", recordRef: txResult.orderNo, outcome: "SUCCESS" });
     return NextResponse.json(txResult.body);
   } catch (err: any) {
-    if (err instanceof ConcurrencyConflictError) {
-      return NextResponse.json(
-        { error: err.message, code: err.code, serverRecord: err.serverRecord },
-        { status: 409 }
-      );
-    }
-    if (err instanceof CostingValidationError) {
-      return NextResponse.json({ error: err.message }, { status: 400 });
-    }
-    return NextResponse.json({ error: "Failed to update order." }, { status: 500 });
+    return mapFinanceOrderDbError(err, "Failed to update order.");
   }
 }
