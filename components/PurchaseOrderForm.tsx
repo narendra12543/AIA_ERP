@@ -333,7 +333,101 @@ export default function PurchaseOrderForm({
     <div className="space-y-4">
       {/* 1. Purchase Order Action Toolbar */}
       <div className={`w-full max-w-[210mm] mx-auto no-print ${cardBg} border rounded-xl p-3 space-y-2.5`}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        {/* Mobile-Only 3-Row Document Toolbar + Compact PO Controls */}
+        <div data-testid="mobile-doc-toolbar" className="flex flex-col gap-2 sm:hidden">
+          <div className="text-[13px] leading-[18px] font-medium text-[#18181B] dark:text-[#E4E4E7]">
+            Purchase Order
+          </div>
+          <div className="inline-flex items-center px-2.5 py-1 rounded-[5px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] text-[#18181B] dark:text-[#E4E4E7] font-mono text-[12px] leading-[16px] font-medium whitespace-nowrap w-fit max-w-full overflow-x-auto no-scrollbar">
+            {poData.po_number || "Unsaved"}
+          </div>
+          {((canSendEmail && onEmailPo) || canExportPdf) && (
+            <div className={`grid ${canSendEmail && onEmailPo && canExportPdf ? "grid-cols-2" : "grid-cols-1"} gap-2 w-full pt-0.5`}>
+              {canSendEmail && onEmailPo && (
+                <button
+                  type="button"
+                  onClick={() => onEmailPo(recompute(poData))}
+                  title="Email Official Purchase Order PDF via Zoho Mail"
+                  aria-label="Email Official Purchase Order PDF via Zoho Mail"
+                  className="relative inline-flex items-center justify-center gap-1.5 h-[32px] px-2.5 rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[12px] leading-[16px] font-medium whitespace-nowrap transition-colors cursor-pointer after:content-[''] after:absolute after:-inset-y-[6px] after:inset-x-0"
+                >
+                  <Mail className="w-3.5 h-3.5 shrink-0" />
+                  <span>Email PO</span>
+                </button>
+              )}
+              {canExportPdf && (
+                <button
+                  type="button"
+                  onClick={() => onPrintPo(recompute(poData))}
+                  title="Save Official Purchase Order PDF"
+                  aria-label="Save Official Purchase Order PDF"
+                  className="relative inline-flex items-center justify-center gap-1.5 h-[32px] px-2.5 rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[12px] leading-[16px] font-medium whitespace-nowrap transition-colors cursor-pointer after:content-[''] after:absolute after:-inset-y-[6px] after:inset-x-0"
+                >
+                  <Printer className="w-3.5 h-3.5 shrink-0" />
+                  <span>Save PDF</span>
+                </button>
+              )}
+            </div>
+          )}
+          <div className="pt-2 border-t border-[#E4E4E7] dark:border-[#303036] space-y-2">
+            <select
+              value={savedPOs.some((p) => p.po_number === poData.po_number) ? poData.po_number : ""}
+              onChange={(e) => handleSelectExistingPO(e.target.value)}
+              className={`w-full ${inputBg} border rounded-[6px] px-2.5 py-1.5 text-[16px] font-mono`}
+              aria-label="Select Saved Purchase Order"
+              title="Select Existing Purchase Order"
+            >
+              <option value="">-- Select Saved PO ({savedPOs.length}) --</option>
+              {savedPOs.map((p) => (
+                <option key={p.id || p.po_number} value={p.po_number}>
+                  {p.po_number} | {p.vendor_name || "Vendor"}
+                </option>
+              ))}
+            </select>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {canCreatePo && (
+                <button
+                  type="button"
+                  onClick={handleNewPO}
+                  className="inline-flex items-center justify-center gap-1.5 h-[32px] px-2.5 rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[12px] font-medium cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                  <span>New PO</span>
+                </button>
+              )}
+              {canCreatePo && (
+                <button
+                  type="button"
+                  onClick={handleSavePO}
+                  disabled={saving}
+                  className="inline-flex items-center justify-center gap-1.5 h-[32px] px-2.5 rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[12px] font-medium disabled:opacity-60 cursor-pointer"
+                >
+                  {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" /> : <Save className="w-3.5 h-3.5 shrink-0" />}
+                  <span>{saving ? "Saving..." : poData.id ? "Update PO" : "Save PO"}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowPreview((p) => !p)}
+                className="inline-flex items-center justify-center gap-1.5 h-[32px] px-2.5 rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[12px] font-medium cursor-pointer"
+              >
+                {showPreview ? <EyeOff className="w-3.5 h-3.5 shrink-0" /> : <Eye className="w-3.5 h-3.5 shrink-0" />}
+                <span>{showPreview ? "Hide" : "Preview"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleResetForm}
+                className="inline-flex items-center justify-center h-[32px] px-2.5 rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] cursor-pointer"
+                aria-label="Reset Purchase Order Form"
+                title="Reset Purchase Order Form"
+              >
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="hidden sm:flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <span className={`text-xs font-bold uppercase ${isDark ? "text-white" : "text-zinc-900"}`}>
               Purchase Order
@@ -537,8 +631,8 @@ export default function PurchaseOrderForm({
 
         {/* Searchable Vendor Selector */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs pt-1">
-          <div className="sm:col-span-2 space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
+          <div className="sm:col-span-2 space-y-1.5 min-w-0">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
               <label className={`text-[11px] font-semibold ${labelColor}`}>
                 Select Approved Active Supplier (Vendor Master) *
               </label>
@@ -547,7 +641,7 @@ export default function PurchaseOrderForm({
                 value={vendorSearch}
                 onChange={(e) => setVendorSearch(e.target.value)}
                 placeholder="Search code, name, GSTIN, phone..."
-                className={`${inputBg} border rounded px-2 py-0.5 text-[11px] w-52`}
+                className={`${inputBg} border rounded px-2 py-0.5 text-[11px] w-full sm:w-52`}
               />
             </div>
             <select
@@ -748,10 +842,10 @@ export default function PurchaseOrderForm({
         <button
           type="button"
           onClick={() => setShowCommercial((s) => !s)}
-          className="w-full flex items-center justify-between text-xs font-bold uppercase tracking-wider cursor-pointer"
+          className="w-full flex items-center justify-between gap-2 text-left text-xs font-bold uppercase tracking-wider cursor-pointer min-h-[32px]"
         >
-          <span>Commercial, Delivery, Terms &amp; Financial Summary</span>
-          {showCommercial ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          <span className="min-w-0 flex-1 whitespace-normal">Commercial, Delivery, Terms &amp; Financial Summary</span>
+          {showCommercial ? <ChevronUp className="w-4 h-4 shrink-0" /> : <ChevronDown className="w-4 h-4 shrink-0" />}
         </button>
 
         {showCommercial && (

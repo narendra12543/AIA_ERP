@@ -199,10 +199,10 @@ export default function SpecProfilesView({
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 border-b pb-4">
         <div>
-          <h2 className={`text-base sm:text-lg font-semibold flex items-center gap-2 ${textHeader}`}>
-            <FileCode2 className="w-5 h-5 text-[#52525B] dark:text-[#A1A1AA]" />
+          <h2 className={`text-base sm:text-lg font-semibold flex flex-wrap items-center gap-2 ${textHeader}`}>
+            <FileCode2 className="w-5 h-5 text-[#52525B] dark:text-[#A1A1AA] shrink-0" />
             <span>Technical Specification Profiles</span>
-            <span className={`text-xs px-2.5 py-0.5 rounded-full font-medium ${isDark ? "bg-zinc-800 text-zinc-300" : "bg-zinc-200 text-zinc-700"}`}>
+            <span className={`text-xs px-2.5 py-0.5 rounded-full font-medium whitespace-nowrap shrink-0 ${isDark ? "bg-zinc-800 text-zinc-300" : "bg-zinc-200 text-zinc-700"}`}>
               {profiles.length} Standards
             </span>
           </h2>

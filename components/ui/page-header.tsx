@@ -24,7 +24,7 @@ export function PageHeader({
   return (
     <div
       className={cn(
-        "flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between",
+        "flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between min-w-0",
         className
       )}
     >
@@ -47,7 +47,7 @@ export function PageHeader({
         </div>
       </div>
       {actions ? (
-        <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>
+        <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full lg:shrink-0">{actions}</div>
       ) : null}
     </div>
   );

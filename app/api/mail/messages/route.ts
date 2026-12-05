@@ -1,13 +1,293 @@
 import { NextRequest, NextResponse } from "next/server";
+import zlib from "zlib";
 import { query, initDb } from "@/lib/db";
 import { authenticateRequest, logAudit } from "@/lib/auth";
 import { hasPermission, normalizeRole } from "@/lib/permissions";
-import { authorizeMailboxAction, sanitizeIncomingEmailHtml } from "@/lib/mail-auth";
+import {
+  authorizeMailboxAction,
+  normalizeEmailCid,
+  sanitizeIncomingEmailHtml,
+} from "@/lib/mail-auth";
 import { isZohoMockEnabled, zohoFetch } from "@/lib/zoho-mail";
 import { parseEmailList, sanitizeEmailHtml, stripHtmlToText } from "@/lib/email-sanitizer";
 import { decodeEmailMetadataText, normalizeSender, parseEmailParticipants } from "@/lib/email-metadata";
 
 export const dynamic = "force-dynamic";
+
+const SAFE_IMAGE_MIME_BY_EXT: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  bmp: "image/bmp",
+  ico: "image/x-icon",
+};
+
+const SAFE_INLINE_DOC_MIME_BY_EXT: Record<string, string> = {
+  pdf: "application/pdf",
+  txt: "text/plain; charset=utf-8",
+  log: "text/plain; charset=utf-8",
+  csv: "text/csv; charset=utf-8",
+};
+
+const OFFICE_MIME_BY_EXT: Record<string, string> = {
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ppt: "application/vnd.ms-powerpoint",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+};
+
+function getFileExt(name: string): string {
+  const m = String(name || "").toLowerCase().match(/\.([a-z0-9]+)$/);
+  return m ? m[1] : "";
+}
+
+function sniffImageMagicMime(buf: Buffer): string | null {
+  if (!buf || buf.length < 4) return null;
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return "image/png";
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "image/jpeg";
+  if (buf.subarray(0, 4).toString("ascii") === "GIF8") return "image/gif";
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buf.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  if (buf[0] === 0x42 && buf[1] === 0x4d) return "image/bmp";
+  return null;
+}
+
+function inferSafeAttachmentMeta(
+  filename: string,
+  upstreamContentType?: string | null,
+  buf?: Buffer
+): { contentType: string; safeInlineImage: boolean; safeInlineDoc: boolean } {
+  const ext = getFileExt(filename);
+  const rawUp = String(upstreamContentType || "").split(";")[0].trim().toLowerCase();
+
+  // Never allow active content (HTML, SVG, XML, JS) to execute inline
+  if (
+    ["html", "htm", "svg", "xml", "xhtml", "js", "mjs"].includes(ext) ||
+    /html|svg|javascript|ecmascript/.test(rawUp)
+  ) {
+    return { contentType: "application/octet-stream", safeInlineImage: false, safeInlineDoc: false };
+  }
+
+  const magicImg = buf ? sniffImageMagicMime(buf) : null;
+  if (magicImg) {
+    return { contentType: magicImg, safeInlineImage: true, safeInlineDoc: false };
+  }
+  if (SAFE_IMAGE_MIME_BY_EXT[ext]) {
+    return { contentType: SAFE_IMAGE_MIME_BY_EXT[ext], safeInlineImage: true, safeInlineDoc: false };
+  }
+  if (Object.values(SAFE_IMAGE_MIME_BY_EXT).includes(rawUp)) {
+    return { contentType: rawUp, safeInlineImage: true, safeInlineDoc: false };
+  }
+
+  if (buf && buf.length >= 5 && buf.subarray(0, 5).toString("ascii") === "%PDF-") {
+    return { contentType: "application/pdf", safeInlineImage: false, safeInlineDoc: true };
+  }
+  if (SAFE_INLINE_DOC_MIME_BY_EXT[ext]) {
+    return { contentType: SAFE_INLINE_DOC_MIME_BY_EXT[ext], safeInlineImage: false, safeInlineDoc: true };
+  }
+  if (rawUp === "application/pdf" || rawUp === "text/plain" || rawUp === "text/csv") {
+    return {
+      contentType: rawUp === "application/pdf" ? rawUp : `${rawUp}; charset=utf-8`,
+      safeInlineImage: false,
+      safeInlineDoc: true,
+    };
+  }
+  if (OFFICE_MIME_BY_EXT[ext]) {
+    return { contentType: OFFICE_MIME_BY_EXT[ext], safeInlineImage: false, safeInlineDoc: false };
+  }
+
+  return {
+    contentType: rawUp && rawUp !== "application/octet-stream" ? rawUp : "application/octet-stream",
+    safeInlineImage: false,
+    safeInlineDoc: false,
+  };
+}
+
+function buildInlineProxyUrl(params: {
+  mailboxId: string;
+  folderId: string;
+  messageId: string;
+  cid?: string;
+  attachmentId?: string;
+  name?: string;
+}): string {
+  const qs = new URLSearchParams({
+    mailboxId: params.mailboxId,
+    folderId: params.folderId,
+    messageId: params.messageId,
+  });
+  if (params.cid) qs.set("inlineContentId", params.cid);
+  if (params.attachmentId) qs.set("attachmentId", params.attachmentId);
+  if (params.name) qs.set("name", params.name);
+  return `/api/mail/messages?${qs.toString()}`;
+}
+
+function normalizeAttachmentsPayload(attachData: any): Array<{
+  attachmentId: string;
+  attachmentName: string;
+  attachmentSize: number;
+  contentType: string;
+  contentId: string;
+  isInline: boolean;
+}> {
+  const combined: any[] = [];
+  if (Array.isArray(attachData?.attachments)) {
+    for (const a of attachData.attachments) combined.push({ ...a, _fromInlineList: false });
+  }
+  if (Array.isArray(attachData?.inlineAttachments)) {
+    for (const a of attachData.inlineAttachments) combined.push({ ...a, _fromInlineList: true });
+  }
+
+  const seen = new Set<string>();
+  const out: Array<{
+    attachmentId: string;
+    attachmentName: string;
+    attachmentSize: number;
+    contentType: string;
+    contentId: string;
+    isInline: boolean;
+  }> = [];
+
+  for (const a of combined) {
+    const attachmentId = String(a.attachmentId || a.attachId || "").trim();
+    const contentId = normalizeEmailCid(a.contentId || a.cid || a.content_id || "");
+    const dedupeKey = attachmentId || `cid:${contentId}` || `${a.attachmentName}_${a.attachmentSize}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    const attachmentName =
+      decodeEmailMetadataText(a.attachmentName || a.fileName || a.name) ||
+      (contentId ? `inline_${contentId.replace(/[^\w.-]/g, "_").slice(0, 24)}` : "file");
+    const inferred = inferSafeAttachmentMeta(attachmentName, a.contentType || a.mimeType);
+    const isInline = Boolean(
+      a._fromInlineList ||
+        a.isInline === true ||
+        a.isInline === "true" ||
+        a.isInline === 1 ||
+        String(a.disposition || a.attachmentType || "").toLowerCase() === "inline" ||
+        Boolean(contentId)
+    );
+    out.push({
+      attachmentId,
+      attachmentName,
+      attachmentSize: Number(a.attachmentSize || a.size || 0),
+      contentType: inferred.contentType,
+      contentId,
+      isInline,
+    });
+  }
+
+  return out;
+}
+
+function buildMockPngBuffer(width = 64, height = 32): Buffer {
+  const crc32 = (data: Buffer): number => {
+    let c = 0xffffffff;
+    for (let i = 0; i < data.length; i++) {
+      c ^= data[i];
+      for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
+    }
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const t = Buffer.from(type, "ascii");
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+    return Buffer.concat([len, t, data, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB
+  const rawRows: Buffer[] = [];
+  for (let y = 0; y < height; y++) {
+    const row = Buffer.alloc(1 + width * 3);
+    row[0] = 0;
+    for (let x = 0; x < width; x++) {
+      const border = x < 2 || y < 2 || x >= width - 2 || y >= height - 2;
+      const diag = Math.abs(x * height - y * width) < Math.max(width, height) * 1.6;
+      const grid = x % 16 === 0 || y % 16 === 0;
+      const centerBar = y >= Math.floor(height * 0.42) && y <= Math.floor(height * 0.58) && x >= 12 && x <= width - 12;
+      if (border) {
+        row[1 + x * 3] = 24;
+        row[1 + x * 3 + 1] = 24;
+        row[1 + x * 3 + 2] = 27;
+      } else if (centerBar) {
+        row[1 + x * 3] = 39;
+        row[1 + x * 3 + 1] = 39;
+        row[1 + x * 3 + 2] = 42;
+      } else if (diag) {
+        row[1 + x * 3] = 113;
+        row[1 + x * 3 + 1] = 113;
+        row[1 + x * 3 + 2] = 122;
+      } else if (grid) {
+        row[1 + x * 3] = 228;
+        row[1 + x * 3 + 1] = 228;
+        row[1 + x * 3 + 2] = 231;
+      } else {
+        row[1 + x * 3] = 250;
+        row[1 + x * 3 + 1] = 250;
+        row[1 + x * 3 + 2] = 250;
+      }
+    }
+    rawRows.push(row);
+  }
+  const idat = zlib.deflateSync(Buffer.concat(rawRows));
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", idat),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+function buildMockPdfBuffer(titleText: string): Buffer {
+  const safeText = String(titleText || "AVEN360 Document").replace(/[()\\]/g, "");
+  const stream = `BT /F1 14 Tf 40 760 Td (${safeText}) Tj ET`;
+  const objects = [
+    "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+    "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
+    "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n",
+    `4 0 obj << /Length ${Buffer.byteLength(stream, "ascii")} >> stream\n${stream}\nendstream endobj\n`,
+    "5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
+  ];
+  let pdf = "%PDF-1.4\n";
+  const offsets: number[] = [0];
+  for (const obj of objects) {
+    offsets.push(Buffer.byteLength(pdf, "ascii"));
+    pdf += obj;
+  }
+  const xrefStart = Buffer.byteLength(pdf, "ascii");
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i <= objects.length; i++) {
+    pdf += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+  }
+  pdf += `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF`;
+  return Buffer.from(pdf, "ascii");
+}
+
+async function buildMockXlsxBuffer(): Promise<Buffer> {
+  const ExcelJS = (await import("exceljs")).default;
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet("Dispatch Schedule");
+  ws.addRow(["Item Code", "Description", "Qty", "Status"]);
+  ws.addRow(["CONV-101", "Inclined Belt Conveyor", 2, "Ready for Dispatch"]);
+  ws.addRow(["CTRL-204", "VFD Control Panel", 2, "QC Approved"]);
+  const out = await wb.xlsx.writeBuffer();
+  return Buffer.from(out as ArrayBuffer);
+}
 
 function mockMessagesForMailbox(mailboxId: string, email: string, folderId: string) {
   return [
@@ -34,7 +314,7 @@ function mockMessagesForMailbox(mailboxId: string, email: string, folderId: stri
       fromAddress: "vendor@example.com",
       fromName: "Test Vendor",
       toAddress: email,
-      summary: "Material dispatch scheduled for tomorrow.",
+      summary: "Material dispatch scheduled for tomorrow with GA drawing and schedule.",
       receivedTime: Date.now() - 7200_000,
       isRead: true,
       hasAttachment: true,
@@ -55,12 +335,17 @@ export async function GET(req: NextRequest) {
   const folderId = String(sp.get("folderId") || "").trim();
   const messageId = String(sp.get("messageId") || "").trim();
   const attachmentId = String(sp.get("attachmentId") || "").trim();
+  const inlineContentId = normalizeEmailCid(sp.get("inlineContentId") || "");
+  const preview = sp.get("preview") === "1";
+  const previewMode = String(sp.get("previewMode") || "").trim();
   const search = String(sp.get("search") || "").trim();
   const allowRemoteImages = sp.get("allowRemoteImages") === "1";
   const start = Math.max(0, Number(sp.get("start") || 0) || 0);
   const limit = Math.min(50, Math.max(1, Number(sp.get("limit") || 25) || 25));
 
-  const gate = await authorizeMailboxAction(auth.user, mailboxId, attachmentId ? "download_attachments" : "read");
+  // Inline body images require mailbox "read" capability; standalone attachment downloads/previews require "download_attachments"
+  const requiredCap = inlineContentId ? "read" : attachmentId ? "download_attachments" : "read";
+  const gate = await authorizeMailboxAction(auth.user, mailboxId, requiredCap);
   if (gate.authorized === false) {
     return NextResponse.json({ error: gate.error }, { status: gate.status });
   }
@@ -68,52 +353,242 @@ export async function GET(req: NextRequest) {
   try {
     await initDb();
 
-    // 1. Attachment download
-    if (attachmentId && messageId && folderId) {
-      const rawName = String(sp.get("name") || "attachment.bin").replace(/[^\w.\- ()]/g, "_");
+    // 0. Embedded inline image proxy (cid: or Zoho inline endpoint)
+    if (inlineContentId && messageId && folderId) {
+      const rawName = String(sp.get("name") || `inline_${inlineContentId.replace(/[^\w.-]/g, "_").slice(0, 24)}.png`).replace(/[^\w.\- ()]/g, "_");
       if (isZohoMockEnabled()) {
-        return new NextResponse(Buffer.from("Mock attachment content"), {
+        const png = buildMockPngBuffer(120, 48);
+        return new NextResponse(new Uint8Array(png), {
           status: 200,
           headers: {
-            "Content-Type": "application/octet-stream",
-            "Content-Disposition": `attachment; filename="${rawName}"`,
+            "Content-Type": "image/png",
+            "Content-Disposition": `inline; filename="${rawName}"`,
             "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
           },
         });
       }
-      const bin = await zohoFetch(
-        mailboxId,
-        `/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`,
-        { isBinary: true }
-      );
-      return new NextResponse(bin.buffer, {
+
+      const fileNameParam = sp.get("name") ? `&fileName=${encodeURIComponent(String(sp.get("name")))}` : "";
+      const cidVariants = Array.from(new Set([inlineContentId, `<${inlineContentId}>`]));
+      let bin: { buffer: Buffer; contentType: string } | null = null;
+      let lastErr: any = null;
+
+      for (const cidVal of cidVariants) {
+        try {
+          bin = await zohoFetch(
+            mailboxId,
+            `/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/inline?contentId=${encodeURIComponent(cidVal)}${fileNameParam}`,
+            { isBinary: true }
+          );
+          if (bin?.buffer?.length) break;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+
+      // Some providers return CID image via /attachments/{attachmentId} rather than /inline
+      if ((!bin || !bin.buffer?.length) && attachmentId) {
+        try {
+          bin = await zohoFetch(
+            mailboxId,
+            `/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`,
+            { isBinary: true }
+          );
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+
+      if (!bin || !bin.buffer?.length) {
+        return NextResponse.json(
+          { error: lastErr?.message || "Inline email image could not be retrieved." },
+          { status: 404 }
+        );
+      }
+
+      const meta = inferSafeAttachmentMeta(rawName, bin.contentType, bin.buffer);
+      if (!meta.safeInlineImage) {
+        return NextResponse.json(
+          { error: "Blocked non-image inline media type." },
+          { status: 415 }
+        );
+      }
+
+      return new NextResponse(new Uint8Array(bin.buffer), {
         status: 200,
         headers: {
-          "Content-Type": bin.contentType || "application/octet-stream",
-          "Content-Disposition": `attachment; filename="${rawName}"`,
+          "Content-Type": meta.contentType,
+          "Content-Disposition": `inline; filename="${rawName}"`,
           "X-Content-Type-Options": "nosniff",
           "Cache-Control": "private, no-store",
         },
       });
     }
 
-    // 2. Single message body + attachments
+    // 1. Attachment download / secure preview
+    if (attachmentId && messageId && folderId) {
+      const rawName = String(sp.get("name") || "attachment.bin").replace(/[^\w.\- ()]/g, "_");
+      let fileBuf: Buffer;
+      let upstreamType = "application/octet-stream";
+
+      if (isZohoMockEnabled()) {
+        const ext = getFileExt(rawName);
+        if (ext === "pdf") {
+          fileBuf = buildMockPdfBuffer(`Dispatch Note - ${rawName}`);
+          upstreamType = "application/pdf";
+        } else if (SAFE_IMAGE_MIME_BY_EXT[ext]) {
+          fileBuf = buildMockPngBuffer(200, 120);
+          upstreamType = SAFE_IMAGE_MIME_BY_EXT[ext];
+        } else if (ext === "xlsx") {
+          fileBuf = await buildMockXlsxBuffer();
+          upstreamType = OFFICE_MIME_BY_EXT.xlsx;
+        } else {
+          fileBuf = Buffer.from(`Mock content for ${rawName}`, "utf8");
+          upstreamType = OFFICE_MIME_BY_EXT[ext] || "application/octet-stream";
+        }
+      } else {
+        const bin = await zohoFetch(
+          mailboxId,
+          `/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`,
+          { isBinary: true }
+        );
+        fileBuf = bin.buffer;
+        upstreamType = bin.contentType || "application/octet-stream";
+      }
+
+      // Spreadsheet table preview mode (.xlsx / .csv parsed cleanly on server using exceljs)
+      if (previewMode === "spreadsheet") {
+        const ext = getFileExt(rawName);
+        if (ext === "csv") {
+          const lines = fileBuf.toString("utf8").split(/\r?\n/).slice(0, 100);
+          const rows = lines.map((line) => line.split(",").slice(0, 20));
+          return NextResponse.json(
+            { filename: rawName, sheets: [{ name: "CSV", rows }] },
+            { headers: { "Cache-Control": "private, no-store" } }
+          );
+        }
+        if (ext === "xlsx") {
+          const ExcelJS = (await import("exceljs")).default;
+          const wb = new ExcelJS.Workbook();
+          await wb.xlsx.load(fileBuf as any);
+          const sheets = wb.worksheets.slice(0, 3).map((ws) => {
+            const rows: string[][] = [];
+            ws.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+              if (rowNumber > 100) return;
+              const vals = Array.isArray(row.values) ? row.values.slice(1, 21) : [];
+              rows.push(
+                vals.map((v: any) => {
+                  if (v === null || v === undefined) return "";
+                  if (typeof v === "object" && v.result !== undefined) return String(v.result);
+                  if (typeof v === "object" && v.text !== undefined) return String(v.text);
+                  return String(v);
+                })
+              );
+            });
+            return { name: ws.name, rows };
+          });
+          return NextResponse.json(
+            { filename: rawName, sheets },
+            { headers: { "Cache-Control": "private, no-store" } }
+          );
+        }
+        return NextResponse.json(
+          { error: "Spreadsheet preview is supported for XLSX and CSV files. Please download this file." },
+          { status: 415 }
+        );
+      }
+
+      const meta = inferSafeAttachmentMeta(rawName, upstreamType, fileBuf);
+      const allowInline = preview && (meta.safeInlineImage || meta.safeInlineDoc);
+      const disposition = allowInline ? "inline" : "attachment";
+      const responseType = allowInline
+        ? meta.contentType
+        : meta.safeInlineImage || meta.safeInlineDoc || OFFICE_MIME_BY_EXT[getFileExt(rawName)]
+        ? meta.contentType
+        : "application/octet-stream";
+
+      return new NextResponse(new Uint8Array(fileBuf), {
+        status: 200,
+        headers: {
+          "Content-Type": responseType,
+          "Content-Disposition": `${disposition}; filename="${rawName}"`,
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "private, no-store",
+        },
+      });
+    }
+
+    // 2. Single message body + inline CID mapping + attachments
     if (messageId && folderId) {
       if (isZohoMockEnabled()) {
         const mockList = mockMessagesForMailbox(mailboxId, gate.mailbox.email_address, folderId);
         const found = mockList.find((m) => m.messageId === messageId) || mockList[0];
-        const safe = sanitizeIncomingEmailHtml(
-          `<p>Hello,</p><p>${found.summary}</p><p>Mailbox: <strong>${gate.mailbox.email_address}</strong></p>`,
-          allowRemoteImages
-        );
+        const mockAttachments = found.hasAttachment
+          ? [
+              {
+                attachmentId: "att_mock_inline_1",
+                attachmentName: "conveyor_layout_inline.png",
+                attachmentSize: 2048,
+                contentType: "image/png",
+                contentId: "aven_inline_diagram_1@mock",
+                isInline: true,
+              },
+              {
+                attachmentId: "att_mock_1",
+                attachmentName: "dispatch_note.pdf",
+                attachmentSize: 1024,
+                contentType: "application/pdf",
+                contentId: "",
+                isInline: false,
+              },
+              {
+                attachmentId: "att_mock_img_1",
+                attachmentName: "site_photo.png",
+                attachmentSize: 4096,
+                contentType: "image/png",
+                contentId: "",
+                isInline: false,
+              },
+              {
+                attachmentId: "att_mock_xlsx_1",
+                attachmentName: "dispatch_schedule.xlsx",
+                attachmentSize: 5120,
+                contentType: OFFICE_MIME_BY_EXT.xlsx,
+                contentId: "",
+                isInline: false,
+              },
+              {
+                attachmentId: "att_mock_docx_1",
+                attachmentName: "vendor_specs.docx",
+                attachmentSize: 3072,
+                contentType: OFFICE_MIME_BY_EXT.docx,
+                contentId: "",
+                isInline: false,
+              },
+            ]
+          : [];
+        const rawMockHtml = found.hasAttachment
+          ? `<p>Hello,</p><p>${found.summary}</p><p>Embedded Drawing Preview:</p><p><img src="cid:aven_inline_diagram_1@mock" alt="Conveyor GA Diagram" style="max-width:100%;" /></p><p>Mailbox: <strong>${gate.mailbox.email_address}</strong></p>`
+          : `<p>Hello,</p><p>${found.summary}</p><p>Mailbox: <strong>${gate.mailbox.email_address}</strong></p>`;
+        const safe = sanitizeIncomingEmailHtml(rawMockHtml, allowRemoteImages, ({ cid }) => {
+          if (!cid) return null;
+          const match = mockAttachments.find((a) => normalizeEmailCid(a.contentId) === normalizeEmailCid(cid));
+          return buildInlineProxyUrl({
+            mailboxId,
+            folderId,
+            messageId: found.messageId,
+            cid,
+            attachmentId: match?.attachmentId,
+            name: match?.attachmentName,
+          });
+        });
         return NextResponse.json({
           message: {
             ...found,
             htmlContent: safe.html,
             hasBlockedRemoteImages: safe.hasBlockedRemoteImages,
-            attachments: found.hasAttachment
-              ? [{ attachmentId: "att_mock_1", attachmentName: "dispatch_note.pdf", attachmentSize: 1024 }]
-              : [],
+            attachments: mockAttachments,
           },
         }, { headers: { "Cache-Control": "private, no-store" } });
       }
@@ -121,11 +596,64 @@ export async function GET(req: NextRequest) {
       const [detailsRes, contentRes, attachRes] = await Promise.all([
         zohoFetch(mailboxId, `/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/details`),
         zohoFetch(mailboxId, `/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/content`),
-        zohoFetch(mailboxId, `/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/attachmentinfo`).catch(() => ({ data: { attachments: [] } })),
+        zohoFetch(mailboxId, `/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/attachmentinfo?includeInline=true`).catch(() => ({ data: { attachments: [] } })),
       ]);
       const d = detailsRes.data || {};
+      const resolvedFolderId = String(d.folderId || folderId);
+      const resolvedMessageId = String(d.messageId || messageId);
+      const attachmentsList = normalizeAttachmentsPayload(attachRes.data);
+
+      // Build multi-key lookup map for matching Content-ID references in email HTML
+      const cidLookup = new Map<string, (typeof attachmentsList)[number]>();
+      for (const att of attachmentsList) {
+        if (att.contentId) {
+          const k = att.contentId.toLowerCase();
+          cidLookup.set(k, att);
+          const beforeAt = k.split("@")[0];
+          if (beforeAt && !cidLookup.has(beforeAt)) cidLookup.set(beforeAt, att);
+        }
+        if (att.attachmentName && !cidLookup.has(att.attachmentName.toLowerCase())) {
+          cidLookup.set(att.attachmentName.toLowerCase(), att);
+        }
+      }
+
       const rawHtml = String(contentRes.data?.content || d.content || "");
-      const safe = sanitizeIncomingEmailHtml(rawHtml, allowRemoteImages);
+      const safe = sanitizeIncomingEmailHtml(rawHtml, allowRemoteImages, ({ cid, zohoUrl }) => {
+        if (cid) {
+          const norm = normalizeEmailCid(cid).toLowerCase();
+          const match = cidLookup.get(norm) || cidLookup.get(norm.split("@")[0]);
+          return buildInlineProxyUrl({
+            mailboxId,
+            folderId: resolvedFolderId,
+            messageId: resolvedMessageId,
+            cid: match?.contentId || normalizeEmailCid(cid),
+            attachmentId: match?.attachmentId,
+            name: match?.attachmentName,
+          });
+        }
+        if (zohoUrl) {
+          try {
+            const u = new URL(zohoUrl, "https://mail.zoho.in");
+            const zCid = normalizeEmailCid(u.searchParams.get("contentId") || u.searchParams.get("cid") || "");
+            const zAttId = String(u.searchParams.get("attachmentId") || u.searchParams.get("attachId") || "").trim();
+            const zName = String(u.searchParams.get("fileName") || u.searchParams.get("name") || "").trim();
+            if (zCid) {
+              const match = cidLookup.get(zCid.toLowerCase()) || cidLookup.get(zCid.toLowerCase().split("@")[0]);
+              return buildInlineProxyUrl({
+                mailboxId,
+                folderId: resolvedFolderId,
+                messageId: resolvedMessageId,
+                cid: match?.contentId || zCid,
+                attachmentId: match?.attachmentId || zAttId || undefined,
+                name: match?.attachmentName || zName || undefined,
+              });
+            }
+          } catch {
+            // Fall through if Zoho URL is unparseable
+          }
+        }
+        return null;
+      });
       const senderNorm = normalizeSender(d.sender || d.fromName, d.fromAddress);
       const toNorm = parseEmailParticipants(d.toAddress).map((p) => p.display).join(", ");
       const ccNorm = parseEmailParticipants(d.ccAddress).map((p) => p.display).join(", ");
@@ -133,8 +661,8 @@ export async function GET(req: NextRequest) {
       const replyToNorm = d.replyTo ? parseEmailParticipants(d.replyTo).map((p) => p.display).join(", ") : "";
       return NextResponse.json({
         message: {
-          messageId: String(d.messageId || messageId),
-          folderId: String(d.folderId || folderId),
+          messageId: resolvedMessageId,
+          folderId: resolvedFolderId,
           threadId: d.threadId ? String(d.threadId) : undefined,
           subject: decodeEmailMetadataText(d.subject) || "(No Subject)",
           fromAddress: senderNorm.email || decodeEmailMetadataText(d.fromAddress),
@@ -147,13 +675,7 @@ export async function GET(req: NextRequest) {
           isRead: String(d.status || "") === "1",
           htmlContent: safe.html,
           hasBlockedRemoteImages: safe.hasBlockedRemoteImages,
-          attachments: Array.isArray(attachRes.data?.attachments)
-            ? attachRes.data.attachments.map((a: any) => ({
-                attachmentId: String(a.attachmentId),
-                attachmentName: decodeEmailMetadataText(a.attachmentName) || "file",
-                attachmentSize: Number(a.attachmentSize || 0),
-              }))
-            : [],
+          attachments: attachmentsList,
         },
       }, { headers: { "Cache-Control": "private, no-store" } });
     }

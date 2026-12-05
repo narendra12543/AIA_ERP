@@ -286,7 +286,7 @@ export default function AdminSettingsView({
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex flex-wrap gap-2">
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar sm:flex-wrap sm:overflow-visible">
         {(
           [
             { id: "smtp", label: "Mail Integration", icon: Mail },
@@ -303,7 +303,7 @@ export default function AdminSettingsView({
             <button
               key={tab.id}
               onClick={() => setActiveSection(tab.id)}
-              className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+              className={`h-[31px] px-2.5 rounded-[6px] text-[12px] leading-[16px] font-medium whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer transition-colors ${
                 activeSection === tab.id
                   ? "bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D]"
                   : isDark
@@ -311,8 +311,8 @@ export default function AdminSettingsView({
                   : "bg-white text-slate-600 hover:text-zinc-900 border border-slate-200"
               }`}
             >
-              <Icon className="w-3.5 h-3.5" />
-              {tab.label}
+              <Icon className="w-3.5 h-3.5 shrink-0" />
+              <span>{tab.label}</span>
             </button>
           );
         })}

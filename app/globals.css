@@ -169,6 +169,18 @@ body {
   color: var(--foreground);
 }
 
+.aven-email-content {
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.aven-email-content img {
+  max-width: 100%;
+  height: auto;
+}
+
 #screen_app_root .a4-sheet,
 #screen_app_root .a4-sheet *,
 #dedicated_print_root,
@@ -262,8 +274,8 @@ body {
 }
 
 @media (max-width: 767px) {
-  #screen_app_root input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not(.a4-sheet *),
-  #screen_app_root select:not(.a4-sheet *),
+  #screen_app_root input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="color"]):not(.a4-sheet *),
+  #screen_app_root select:not(.a4-sheet *):not(.aven-mail-rte-toolbar select),
   #screen_app_root textarea:not(.a4-sheet *) {
     font-size: 16px;
   }
@@ -333,7 +345,9 @@ body {
 
 /* aQuote Sub-Tabs & Mobile Containment Fixes (Scoped Outside Protected QuotationSystem.tsx) */
 #screen_app_root .aquote-workspace-shell,
-#screen_app_root .aquote-workspace-shell > div {
+#screen_app_root .aquote-workspace-shell > div,
+#screen_app_root .apurchase-form-shell,
+#screen_app_root .apurchase-form-shell > div {
   min-width: 0;
   max-width: 100%;
 }
@@ -432,7 +446,7 @@ body {
     }
   }
   #screen_app_root .aquote-workspace-shell button:not(.a4-sheet *):not([class*="text-rose"]):not([class*="bg-transparent"]):not([role="tab"]),
-  #screen_app_root .apurchase-form-shell button:not(.a4-sheet *):not([class*="text-rose"]):not([class*="bg-transparent"]):not([role="tab"]) {
+  #screen_app_root .apurchase-form-shell button:not(.a4-sheet *):not([class*="text-rose"]):not([class*="bg-transparent"]):not([role="tab"]):not(.justify-between) {
     border-radius: 6px !important;
     font-weight: 500 !important;
     font-size: 12px !important;
@@ -507,8 +521,8 @@ body {
     -webkit-overflow-scrolling: touch;
   }
 
-  #screen_app_root [data-testid="workspace-scroll-container"] input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not(.a4-sheet *),
-  #screen_app_root [data-testid="workspace-scroll-container"] select:not(.a4-sheet *),
+  #screen_app_root [data-testid="workspace-scroll-container"] input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="color"]):not(.a4-sheet *),
+  #screen_app_root [data-testid="workspace-scroll-container"] select:not(.a4-sheet *):not(.aven-mail-rte-toolbar select),
   #screen_app_root [data-testid="workspace-scroll-container"] textarea:not(.a4-sheet *) {
     font-size: 16px;
     min-height: 44px;

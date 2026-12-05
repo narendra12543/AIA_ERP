@@ -1170,7 +1170,7 @@ export default function FinanceOperationsView({
                   <h3 className={`text-[15px] font-semibold ${textHeader}`}>Monthly Turnover vs Approved Expenses</h3>
                   <p className={`text-[12px] ${textMuted}`}>Indian Financial Year (Apr &ndash; Mar)</p>
                 </div>
-                <div className="text-right">
+                <div className="sm:text-right">
                   <span className={`text-[11px] block ${textMuted}`}>Recorded Net Cash Movement (Unreconciled)</span>
                   <span className={`text-[13px] font-semibold tabular-nums ${textHeader}`}>{inr.format(k.cashBalance || 0)}</span>
                 </div>
@@ -1241,7 +1241,7 @@ export default function FinanceOperationsView({
         <div className="space-y-4">
           <div className={`p-4 rounded-lg border ${cardBg} flex flex-col lg:flex-row lg:items-center justify-between gap-3`}>
             <div className="flex items-center gap-2 flex-wrap flex-1">
-              <div className="relative min-w-[200px] flex-1 max-w-xs">
+              <div className="relative w-full sm:min-w-[200px] sm:flex-1 sm:max-w-xs">
                 <Search className={`w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 ${textMuted}`} />
                 <input
                   type="text"

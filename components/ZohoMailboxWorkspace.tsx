@@ -4,20 +4,31 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Archive,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Download,
+  ExternalLink,
+  Eye,
+  FileSpreadsheet,
+  FileText,
   Forward,
+  Image as ImageIcon,
   Inbox,
   Link2,
+  Loader2,
   Mail,
   MailOpen,
   Paperclip,
   Reply,
   ReplyAll,
+  RotateCcw,
   Star,
   Trash2,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { useSystemRefresh } from "../contexts/SystemRefreshContext";
 import {
@@ -67,6 +78,19 @@ interface ZohoMailboxWorkspaceProps {
   }) => void;
 }
 
+const MemoizedEmailBody = React.memo(
+  React.forwardRef<HTMLDivElement, { html: string }>(function MemoizedEmailBody({ html }, ref) {
+    const markup = React.useMemo(() => ({ __html: html }), [html]);
+    return (
+      <div
+        ref={ref}
+        className="aven-email-content prose prose-sm max-w-full min-w-0 break-words overflow-x-auto overscroll-x-contain"
+        dangerouslySetInnerHTML={markup}
+      />
+    );
+  })
+);
+
 export default function ZohoMailboxWorkspace({
   theme,
   isAdmin,
@@ -95,6 +119,25 @@ export default function ZohoMailboxWorkspace({
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [loadingBody, setLoadingBody] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [detailsExpanded, setDetailsExpanded] = useState(false);
+  const [attachmentPreview, setAttachmentPreview] = useState<{
+    filename: string;
+    contentType: string;
+    attachmentSize: number;
+    attachmentId?: string;
+    inlineContentId?: string;
+    kind: "image" | "pdf" | "spreadsheet" | "office" | "other";
+    loading: boolean;
+    error: string | null;
+    blobUrl: string | null;
+    iframeUrl: string | null;
+    textPreview: string | null;
+    sheets: Array<{ name: string; rows: string[][] }>;
+    activeSheetIdx: number;
+    zoom: number;
+  } | null>(null);
+  const emailBodyRef = useRef<HTMLDivElement | null>(null);
+  const savedWsScrollTopRef = useRef<number>(0);
 
   // Client Email History integration
   const [clientEmailInput, setClientEmailInput] = useState("");
@@ -187,10 +230,15 @@ export default function ZohoMailboxWorkspace({
     if (listScrollRef.current) {
       savedScrollTopRef.current = listScrollRef.current.scrollTop;
     }
+    if (typeof document !== "undefined") {
+      const ws = document.querySelector('[data-testid="workspace-scroll-container"]') as HTMLElement | null;
+      if (ws) savedWsScrollTopRef.current = ws.scrollTop;
+    }
     bodyAbortRef.current?.abort();
     const ctrl = new AbortController();
     bodyAbortRef.current = ctrl;
 
+    setDetailsExpanded(false);
     setLoadingBody(true);
     setAllowRemoteImages(remoteImgs);
     setActiveMessage((prev: any) =>
@@ -243,11 +291,268 @@ export default function ZohoMailboxWorkspace({
 
   const handleBackToList = () => {
     setActiveMessage(null);
-    setTimeout(() => {
+    setDetailsExpanded(false);
+    requestAnimationFrame(() => {
       if (listScrollRef.current) {
         listScrollRef.current.scrollTop = savedScrollTopRef.current;
       }
-    }, 0);
+      if (typeof document !== "undefined") {
+        const ws = document.querySelector('[data-testid="workspace-scroll-container"]') as HTMLElement | null;
+        if (ws) ws.scrollTop = savedWsScrollTopRef.current;
+      }
+    });
+  };
+
+  // Resolve inline email images through authenticated fetch (supports both cookies and x-tab-session) + loading/error state + click-to-zoom
+  useEffect(() => {
+    const container = emailBodyRef.current;
+    if (!container || loadingBody || !activeMessage?.htmlContent) return;
+
+    const createdUrls: string[] = [];
+    const cleanups: Array<() => void> = [];
+    let cancelled = false;
+
+    const imgs = Array.from(container.querySelectorAll("img")) as HTMLImageElement[];
+    imgs.forEach((img) => {
+      const rawSrc = img.getAttribute("src") || "";
+      if (!rawSrc) return;
+
+      const openZoom = (e: Event) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const currentSrc = img.getAttribute("src") || "";
+        if (!currentSrc) return;
+        const altName = img.getAttribute("alt") || "Embedded Image";
+        setAttachmentPreview({
+          filename: altName && altName !== "[Remote image blocked for privacy]" ? altName : "embedded-image.png",
+          contentType: "image/png",
+          attachmentSize: 0,
+          inlineContentId: img.dataset.inlineCid || undefined,
+          kind: "image",
+          loading: false,
+          error: null,
+          blobUrl: currentSrc,
+          iframeUrl: null,
+          textPreview: null,
+          sheets: [],
+          activeSheetIdx: 0,
+          zoom: 1,
+        });
+      };
+
+      const fetchAndBindInline = async () => {
+        const proxySrc = img.dataset.originalSrc || rawSrc;
+        if (!proxySrc.startsWith("/api/mail/messages?")) return;
+        img.dataset.originalSrc = proxySrc;
+        img.dataset.inlineStatus = "loading";
+        img.style.opacity = "0.55";
+        try {
+          const res = await fetch(proxySrc, {
+            credentials: "same-origin",
+            cache: "no-store",
+            headers: getTabHeaders(),
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const blob = await res.blob();
+          if (cancelled) return;
+          const blobUrl = URL.createObjectURL(blob);
+          createdUrls.push(blobUrl);
+          img.src = blobUrl;
+          img.dataset.inlineStatus = "loaded";
+          img.style.opacity = "1";
+          img.style.cursor = "zoom-in";
+        } catch {
+          if (cancelled) return;
+          img.dataset.inlineStatus = "error";
+          img.style.opacity = "1";
+          if (!img.nextElementSibling || !img.nextElementSibling.hasAttribute("data-inline-img-fallback")) {
+            const pill = document.createElement("span");
+            pill.setAttribute("data-inline-img-fallback", "1");
+            pill.className = "inline-flex items-center gap-1.5 px-2 py-1 my-1 rounded border border-zinc-300 bg-zinc-100 text-zinc-700 text-[11px] font-medium";
+            const label = document.createElement("span");
+            label.textContent = img.getAttribute("alt")
+              ? `Image unavailable (${img.getAttribute("alt")})`
+              : "Embedded image unavailable";
+            const retryBtn = document.createElement("button");
+            retryBtn.type = "button";
+            retryBtn.textContent = "Retry";
+            retryBtn.className = "underline font-semibold cursor-pointer";
+            retryBtn.onclick = (ev) => {
+              ev.preventDefault();
+              pill.remove();
+              img.style.display = "";
+              void fetchAndBindInline();
+            };
+            pill.appendChild(label);
+            pill.appendChild(retryBtn);
+            img.style.display = "none";
+            img.insertAdjacentElement("afterend", pill);
+          }
+        }
+      };
+
+      if (rawSrc.startsWith("/api/mail/messages?")) {
+        void fetchAndBindInline();
+      } else if (!img.getAttribute("data-blocked-src")) {
+        img.style.cursor = "zoom-in";
+      }
+
+      if (!img.getAttribute("data-blocked-src")) {
+        img.addEventListener("click", openZoom);
+        cleanups.push(() => img.removeEventListener("click", openZoom));
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      cleanups.forEach((fn) => fn());
+      createdUrls.forEach((u) => URL.revokeObjectURL(u));
+    };
+  }, [activeMessage?.messageId, activeMessage?.htmlContent, loadingBody]);
+
+  const closeAttachmentPreview = () => {
+    setAttachmentPreview((prev) => {
+      if (prev?.blobUrl && prev.blobUrl.startsWith("blob:") && prev.attachmentId) {
+        URL.revokeObjectURL(prev.blobUrl);
+      }
+      return null;
+    });
+  };
+
+  const getAttachmentKind = (name: string, mime?: string): "image" | "pdf" | "spreadsheet" | "office" | "other" => {
+    const ext = (name.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] || "");
+    const m = String(mime || "").toLowerCase();
+    if (["png", "jpg", "jpeg", "gif", "webp", "bmp"].includes(ext) || m.startsWith("image/")) return "image";
+    if (ext === "pdf" || m === "application/pdf") return "pdf";
+    if (["xlsx", "csv"].includes(ext)) return "spreadsheet";
+    if (["doc", "docx", "xls", "ppt", "pptx"].includes(ext)) return "office";
+    return "other";
+  };
+
+  const formatAttachSize = (bytes: number) => {
+    if (!bytes || bytes <= 0) return "";
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
+  const buildAttachmentUrl = (att: any, extra?: Record<string, string>) => {
+    const qs = new URLSearchParams({
+      mailboxId: String(activeMailbox?.id || ""),
+      folderId: String(activeMessage?.folderId || activeFolderId || ""),
+      messageId: String(activeMessage?.messageId || ""),
+      attachmentId: String(att.attachmentId || ""),
+      name: String(att.attachmentName || "attachment"),
+      ...(extra || {}),
+    });
+    return `/api/mail/messages?${qs.toString()}`;
+  };
+
+  const handleDownloadAttachment = async (att: any) => {
+    const url = buildAttachmentUrl(att);
+    try {
+      const res = await fetch(url, { credentials: "same-origin", headers: getTabHeaders() });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        setErrorMsg(err.error || `Failed to download ${att.attachmentName} (${res.status})`);
+        return;
+      }
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = objUrl;
+      a.download = decodeEmailMetadataText(att.attachmentName) || "attachment";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+    } catch {
+      setErrorMsg(`Failed to download ${att.attachmentName}.`);
+    }
+  };
+
+  const handleOpenAttachmentPreview = async (att: any) => {
+    const cleanName = decodeEmailMetadataText(att.attachmentName) || "attachment";
+    const kind = getAttachmentKind(cleanName, att.contentType);
+    closeAttachmentPreview();
+    setAttachmentPreview({
+      filename: cleanName,
+      contentType: att.contentType || "application/octet-stream",
+      attachmentSize: Number(att.attachmentSize || 0),
+      attachmentId: String(att.attachmentId),
+      kind,
+      loading: kind === "image" || kind === "pdf" || kind === "spreadsheet",
+      error: null,
+      blobUrl: null,
+      iframeUrl: null,
+      textPreview: null,
+      sheets: [],
+      activeSheetIdx: 0,
+      zoom: 1,
+    });
+
+    if (kind === "office" || kind === "other") {
+      const ext = cleanName.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] || "";
+      if (ext === "txt" || ext === "log") {
+        try {
+          const res = await fetch(buildAttachmentUrl(att, { preview: "1" }), {
+            credentials: "same-origin",
+            headers: getTabHeaders(),
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const txt = await res.text();
+          setAttachmentPreview((p) => (p ? { ...p, loading: false, textPreview: txt.slice(0, 20000) } : p));
+        } catch (err: any) {
+          setAttachmentPreview((p) => (p ? { ...p, loading: false, error: err?.message || "Failed to load file." } : p));
+        }
+      }
+      return;
+    }
+
+    if (kind === "spreadsheet") {
+      try {
+        const res = await fetch(buildAttachmentUrl(att, { previewMode: "spreadsheet" }), {
+          credentials: "same-origin",
+          headers: getTabHeaders(),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+        setAttachmentPreview((p) =>
+          p ? { ...p, loading: false, sheets: Array.isArray(json.sheets) ? json.sheets : [] } : p
+        );
+      } catch (err: any) {
+        setAttachmentPreview((p) =>
+          p ? { ...p, loading: false, error: err?.message || "Could not preview spreadsheet." } : p
+        );
+      }
+      return;
+    }
+
+    // Image or PDF binary fetch -> Object URL (+ same-origin URL for PDF iframe under strict CSP)
+    try {
+      const previewUrl = buildAttachmentUrl(att, { preview: "1" });
+      const res = await fetch(previewUrl, {
+        credentials: "same-origin",
+        headers: getTabHeaders(),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || `Preview failed (${res.status})`);
+      }
+      const blob = await res.blob();
+      const typedBlob =
+        kind === "pdf" && blob.type !== "application/pdf"
+          ? new Blob([blob], { type: "application/pdf" })
+          : blob;
+      const objUrl = URL.createObjectURL(typedBlob);
+      setAttachmentPreview((p) =>
+        p ? { ...p, loading: false, blobUrl: objUrl, iframeUrl: kind === "pdf" ? previewUrl : null } : p
+      );
+    } catch (err: any) {
+      setAttachmentPreview((p) =>
+        p ? { ...p, loading: false, error: err?.message || "Preview unavailable." } : p
+      );
+    }
   };
 
   const runOperation = async (operation: string, ids: string[]) => {
@@ -646,14 +951,17 @@ export default function ZohoMailboxWorkspace({
 
               return (
               <div data-testid="mail-reader-scroll" className="flex-1 min-h-0 overflow-y-auto overscroll-contain flex flex-col">
-                {/* Sticky Action Toolbar */}
-                <div className={`sticky top-0 z-10 px-3 py-2 border-b flex flex-wrap items-center justify-between gap-2 ${subCls}`}>
+                {/* Sticky Action Toolbar (Compact monochrome buttons; concise mobile Back) */}
+                <div className={`sticky top-0 z-10 px-2.5 sm:px-3 py-2 border-b flex flex-wrap items-center justify-between gap-2 ${subCls}`}>
                   <button
                     type="button"
+                    data-testid="mail-back-to-list-btn"
                     onClick={handleBackToList}
-                    className="lg:hidden inline-flex items-center gap-1 text-xs font-semibold text-[#52525B] dark:text-[#A1A1AA] cursor-pointer"
+                    className="lg:hidden inline-flex items-center gap-1 h-[30px] px-2 rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] text-[12px] font-medium text-[#18181B] dark:text-[#E4E4E7] cursor-pointer shrink-0"
                   >
-                    <ChevronLeft className="w-4 h-4" /> Back to {activeFolderName}
+                    <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
+                    <span className="sm:hidden">Back</span>
+                    <span className="hidden sm:inline">Back to {activeFolderName}</span>
                   </button>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
@@ -667,9 +975,9 @@ export default function ZohoMailboxWorkspace({
                           originalMessageId: activeMessage.messageId,
                         })
                       }
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs font-medium cursor-pointer ${cardCls}`}
+                      className={`inline-flex items-center gap-1 h-[30px] px-2.5 rounded-[6px] border text-[12px] font-medium cursor-pointer ${cardCls}`}
                     >
-                      <Reply className="w-3.5 h-3.5" /> Reply
+                      <Reply className="w-3.5 h-3.5 shrink-0" /> <span>Reply</span>
                     </button>
                     <button
                       type="button"
@@ -691,9 +999,9 @@ export default function ZohoMailboxWorkspace({
                           originalMessageId: activeMessage.messageId,
                         });
                       }}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs font-medium cursor-pointer ${cardCls}`}
+                      className={`inline-flex items-center gap-1 h-[30px] px-2.5 rounded-[6px] border text-[12px] font-medium cursor-pointer ${cardCls}`}
                     >
-                      <ReplyAll className="w-3.5 h-3.5" /> Reply All
+                      <ReplyAll className="w-3.5 h-3.5 shrink-0" /> <span>Reply All</span>
                     </button>
                     <button
                       type="button"
@@ -705,14 +1013,14 @@ export default function ZohoMailboxWorkspace({
                           originalMessageId: activeMessage.messageId,
                         })
                       }
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs font-medium cursor-pointer ${cardCls}`}
+                      className={`inline-flex items-center gap-1 h-[30px] px-2.5 rounded-[6px] border text-[12px] font-medium cursor-pointer ${cardCls}`}
                     >
-                      <Forward className="w-3.5 h-3.5" /> Forward
+                      <Forward className="w-3.5 h-3.5 shrink-0" /> <span>Forward</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => runOperation("archive", [String(activeMessage.messageId)])}
-                      className={`p-1.5 rounded border cursor-pointer ${cardCls}`}
+                      className={`inline-flex items-center justify-center h-[30px] w-[30px] rounded-[6px] border cursor-pointer ${cardCls}`}
                       title="Archive"
                       aria-label="Archive email"
                     >
@@ -721,7 +1029,7 @@ export default function ZohoMailboxWorkspace({
                     <button
                       type="button"
                       onClick={() => runOperation("trash", [String(activeMessage.messageId)])}
-                      className={`p-1.5 rounded border text-rose-400 cursor-pointer ${cardCls}`}
+                      className={`inline-flex items-center justify-center h-[30px] w-[30px] rounded-[6px] border text-rose-400 cursor-pointer ${cardCls}`}
                       title="Trash"
                       aria-label="Delete email"
                     >
@@ -744,35 +1052,53 @@ export default function ZohoMailboxWorkspace({
                   </button>
                 </div>
 
-                {/* Professional Email Header: Subject, Sender Card, Aligned From/To/Cc Rows */}
-                <div className={`px-4 py-3 border-b space-y-3 ${subCls}`}>
-                  <h3 className="text-sm sm:text-base font-semibold leading-snug break-words">
+                {/* Professional Email Header: Subject, Compact Sender + Mobile Expandable From/To/Cc Details */}
+                <div className={`px-3 sm:px-4 py-3 border-b space-y-2.5 ${subCls}`}>
+                  <h3 className="text-[15px] sm:text-base font-semibold leading-snug break-words">
                     {decodeEmailMetadataText(activeMessage.subject) || "(No Subject)"}
                   </h3>
 
-                  <div className="flex items-start justify-between gap-3 flex-wrap">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-9 h-9 rounded-full bg-[#F4F4F5] dark:bg-[#202023] border border-[#D4D4D8] dark:border-[#38383D] text-[#52525B] dark:text-[#A1A1AA] dark:text-[#52525B] dark:text-[#A1A1AA] flex items-center justify-center text-[12px] font-semibold shrink-0">
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
+                      <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-[#F4F4F5] dark:bg-[#202023] border border-[#D4D4D8] dark:border-[#38383D] text-[#52525B] dark:text-[#A1A1AA] flex items-center justify-center text-[12px] font-semibold shrink-0">
                         {getInitials(sender.name || sender.email)}
                       </div>
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-baseline gap-1.5 min-w-0">
-                          <span className="text-xs sm:text-sm font-semibold break-words">{sender.name}</span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 min-w-0">
+                          <span className="text-[13px] sm:text-sm font-semibold break-words">{sender.name}</span>
                           {sender.email && (
-                            <span className={`text-xs break-all ${mutedCls}`}>&lt;{sender.email}&gt;</span>
+                            <span className={`hidden sm:inline text-xs break-all ${mutedCls}`}>&lt;{sender.email}&gt;</span>
                           )}
                         </div>
-                        <div className={`text-[11px] flex flex-wrap items-center gap-2 mt-0.5 ${mutedCls}`}>
+                        <div className={`text-[11px] flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5 ${mutedCls}`}>
                           {formattedDate && <span>{formattedDate}</span>}
-                          <span className="px-1.5 py-0.5 rounded bg-zinc-500/10 border border-zinc-500/20 text-[10px] font-medium">
+                          <span className="sm:hidden truncate max-w-[190px]">
+                            to {toList[0]?.name || toList[0]?.email || activeMailbox?.email_address || "me"}
+                            {toList.length > 1 ? ` +${toList.length - 1}` : ""}
+                          </span>
+                          <span className="hidden sm:inline px-1.5 py-0.5 rounded bg-zinc-500/10 border border-zinc-500/20 text-[10px] font-medium">
                             {activeFolderName}
                           </span>
                         </div>
                       </div>
                     </div>
+
+                    <button
+                      type="button"
+                      data-testid="mail-toggle-details-btn"
+                      onClick={() => setDetailsExpanded((v) => !v)}
+                      aria-expanded={detailsExpanded}
+                      className="sm:hidden shrink-0 inline-flex items-center gap-1 h-[30px] px-2 rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] text-[#18181B] dark:text-[#E4E4E7] text-[12px] font-medium cursor-pointer"
+                    >
+                      <span>{detailsExpanded ? "Hide" : "Details"}</span>
+                      {detailsExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                    </button>
                   </div>
 
-                  <div className="space-y-1 text-xs pt-1 border-t border-zinc-500/15" data-testid="mail-metadata-rows">
+                  <div
+                    className={`${detailsExpanded ? "block" : "hidden sm:block"} space-y-1 text-xs pt-2 border-t border-zinc-500/15`}
+                    data-testid="mail-metadata-rows"
+                  >
                     <div className="flex items-baseline gap-2 min-w-0">
                       <span className={`w-14 shrink-0 font-medium ${mutedCls}`}>From</span>
                       <div className="min-w-0 flex-1 break-all">
@@ -809,7 +1135,7 @@ export default function ZohoMailboxWorkspace({
                   </div>
 
                   {activeMessage.hasBlockedRemoteImages && !allowRemoteImages && (
-                    <div className="flex items-center justify-between px-2.5 py-1.5 rounded bg-[#F4F4F5] dark:bg-[#202023] border border-[#D4D4D8] dark:border-[#38383D] text-[#52525B] dark:text-[#A1A1AA] text-[11px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-[#F4F4F5] dark:bg-[#202023] border border-[#D4D4D8] dark:border-[#38383D] text-[#52525B] dark:text-[#A1A1AA] text-[11px]">
                       <span>Remote images blocked to protect privacy.</span>
                       <button
                         type="button"
@@ -823,38 +1149,323 @@ export default function ZohoMailboxWorkspace({
                 </div>
 
                 {/* Email Body (Original formatting & sanitization preserved; wide content contained) */}
-                <div className="flex-1 p-4 bg-white text-zinc-900">
+                <div className="flex-1 min-w-0 p-3 sm:p-4 bg-white text-zinc-900">
                   {loadingBody ? (
-                    <p className="text-xs text-zinc-500">Loading message body...</p>
+                    <div className="flex items-center gap-2 text-xs text-zinc-500 py-4">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Loading message body...</span>
+                    </div>
                   ) : (
-                    <div
-                      className="aven-email-content prose prose-sm max-w-none break-words overflow-x-auto"
-                      dangerouslySetInnerHTML={{ __html: activeMessage.htmlContent || "" }}
+                    <MemoizedEmailBody
+                      ref={emailBodyRef}
+                      html={activeMessage.htmlContent || ""}
                     />
                   )}
                 </div>
 
-                {/* Attachments at Bottom of Reading Panel */}
-                {Array.isArray(activeMessage.attachments) && activeMessage.attachments.length > 0 && (
-                  <div className={`p-3 border-t flex flex-wrap gap-2 ${subCls}`}>
-                    {activeMessage.attachments.map((att: any) => (
-                      <a
-                        key={att.attachmentId}
-                        href={`/api/mail/messages?mailboxId=${encodeURIComponent(activeMailbox.id)}&folderId=${encodeURIComponent(activeMessage.folderId)}&messageId=${encodeURIComponent(activeMessage.messageId)}&attachmentId=${encodeURIComponent(att.attachmentId)}&name=${encodeURIComponent(att.attachmentName)}`}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border text-xs ${cardCls}`}
-                      >
-                        <Download className="w-3.5 h-3.5 text-[#52525B] dark:text-[#A1A1AA]" />
-                        <span>{decodeEmailMetadataText(att.attachmentName)}</span>
-                      </a>
-                    ))}
-                  </div>
-                )}
+                {/* Attachments at Bottom of Reading Panel (Preview + Download) */}
+                {(() => {
+                  const allAtts = Array.isArray(activeMessage.attachments) ? activeMessage.attachments : [];
+                  const displayAtts = allAtts.filter((att: any) => {
+                    if (!att.isInline) return true;
+                    const cid = normalizeCidClient(att.contentId);
+                    return !(cid && String(activeMessage.htmlContent || "").includes(encodeURIComponent(cid)));
+                  });
+                  if (displayAtts.length === 0) return null;
+                  return (
+                    <div className={`p-3 border-t space-y-2 ${subCls}`} data-testid="mail-attachments-list">
+                      <div className={`text-[11px] font-medium flex items-center gap-1.5 ${mutedCls}`}>
+                        <Paperclip className="w-3.5 h-3.5" />
+                        <span>Attachments ({displayAtts.length})</span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                        {displayAtts.map((att: any) => {
+                          const cleanName = decodeEmailMetadataText(att.attachmentName) || "file";
+                          const kind = getAttachmentKind(cleanName, att.contentType);
+                          const sizeLabel = formatAttachSize(Number(att.attachmentSize || 0));
+                          const TypeIcon =
+                            kind === "image" ? ImageIcon : kind === "spreadsheet" ? FileSpreadsheet : FileText;
+                          return (
+                            <div
+                              key={att.attachmentId || cleanName}
+                              className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-[6px] border min-w-0 ${cardCls}`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0 flex-1">
+                                <TypeIcon className={`w-4 h-4 shrink-0 ${mutedCls}`} />
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-[12px] font-medium truncate" title={cleanName}>
+                                    {cleanName}
+                                  </div>
+                                  <div className={`text-[10px] ${mutedCls}`}>
+                                    {kind === "image"
+                                      ? "Image"
+                                      : kind === "pdf"
+                                      ? "PDF"
+                                      : kind === "spreadsheet"
+                                      ? "Spreadsheet"
+                                      : kind === "office"
+                                      ? "Document"
+                                      : "File"}
+                                    {sizeLabel ? ` · ${sizeLabel}` : ""}
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenAttachmentPreview(att)}
+                                  aria-label={`Preview ${cleanName}`}
+                                  title={`Preview ${cleanName}`}
+                                  className="inline-flex items-center justify-center gap-1 h-[30px] px-2 rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[12px] font-medium cursor-pointer"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span className="hidden sm:inline">Preview</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDownloadAttachment(att)}
+                                  aria-label={`Download ${cleanName}`}
+                                  title={`Download ${cleanName}`}
+                                  className="inline-flex items-center justify-center h-[30px] w-[30px] rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] cursor-pointer"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
               );
             })()}
           </div>
         </div>
       )}
+
+      {/* Full-Screen Attachment & Inline Image Preview Modal (Image Zoom, PDF, Spreadsheet, Word/Office Info) */}
+      {attachmentPreview && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Preview ${attachmentPreview.filename}`}
+          data-testid="mail-attachment-preview-modal"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex flex-col"
+          onClick={closeAttachmentPreview}
+        >
+          <div
+            className="flex flex-col w-full h-full max-w-5xl mx-auto p-2 sm:p-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className={`px-3 py-2.5 rounded-t-[8px] border border-b-0 flex flex-wrap items-center justify-between gap-2 ${cardCls}`}>
+              <div className="min-w-0 flex-1">
+                <div className="text-[13px] font-semibold truncate">{attachmentPreview.filename}</div>
+                {attachmentPreview.attachmentSize > 0 && (
+                  <div className={`text-[11px] ${mutedCls}`}>{formatAttachSize(attachmentPreview.attachmentSize)}</div>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {attachmentPreview.kind === "image" && !attachmentPreview.loading && !attachmentPreview.error && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setAttachmentPreview((p) => (p ? { ...p, zoom: Math.max(0.5, Number((p.zoom - 0.25).toFixed(2))) } : p))}
+                      aria-label="Zoom out"
+                      title="Zoom out"
+                      className="inline-flex items-center justify-center h-[30px] w-[30px] rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] text-[#18181B] dark:text-[#E4E4E7] cursor-pointer"
+                    >
+                      <ZoomOut className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="text-[11px] font-mono w-10 text-center tabular-nums">
+                      {Math.round(attachmentPreview.zoom * 100)}%
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setAttachmentPreview((p) => (p ? { ...p, zoom: Math.min(3, Number((p.zoom + 0.25).toFixed(2))) } : p))}
+                      aria-label="Zoom in"
+                      title="Zoom in"
+                      className="inline-flex items-center justify-center h-[30px] w-[30px] rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] text-[#18181B] dark:text-[#E4E4E7] cursor-pointer"
+                    >
+                      <ZoomIn className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAttachmentPreview((p) => (p ? { ...p, zoom: 1 } : p))}
+                      aria-label="Reset zoom"
+                      title="Reset zoom"
+                      className="inline-flex items-center justify-center h-[30px] w-[30px] rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] text-[#18181B] dark:text-[#E4E4E7] cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
+                {attachmentPreview.kind === "pdf" && (attachmentPreview.iframeUrl || attachmentPreview.blobUrl) && (
+                  <a
+                    href={attachmentPreview.iframeUrl || attachmentPreview.blobUrl || "#"}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 h-[30px] px-2.5 rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] text-[#18181B] dark:text-[#E4E4E7] text-[12px] font-medium"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Open</span>
+                  </a>
+                )}
+                {attachmentPreview.attachmentId ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleDownloadAttachment({
+                        attachmentId: attachmentPreview.attachmentId,
+                        attachmentName: attachmentPreview.filename,
+                      })
+                    }
+                    className="inline-flex items-center gap-1 h-[30px] px-2.5 rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[12px] font-medium cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download</span>
+                  </button>
+                ) : attachmentPreview.blobUrl ? (
+                  <a
+                    href={attachmentPreview.blobUrl}
+                    download={attachmentPreview.filename}
+                    className="inline-flex items-center gap-1 h-[30px] px-2.5 rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[12px] font-medium"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download</span>
+                  </a>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={closeAttachmentPreview}
+                  aria-label="Close preview"
+                  className="inline-flex items-center justify-center h-[30px] w-[30px] rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] text-[#18181B] dark:text-[#E4E4E7] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Modal Content Body */}
+            <div className={`flex-1 min-h-0 rounded-b-[8px] border overflow-auto p-3 flex flex-col ${cardCls}`}>
+              {attachmentPreview.loading ? (
+                <div className="flex-1 flex flex-col items-center justify-center gap-2 text-xs py-12">
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                  <span>Loading secure preview...</span>
+                </div>
+              ) : attachmentPreview.error ? (
+                <div className="flex-1 flex flex-col items-center justify-center gap-3 text-center py-12 max-w-md mx-auto">
+                  <AlertTriangle className="w-6 h-6 text-rose-400" />
+                  <p className="text-xs text-rose-400">{attachmentPreview.error}</p>
+                  {attachmentPreview.attachmentId && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleDownloadAttachment({
+                          attachmentId: attachmentPreview.attachmentId,
+                          attachmentName: attachmentPreview.filename,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 h-[32px] px-3 rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] text-[12px] font-medium cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" /> Download File Instead
+                    </button>
+                  )}
+                </div>
+              ) : attachmentPreview.kind === "image" && attachmentPreview.blobUrl ? (
+                <div className="flex-1 min-h-0 overflow-auto flex items-center justify-center bg-black/20 rounded p-2">
+                  <img
+                    src={attachmentPreview.blobUrl}
+                    alt={attachmentPreview.filename}
+                    style={{
+                      transform: `scale(${attachmentPreview.zoom})`,
+                      transformOrigin: "center center",
+                    }}
+                    className="max-w-full max-h-full object-contain transition-transform duration-150"
+                  />
+                </div>
+              ) : attachmentPreview.kind === "pdf" && (attachmentPreview.iframeUrl || attachmentPreview.blobUrl) ? (
+                <iframe
+                  title={attachmentPreview.filename}
+                  src={attachmentPreview.iframeUrl || attachmentPreview.blobUrl || undefined}
+                  className="w-full flex-1 min-h-[65dvh] rounded border border-[#E4E4E7] dark:border-[#303036] bg-white"
+                />
+              ) : attachmentPreview.kind === "spreadsheet" ? (
+                <div className="flex-1 min-h-0 flex flex-col gap-2">
+                  {attachmentPreview.sheets.length > 1 && (
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
+                      {attachmentPreview.sheets.map((s, idx) => (
+                        <button
+                          key={s.name}
+                          type="button"
+                          onClick={() => setAttachmentPreview((p) => (p ? { ...p, activeSheetIdx: idx } : p))}
+                          className={`h-[30px] px-2.5 rounded-[6px] border text-[12px] font-medium whitespace-nowrap cursor-pointer ${
+                            idx === attachmentPreview.activeSheetIdx
+                              ? "bg-[#EDEDF0] dark:bg-[#27272A] border-[#D4D4D8] dark:border-[#38383D]"
+                              : subCls
+                          }`}
+                        >
+                          {s.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div className="flex-1 min-h-0 overflow-auto border border-[#E4E4E7] dark:border-[#303036] rounded-[6px]">
+                    <table className="w-full text-left border-collapse text-[12px]">
+                      <tbody>
+                        {(attachmentPreview.sheets[attachmentPreview.activeSheetIdx]?.rows || []).map((row, rIdx) => (
+                          <tr
+                            key={rIdx}
+                            className={rIdx === 0 ? `font-semibold ${subCls}` : `border-t border-[#E4E4E7] dark:border-[#303036]`}
+                          >
+                            {row.map((cell, cIdx) => (
+                              <td key={cIdx} className="px-2.5 py-1.5 border-r last:border-r-0 border-[#E4E4E7] dark:border-[#303036] whitespace-nowrap">
+                                {cell}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ) : attachmentPreview.textPreview !== null ? (
+                <pre className="flex-1 min-h-0 overflow-auto p-3 rounded-[6px] bg-black/10 text-[12px] font-mono whitespace-pre-wrap break-words">
+                  {attachmentPreview.textPreview}
+                </pre>
+              ) : (
+                <div className="flex-1 flex flex-col items-center justify-center gap-3 text-center py-10 max-w-md mx-auto">
+                  <FileText className={`w-10 h-10 ${mutedCls}`} />
+                  <div className="text-[13px] font-medium">{attachmentPreview.filename}</div>
+                  <p className={`text-[12px] ${mutedCls}`}>
+                    Office documents (.doc, .docx, .xls) are kept inside your authorized session without forwarding confidential files to external viewers. Download to open in your device viewer.
+                  </p>
+                  {attachmentPreview.attachmentId && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleDownloadAttachment({
+                          attachmentId: attachmentPreview.attachmentId,
+                          attachmentName: attachmentPreview.filename,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 h-[32px] px-3 rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[12px] font-medium cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" /> Download Document
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
+}
+
+function normalizeCidClient(val: unknown): string {
+  return String(val || "").trim().replace(/^cid:/i, "").replace(/^<+|>+$/g, "").trim();
 }

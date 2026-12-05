@@ -139,7 +139,24 @@ export async function authorizeMailboxAction(
   return { authorized: true, mailbox: box };
 }
 
-export function sanitizeIncomingEmailHtml(rawHtml: string, allowRemoteImages: boolean = false): {
+export function normalizeEmailCid(raw: unknown): string {
+  return String(raw || "")
+    .trim()
+    .replace(/^cid:/i, "")
+    .replace(/^<+|>+$/g, "")
+    .trim();
+}
+
+export interface InlineUrlResolveRequest {
+  cid?: string;
+  zohoUrl?: string;
+}
+
+export function sanitizeIncomingEmailHtml(
+  rawHtml: string,
+  allowRemoteImages: boolean = false,
+  resolveInlineUrl?: (req: InlineUrlResolveRequest) => string | null
+): {
   html: string;
   hasBlockedRemoteImages: boolean;
 } {
@@ -153,6 +170,46 @@ export function sanitizeIncomingEmailHtml(rawHtml: string, allowRemoteImages: bo
     .replace(/\son\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
     .replace(/javascript\s*:/gi, "blocked:")
     .replace(/data\s*:\s*text\/html/gi, "blocked:");
+
+  if (resolveInlineUrl) {
+    // 1. Resolve cid: inline images in <img> tags (quoted or unquoted)
+    safe = safe.replace(
+      /(<img\b[^>]*?\bsrc\s*=\s*)(?:(["'])\s*(cid:[^"']+)\2|([^\s>]*cid:[^\s>]+))/gi,
+      (full, prefix, q, quotedCid, unquotedCid) => {
+        const cidVal = normalizeEmailCid(quotedCid || unquotedCid || "");
+        if (!cidVal) return full;
+        const resolved = resolveInlineUrl({ cid: cidVal });
+        if (!resolved) return full;
+        const quote = q || '"';
+        return `${prefix}${quote}${resolved}${quote} data-inline-cid=${quote}${cidVal.replace(/"/g, "")}${quote}`;
+      }
+    );
+
+    // 2. Resolve cid: inside CSS url(...) declarations (e.g. style="background-image:url(cid:...)")
+    safe = safe.replace(
+      /url\(\s*(["']?)\s*(cid:[^)'"]+)\s*\1\s*\)/gi,
+      (full, _q, cidRaw) => {
+        const cidVal = normalizeEmailCid(cidRaw);
+        if (!cidVal) return full;
+        const resolved = resolveInlineUrl({ cid: cidVal });
+        return resolved ? `url("${resolved}")` : full;
+      }
+    );
+
+    // 3. Resolve Zoho-authenticated internal inline image URLs before remote-image blocking
+    safe = safe.replace(
+      /(<img\b[^>]*?\bsrc\s*=\s*)(["'])([^"']+)\2/gi,
+      (full, prefix, q, srcUrl) => {
+        if (srcUrl.startsWith("/api/mail/messages?")) return full;
+        const looksLikeZohoInline =
+          /^(?:https?:\/\/mail\.zoho\.[a-z.]+\/|\/?(?:api\/accounts\/|zm\/|mail\/))/i.test(srcUrl) &&
+          /(?:\/inline\b|ViewAttachment|contentId=|__inline__img__src)/i.test(srcUrl);
+        if (!looksLikeZohoInline) return full;
+        const resolved = resolveInlineUrl({ zohoUrl: srcUrl });
+        return resolved ? `${prefix}${q}${resolved}${q}` : full;
+      }
+    );
+  }
 
   if (!allowRemoteImages) {
     safe = safe.replace(

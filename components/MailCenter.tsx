@@ -63,6 +63,7 @@ import {
   Inbox,
   ExternalLink,
   ChevronDown,
+  ChevronLeft,
   ChevronUp,
   Menu,
   MoreVertical,
@@ -2007,7 +2008,16 @@ export default function MailCenter({
               isDark ? "bg-zinc-900/70 border-zinc-800" : "bg-slate-50 border-slate-200"
             }`}
           >
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveTab("inbox")}
+                className="lg:hidden inline-flex items-center gap-1 px-2 h-[32px] rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] text-[#18181B] dark:text-[#E4E4E7] text-[12px] font-medium cursor-pointer"
+                aria-label="Back to Inbox"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>Inbox</span>
+              </button>
               {canSend && (
                 <button
                   type="button"
@@ -2234,17 +2244,17 @@ export default function MailCenter({
               {/* To (Chips + Searchable Picker + CC/BCC toggles) */}
               <div className="flex flex-wrap items-center px-3 py-2 gap-2 text-xs relative">
                 <span className="w-14 shrink-0 font-semibold opacity-65">To</span>
-                <div className="flex-1 flex flex-wrap items-center gap-1.5 min-w-[200px]">
+                <div className="flex-1 flex flex-wrap items-center gap-1.5 min-w-0 sm:min-w-[200px]">
                   {toChips.map((em) => (
                     <span
                       key={em}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-[11px] font-medium"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#F4F4F5] dark:bg-[#202023] border border-[#D4D4D8] dark:border-[#38383D] text-[#18181B] dark:text-[#E4E4E7] text-[11px] font-medium max-w-full"
                     >
-                      {em}
+                      <span className="truncate">{em}</span>
                       <button
                         type="button"
                         onClick={() => setToChips((prev) => prev.filter((x) => x !== em))}
-                        className="hover:text-white cursor-pointer"
+                        className="hover:opacity-75 cursor-pointer shrink-0"
                       >
                         <X className="w-3 h-3" />
                       </button>
@@ -2270,8 +2280,8 @@ export default function MailCenter({
                         addRecipients(text);
                       }
                     }}
-                    placeholder="Type email & press Enter, or paste comma/semicolon list"
-                    className="flex-1 min-w-[180px] bg-transparent focus:outline-none text-xs py-1"
+                    placeholder="Type email & press Enter"
+                    className="flex-1 min-w-[120px] sm:min-w-[180px] bg-transparent focus:outline-none text-xs py-1"
                   />
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
@@ -2380,7 +2390,7 @@ export default function MailCenter({
             {/* Rich-Text Toolbar + AI Toolbar */}
             <div className={`rounded-lg border overflow-hidden ${isDark ? "border-zinc-700" : "border-slate-300"}`}>
               <div
-                className={`p-2 border-b flex flex-wrap items-center gap-1 ${
+                className={`aven-mail-rte-toolbar p-2 border-b flex flex-wrap items-center gap-1 ${
                   isDark ? "bg-zinc-900 border-zinc-800" : "bg-slate-100 border-slate-200"
                 }`}
               >
@@ -2769,8 +2779,8 @@ export default function MailCenter({
                       : "border-slate-300 bg-white hover:bg-slate-100 text-zinc-900"
                   }`}
                 >
-                  <Paperclip className="w-3.5 h-3.5 text-emerald-500" />
-                  <span>Attach PDF</span>
+                  <Paperclip className="w-3.5 h-3.5 text-[#52525B] dark:text-[#A1A1AA]" />
+                  <span>Attach File</span>
                   <input
                     type="file"
                     accept={ALLOWED_ATTACH_ACCEPT}

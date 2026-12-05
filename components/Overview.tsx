@@ -540,7 +540,7 @@ export default function Overview({
       {/* 3. Balanced Two-Column Row: Business Performance Chart & Action Required */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left Column (2/3 width): Business Performance Monthly Trend Chart */}
-        <div className={`lg:col-span-2 border rounded-xl p-5 ${cardBg} space-y-4`}>
+        <div className={`lg:col-span-2 min-w-0 border rounded-xl p-3 sm:p-5 ${cardBg} space-y-4`}>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b pb-3 border-zinc-800">
             <div>
               <h2 className={`text-sm font-semibold flex items-center gap-2 ${textHeader}`}>
@@ -565,10 +565,10 @@ export default function Overview({
           </div>
 
           {/* Dynamic SVG / Bar Visualizer */}
-          <div className="pt-2">
-            <div className="h-48 flex items-end justify-between gap-1 sm:gap-2 px-1 border-b border-zinc-800 pb-2">
+          <div className="pt-2 min-w-0">
+            <div className="h-48 flex items-end justify-between gap-0.5 sm:gap-2 px-0.5 sm:px-1 border-b border-zinc-800 pb-2 overflow-x-auto no-scrollbar">
               {monthlyData.items.map((m, idx) => (
-                <div key={idx} className="flex-1 flex flex-col items-center gap-1 h-full justify-end group">
+                <div key={idx} className="flex-1 min-w-[20px] flex flex-col items-center gap-1 h-full justify-end group">
                   <div className="w-full flex items-end justify-center gap-0.5 sm:gap-1 h-full">
                     {/* Quotation Value Bar */}
                     <div
@@ -583,7 +583,7 @@ export default function Overview({
                       title={`${m.month} Confirmed Orders: ${inr.format(m.orders)}`}
                     ></div>
                   </div>
-                  <span className="text-[10px] font-semibold text-zinc-400 mt-1 uppercase">
+                  <span className="text-[9px] sm:text-[10px] font-semibold text-zinc-400 mt-1 uppercase">
                     {m.month}
                   </span>
                 </div>
@@ -872,14 +872,18 @@ export default function Overview({
                   <div className="flex items-center gap-1.5">
                     <button
                       onClick={() => onOpenQuotation(q)}
-                      className="px-2.5 py-1.5 min-h-[36px] rounded-md bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-semibold transition-colors cursor-pointer"
+                      className={`px-2.5 py-1.5 min-h-[32px] rounded-[6px] border text-[12px] font-medium transition-colors cursor-pointer ${
+                        isDark
+                          ? "bg-[#202023] border-[#38383D] hover:bg-[#27272A] text-[#E4E4E7]"
+                          : "bg-[#FFFFFF] border-[#D4D4D8] hover:bg-[#EDEDF0] text-[#18181B]"
+                      }`}
                     >
                       Open
                     </button>
                     {canExportPdf && onPrintQuotation && (
                       <button
                         onClick={() => onPrintQuotation(q)}
-                        className="px-2.5 py-1.5 min-h-[36px] rounded-md border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[11px] font-semibold transition-colors cursor-pointer"
+                        className="px-2.5 py-1.5 min-h-[32px] rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[12px] font-medium transition-colors cursor-pointer"
                       >
                         PDF
                       </button>
@@ -887,7 +891,7 @@ export default function Overview({
                     {canSendEmail && onSendEmail && (
                       <button
                         onClick={() => onSendEmail(q)}
-                        className="px-2.5 py-1.5 min-h-[36px] rounded-md bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold transition-colors cursor-pointer"
+                        className="px-2.5 py-1.5 min-h-[32px] rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[12px] font-medium transition-colors cursor-pointer"
                       >
                         Email
                       </button>

@@ -529,6 +529,70 @@ export default function QuotationSystem({
         : "bg-transparent text-[#52525B] dark:text-[#A1A1AA] border border-transparent hover:bg-[#F4F4F5] dark:hover:bg-[#202023] hover:text-[#18181B] dark:hover:text-[#E4E4E7] hover:border-[#E4E4E7] dark:hover:border-[#303036]"
     }`;
 
+  const renderMobileDocToolbar = ({
+    heading,
+    docRef,
+    emailLabel,
+    emailAriaLabel,
+    onEmail,
+    pdfAriaLabel,
+    pdfTitle,
+    onSavePdf,
+  }: {
+    heading: string;
+    docRef?: string | null;
+    emailLabel: string;
+    emailAriaLabel: string;
+    onEmail?: () => void;
+    pdfAriaLabel: string;
+    pdfTitle?: string;
+    onSavePdf?: () => void;
+  }) => {
+    const showEmail = Boolean(canSendEmail && onEmail);
+    const showPdf = Boolean(canExportPdf && onSavePdf);
+    return (
+      <div
+        data-testid="mobile-doc-toolbar"
+        className={`flex flex-col gap-2 sm:hidden no-print p-3 ${cardBg} border rounded-[6px]`}
+      >
+        <div className="text-[13px] leading-[18px] font-medium text-[#18181B] dark:text-[#E4E4E7] break-words">
+          {heading}
+        </div>
+        <div className="inline-flex items-center px-2.5 py-1 rounded-[5px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] text-[#18181B] dark:text-[#E4E4E7] font-mono text-[12px] leading-[16px] font-medium whitespace-nowrap w-fit max-w-full overflow-x-auto no-scrollbar">
+          {docRef && String(docRef).trim() ? String(docRef).trim() : "—"}
+        </div>
+        {(showEmail || showPdf) && (
+          <div className={`grid ${showEmail && showPdf ? "grid-cols-2" : "grid-cols-1"} gap-2 w-full pt-0.5`}>
+            {showEmail && onEmail && (
+              <button
+                type="button"
+                onClick={onEmail}
+                title={emailAriaLabel}
+                aria-label={emailAriaLabel}
+                className="relative inline-flex items-center justify-center gap-1.5 h-[32px] px-2.5 rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[12px] leading-[16px] font-medium whitespace-nowrap transition-colors cursor-pointer after:content-[''] after:absolute after:-inset-y-[6px] after:inset-x-0"
+              >
+                <Mail className="w-3.5 h-3.5 shrink-0" />
+                <span>{emailLabel}</span>
+              </button>
+            )}
+            {showPdf && onSavePdf && (
+              <button
+                type="button"
+                onClick={onSavePdf}
+                title={pdfTitle || pdfAriaLabel}
+                aria-label={pdfAriaLabel}
+                className="relative inline-flex items-center justify-center gap-1.5 h-[32px] px-2.5 rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[12px] leading-[16px] font-medium whitespace-nowrap transition-colors cursor-pointer after:content-[''] after:absolute after:-inset-y-[6px] after:inset-x-0"
+              >
+                <Printer className="w-3.5 h-3.5 shrink-0" />
+                <span>Save PDF</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="w-full flex-1 flex flex-col">
       {/* ============================================================ */}
@@ -1700,7 +1764,17 @@ export default function QuotationSystem({
         {/* ============================================================ */}
         {activeTab === "page1" && (
           <div className="space-y-4">
-            <div className={`w-full max-w-[210mm] mx-auto flex items-center justify-between no-print px-3 py-2 ${cardBg} border rounded-lg`}>
+            {renderMobileDocToolbar({
+              heading: "Quotation Page 1 (Technical)",
+              docRef: currentQuote.quotation_no,
+              emailLabel: "Email Quote",
+              emailAriaLabel: "Email 2-Page Quotation PDF via Zoho Mail",
+              onEmail: onEmailDocument ? () => onEmailDocument("quotation") : undefined,
+              pdfAriaLabel: "Save 2-Page Quotation PDF",
+              pdfTitle: "Save 2-Page Quotation PDF",
+              onSavePdf: onPrintBothPages,
+            })}
+            <div className={`hidden sm:flex w-full max-w-[210mm] mx-auto items-center justify-between no-print px-3 py-2 ${cardBg} border rounded-lg`}>
               <div className="flex items-center gap-2">
                 <span className={`text-xs font-bold uppercase ${isDark ? "text-white" : "text-zinc-900"}`}>Quotation Page 1 (Technical)</span>
                 <span className="text-[10px] font-mono px-2 py-0.5 bg-blue-950 text-blue-300 border border-blue-800 rounded">
@@ -1745,7 +1819,17 @@ export default function QuotationSystem({
         {/* ============================================================ */}
         {activeTab === "table2" && (
           <div className="space-y-4">
-            <div className={`w-full max-w-[210mm] mx-auto flex items-center justify-between no-print px-3 py-2 ${cardBg} border rounded-lg`}>
+            {renderMobileDocToolbar({
+              heading: "Commercial Offer (Page 2)",
+              docRef: currentQuote.quotation_no,
+              emailLabel: "Email Quote",
+              emailAriaLabel: "Email 2-Page Quotation PDF via Zoho Mail",
+              onEmail: onEmailDocument ? () => onEmailDocument("quotation") : undefined,
+              pdfAriaLabel: "Save 2-Page Quotation PDF",
+              pdfTitle: "Save 2-Page Quotation PDF",
+              onSavePdf: onPrintBothPages,
+            })}
+            <div className={`hidden sm:flex w-full max-w-[210mm] mx-auto items-center justify-between no-print px-3 py-2 ${cardBg} border rounded-lg`}>
               <div className="flex items-center gap-2">
                 <span className={`text-xs font-bold uppercase ${isDark ? "text-white" : "text-zinc-900"}`}>Commercial Offer (Page 2)</span>
                 <span className="text-[10px] font-mono px-2 py-0.5 bg-emerald-950 text-emerald-300 border border-emerald-800 rounded">
@@ -1786,7 +1870,17 @@ export default function QuotationSystem({
         {/* ============================================================ */}
         {activeTab === "pi" && (
           <div className="space-y-4">
-            <div className={`w-full max-w-[210mm] mx-auto flex items-center justify-between no-print px-3 py-2 ${cardBg} border rounded-lg`}>
+            {renderMobileDocToolbar({
+              heading: "Proforma Invoice (PI)",
+              docRef: currentQuote.pi_number,
+              emailLabel: "Email PI",
+              emailAriaLabel: "Email Proforma Invoice PDF via Zoho Mail",
+              onEmail: onEmailDocument ? () => onEmailDocument("pi") : undefined,
+              pdfAriaLabel: "Save Official Proforma Invoice PDF",
+              pdfTitle: "Save Official Proforma Invoice PDF",
+              onSavePdf: () => onPrintSinglePage("pi"),
+            })}
+            <div className={`hidden sm:flex w-full max-w-[210mm] mx-auto items-center justify-between no-print px-3 py-2 ${cardBg} border rounded-lg`}>
               <div className="flex items-center gap-2">
                 <span className={`text-xs font-bold uppercase ${isDark ? "text-white" : "text-zinc-900"}`}>Proforma Invoice (PI)</span>
                 <span className="text-[10px] font-mono px-2 py-0.5 bg-purple-950 text-purple-300 border border-purple-800 rounded">
@@ -1831,16 +1925,36 @@ export default function QuotationSystem({
             /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/i.test(currentQuote.client_gstin.trim())
           );
 
+          const handleSaveTiPdf = () => {
+            if (!isGstinValid) {
+              alert(
+                "⚠️ Tax Invoice Generation Blocked: Client GSTIN is missing or invalid.\n\nA valid 15-digit GSTIN is mandatory by statutory law to issue an official Tax Invoice.\nPlease update the Client GSTIN in the quotation details before generating this Tax Invoice."
+              );
+              return;
+            }
+            onPrintSinglePage("ti");
+          };
+
           return (
             <div className="space-y-4">
-              <div className={`w-full max-w-[210mm] mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print px-3 py-2.5 ${cardBg} border rounded-lg`}>
+              {renderMobileDocToolbar({
+                heading: "Tax Invoice (Official GST)",
+                docRef: currentQuote.tax_invoice_number,
+                emailLabel: "Email Invoice",
+                emailAriaLabel: "Email Tax Invoice PDF via Zoho Mail",
+                onEmail: onEmailDocument ? () => onEmailDocument("ti") : undefined,
+                pdfAriaLabel: "Save Official Tax Invoice PDF",
+                pdfTitle: isGstinValid ? "Save Official Tax Invoice PDF" : "Client GSTIN required to generate Tax Invoice",
+                onSavePdf: handleSaveTiPdf,
+              })}
+              <div className={`hidden sm:flex w-full max-w-[210mm] mx-auto flex-row items-center justify-between gap-3 no-print px-3 py-2.5 ${cardBg} border rounded-lg`}>
                 <div className="flex items-center gap-2">
                   <span className={`text-xs font-bold uppercase ${isDark ? "text-white" : "text-zinc-900"}`}>Tax Invoice (Official GST)</span>
                   <span className="text-[10px] font-mono px-2 py-0.5 bg-emerald-950 text-emerald-300 border border-emerald-800 rounded">
                     {currentQuote.tax_invoice_number}
                   </span>
                 </div>
-                <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                <div className="flex flex-wrap items-center gap-2">
                   {canSendEmail && onEmailDocument && (
                     <button
                       onClick={() => onEmailDocument("ti")}
@@ -1853,15 +1967,7 @@ export default function QuotationSystem({
                   )}
                   {canExportPdf && (
                     <button
-                      onClick={() => {
-                        if (!isGstinValid) {
-                          alert(
-                            "⚠️ Tax Invoice Generation Blocked: Client GSTIN is missing or invalid.\n\nA valid 15-digit GSTIN is mandatory by statutory law to issue an official Tax Invoice.\nPlease update the Client GSTIN in the quotation details before generating this Tax Invoice."
-                          );
-                          return;
-                        }
-                        onPrintSinglePage("ti");
-                      }}
+                      onClick={handleSaveTiPdf}
                       className={`flex items-center gap-1.5 font-bold text-xs px-3.5 py-1.5 rounded-lg shadow-sm transition cursor-pointer ${
                         isGstinValid
                           ? "bg-emerald-700 hover:bg-emerald-600 text-white"

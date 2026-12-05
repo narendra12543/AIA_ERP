@@ -192,7 +192,7 @@ export default function AdminMailAccountsSection({
           type="button"
           onClick={loadAccounts}
           disabled={loading}
-          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs cursor-pointer ${subCls}`}
+          className={`inline-flex items-center gap-1.5 h-[32px] px-3 rounded-[6px] border text-[12px] font-medium w-fit self-start sm:self-auto cursor-pointer ${subCls}`}
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
         </button>

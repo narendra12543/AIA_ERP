@@ -467,7 +467,7 @@ export default function StaffPortalView({
   };
 
   return (
-    <div className="px-3 py-3 sm:px-4 sm:py-4 md:px-6 md:py-5 max-w-6xl mx-auto space-y-3 md:space-y-4">
+    <div className="w-full min-w-0 max-w-6xl mx-auto px-3 py-3 sm:px-4 sm:py-4 md:px-6 md:py-5 space-y-3 md:space-y-4">
       {/* Standardized Enterprise Page Header */}
       <PageHeader
         title="Staff Expense Portal"
@@ -551,12 +551,12 @@ export default function StaffPortalView({
       />
 
       {/* Standardized Monochrome Sub-Navigation Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+      <div className="w-full min-w-0 max-w-full flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
         {tabs.map((t) => (
           <button
             key={t.id}
             onClick={() => onTabChange(t.id)}
-            className={`px-2.5 h-[30px] rounded-[6px] text-[12px] leading-[16px] font-medium whitespace-nowrap transition-colors cursor-pointer inline-flex items-center gap-1.5 border ${
+            className={`shrink-0 px-2.5 h-[30px] rounded-[6px] text-[12px] leading-[16px] font-medium whitespace-nowrap transition-colors cursor-pointer inline-flex items-center gap-1.5 border ${
               activeTab === t.id
                 ? "bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border-[#D4D4D8] dark:border-[#38383D]"
                 : `${subCardBg} ${textMuted} hover:text-[#18181B] dark:hover:text-[#E4E4E7]`
