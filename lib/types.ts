@@ -26,7 +26,13 @@ export interface QuotationItem {
   unit: string;
   price: number;
   amount: number;
+  discount?: number;
+  discount_percent?: number;
+  is_packaging_charge?: boolean;
 }
+
+export type PackagingChargeMode = "not_applicable" | "percentage" | "fixed";
+export type AdvanceCalculationMode = "percentage" | "fixed";
 
 export interface Quotation {
   id?: string;
@@ -59,6 +65,12 @@ export interface Quotation {
   state?: string;
   payment_terms?: string;
   pi_payment_terms?: string;
+  packaging_mode?: PackagingChargeMode;
+  packaging_percent?: number;
+  packaging_amount?: number;
+  packaging_hsn?: string;
+  advance_mode?: AdvanceCalculationMode;
+  advance_percent?: number;
   advance_received?: string | number;
   balance_amount?: string | number;
   step1_desc?: string;

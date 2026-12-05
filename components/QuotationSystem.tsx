@@ -28,19 +28,39 @@ import {
   ChevronsUpDown,
   Loader2,
   Mail,
+  Package,
 } from "lucide-react";
-import { Client, CompanyInfo, Quotation, QuotationItem, SpecProfile, Vendor } from "../lib/types";
+import {
+  AdvanceCalculationMode,
+  Client,
+  CompanyInfo,
+  PackagingChargeMode,
+  Quotation,
+  QuotationItem,
+  SpecProfile,
+  Vendor,
+} from "../lib/types";
 import { handleBulletKeyDown, insertBulletAtCursor } from "../lib/bullet-helper";
 import {
-  calculateTotals,
   formatIsoToDdMmYyyy,
   inr,
   isIntraState,
   nextPONumber,
   nextQuotationNo,
-  numberToWordsINR,
   resolveTechnicalProfileName,
 } from "../lib/vba-engine";
+import {
+  DEFAULT_PACKAGING_PERCENT,
+  buildPackagingLineItem,
+  calculateAdvanceAndBalance,
+  computeBaseCommercialTotal,
+  detectManualPackagingItems,
+  getBaseCommercialItems,
+  normalizeAdvanceMode,
+  normalizePackagingMode,
+  recalculateQuotationFinancials,
+  roundMoney2,
+} from "../lib/quotation-charges";
 import CommercialOffer from "./CommercialOffer";
 import Page1Technical from "./Page1Technical";
 import ProformaInvoice from "./ProformaInvoice";
@@ -243,17 +263,9 @@ export default function QuotationSystem({
       is_maharashtra: isIntra,
     };
 
-    const fin = calculateTotals(updated.items, isIntra);
-    updated.subtotal = fin.subtotal;
-    updated.tax_amount = fin.tax_amount;
-    updated.cgst = fin.cgst;
-    updated.sgst = fin.sgst;
-    updated.igst = fin.igst;
-    updated.round_off = fin.round_off;
-    updated.total = fin.total;
-    updated.amount_words = fin.amount_words;
-
-    onUpdateQuote(updated);
+    onUpdateQuote(
+      recalculateQuotationFinancials(updated, { syncItemsAndTotals: true, syncAdvance: true })
+    );
     setIsClientDropdownOpen(false);
   }
 
@@ -331,8 +343,15 @@ export default function QuotationSystem({
 
   const [isSavingQuote, setIsSavingQuote] = useState(false);
   const [isPrintingPdf, setIsPrintingPdf] = useState(false);
+  const [packagingWarning, setPackagingWarning] = useState<string | null>(null);
+  const [advanceValidationError, setAdvanceValidationError] = useState<string | null>(null);
   const commercialItemRefs = useRef<Record<number, HTMLTextAreaElement | null>>({});
   const tabButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  useEffect(() => {
+    setPackagingWarning(null);
+    setAdvanceValidationError(null);
+  }, [currentQuote.id, currentQuote.quotation_no]);
 
   useEffect(() => {
     const activeBtn = tabButtonRefs.current[activeTab];
@@ -340,6 +359,66 @@ export default function QuotationSystem({
       activeBtn.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
     }
   }, [activeTab]);
+
+  // Derived Commercial, Packaging & Advance State (Historical Quotes Default Safely)
+  const baseCommercialItems = useMemo(
+    () => getBaseCommercialItems(currentQuote.items || []),
+    [currentQuote.items]
+  );
+  const baseBasicTotal = useMemo(
+    () => computeBaseCommercialTotal(currentQuote.items || []),
+    [currentQuote.items]
+  );
+  const manualPackagingItems = useMemo(
+    () => detectManualPackagingItems(baseCommercialItems),
+    [baseCommercialItems]
+  );
+  const packagingMode = normalizePackagingMode(currentQuote.packaging_mode);
+  const packagingPercent =
+    currentQuote.packaging_percent !== undefined && Number.isFinite(Number(currentQuote.packaging_percent))
+      ? Math.max(0, Number(currentQuote.packaging_percent))
+      : DEFAULT_PACKAGING_PERCENT;
+  const packagingFixedAmount =
+    currentQuote.packaging_amount !== undefined && Number.isFinite(Number(currentQuote.packaging_amount))
+      ? Math.max(0, Number(currentQuote.packaging_amount))
+      : 0;
+  const packagingCalc = useMemo(
+    () =>
+      buildPackagingLineItem(
+        baseCommercialItems,
+        packagingMode,
+        packagingPercent,
+        packagingFixedAmount,
+        currentQuote.packaging_hsn
+      ),
+    [baseCommercialItems, packagingMode, packagingPercent, packagingFixedAmount, currentQuote.packaging_hsn]
+  );
+
+  const advanceMode = normalizeAdvanceMode(currentQuote.advance_mode);
+  const advancePercent =
+    currentQuote.advance_percent !== undefined && Number.isFinite(Number(currentQuote.advance_percent))
+      ? Number(currentQuote.advance_percent)
+      : 0;
+  const advanceCalc = useMemo(
+    () =>
+      calculateAdvanceAndBalance(
+        Number(currentQuote.total) || 0,
+        advanceMode,
+        advancePercent,
+        currentQuote.advance_received
+      ),
+    [currentQuote.total, advanceMode, advancePercent, currentQuote.advance_received]
+  );
+  const historicalAdvanceNotice = useMemo(() => {
+    if (advanceValidationError) return advanceValidationError;
+    const rawAdv = Number(currentQuote.advance_received) || 0;
+    const grandTotal = Number(currentQuote.total) || 0;
+    if (rawAdv < 0) return "Advance amount cannot be negative.";
+    if (advanceMode === "fixed" && rawAdv > grandTotal && grandTotal >= 0 && rawAdv > 0) {
+      return `Advance amount (${inr.format(rawAdv)}) exceeds Grand Total (${inr.format(grandTotal)}).`;
+    }
+    return null;
+  }, [advanceValidationError, advanceMode, currentQuote.advance_received, currentQuote.total]);
 
   // Handle direct field updates with VBA auto-sync logic
   function updateField<K extends keyof Quotation>(key: K, val: Quotation[K]) {
@@ -367,51 +446,58 @@ export default function QuotationSystem({
     }
 
     // Recalculate intra-state vs inter-state atomically
+    let affectsTotals = false;
     if (key === "state" || key === "place_of_supply") {
       const stateStr = String(val || "27-Maharashtra");
       updated.place_of_supply = stateStr;
       updated.state = stateStr;
       updated.is_maharashtra = isIntraState(stateStr);
+      affectsTotals = true;
     } else if (key === "client_address" && !updated.place_of_supply && !updated.state) {
       const stateStr = String(val);
       updated.is_maharashtra = isIntraState(stateStr);
+      affectsTotals = true;
     }
 
-    // Recalculate financial totals with authoritative intra-state check
-    const isIntra = isIntraState(updated.place_of_supply || updated.state || "27-Maharashtra");
-    updated.is_maharashtra = isIntra;
-    const fin = calculateTotals(updated.items, isIntra);
-    updated.subtotal = fin.subtotal;
-    updated.tax_amount = fin.tax_amount;
-    updated.cgst = fin.cgst;
-    updated.sgst = fin.sgst;
-    updated.igst = fin.igst;
-    updated.round_off = fin.round_off;
-    updated.total = fin.total;
-    updated.amount_words = fin.amount_words;
+    const affectsAdvance = key === "advance_received" || key === "advance_mode" || key === "advance_percent";
+    if (affectsTotals || affectsAdvance) {
+      onUpdateQuote(
+        recalculateQuotationFinancials(updated, {
+          syncItemsAndTotals: affectsTotals,
+          syncAdvance: true,
+        })
+      );
+      return;
+    }
 
     onUpdateQuote(updated);
   }
 
-  // Handle item change
+  // Handle item change (operates on base commercial items; auto-recalculates packaging & totals)
   function handleItemChange(index: number, field: keyof QuotationItem, val: any) {
-    const newItems = [...currentQuote.items];
-    const item = { ...newItems[index], [field]: val };
+    const newBaseItems = [...baseCommercialItems];
+    const item = { ...newBaseItems[index], [field]: val };
 
-    if (field === "qty" || field === "price") {
+    if (field === "qty" || field === "price" || field === "discount" || field === "discount_percent") {
       const q = field === "qty" ? Number(val) : Number(item.qty);
       const p = field === "price" ? Number(val) : Number(item.price);
-      item.amount = (q || 0) * (p || 0);
+      const gross = (q || 0) * (p || 0);
+      const discPct = field === "discount_percent" ? Number(val) : Number(item.discount_percent || 0);
+      const discAmt = field === "discount" ? Number(val) : Number(item.discount || 0);
+      const appliedDisc = discPct > 0 ? roundMoney2((gross * discPct) / 100) : roundMoney2(discAmt);
+      item.amount = roundMoney2(Math.max(0, gross - appliedDisc));
     }
-    newItems[index] = item;
+    newBaseItems[index] = item;
 
-    const fin = calculateTotals(newItems, currentQuote.is_maharashtra);
-    const updated: Quotation = {
-      ...currentQuote,
-      items: newItems,
-      ...fin,
-    };
-    onUpdateQuote(updated);
+    if (manualPackagingItems.length === 0) {
+      setPackagingWarning(null);
+    }
+
+    const nextQuote = recalculateQuotationFinancials(
+      { ...currentQuote, items: newBaseItems },
+      { syncItemsAndTotals: true, syncAdvance: true }
+    );
+    onUpdateQuote(nextQuote);
   }
 
   // Add Item
@@ -426,25 +512,219 @@ export default function QuotationSystem({
       price: 0,
       amount: 0,
     };
-    const newItems = [...currentQuote.items, newItem];
-    const fin = calculateTotals(newItems, currentQuote.is_maharashtra);
-    onUpdateQuote({
-      ...currentQuote,
-      items: newItems,
-      ...fin,
-    });
+    const newBaseItems = [...baseCommercialItems, newItem];
+    onUpdateQuote(
+      recalculateQuotationFinancials(
+        { ...currentQuote, items: newBaseItems },
+        { syncItemsAndTotals: true, syncAdvance: true }
+      )
+    );
   }
 
   // Delete Item
   function deleteItem(index: number) {
-    if (currentQuote.items.length <= 1) return;
-    const newItems = currentQuote.items.filter((_, i) => i !== index);
-    const fin = calculateTotals(newItems, currentQuote.is_maharashtra);
-    onUpdateQuote({
-      ...currentQuote,
-      items: newItems,
-      ...fin,
-    });
+    if (baseCommercialItems.length <= 1) return;
+    const newBaseItems = baseCommercialItems.filter((_, i) => i !== index);
+    setPackagingWarning(null);
+    onUpdateQuote(
+      recalculateQuotationFinancials(
+        { ...currentQuote, items: newBaseItems },
+        { syncItemsAndTotals: true, syncAdvance: true }
+      )
+    );
+  }
+
+  // Packaging Charges Handlers
+  function handlePackagingModeChange(nextMode: PackagingChargeMode) {
+    if (nextMode !== "not_applicable" && manualPackagingItems.length > 0) {
+      const manualTitle = String(manualPackagingItems[0].name || "Packaging").split(/\r?\n/)[0].trim();
+      setPackagingWarning(
+        `Existing manual packaging line item detected ("${manualTitle}"). Remove or rename it first to enable automated Packaging Charges and avoid double charging.`
+      );
+      return;
+    }
+    setPackagingWarning(null);
+    const nextPercent =
+      nextMode === "percentage"
+        ? currentQuote.packaging_percent !== undefined && Number(currentQuote.packaging_percent) > 0
+          ? Number(currentQuote.packaging_percent)
+          : DEFAULT_PACKAGING_PERCENT
+        : packagingPercent;
+    onUpdateQuote(
+      recalculateQuotationFinancials(
+        {
+          ...currentQuote,
+          items: baseCommercialItems,
+          packaging_mode: nextMode,
+          packaging_percent: nextPercent,
+        },
+        { syncItemsAndTotals: true, syncAdvance: true }
+      )
+    );
+  }
+
+  function handlePackagingPercentChange(rawVal: string) {
+    if (manualPackagingItems.length > 0) return;
+    const parsed = rawVal === "" ? 0 : Math.min(100, Math.max(0, Number(rawVal) || 0));
+    setPackagingWarning(null);
+    onUpdateQuote(
+      recalculateQuotationFinancials(
+        {
+          ...currentQuote,
+          items: baseCommercialItems,
+          packaging_mode: "percentage",
+          packaging_percent: parsed,
+        },
+        { syncItemsAndTotals: true, syncAdvance: true }
+      )
+    );
+  }
+
+  function handlePackagingFixedAmountChange(rawVal: string) {
+    if (manualPackagingItems.length > 0) return;
+    const parsed = rawVal === "" ? 0 : roundMoney2(Math.max(0, Number(rawVal) || 0));
+    setPackagingWarning(null);
+    onUpdateQuote(
+      recalculateQuotationFinancials(
+        {
+          ...currentQuote,
+          items: baseCommercialItems,
+          packaging_mode: "fixed",
+          packaging_amount: parsed,
+        },
+        { syncItemsAndTotals: true, syncAdvance: true }
+      )
+    );
+  }
+
+  function handlePackagingHsnChange(rawHsn: string) {
+    if (manualPackagingItems.length > 0) return;
+    onUpdateQuote(
+      recalculateQuotationFinancials(
+        {
+          ...currentQuote,
+          items: baseCommercialItems,
+          packaging_hsn: rawHsn,
+        },
+        { syncItemsAndTotals: true, syncAdvance: true }
+      )
+    );
+  }
+
+  // Advance Percentage / Fixed Amount Handlers
+  function handleAdvanceModeChange(nextMode: AdvanceCalculationMode) {
+    setAdvanceValidationError(null);
+    const grandTotal = Number(currentQuote.total) || 0;
+    let nextPct = advancePercent;
+    if (nextMode === "percentage") {
+      if (
+        (currentQuote.advance_percent === undefined || Number(currentQuote.advance_percent) === 0) &&
+        grandTotal > 0 &&
+        Number(currentQuote.advance_received) > 0
+      ) {
+        nextPct = Math.min(
+          100,
+          Math.max(0, roundMoney2((Number(currentQuote.advance_received) / grandTotal) * 100))
+        );
+      }
+    }
+    onUpdateQuote(
+      recalculateQuotationFinancials(
+        {
+          ...currentQuote,
+          advance_mode: nextMode,
+          advance_percent: nextPct,
+        },
+        { syncItemsAndTotals: false, syncAdvance: true }
+      )
+    );
+  }
+
+  function handleAdvancePercentChange(rawVal: string) {
+    if (rawVal === "") {
+      setAdvanceValidationError(null);
+      onUpdateQuote(
+        recalculateQuotationFinancials(
+          { ...currentQuote, advance_mode: "percentage", advance_percent: 0 },
+          { syncItemsAndTotals: false, syncAdvance: true }
+        )
+      );
+      return;
+    }
+    const num = Number(rawVal);
+    if (!Number.isFinite(num)) return;
+    if (num < 0) {
+      setAdvanceValidationError("Advance percentage cannot be less than 0%.");
+      onUpdateQuote(
+        recalculateQuotationFinancials(
+          { ...currentQuote, advance_mode: "percentage", advance_percent: 0 },
+          { syncItemsAndTotals: false, syncAdvance: true }
+        )
+      );
+      return;
+    }
+    if (num > 100) {
+      setAdvanceValidationError("Advance percentage cannot exceed 100% (capped at 100%).");
+      onUpdateQuote(
+        recalculateQuotationFinancials(
+          { ...currentQuote, advance_mode: "percentage", advance_percent: 100 },
+          { syncItemsAndTotals: false, syncAdvance: true }
+        )
+      );
+      return;
+    }
+    setAdvanceValidationError(null);
+    onUpdateQuote(
+      recalculateQuotationFinancials(
+        { ...currentQuote, advance_mode: "percentage", advance_percent: roundMoney2(num) },
+        { syncItemsAndTotals: false, syncAdvance: true }
+      )
+    );
+  }
+
+  function handleFixedAdvanceChange(rawVal: string) {
+    const grandTotal = Number(currentQuote.total) || 0;
+    if (rawVal === "") {
+      setAdvanceValidationError(null);
+      onUpdateQuote(
+        recalculateQuotationFinancials(
+          { ...currentQuote, advance_mode: "fixed", advance_received: 0 },
+          { syncItemsAndTotals: false, syncAdvance: true }
+        )
+      );
+      return;
+    }
+    const num = Number(rawVal);
+    if (!Number.isFinite(num)) return;
+    if (num < 0) {
+      setAdvanceValidationError("Advance amount cannot be negative.");
+      onUpdateQuote(
+        recalculateQuotationFinancials(
+          { ...currentQuote, advance_mode: "fixed", advance_received: 0 },
+          { syncItemsAndTotals: false, syncAdvance: true }
+        )
+      );
+      return;
+    }
+    if (num > grandTotal) {
+      setAdvanceValidationError(
+        `Advance amount (${inr.format(num)}) cannot exceed Grand Total (${inr.format(grandTotal)}). Capped at Grand Total.`
+      );
+      onUpdateQuote(
+        recalculateQuotationFinancials(
+          { ...currentQuote, advance_mode: "fixed", advance_received: roundMoney2(grandTotal) },
+          { syncItemsAndTotals: false, syncAdvance: true }
+        )
+      );
+      return;
+    }
+    setAdvanceValidationError(null);
+    onUpdateQuote(
+      recalculateQuotationFinancials(
+        { ...currentQuote, advance_mode: "fixed", advance_received: roundMoney2(num) },
+        { syncItemsAndTotals: false, syncAdvance: true }
+      )
+    );
   }
 
   // Apply Spec Profile to Quote
@@ -458,7 +738,32 @@ export default function QuotationSystem({
 
   // Save / Update Quotation (VBA SaveQuotationToDB equivalent)
   function handleSave() {
-    onSaveQuote(currentQuote);
+    const grandTotal = Number(currentQuote.total) || 0;
+    const rawAdv = Number(currentQuote.advance_received) || 0;
+    if (rawAdv < 0) {
+      setAdvanceValidationError("Advance amount cannot be negative.");
+      setStatusMessage("Status: Validation Error - Advance cannot be negative");
+      return;
+    }
+    if (advanceMode === "percentage" && (advancePercent < 0 || advancePercent > 100)) {
+      setAdvanceValidationError("Advance percentage must be between 0% and 100%.");
+      setStatusMessage("Status: Validation Error - Invalid Advance %");
+      return;
+    }
+
+    const quoteToSave =
+      packagingMode !== "not_applicable" || advanceMode === "percentage"
+        ? recalculateQuotationFinancials(currentQuote, {
+            syncItemsAndTotals: packagingMode !== "not_applicable",
+            syncAdvance: true,
+          })
+        : {
+            ...currentQuote,
+            balance_amount: roundMoney2(Math.max(0, grandTotal - rawAdv)),
+          };
+
+    onUpdateQuote(quoteToSave);
+    onSaveQuote(quoteToSave);
 
     // If client is new or updated, ensure it is available in local client directory
     if (currentQuote.client_name && currentQuote.client_name.trim()) {
@@ -1233,7 +1538,7 @@ export default function QuotationSystem({
             <div className={`${cardBg} border rounded-xl p-5 space-y-4`}>
               <div className="flex items-center justify-between border-b pb-2">
                 <h3 className={`text-xs font-black uppercase tracking-wider ${isDark ? "text-white" : "text-zinc-900"}`}>
-                  COMMERCIAL LINE ITEMS ({currentQuote.items.length})
+                  COMMERCIAL LINE ITEMS ({baseCommercialItems.length})
                 </h3>
                 <button
                   onClick={addItem}
@@ -1260,7 +1565,7 @@ export default function QuotationSystem({
                     </tr>
                   </thead>
                   <tbody className={`divide-y ${isDark ? "divide-zinc-800" : "divide-zinc-200"}`}>
-                    {currentQuote.items.map((it, idx) => (
+                    {baseCommercialItems.map((it, idx) => (
                       <tr key={it.id || idx} className={isDark ? "hover:bg-zinc-900/40" : "hover:bg-zinc-50"}>
                         <td className={`py-2 px-3 text-center font-bold ${labelColor}`}>
                           {idx + 1}
@@ -1350,7 +1655,7 @@ export default function QuotationSystem({
                           {inr.format(it.amount || 0)}
                         </td>
                         <td className="py-2 px-2 text-center">
-                          {currentQuote.items.length > 1 && (
+                          {baseCommercialItems.length > 1 && (
                             <button
                               onClick={() => deleteItem(idx)}
                               className="text-zinc-500 hover:text-red-500 p-1 transition cursor-pointer"
@@ -1364,6 +1669,164 @@ export default function QuotationSystem({
                     ))}
                   </tbody>
                 </table>
+              </div>
+
+              {/* Compact Packaging Charges Automation Provision */}
+              <div
+                data-testid="aquote-packaging-section"
+                className={`border rounded-lg p-3.5 space-y-2.5 ${
+                  isDark ? "border-zinc-800 bg-zinc-950/60" : "border-zinc-200 bg-zinc-50/70"
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Package className="w-3.5 h-3.5 text-[#52525B] dark:text-[#A1A1AA] shrink-0" />
+                    <span className="text-[12px] leading-[16px] font-semibold text-[#18181B] dark:text-[#E4E4E7]">
+                      Packaging Charges
+                    </span>
+                  </div>
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-[5px] border border-[#E4E4E7] dark:border-[#303036] bg-[#FFFFFF] dark:bg-[#18181B] text-[11px] leading-[15px] font-mono text-[#52525B] dark:text-[#A1A1AA]">
+                    {packagingMode === "not_applicable"
+                      ? "Not Applicable"
+                      : `${packagingCalc.description} • ${inr.format(packagingCalc.amount)}`}
+                  </span>
+                </div>
+
+                {(manualPackagingItems.length > 0 || packagingWarning) && (
+                  <div
+                    data-testid="packaging-manual-warning"
+                    className="flex items-start gap-2 rounded-[6px] border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] leading-[16px] text-amber-700 dark:text-amber-300"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    <span>
+                      {packagingWarning ||
+                        `Manual packaging line item detected in Commercial Line Items ("${String(manualPackagingItems[0]?.name || "Packaging").split(/\r?\n/)[0].trim()}"). Automated packaging charges remain disabled to avoid double charging.`}
+                    </span>
+                  </div>
+                )}
+
+                <div
+                  className={`grid grid-cols-1 ${
+                    packagingMode === "not_applicable" ? "sm:grid-cols-3" : "sm:grid-cols-2 lg:grid-cols-4"
+                  } gap-3 text-xs`}
+                >
+                  <div>
+                    <label
+                      htmlFor="aquote-packaging-mode"
+                      className={`block text-[11px] font-medium mb-1 ${labelColor}`}
+                    >
+                      Calculation Mode
+                    </label>
+                    <select
+                      id="aquote-packaging-mode"
+                      aria-label="Packaging Charges Mode"
+                      value={packagingMode}
+                      onChange={(e) => handlePackagingModeChange(e.target.value as PackagingChargeMode)}
+                      className={`w-full ${inputBg} border rounded-[6px] min-h-[34px] md:h-[32px] px-2.5 text-[12px] cursor-pointer`}
+                    >
+                      <option value="not_applicable">Not Applicable</option>
+                      <option value="percentage">Percentage (%)</option>
+                      <option value="fixed">Fixed Amount (₹)</option>
+                    </select>
+                  </div>
+
+                  {packagingMode === "percentage" ? (
+                    <div>
+                      <label
+                        htmlFor="aquote-packaging-percent"
+                        className={`block text-[11px] font-medium mb-1 ${labelColor}`}
+                      >
+                        Packaging Percentage (%)
+                      </label>
+                      <input
+                        id="aquote-packaging-percent"
+                        aria-label="Packaging Percentage"
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="0.01"
+                        disabled={manualPackagingItems.length > 0}
+                        value={packagingPercent}
+                        onChange={(e) => handlePackagingPercentChange(e.target.value)}
+                        className={`w-full ${inputBg} border rounded-[6px] min-h-[34px] md:h-[32px] px-2.5 font-mono text-[12px]`}
+                      />
+                    </div>
+                  ) : packagingMode === "fixed" ? (
+                    <div>
+                      <label
+                        htmlFor="aquote-packaging-amount"
+                        className={`block text-[11px] font-medium mb-1 ${labelColor}`}
+                      >
+                        Fixed Packaging Amount (₹)
+                      </label>
+                      <input
+                        id="aquote-packaging-amount"
+                        aria-label="Fixed Packaging Amount"
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        disabled={manualPackagingItems.length > 0}
+                        value={packagingFixedAmount}
+                        onChange={(e) => handlePackagingFixedAmountChange(e.target.value)}
+                        className={`w-full ${inputBg} border rounded-[6px] min-h-[34px] md:h-[32px] px-2.5 font-mono text-[12px]`}
+                      />
+                    </div>
+                  ) : (
+                    <div className="flex flex-col justify-end">
+                      <span className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] min-h-[32px] flex items-center">
+                        Excluded from quotation totals
+                      </span>
+                    </div>
+                  )}
+
+                  {packagingMode !== "not_applicable" && (
+                    <div>
+                      <label
+                        htmlFor="aquote-packaging-hsn"
+                        className={`block text-[11px] font-medium mb-1 ${labelColor}`}
+                      >
+                        Packaging HSN / SAC (18% GST)
+                      </label>
+                      <input
+                        id="aquote-packaging-hsn"
+                        aria-label="Packaging HSN/SAC"
+                        type="text"
+                        disabled={manualPackagingItems.length > 0}
+                        value={currentQuote.packaging_hsn ?? ""}
+                        placeholder={packagingCalc.hsnInfo.hsn ? `Auto: ${packagingCalc.hsnInfo.hsn}` : "Auto (73262090) / 998540"}
+                        onChange={(e) => handlePackagingHsnChange(e.target.value)}
+                        className={`w-full ${inputBg} border rounded-[6px] min-h-[34px] md:h-[32px] px-2.5 font-mono text-[12px]`}
+                      />
+                    </div>
+                  )}
+
+                  <div>
+                    <label
+                      htmlFor="aquote-packaging-calculated"
+                      className={`block text-[11px] font-medium mb-1 ${labelColor}`}
+                    >
+                      Calculated Packaging (Before GST)
+                    </label>
+                    <input
+                      id="aquote-packaging-calculated"
+                      aria-label="Calculated Packaging Amount"
+                      type="text"
+                      readOnly
+                      value={inr.format(packagingCalc.amount || 0)}
+                      className={`w-full ${inputBg} border rounded-[6px] min-h-[34px] md:h-[32px] px-2.5 font-mono font-semibold text-[12px] cursor-not-allowed opacity-90`}
+                    />
+                  </div>
+                </div>
+
+                {packagingMode !== "not_applicable" && packagingCalc.hsnInfo.warning && (
+                  <div
+                    data-testid="packaging-hsn-notice"
+                    className="flex items-start gap-2 rounded-[6px] border border-[#E4E4E7] dark:border-[#303036] bg-[#FFFFFF] dark:bg-[#18181B] px-3 py-1.5 text-[11px] leading-[16px] text-[#52525B] dark:text-[#A1A1AA]"
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-500" />
+                    <span>{packagingCalc.hsnInfo.warning}</span>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1390,6 +1853,18 @@ export default function QuotationSystem({
                 <h4 className={`font-bold uppercase tracking-wider text-xs border-b pb-2 ${isDark ? "text-white border-zinc-800" : "text-zinc-900 border-zinc-200"}`}>
                   FINANCIAL TOTALS & TAX BREAKDOWN
                 </h4>
+                {packagingMode !== "not_applicable" && packagingCalc.amount > 0 && (
+                  <>
+                    <div className={`flex justify-between ${labelColor}`}>
+                      <span>Commercial Items Basic Total:</span>
+                      <span className="font-mono">{inr.format(baseBasicTotal)}</span>
+                    </div>
+                    <div className={`flex justify-between ${labelColor}`}>
+                      <span>{packagingCalc.description}:</span>
+                      <span className="font-mono">{inr.format(packagingCalc.amount)}</span>
+                    </div>
+                  </>
+                )}
                 <div className={`flex justify-between ${labelColor}`}>
                   <span>Sub Total:</span>
                   <span className={`font-mono font-bold ${isDark ? "text-white" : "text-zinc-900"}`}>{inr.format(currentQuote.subtotal || 0)}</span>
@@ -1578,35 +2053,119 @@ export default function QuotationSystem({
                   />
                 </div>
 
-                {/* 10. Advance Received (₹) */}
-                <div>
-                  <label className={`block text-[11px] font-semibold ${labelColor} mb-1`}>
-                    Advance Received (₹)
-                  </label>
-                  <input
-                    type="number"
-                    value={currentQuote.advance_received !== undefined ? currentQuote.advance_received : ""}
-                    onChange={(e) => updateField("advance_received", Number(e.target.value) || 0)}
-                    placeholder="0"
-                    className={`w-full ${inputBg} border rounded px-2.5 py-1.5 font-mono font-bold text-emerald-400`}
-                  />
+                {/* 10. Advance Mode & Percentage */}
+                <div data-testid="aquote-advance-mode-cell">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className={`block text-[11px] font-semibold ${labelColor}`}>
+                      Advance Mode
+                    </label>
+                    <div className="inline-flex rounded-[5px] border border-[#D4D4D8] dark:border-[#38383D] overflow-hidden">
+                      <button
+                        type="button"
+                        aria-pressed={advanceMode === "percentage"}
+                        onClick={() => handleAdvanceModeChange("percentage")}
+                        className={`px-2 py-0.5 text-[11px] font-medium cursor-pointer transition-colors ${
+                          advanceMode === "percentage"
+                            ? "bg-[#18181B] text-white dark:bg-[#E4E4E7] dark:text-[#18181B]"
+                            : "bg-transparent text-[#52525B] dark:text-[#A1A1AA] hover:bg-[#F4F4F5] dark:hover:bg-[#202023]"
+                        }`}
+                      >
+                        %
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={advanceMode === "fixed"}
+                        onClick={() => handleAdvanceModeChange("fixed")}
+                        className={`px-2 py-0.5 text-[11px] font-medium cursor-pointer transition-colors border-l border-[#D4D4D8] dark:border-[#38383D] ${
+                          advanceMode === "fixed"
+                            ? "bg-[#18181B] text-white dark:bg-[#E4E4E7] dark:text-[#18181B]"
+                            : "bg-transparent text-[#52525B] dark:text-[#A1A1AA] hover:bg-[#F4F4F5] dark:hover:bg-[#202023]"
+                        }`}
+                      >
+                        ₹
+                      </button>
+                    </div>
+                  </div>
+                  {advanceMode === "percentage" ? (
+                    <input
+                      type="number"
+                      aria-label="Advance Percentage"
+                      min="0"
+                      max="100"
+                      step="0.01"
+                      value={advancePercent}
+                      onChange={(e) => handleAdvancePercentChange(e.target.value)}
+                      placeholder="0–100%"
+                      className={`w-full ${inputBg} border rounded px-2.5 py-1.5 font-mono font-semibold`}
+                    />
+                  ) : (
+                    <div
+                      className={`w-full ${inputBg} border rounded px-2.5 py-1.5 font-mono text-[11px] text-[#52525B] dark:text-[#A1A1AA] flex items-center justify-between min-h-[30px]`}
+                      data-testid="aquote-advance-equiv-pct"
+                    >
+                      <span>Fixed Entry</span>
+                      <span>
+                        {(Number(currentQuote.total) || 0) > 0
+                          ? `≈ ${advanceCalc.equivalentPercent}%`
+                          : "—"}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
-                {/* 11. Calculated Balance (₹) */}
+                {/* 11. Expected / Requested Advance (₹) */}
+                <div>
+                  <label className={`block text-[11px] font-semibold ${labelColor} mb-1`}>
+                    {advanceMode === "percentage"
+                      ? `Expected Advance (${advanceCalc.advancePercent}%)`
+                      : "Expected Advance (₹)"}
+                  </label>
+                  {advanceMode === "percentage" ? (
+                    <input
+                      type="text"
+                      aria-label="Calculated Advance Amount"
+                      readOnly
+                      value={inr.format(advanceCalc.advanceAmount)}
+                      className={`w-full ${inputBg} border rounded px-2.5 py-1.5 font-mono font-bold text-emerald-500 cursor-not-allowed opacity-90`}
+                    />
+                  ) : (
+                    <input
+                      type="number"
+                      aria-label="Advance Amount"
+                      min="0"
+                      step="0.01"
+                      value={currentQuote.advance_received !== undefined ? currentQuote.advance_received : ""}
+                      onChange={(e) => handleFixedAdvanceChange(e.target.value)}
+                      placeholder="0"
+                      className={`w-full ${inputBg} border rounded px-2.5 py-1.5 font-mono font-bold text-emerald-400`}
+                    />
+                  )}
+                  {historicalAdvanceNotice && (
+                    <p
+                      data-testid="advance-validation-error"
+                      className="mt-1 text-[11px] leading-tight text-amber-600 dark:text-amber-400"
+                    >
+                      {historicalAdvanceNotice}
+                    </p>
+                  )}
+                </div>
+
+                {/* 12. Calculated Balance (₹) */}
                 <div>
                   <label className={`block text-[11px] font-semibold ${labelColor} mb-1`}>
                     Calculated Balance (₹)
                   </label>
                   <input
                     type="text"
+                    aria-label="Calculated Balance"
                     readOnly
-                    value={inr.format(Math.max(0, (currentQuote.total || 0) - (Number(currentQuote.advance_received) || 0)))}
+                    value={inr.format(advanceCalc.balanceAmount)}
                     className={`w-full ${inputBg} border rounded px-2.5 py-1.5 font-mono font-bold text-amber-400 cursor-not-allowed opacity-90`}
                   />
                 </div>
 
-                {/* 11. Payment Terms (Only Advance and Immediate) */}
-                <div className="sm:col-span-2">
+                {/* 13. Payment Terms (Only Advance and Immediate) */}
+                <div className="sm:col-span-2 lg:col-span-1">
                   <div className="flex items-center justify-between mb-1">
                     <label className={`block text-[11px] font-semibold ${labelColor}`}>
                       Payment Terms
@@ -1630,8 +2189,8 @@ export default function QuotationSystem({
                   </select>
                 </div>
 
-                {/* 12. Ship To Address */}
-                <div className="sm:col-span-4">
+                {/* 14. Ship To Address */}
+                <div className="sm:col-span-2 lg:col-span-4">
                   <label className={`block text-[11px] font-semibold ${labelColor} mb-1`}>
                     Ship To / Consignee Delivery Address
                   </label>
