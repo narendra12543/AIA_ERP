@@ -332,6 +332,14 @@ export default function QuotationSystem({
   const [isSavingQuote, setIsSavingQuote] = useState(false);
   const [isPrintingPdf, setIsPrintingPdf] = useState(false);
   const commercialItemRefs = useRef<Record<number, HTMLTextAreaElement | null>>({});
+  const tabButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  useEffect(() => {
+    const activeBtn = tabButtonRefs.current[activeTab];
+    if (activeBtn && typeof activeBtn.scrollIntoView === "function") {
+      activeBtn.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
+    }
+  }, [activeTab]);
 
   // Handle direct field updates with VBA auto-sync logic
   function updateField<K extends keyof Quotation>(key: K, val: Quotation[K]) {
@@ -513,97 +521,97 @@ export default function QuotationSystem({
     ? "bg-black border-zinc-700 text-white placeholder-zinc-500 focus:border-zinc-500"
     : "bg-white border-zinc-300 text-zinc-900 placeholder-zinc-400 focus:border-blue-500";
   const labelColor = isDark ? "text-zinc-200 font-semibold" : "text-zinc-800 font-bold";
-  const navBg = isDark ? "bg-[#09090b] border-zinc-800" : "bg-white border-zinc-200";
+  const navBg = isDark ? "bg-[#18181B] border-[#303036]" : "bg-[#FFFFFF] border-[#E4E4E7]";
+  const quoteTabBtnClass = (isActive: boolean) =>
+    `inline-flex items-center justify-center gap-1.5 h-[31px] px-2.5 rounded-[6px] font-sans text-[12px] leading-[16px] font-medium whitespace-nowrap shrink-0 select-none touch-manipulation transition-colors cursor-pointer ${
+      isActive
+        ? "bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D]"
+        : "bg-transparent text-[#52525B] dark:text-[#A1A1AA] border border-transparent hover:bg-[#F4F4F5] dark:hover:bg-[#202023] hover:text-[#18181B] dark:hover:text-[#E4E4E7] hover:border-[#E4E4E7] dark:hover:border-[#303036]"
+    }`;
 
   return (
-    <div className="w-full flex-1 flex flex-col space-y-4">
+    <div className="w-full flex-1 flex flex-col">
       {/* ============================================================ */}
       {/* SUB-TABS NAVIGATION BAR                                      */}
       {/* ============================================================ */}
-      <div className={`${navBg} border-b px-3 sm:px-6 pt-2 sticky top-16 z-20 flex items-center justify-between no-print overflow-x-auto gap-4`}>
-        <div className="flex items-center gap-1 text-xs font-semibold whitespace-nowrap">
+      <div className={`${navBg} border-b px-3 sm:px-5 py-1.5 sticky top-16 z-20 flex items-center no-print min-w-0 max-w-full`}>
+        <div
+          role="tablist"
+          aria-label="Quotation sections"
+          className="flex items-center gap-1.5 overflow-x-auto no-scrollbar w-full max-w-full overscroll-x-contain"
+        >
           {/* Tab 1: Dashboard */}
           <button
+            ref={(el) => {
+              tabButtonRefs.current.dashboard = el;
+            }}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "dashboard"}
             onClick={() => setActiveTab("dashboard")}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-t-lg transition border-b-2 font-bold cursor-pointer ${
-              activeTab === "dashboard"
-                ? isDark
-                  ? "border-emerald-500 text-emerald-400 bg-zinc-900/70"
-                  : "border-blue-600 text-blue-600 bg-blue-50/50"
-                : isDark
-                ? "border-transparent text-zinc-400 hover:text-white"
-                : "border-transparent text-zinc-600 hover:text-black"
-            }`}
+            className={quoteTabBtnClass(activeTab === "dashboard")}
           >
-            <Settings className="w-4 h-4" />
+            <Settings className="w-3.5 h-3.5 shrink-0" />
             <span>Dashboard</span>
           </button>
 
           {/* Tab 2: Page 1 (Technical) */}
           <button
+            ref={(el) => {
+              tabButtonRefs.current.page1 = el;
+            }}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "page1"}
             onClick={() => setActiveTab("page1")}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-t-lg transition border-b-2 font-bold cursor-pointer ${
-              activeTab === "page1"
-                ? isDark
-                  ? "border-blue-500 text-blue-400 bg-zinc-900/70"
-                  : "border-blue-600 text-blue-600 bg-blue-50/50"
-                : isDark
-                ? "border-transparent text-zinc-400 hover:text-white"
-                : "border-transparent text-zinc-600 hover:text-black"
-            }`}
+            className={quoteTabBtnClass(activeTab === "page1")}
           >
-            <Layers className="w-4 h-4" />
+            <Layers className="w-3.5 h-3.5 shrink-0" />
             <span>Page 1 (Technical)</span>
           </button>
 
           {/* Tab 3: Table 2 (Commercial Offer) */}
           <button
+            ref={(el) => {
+              tabButtonRefs.current.table2 = el;
+            }}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "table2"}
             onClick={() => setActiveTab("table2")}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-t-lg transition border-b-2 font-bold cursor-pointer ${
-              activeTab === "table2"
-                ? isDark
-                  ? "border-emerald-500 text-emerald-400 bg-zinc-900/70"
-                  : "border-emerald-600 text-emerald-600 bg-emerald-50/50"
-                : isDark
-                ? "border-transparent text-zinc-400 hover:text-white"
-                : "border-transparent text-zinc-600 hover:text-black"
-            }`}
+            className={quoteTabBtnClass(activeTab === "table2")}
           >
-            <Receipt className="w-4 h-4" />
+            <Receipt className="w-3.5 h-3.5 shrink-0" />
             <span>Commercial Offer</span>
           </button>
 
           {/* Tab 4: Proforma Invoice */}
           <button
+            ref={(el) => {
+              tabButtonRefs.current.pi = el;
+            }}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "pi"}
             onClick={() => setActiveTab("pi")}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-t-lg transition border-b-2 font-bold cursor-pointer ${
-              activeTab === "pi"
-                ? isDark
-                  ? "border-purple-500 text-purple-400 bg-zinc-900/70"
-                  : "border-purple-600 text-purple-600 bg-purple-50/50"
-                : isDark
-                ? "border-transparent text-zinc-400 hover:text-white"
-                : "border-transparent text-zinc-600 hover:text-black"
-            }`}
+            className={quoteTabBtnClass(activeTab === "pi")}
           >
-            <FileCheck className="w-4 h-4" />
+            <FileCheck className="w-3.5 h-3.5 shrink-0" />
             <span>Proforma Invoice</span>
           </button>
 
           {/* Tab 5: Tax Invoice */}
           <button
+            ref={(el) => {
+              tabButtonRefs.current.ti = el;
+            }}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "ti"}
             onClick={() => setActiveTab("ti")}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-t-lg transition border-b-2 font-bold cursor-pointer ${
-              activeTab === "ti"
-                ? isDark
-                  ? "border-emerald-500 text-emerald-400 bg-zinc-900/70"
-                  : "border-emerald-600 text-emerald-600 bg-emerald-50/50"
-                : isDark
-                ? "border-transparent text-zinc-400 hover:text-white"
-                : "border-transparent text-zinc-600 hover:text-black"
-            }`}
+            className={quoteTabBtnClass(activeTab === "ti")}
           >
-            <FileText className="w-4 h-4" />
+            <FileText className="w-3.5 h-3.5 shrink-0" />
             <span>Tax Invoice</span>
           </button>
 
@@ -643,18 +651,16 @@ export default function QuotationSystem({
 
           {/* Tab 8: Spec Profiles */}
           <button
+            ref={(el) => {
+              tabButtonRefs.current.spec_profiles = el;
+            }}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "spec_profiles"}
             onClick={() => setActiveTab("spec_profiles")}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-t-lg transition border-b-2 font-bold cursor-pointer ${
-              activeTab === "spec_profiles"
-                ? isDark
-                  ? "border-cyan-500 text-cyan-400 bg-zinc-900/70"
-                  : "border-cyan-600 text-cyan-600 bg-cyan-50/50"
-                : isDark
-                ? "border-transparent text-zinc-400 hover:text-white"
-                : "border-transparent text-zinc-600 hover:text-black"
-            }`}
+            className={quoteTabBtnClass(activeTab === "spec_profiles")}
           >
-            <FileCode2 className="w-4 h-4" />
+            <FileCode2 className="w-3.5 h-3.5 shrink-0" />
             <span>Spec Profiles</span>
           </button>
         </div>
@@ -712,23 +718,29 @@ export default function QuotationSystem({
           <div className="w-full space-y-3">
             {/* Top Status & Action Bar */}
             <div className={`flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 p-3 ${cardBg} border rounded-[6px]`}>
-              <div className="flex items-center gap-2 flex-wrap min-w-0">
-                <span className={`text-[12px] font-medium ${labelColor} whitespace-nowrap`}>
-                  Status
-                </span>
-                <span className="px-2.5 py-1 rounded-[5px] bg-[#F4F4F5] dark:bg-[#202023] text-[#52525B] dark:text-[#A1A1AA] border border-[#E4E4E7] dark:border-[#303036] text-[12px] font-medium whitespace-nowrap">
-                  {statusMessage}
-                </span>
+              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2 min-w-0">
+                  <span className="text-[12px] leading-[16px] font-medium text-[#52525B] dark:text-[#A1A1AA] whitespace-nowrap shrink-0">
+                    Status
+                  </span>
+                  <span className="inline-flex items-center px-2.5 py-1 rounded-[5px] bg-[#F4F4F5] dark:bg-[#202023] text-[#18181B] dark:text-[#E4E4E7] border border-[#E4E4E7] dark:border-[#303036] text-[12px] leading-[16px] font-medium whitespace-nowrap w-fit max-w-full truncate">
+                    {statusMessage.replace(/^Status:\s*/i, "")}
+                  </span>
+                </div>
 
                 {/* Select Existing Quotation */}
-                <div className="flex items-center gap-2 sm:ml-1 min-w-0">
-                  <span className={`text-[12px] font-medium ${labelColor} whitespace-nowrap`}>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2 min-w-0 flex-1 sm:max-w-[340px]">
+                  <label
+                    htmlFor="aquote-select-existing"
+                    className="text-[12px] leading-[16px] font-medium text-[#52525B] dark:text-[#A1A1AA] whitespace-nowrap shrink-0"
+                  >
                     Select Existing
-                  </span>
+                  </label>
                   <select
+                    id="aquote-select-existing"
                     value={currentQuote.quotation_no}
                     onChange={(e) => handleSelectQuoteNo(e.target.value)}
-                    className={`${inputBg} border rounded-[6px] h-[32px] px-2.5 text-[13px] max-w-[230px] truncate`}
+                    className={`${inputBg} border rounded-[6px] h-[38px] md:h-[32px] px-2.5 text-[16px] md:text-[13px] w-full sm:flex-1 min-w-0 truncate`}
                   >
                     {[...allQuotations].sort(sortQuotationsDesc).map((q) => (
                       <option key={q.quotation_no} value={q.quotation_no}>
