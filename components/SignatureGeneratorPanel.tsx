@@ -230,10 +230,10 @@ export default function SignatureGeneratorPanel({
     }
   };
 
-  const cardCls = isDark ? "bg-[#17181B] border-[#2A2C30] text-[#F4F4F5]" : "bg-white border-[#E2E4E8] text-[#18181B]";
-  const subCls = isDark ? "bg-[#1D1F23] border-[#2A2C30]" : "bg-[#F7F8FA] border-[#E2E4E8]";
-  const inputCls = isDark ? "bg-black border-zinc-700 text-white" : "bg-white border-zinc-300 text-zinc-900";
-  const mutedCls = isDark ? "text-[#A1A1AA]" : "text-[#71717A]";
+  const cardCls = isDark ? "bg-[#101010] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]";
+  const subCls = isDark ? "bg-[#181818] border-[#363636]" : "bg-[#F5F5F5] border-[#DADADA]";
+  const inputCls = isDark ? "bg-[#080808] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]";
+  const mutedCls = isDark ? "text-[#B5B5B5]" : "text-[#525252]";
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">

@@ -114,19 +114,19 @@ export default function PasswordChangeModal({
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/85 backdrop-blur-sm p-3 sm:p-4">
       <div
         className={`w-full max-w-md rounded-2xl border p-5 sm:p-6 shadow-2xl ${
-          isDark ? "bg-[#09090b] border-zinc-800 text-zinc-100" : "bg-white border-zinc-200 text-zinc-900"
+          isDark ? "bg-[#101010] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]"
         }`}
       >
-        <div className="flex items-start justify-between gap-3 pb-4 border-b border-zinc-800/60 mb-4">
+        <div className={`flex items-start justify-between gap-3 pb-4 border-b mb-4 ${isDark ? "border-[#363636]" : "border-[#DADADA]"}`}>
           <div className="flex items-center gap-3">
-            <div className="p-2 rounded-xl bg-[#F4F4F5] dark:bg-[#202023] border border-[#D4D4D8] dark:border-[#38383D] text-[#52525B] dark:text-[#A1A1AA]">
+            <div className={`p-2 rounded-xl border ${isDark ? "bg-[#181818] border-[#363636] text-[#FFFFFF]" : "bg-[#F5F5F5] border-[#DADADA] text-[#080808]"}`}>
               <KeyRound className="w-5 h-5" />
             </div>
             <div>
               <h2 className="text-sm sm:text-base font-semibold">
                 {forced ? "Mandatory Password Update Required" : "Change Password"}
               </h2>
-              <p className={`text-[11px] mt-0.5 ${isDark ? "text-zinc-400" : "text-zinc-500"}`}>
+              <p className={`text-[11px] mt-0.5 ${isDark ? "text-[#B5B5B5]" : "text-[#525252]"}`}>
                 {forced
                   ? "Your 15-day password validity has expired or an Admin reset was requested."
                   : `Account: ${userEmail || ""}`}
@@ -271,7 +271,7 @@ export default function PasswordChangeModal({
             <button
               type="submit"
               disabled={isSubmitting || !passwordsMatch || newPassword.length < 12}
-              className="flex-1 flex items-center justify-center gap-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-black font-medium py-2.5 px-4 rounded-lg transition cursor-pointer min-h-[42px]"
+              className="flex-1 flex items-center justify-center gap-2 bg-[#080808] dark:bg-[#FFFFFF] hover:bg-[#1A1A1A] dark:hover:bg-[#EAEAEA] disabled:opacity-50 text-[#FFFFFF] dark:text-[#080808] font-medium py-2.5 px-4 rounded-lg transition cursor-pointer min-h-[42px]"
             >
               {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
               <span>{isSubmitting ? "Updating..." : "Update Password & Continue"}</span>

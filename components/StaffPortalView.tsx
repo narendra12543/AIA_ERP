@@ -157,14 +157,14 @@ export default function StaffPortalView({
   const [previewReceipt, setPreviewReceipt] = useState<string | null>(null);
 
   const cardBg = isDark
-    ? "bg-[#17181B] border-[#2A2C30] text-[#F4F4F5]"
-    : "bg-white border-[#E2E4E8] text-[#18181B]";
-  const subCardBg = isDark ? "bg-[#1D1F23] border-[#2A2C30]" : "bg-[#F7F8FA] border-[#E2E4E8]";
+    ? "bg-[#101010] border-[#363636] text-[#FFFFFF]"
+    : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]";
+  const subCardBg = isDark ? "bg-[#181818] border-[#363636]" : "bg-[#F5F5F5] border-[#DADADA]";
   const inputCls = isDark
-    ? "bg-[#101113] border-[#2A2C30] text-[#F4F4F5] placeholder-[#71717A] focus:border-amber-500"
-    : "bg-white border-[#E2E4E8] text-[#18181B] placeholder-[#A1A1AA] focus:border-amber-500";
-  const textMuted = isDark ? "text-[#A1A1AA]" : "text-[#71717A]";
-  const textHeader = isDark ? "text-[#F4F4F5]" : "text-[#18181B]";
+    ? "bg-[#080808] border-[#363636] text-[#FFFFFF] placeholder-[#B5B5B5] focus:border-[#B5B5B5]"
+    : "bg-[#FFFFFF] border-[#DADADA] text-[#080808] placeholder-[#525252] focus:border-[#525252]";
+  const textMuted = isDark ? "text-[#B5B5B5]" : "text-[#525252]";
+  const textHeader = isDark ? "text-[#FFFFFF]" : "text-[#080808]";
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -474,16 +474,16 @@ export default function StaffPortalView({
         description={`${currentUser?.name || "Employee"} • ${formatFYLabel(selectedFY)}`}
         badge={
           profile?.employee_id ? (
-            <span className="text-[11px] leading-[16px] font-medium tabular-nums px-2 py-0.5 rounded-[5px] bg-[#F4F4F5] dark:bg-[#202023] text-[#52525B] dark:text-[#A1A1AA] border border-[#E4E4E7] dark:border-[#303036]">
+            <span className="text-[11px] leading-[16px] font-medium tabular-nums px-2 py-0.5 rounded-[5px] bg-[#F5F5F5] dark:bg-[#181818] text-[#525252] dark:text-[#B5B5B5] border border-[#DADADA] dark:border-[#363636]">
               {profile.employee_id}
             </span>
           ) : undefined
         }
-        className="border-b pb-3 border-[#E4E4E7] dark:border-[#303036]"
+        className="border-b pb-3 border-[#DADADA] dark:border-[#363636]"
         actions={
           <>
             <div className={`flex items-center gap-1.5 border rounded-[6px] h-[32px] px-2.5 text-[12px] ${subCardBg}`}>
-              <Calendar className="w-3.5 h-3.5 text-[#52525B] dark:text-[#A1A1AA] shrink-0" />
+              <Calendar className="w-3.5 h-3.5 text-[#525252] dark:text-[#B5B5B5] shrink-0" />
               <select
                 data-testid="expense-fy-select"
                 value={selectedFY}
@@ -491,11 +491,11 @@ export default function StaffPortalView({
                 className="bg-transparent text-[12px] font-normal focus:outline-none cursor-pointer"
               >
                 {availableFYs.map((fy) => (
-                  <option key={fy} value={fy} className="bg-white dark:bg-[#18181B] text-[#18181B] dark:text-[#E4E4E7]">
+                  <option key={fy} value={fy} className="bg-[#FFFFFF] dark:bg-[#101010] text-[#080808] dark:text-[#FFFFFF]">
                     {fy === currentFY ? `${formatFYLabel(fy)} (Current)` : formatFYLabel(fy)}
                   </option>
                 ))}
-                <option value="ALL" className="bg-white dark:bg-[#18181B] text-[#18181B] dark:text-[#E4E4E7]">All Financial Years</option>
+                <option value="ALL" className="bg-[#FFFFFF] dark:bg-[#101010] text-[#080808] dark:text-[#FFFFFF]">All Financial Years</option>
               </select>
             </div>
 
@@ -508,7 +508,7 @@ export default function StaffPortalView({
                 onChange={(e) => setSelectedMonth(e.target.value)}
                 className="bg-transparent text-[12px] font-normal focus:outline-none cursor-pointer disabled:opacity-50"
               >
-                <option value="ALL" className="bg-white dark:bg-[#18181B] text-[#18181B] dark:text-[#E4E4E7]">
+                <option value="ALL" className="bg-[#FFFFFF] dark:bg-[#101010] text-[#080808] dark:text-[#FFFFFF]">
                   {selectedFY === "ALL" ? "All Months (Select FY)" : "All Months"}
                 </option>
                 {selectedFY !== "ALL" &&
@@ -517,7 +517,7 @@ export default function StaffPortalView({
                       key={m.monthKey}
                       value={m.monthKey}
                       disabled={m.disabled}
-                      className="bg-white dark:bg-[#18181B] text-[#18181B] dark:text-[#E4E4E7] disabled:text-zinc-500"
+                      className="bg-[#FFFFFF] dark:bg-[#101010] text-[#080808] dark:text-[#FFFFFF] disabled:text-zinc-500"
                     >
                       {m.label}{m.isCurrentMonth ? " (Current)" : ""}
                     </option>
@@ -541,7 +541,7 @@ export default function StaffPortalView({
                 resetForm();
                 onTabChange("add_expense");
               }}
-              className={AVEN_SURFACES.neutralBtn}
+              className={AVEN_SURFACES.primaryBtn}
             >
               <Plus className="w-3.5 h-3.5" />
               <span>Quick Expense</span>
@@ -558,14 +558,18 @@ export default function StaffPortalView({
             onClick={() => onTabChange(t.id)}
             className={`shrink-0 px-2.5 h-[30px] rounded-[6px] text-[12px] leading-[16px] font-medium whitespace-nowrap transition-colors cursor-pointer inline-flex items-center gap-1.5 border ${
               activeTab === t.id
-                ? "bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border-[#D4D4D8] dark:border-[#38383D]"
-                : `${subCardBg} ${textMuted} hover:text-[#18181B] dark:hover:text-[#E4E4E7]`
+                ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] border-[#080808] dark:border-[#FFFFFF]"
+                : `bg-transparent border-[#DADADA] dark:border-[#363636] ${textMuted} hover:bg-[#F5F5F5] dark:hover:bg-[#181818] hover:text-[#080808] dark:hover:text-[#FFFFFF]`
             }`}
           >
             <span>{t.label}</span>
             {typeof t.badge === "number" && t.badge > 0 && (
               <span
-                className="text-[11px] leading-[15px] px-1.5 py-0 rounded-[4px] font-medium tabular-nums bg-[#FFFFFF] dark:bg-[#18181B] text-[#52525B] dark:text-[#A1A1AA] border border-[#E4E4E7] dark:border-[#303036]"
+                className={`text-[11px] leading-[15px] px-1.5 py-0 rounded-[4px] font-medium tabular-nums border ${
+                  activeTab === t.id
+                    ? "bg-[#FFFFFF]/15 dark:bg-[#080808]/10 text-[#FFFFFF] dark:text-[#080808] border-white/25 dark:border-black/20"
+                    : "bg-[#F5F5F5] dark:bg-[#181818] text-[#525252] dark:text-[#B5B5B5] border-[#DADADA] dark:border-[#363636]"
+                }`}
               >
                 {t.badge}
               </span>

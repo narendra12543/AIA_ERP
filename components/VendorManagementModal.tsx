@@ -306,11 +306,11 @@ export default function VendorManagementModal({
     e.target.value = "";
   }
 
-  const modalBg = isDark ? "bg-[#09090b] border-zinc-800 text-zinc-100" : "bg-white border-slate-200 text-zinc-900";
-  const cardBg = isDark ? "bg-zinc-900/60 border-zinc-800" : "bg-slate-50 border-slate-200";
+  const modalBg = isDark ? "bg-[#101010] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]";
+  const cardBg = isDark ? "bg-[#181818] border-[#363636]" : "bg-[#F5F5F5] border-[#DADADA]";
   const inputCls = isDark
-    ? "bg-zinc-950 border-zinc-700 text-white placeholder-zinc-500"
-    : "bg-white border-slate-300 text-zinc-900 placeholder-zinc-400";
+    ? "bg-[#080808] border-[#363636] text-[#FFFFFF] placeholder-[#B5B5B5]"
+    : "bg-[#FFFFFF] border-[#DADADA] text-[#080808] placeholder-[#525252]";
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">

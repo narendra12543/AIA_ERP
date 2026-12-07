@@ -37,13 +37,13 @@ export default function SpecProfilesView({
   const [newProfileProduct, setNewProfileProduct] = useState("");
 
   const isDark = theme === "dark";
-  const cardBg = isDark ? "bg-[#09090b] border-zinc-800 text-zinc-100" : "bg-white border-zinc-300 text-zinc-950";
-  const subCardBg = isDark ? "bg-zinc-900/70 border-zinc-800" : "bg-zinc-50 border-zinc-300";
-  const inputBg = isDark ? "bg-black border-zinc-700 text-white placeholder-zinc-400" : "bg-white border-zinc-400 text-zinc-950 placeholder-zinc-500";
-  const textMuted = isDark ? "text-zinc-300" : "text-zinc-700";
-  const textHeader = isDark ? "text-white" : "text-zinc-950";
-  const rowHover = isDark ? "hover:bg-zinc-800/80" : "hover:bg-zinc-200/70";
-  const tableHeaderBg = isDark ? "bg-zinc-900 text-zinc-200 border-zinc-700" : "bg-zinc-200/80 text-zinc-900 border-zinc-300";
+  const cardBg = isDark ? "bg-[#101010] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]";
+  const subCardBg = isDark ? "bg-[#181818] border-[#363636]" : "bg-[#F5F5F5] border-[#DADADA]";
+  const inputBg = isDark ? "bg-[#080808] border-[#363636] text-[#FFFFFF] placeholder-[#B5B5B5]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808] placeholder-[#525252]";
+  const textMuted = isDark ? "text-[#B5B5B5]" : "text-[#525252]";
+  const textHeader = isDark ? "text-[#FFFFFF]" : "text-[#080808]";
+  const rowHover = isDark ? "hover:bg-[#181818]" : "hover:bg-[#F5F5F5]";
+  const tableHeaderBg = isDark ? "bg-[#181818] text-[#B5B5B5] border-[#363636]" : "bg-[#F5F5F5] text-[#525252] border-[#DADADA]";
 
   const filtered = profiles.filter((p) =>
     (p.name || "").toLowerCase().includes(search.toLowerCase())
@@ -263,18 +263,17 @@ export default function SpecProfilesView({
                 <button
                   key={p.name}
                   onClick={() => setSelectedProfileName(p.name || "")}
-                  className={`w-full text-left px-3 py-2 rounded-lg text-xs transition flex items-center justify-between cursor-pointer ${
+                  className={`w-full text-left px-3 py-2 rounded-lg text-xs transition flex items-center justify-between cursor-pointer border ${
                     isSelected
                       ? isDark
-                        ? "bg-zinc-800 text-white font-medium border border-zinc-700 shadow-sm"
-                        : "bg-white text-zinc-900 font-medium border border-zinc-300 shadow-sm"
+                        ? "bg-[#FFFFFF] text-[#080808] font-medium border-[#FFFFFF]"
+                        : "bg-[#080808] text-[#FFFFFF] font-medium border-[#080808]"
                       : isDark
-                      ? "text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900"
-                      : "text-zinc-600 hover:text-zinc-900 hover:bg-zinc-200/50"
+                      ? "border-transparent text-[#B5B5B5] hover:text-[#FFFFFF] hover:bg-[#181818]"
+                      : "border-transparent text-[#525252] hover:text-[#080808] hover:bg-[#F5F5F5]"
                   }`}
                 >
                   <span className="truncate">{p.name}</span>
-                  {isSelected && <div className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"></div>}
                 </button>
               );
             })}

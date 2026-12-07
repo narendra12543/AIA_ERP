@@ -159,14 +159,14 @@ export default function Overview({
     }
   });
 
-  // Theme tokens (Enterprise Neutral Design System)
+  // Theme tokens (AVEN360 Signature Monochrome)
   const cardBg = isDark
-    ? "bg-[#18181B] border-[#303036] text-[#E4E4E7]"
-    : "bg-[#FFFFFF] border-[#E4E4E7] text-[#18181B]";
-  const subCardBg = isDark ? "bg-[#202023] border-[#303036]" : "bg-[#F4F4F5] border-[#E4E4E7]";
-  const textMuted = isDark ? "text-[#A1A1AA]" : "text-[#52525B]";
-  const textHeader = isDark ? "text-[#E4E4E7]" : "text-[#18181B]";
-  const rowHover = isDark ? "hover:bg-[#27272A]/60" : "hover:bg-[#EDEDF0]/70";
+    ? "bg-[#101010] border-[#363636] text-[#FFFFFF]"
+    : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]";
+  const subCardBg = isDark ? "bg-[#181818] border-[#363636]" : "bg-[#F5F5F5] border-[#DADADA]";
+  const textMuted = isDark ? "text-[#B5B5B5]" : "text-[#525252]";
+  const textHeader = isDark ? "text-[#FFFFFF]" : "text-[#080808]";
+  const rowHover = isDark ? "hover:bg-[#181818]" : "hover:bg-[#F5F5F5]";
 
   const availableFYs = useMemo(() => {
     const dates = quotations.map((q) => q.date || "").filter(Boolean);
@@ -382,7 +382,7 @@ export default function Overview({
       <PageHeader
         title="aDash"
         description={`Executive summary & quotations • ${formatFYLabel(selectedFY)}`}
-        className={`border-b pb-3 ${isDark ? "border-[#303036]" : "border-[#E4E4E7]"}`}
+        className={`border-b pb-3 ${isDark ? "border-[#363636]" : "border-[#DADADA]"}`}
         actions={
           <>
             <div className={`flex items-center gap-1.5 border rounded-[6px] px-2.5 h-[32px] text-[12px] ${subCardBg} ${textHeader}`}>
@@ -397,11 +397,11 @@ export default function Overview({
                 className="bg-transparent text-[12px] focus:outline-none cursor-pointer"
               >
                 {availableFYs.map((fy) => (
-                  <option key={fy} value={fy} className={isDark ? "bg-[#18181B] text-[#E4E4E7]" : "bg-white text-[#18181B]"}>
+                  <option key={fy} value={fy} className={isDark ? "bg-[#101010] text-[#FFFFFF]" : "bg-[#FFFFFF] text-[#080808]"}>
                     {fy === currentFY ? `${formatFYLabel(fy)} (Current)` : formatFYLabel(fy)}
                   </option>
                 ))}
-                <option value="ALL" className={isDark ? "bg-[#18181B] text-[#E4E4E7]" : "bg-white text-[#18181B]"}>
+                <option value="ALL" className={isDark ? "bg-[#101010] text-[#FFFFFF]" : "bg-[#FFFFFF] text-[#080808]"}>
                   All Financial Years ({quotations.length})
                 </option>
               </select>
@@ -524,7 +524,7 @@ export default function Overview({
           </div>
           <div
             onClick={onNavigateFinance}
-            className={`px-4 py-3 rounded-lg border ${cardBg} flex items-center justify-between ${onNavigateFinance ? "cursor-pointer hover:border-[#D4D4D8] dark:border-[#38383D]" : ""}`}
+            className={`px-4 py-3 rounded-lg border ${cardBg} flex items-center justify-between ${onNavigateFinance ? "cursor-pointer hover:border-[#525252] dark:hover:border-[#B5B5B5]" : ""}`}
           >
             <div>
               <p className={`text-[11px] font-medium ${textMuted}`}>Pending Expense Approvals</p>
@@ -541,58 +541,58 @@ export default function Overview({
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left Column (2/3 width): Business Performance Monthly Trend Chart */}
         <div className={`lg:col-span-2 min-w-0 border rounded-xl p-3 sm:p-5 ${cardBg} space-y-4`}>
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b pb-3 border-zinc-800">
+          <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b pb-3 ${isDark ? "border-[#363636]" : "border-[#DADADA]"}`}>
             <div>
               <h2 className={`text-sm font-semibold flex items-center gap-2 ${textHeader}`}>
-                <TrendingUp className="w-4 h-4 text-emerald-400" />
+                <TrendingUp className={`w-4 h-4 ${textHeader}`} />
                 <span>Monthly Business Performance</span>
               </h2>
-              {/* <p className={`text-[11px] mt-0.5 ${textMuted}`}>
-                Quotation Value (Incl. GST) vs. Confirmed Order Value (Incl. GST)
-              </p> */}
             </div>
 
             <div className="flex flex-wrap items-center gap-4 text-[11px]">
               <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-xs bg-amber-500"></span>
-                <span className={isDark ? "text-zinc-300" : "text-zinc-700"}>Quotation Value (₹)</span>
+                <span className={`w-2.5 h-2.5 rounded-xs ${isDark ? "bg-[#FFFFFF]" : "bg-[#080808]"}`}></span>
+                <span className={textMuted}>Quotation Value (₹)</span>
               </div>
               <div className="flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-xs bg-emerald-500"></span>
-                <span className={isDark ? "text-zinc-300" : "text-zinc-700"}>Confirmed Order Value (₹)</span>
+                <span className={`w-2.5 h-2.5 rounded-xs ${isDark ? "bg-[#737373]" : "bg-[#A3A3A3]"}`}></span>
+                <span className={textMuted}>Confirmed Order Value (₹)</span>
               </div>
             </div>
           </div>
 
           {/* Dynamic SVG / Bar Visualizer */}
           <div className="pt-2 min-w-0">
-            <div className="h-48 flex items-end justify-between gap-0.5 sm:gap-2 px-0.5 sm:px-1 border-b border-zinc-800 pb-2 overflow-x-auto no-scrollbar">
+            <div className={`h-48 flex items-end justify-between gap-0.5 sm:gap-2 px-0.5 sm:px-1 border-b pb-2 overflow-x-auto no-scrollbar ${isDark ? "border-[#363636]" : "border-[#DADADA]"}`}>
               {monthlyData.items.map((m, idx) => (
                 <div key={idx} className="flex-1 min-w-[20px] flex flex-col items-center gap-1 h-full justify-end group">
                   <div className="w-full flex items-end justify-center gap-0.5 sm:gap-1 h-full">
                     {/* Quotation Value Bar */}
                     <div
                       style={{ height: `${m.heightQuotesPct}%` }}
-                      className="w-1/2 max-w-[18px] bg-amber-500/80 hover:bg-amber-400 rounded-t-xs transition-all relative group"
+                      className={`w-1/2 max-w-[18px] rounded-t-xs transition-all relative group ${
+                        isDark ? "bg-[#FFFFFF]/85 hover:bg-[#FFFFFF]" : "bg-[#080808]/85 hover:bg-[#080808]"
+                      }`}
                       title={`${m.month} Quotations: ${inr.format(m.quotes)} (${m.count} quotes)`}
                     ></div>
                     {/* Confirmed Order Value Bar */}
                     <div
                       style={{ height: `${m.heightOrdersPct}%` }}
-                      className="w-1/2 max-w-[18px] bg-emerald-500/80 hover:bg-emerald-400 rounded-t-xs transition-all"
+                      className={`w-1/2 max-w-[18px] rounded-t-xs transition-all ${
+                        isDark ? "bg-[#737373] hover:bg-[#A3A3A3]" : "bg-[#A3A3A3] hover:bg-[#737373]"
+                      }`}
                       title={`${m.month} Confirmed Orders: ${inr.format(m.orders)}`}
                     ></div>
                   </div>
-                  <span className="text-[9px] sm:text-[10px] font-semibold text-zinc-400 mt-1 uppercase">
+                  <span className={`text-[9px] sm:text-[10px] font-semibold mt-1 uppercase ${textMuted}`}>
                     {m.month}
                   </span>
                 </div>
               ))}
             </div>
 
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[11px] text-zinc-400 pt-3">
+            <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[11px] pt-3 ${textMuted}`}>
               <span>Peak Monthly Volume: <strong className={`${textHeader} font-mono`}>{inr.format(monthlyData.maxVal)}</strong></span>
-              {/* <span className={textMuted}>Issued Tax Invoice series omitted (no separate issued invoice table)</span> */}
             </div>
           </div>
         </div>
@@ -600,12 +600,12 @@ export default function Overview({
         {/* Right Column (1/3 width): Action Required Panel */}
         <div className={`border rounded-xl p-5 ${cardBg} space-y-3 flex flex-col justify-between`}>
           <div>
-            <div className="border-b pb-3 mb-3 border-zinc-800 flex items-center justify-between">
+            <div className={`border-b pb-3 mb-3 flex items-center justify-between ${isDark ? "border-[#363636]" : "border-[#DADADA]"}`}>
               <h2 className={`text-sm font-semibold flex items-center gap-2 ${textHeader}`}>
-                <AlertCircle className="w-4 h-4 text-[#52525B] dark:text-[#A1A1AA]" />
+                <AlertCircle className={`w-4 h-4 ${textMuted}`} />
                 <span>Action Required</span>
               </h2>
-              <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#F4F4F5] dark:bg-[#202023] text-[#52525B] dark:text-[#A1A1AA] border border-[#D4D4D8] dark:border-[#38383D] font-medium">
+              <span className={`text-[10px] px-2 py-0.5 rounded-full border font-medium ${subCardBg} ${textMuted}`}>
                 {actionItems.length} Pending
               </span>
             </div>
@@ -613,9 +613,9 @@ export default function Overview({
             <div className="space-y-2.5">
               {actionItems.length === 0 ? (
                 <div className="text-center py-8">
-                  <CheckCircle2 className="w-6 h-6 text-emerald-400 mx-auto mb-1.5 opacity-80" />
+                  <CheckCircle2 className="w-6 h-6 text-emerald-500 mx-auto mb-1.5 opacity-80" />
                   <p className={`text-xs font-medium ${textHeader}`}>All accounts reconciled</p>
-                  <p className="text-[10px] text-zinc-500">No overdue receivables, PO approvals, or missing invoice GSTINs</p>
+                  <p className={`text-[10px] ${textMuted}`}>No overdue receivables, PO approvals, or missing invoice GSTINs</p>
                 </div>
               ) : (
                 actionItems.map((item) => (
@@ -637,11 +637,11 @@ export default function Overview({
                       </p>
                     </div>
                     {item.amount !== undefined ? (
-                      <span className="text-xs font-mono font-medium text-rose-400 shrink-0">
+                      <span className="text-xs font-mono font-medium text-rose-500 dark:text-rose-400 shrink-0">
                         {inr.format(item.amount)}
                       </span>
                     ) : (
-                      <span className="text-[9px] font-medium px-1.5 py-0.5 rounded bg-zinc-800 text-[#52525B] dark:text-[#A1A1AA] border border-zinc-700 shrink-0">
+                      <span className={`text-[9px] font-medium px-1.5 py-0.5 rounded border shrink-0 ${subCardBg} ${textMuted}`}>
                         {item.type === "po_approval" ? "Review" : "Fix"}
                       </span>
                     )}
@@ -651,10 +651,10 @@ export default function Overview({
             </div>
           </div>
 
-          <div className="pt-3 border-t border-zinc-800">
+          <div className={`pt-3 border-t ${isDark ? "border-[#363636]" : "border-[#DADADA]"}`}>
             <button
               onClick={onNewQuotation}
-              className="w-full flex items-center justify-center gap-1.5 bg-zinc-800 hover:bg-zinc-700 text-white font-medium text-xs py-2 rounded-lg transition shadow-xs cursor-pointer"
+              className="w-full flex items-center justify-center gap-1.5 bg-[#080808] dark:bg-[#FFFFFF] hover:bg-[#1A1A1A] dark:hover:bg-[#EAEAEA] text-[#FFFFFF] dark:text-[#080808] font-medium text-xs py-2 rounded-lg transition cursor-pointer"
             >
               <span>Create New Proposal</span>
               <ChevronRight className="w-3.5 h-3.5" />
@@ -665,18 +665,15 @@ export default function Overview({
 
       {/* 4. All Quotations & Commercial Transactions */}
       <div className={`border rounded-xl p-4 sm:p-5 ${cardBg} space-y-3`}>
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b pb-3 border-zinc-800/70">
+        <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b pb-3 ${isDark ? "border-[#363636]" : "border-[#DADADA]"}`}>
           <div>
             <h2 className={`text-sm font-semibold flex items-center gap-2 ${textHeader}`}>
-              <Clock className="w-4 h-4 text-[#52525B] dark:text-[#A1A1AA]" />
+              <Clock className={`w-4 h-4 ${textMuted}`} />
               <span>All Quotations &amp; Commercial Proposals</span>
             </h2>
-            {/* <p className={`text-[11px] mt-0.5 ${textMuted}`}>
-              Complete searchable archive of all authorized quotations, revisions, and invoices
-            </p> */}
           </div>
 
-          <span className="text-xs text-zinc-400 font-mono">
+          <span className={`text-xs font-mono ${textMuted}`}>
             Total Quotations: {searchedAndSortedQuotes.length}
           </span>
         </div>
@@ -684,7 +681,7 @@ export default function Overview({
         {/* Search, Filter & Sort Controls */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
           <div className="relative lg:col-span-2">
-            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400" />
+            <Search className={`w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 ${textMuted}`} />
             <input
               type="text"
               value={searchQuery}
@@ -694,7 +691,7 @@ export default function Overview({
               }}
               placeholder="Search quote no, client, product, subject..."
               className={`w-full pl-8 pr-3 py-2 rounded-lg border min-h-[40px] ${
-                isDark ? "bg-black border-zinc-700 text-white placeholder-zinc-500" : "bg-white border-zinc-300 text-zinc-900 placeholder-zinc-400"
+                isDark ? "bg-[#080808] border-[#363636] text-[#FFFFFF] placeholder-[#B5B5B5]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808] placeholder-[#525252]"
               }`}
             />
           </div>
@@ -706,7 +703,7 @@ export default function Overview({
               setCurrentPage(1);
             }}
             className={`px-2.5 py-2 rounded-lg border min-h-[40px] ${
-              isDark ? "bg-black border-zinc-700 text-white" : "bg-white border-zinc-300 text-zinc-900"
+              isDark ? "bg-[#080808] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]"
             }`}
           >
             <option value="all">All Revisions</option>
@@ -718,7 +715,7 @@ export default function Overview({
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as any)}
             className={`px-2.5 py-2 rounded-lg border min-h-[40px] ${
-              isDark ? "bg-black border-zinc-700 text-white" : "bg-white border-zinc-300 text-zinc-900"
+              isDark ? "bg-[#080808] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]"
             }`}
           >
             <option value="date_desc">Newest Date First</option>
@@ -729,9 +726,9 @@ export default function Overview({
         </div>
 
         {/* Desktop Table */}
-        <div className={`hidden md:block border rounded-lg overflow-x-auto w-full ${isDark ? "border-zinc-800" : "border-zinc-200"}`}>
+        <div className={`hidden md:block border rounded-lg overflow-x-auto w-full ${isDark ? "border-[#363636]" : "border-[#DADADA]"}`}>
           <table className="w-full min-w-[720px] text-xs text-left">
-            <thead className={`${isDark ? "bg-zinc-950/60 border-zinc-800 text-zinc-400" : "bg-zinc-100 border-zinc-200 text-zinc-600"} border-b uppercase text-[10px] font-medium`}>
+            <thead className={`${isDark ? "bg-[#181818] border-[#363636] text-[#B5B5B5]" : "bg-[#F5F5F5] border-[#DADADA] text-[#525252]"} border-b uppercase text-[10px] font-medium`}>
               <tr>
                 <th className="py-2.5 px-3 whitespace-nowrap">Quotation No</th>
                 <th className="py-2.5 px-3 whitespace-nowrap">Date</th>
@@ -739,10 +736,10 @@ export default function Overview({
                 <th className="py-2.5 px-3">Product / Subject</th>
                 <th className="py-2.5 px-3 text-right whitespace-nowrap">Amount (₹)</th>
                 <th className="py-2.5 px-3 text-center">Docs</th>
-                <th className={`py-2.5 px-3 text-right sticky right-0 z-10 ${isDark ? "bg-zinc-950" : "bg-zinc-100"} shadow-[-8px_0_12px_-6px_rgba(0,0,0,0.35)]`}>Actions</th>
+                <th className={`py-2.5 px-3 text-right sticky right-0 z-10 ${isDark ? "bg-[#181818]" : "bg-[#F5F5F5]"} shadow-[-8px_0_12px_-6px_rgba(0,0,0,0.18)]`}>Actions</th>
               </tr>
             </thead>
-            <tbody className={`divide-y ${isDark ? "divide-zinc-800/70" : "divide-zinc-200"}`}>
+            <tbody className={`divide-y ${isDark ? "divide-[#363636]/70" : "divide-[#DADADA]"}`}>
               {paginatedQuotes.length === 0 ? (
                 <tr>
                   <td colSpan={7} className={`py-8 text-center ${textMuted}`}>
@@ -756,46 +753,50 @@ export default function Overview({
                     onClick={() => onOpenQuotation(q)}
                     className={`transition cursor-pointer group ${rowHover}`}
                   >
-                    <td className={`py-2.5 px-3 font-mono font-medium whitespace-nowrap group-hover:text-[#52525B] dark:text-[#A1A1AA] ${isDark ? "text-white" : "text-zinc-900"}`}>
+                    <td className={`py-2.5 px-3 font-mono font-medium whitespace-nowrap ${textHeader}`}>
                       <div className="flex items-center gap-2 whitespace-nowrap">
-                        <FileText className="w-3.5 h-3.5 text-zinc-400 group-hover:text-[#52525B] dark:text-[#A1A1AA] shrink-0" />
+                        <FileText className={`w-3.5 h-3.5 ${textMuted} shrink-0`} />
                         <span className="whitespace-nowrap">{q.quotation_no}</span>
                       </div>
                     </td>
-                    <td className="py-2.5 px-3 font-mono text-zinc-400 whitespace-nowrap">
+                    <td className={`py-2.5 px-3 font-mono whitespace-nowrap ${textMuted}`}>
                       {formatIsoToDdMmYyyy(q.date)}
                     </td>
-                    <td className={`py-2.5 px-3 font-semibold ${isDark ? "text-zinc-200" : "text-zinc-800"}`}>
+                    <td className={`py-2.5 px-3 font-semibold ${textHeader}`}>
                       <div className="truncate max-w-[190px]">{q.client_name || "-"}</div>
                     </td>
-                    <td className={`py-2.5 px-3 truncate max-w-[190px] ${isDark ? "text-zinc-300" : "text-zinc-700"}`}>
+                    <td className={`py-2.5 px-3 truncate max-w-[190px] ${textMuted}`}>
                       {q.product_type || q.subject || "-"}
                     </td>
-                    <td className={`py-2.5 px-3 text-right font-mono font-medium ${isDark ? "text-white" : "text-zinc-900"}`}>
+                    <td className={`py-2.5 px-3 text-right font-mono font-medium ${textHeader}`}>
                       {inr.format(q.total || 0)}
                     </td>
                     <td className="py-2.5 px-3 text-center">
                       <div className="flex items-center justify-center gap-1 text-[10px]">
                         {q.pi_number && (
-                          <span className="px-1.5 py-0.5 rounded bg-purple-950/70 text-purple-300 border border-purple-800 font-mono">
+                          <span className={`px-1.5 py-0.5 rounded border font-mono ${subCardBg} ${textHeader}`}>
                             PI
                           </span>
                         )}
                         {q.tax_invoice_number && (
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-950/70 text-emerald-300 border border-emerald-800 font-mono">
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 font-mono">
                             TI
                           </span>
                         )}
                         {!q.pi_number && !q.tax_invoice_number && (
-                          <span className="text-zinc-500">-</span>
+                          <span className={textMuted}>-</span>
                         )}
                       </div>
                     </td>
-                    <td className={`py-2.5 px-3 text-right sticky right-0 z-10 whitespace-nowrap ${isDark ? "bg-[#111113]" : "bg-white"} shadow-[-8px_0_12px_-6px_rgba(0,0,0,0.35)]`} onClick={(e) => e.stopPropagation()}>
+                    <td className={`py-2.5 px-3 text-right sticky right-0 z-10 whitespace-nowrap ${isDark ? "bg-[#101010]" : "bg-[#FFFFFF]"} shadow-[-8px_0_12px_-6px_rgba(0,0,0,0.18)]`} onClick={(e) => e.stopPropagation()}>
                       <div className="flex items-center justify-end gap-1">
                         <button
                           onClick={() => onOpenQuotation(q)}
-                          className="p-1.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white transition cursor-pointer"
+                          className={`p-1.5 rounded border transition cursor-pointer ${
+                            isDark
+                              ? "bg-[#181818] border-[#363636] hover:bg-[#222222] text-[#FFFFFF]"
+                              : "bg-[#FFFFFF] border-[#DADADA] hover:bg-[#F5F5F5] text-[#080808]"
+                          }`}
                           title="Open in aQuote"
                         >
                           <Eye className="w-3.5 h-3.5" />
@@ -803,7 +804,11 @@ export default function Overview({
                         {canExportPdf && onPrintQuotation && (
                           <button
                             onClick={() => onPrintQuotation(q)}
-                            className="p-1.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white transition cursor-pointer"
+                            className={`p-1.5 rounded border transition cursor-pointer ${
+                              isDark
+                                ? "bg-[#181818] border-[#363636] hover:bg-[#222222] text-[#FFFFFF]"
+                                : "bg-[#FFFFFF] border-[#DADADA] hover:bg-[#F5F5F5] text-[#080808]"
+                            }`}
                             title="Generate PDF"
                           >
                             <Printer className="w-3.5 h-3.5" />
@@ -812,7 +817,11 @@ export default function Overview({
                         {canSendEmail && onSendEmail && (
                           <button
                             onClick={() => onSendEmail(q)}
-                            className="p-1.5 rounded bg-zinc-800 hover:bg-zinc-700 text-sky-400 hover:text-sky-300 transition cursor-pointer"
+                            className={`p-1.5 rounded border transition cursor-pointer ${
+                              isDark
+                                ? "bg-[#181818] border-[#363636] hover:bg-[#222222] text-[#FFFFFF]"
+                                : "bg-[#FFFFFF] border-[#DADADA] hover:bg-[#F5F5F5] text-[#080808]"
+                            }`}
                             title="Email Quotation"
                           >
                             <Mail className="w-3.5 h-3.5" />
@@ -821,7 +830,11 @@ export default function Overview({
                         {canDeleteQuotation && onDeleteQuotation && (
                           <button
                             onClick={() => onDeleteQuotation(q)}
-                            className="p-1.5 rounded bg-zinc-800 hover:bg-rose-950 text-zinc-400 hover:text-rose-400 transition cursor-pointer"
+                            className={`p-1.5 rounded border transition cursor-pointer ${
+                              isDark
+                                ? "bg-[#181818] border-[#363636] hover:bg-rose-950 text-[#B5B5B5] hover:text-rose-400"
+                                : "bg-[#FFFFFF] border-[#DADADA] hover:bg-rose-50 text-[#525252] hover:text-rose-600"
+                            }`}
                             title="Delete Quotation"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -839,7 +852,7 @@ export default function Overview({
         {/* Mobile Quotation Cards */}
         <div className="md:hidden space-y-2.5">
           {paginatedQuotes.length === 0 ? (
-            <div className={`p-6 text-center text-xs border rounded-lg ${isDark ? "border-zinc-800 text-zinc-400" : "border-zinc-200 text-zinc-500"}`}>
+            <div className={`p-6 text-center text-xs border rounded-lg ${cardBg} ${textMuted}`}>
               No quotations found.
             </div>
           ) : (
@@ -847,35 +860,35 @@ export default function Overview({
               <div
                 key={q.id || q.quotation_no}
                 onClick={() => onOpenQuotation(q)}
-                className={`p-3 rounded-lg border space-y-2 cursor-pointer ${isDark ? "bg-zinc-900/50 border-zinc-800" : "bg-zinc-50 border-zinc-200"}`}
+                className={`p-3 rounded-lg border space-y-2 cursor-pointer ${cardBg}`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className={`text-xs font-mono font-medium ${isDark ? "text-[#52525B] dark:text-[#A1A1AA]" : "text-blue-700"}`}>
+                    <div className={`text-xs font-mono font-semibold ${textHeader}`}>
                       {q.quotation_no}
                     </div>
-                    <div className={`text-xs font-semibold truncate ${isDark ? "text-white" : "text-zinc-900"}`}>
+                    <div className={`text-xs font-semibold truncate ${textHeader}`}>
                       {q.client_name || "-"}
                     </div>
                   </div>
                   <div className="text-right shrink-0">
-                    <div className={`text-xs font-mono font-medium ${isDark ? "text-white" : "text-zinc-900"}`}>
+                    <div className={`text-xs font-mono font-medium ${textHeader}`}>
                       {inr.format(q.total || 0)}
                     </div>
-                    <div className="text-[10px] text-zinc-400 font-mono">{formatIsoToDdMmYyyy(q.date)}</div>
+                    <div className={`text-[10px] font-mono ${textMuted}`}>{formatIsoToDdMmYyyy(q.date)}</div>
                   </div>
                 </div>
                 <div className={`text-[11px] truncate ${textMuted}`}>
                   {q.product_type || q.subject || "-"}
                 </div>
-                <div className="flex items-center justify-end pt-2 border-t border-zinc-800/50" onClick={(e) => e.stopPropagation()}>
+                <div className={`flex items-center justify-end pt-2 border-t ${isDark ? "border-[#363636]" : "border-[#DADADA]"}`} onClick={(e) => e.stopPropagation()}>
                   <div className="flex items-center gap-1.5">
                     <button
                       onClick={() => onOpenQuotation(q)}
                       className={`px-2.5 py-1.5 min-h-[32px] rounded-[6px] border text-[12px] font-medium transition-colors cursor-pointer ${
                         isDark
-                          ? "bg-[#202023] border-[#38383D] hover:bg-[#27272A] text-[#E4E4E7]"
-                          : "bg-[#FFFFFF] border-[#D4D4D8] hover:bg-[#EDEDF0] text-[#18181B]"
+                          ? "bg-[#181818] border-[#363636] hover:bg-[#222222] text-[#FFFFFF]"
+                          : "bg-[#FFFFFF] border-[#DADADA] hover:bg-[#F5F5F5] text-[#080808]"
                       }`}
                     >
                       Open
@@ -883,7 +896,7 @@ export default function Overview({
                     {canExportPdf && onPrintQuotation && (
                       <button
                         onClick={() => onPrintQuotation(q)}
-                        className="px-2.5 py-1.5 min-h-[32px] rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[12px] font-medium transition-colors cursor-pointer"
+                        className="px-2.5 py-1.5 min-h-[32px] rounded-[6px] border border-[#DADADA] dark:border-[#363636] bg-[#FFFFFF] dark:bg-[#181818] hover:bg-[#F5F5F5] dark:hover:bg-[#222222] text-[#080808] dark:text-[#FFFFFF] text-[12px] font-medium transition-colors cursor-pointer"
                       >
                         PDF
                       </button>
@@ -891,7 +904,7 @@ export default function Overview({
                     {canSendEmail && onSendEmail && (
                       <button
                         onClick={() => onSendEmail(q)}
-                        className="px-2.5 py-1.5 min-h-[32px] rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[12px] font-medium transition-colors cursor-pointer"
+                        className="px-2.5 py-1.5 min-h-[32px] rounded-[6px] border border-[#DADADA] dark:border-[#363636] bg-[#FFFFFF] dark:bg-[#181818] hover:bg-[#F5F5F5] dark:hover:bg-[#222222] text-[#080808] dark:text-[#FFFFFF] text-[12px] font-medium transition-colors cursor-pointer"
                       >
                         Email
                       </button>
@@ -904,7 +917,7 @@ export default function Overview({
         </div>
 
         {/* Pagination Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 text-xs text-zinc-400">
+        <div className={`flex flex-wrap items-center justify-between gap-2 pt-2 text-xs ${textMuted}`}>
           <div className="flex items-center gap-2">
             <span>Rows per page:</span>
             <select
@@ -913,7 +926,7 @@ export default function Overview({
                 setPageSize(Number(e.target.value));
                 setCurrentPage(1);
               }}
-              className={`px-2 py-1 rounded border ${isDark ? "bg-black border-zinc-700 text-white" : "bg-white border-zinc-300 text-zinc-900"}`}
+              className={`px-2 py-1 rounded border ${isDark ? "bg-[#080808] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]"}`}
             >
               <option value={25}>25</option>
               <option value={50}>50</option>
@@ -927,7 +940,7 @@ export default function Overview({
             <button
               disabled={safePage <= 1}
               onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              className="p-1.5 rounded border border-zinc-700 disabled:opacity-40 cursor-pointer"
+              className={`p-1.5 rounded border disabled:opacity-40 cursor-pointer ${isDark ? "border-[#363636]" : "border-[#DADADA]"}`}
               aria-label="Previous page"
             >
               <ChevronLeft className="w-4 h-4" />
@@ -935,7 +948,7 @@ export default function Overview({
             <button
               disabled={safePage >= totalPages}
               onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-              className="p-1.5 rounded border border-zinc-700 disabled:opacity-40 cursor-pointer"
+              className={`p-1.5 rounded border disabled:opacity-40 cursor-pointer ${isDark ? "border-[#363636]" : "border-[#DADADA]"}`}
               aria-label="Next page"
             >
               <ChevronRight className="w-4 h-4" />

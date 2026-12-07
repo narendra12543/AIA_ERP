@@ -255,25 +255,25 @@ export default function UserManagementModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-4">
-      <div className="bg-[#09090b] border border-zinc-800 rounded-xl max-w-4xl w-full p-4 sm:p-6 text-zinc-100 shadow-2xl relative max-h-[92vh] flex flex-col">
+      <div className="bg-[#101010] border border-[#363636] rounded-xl max-w-4xl w-full p-4 sm:p-6 text-[#FFFFFF] shadow-2xl relative max-h-[92vh] flex flex-col">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-zinc-800 pb-3 sm:pb-4 mb-3 sm:mb-4 shrink-0">
+        <div className="flex items-center justify-between border-b border-[#363636] pb-3 sm:pb-4 mb-3 sm:mb-4 shrink-0">
           <div className="flex items-center gap-2.5 sm:gap-3">
-            <div className="p-2 bg-zinc-900 border border-zinc-800 rounded-lg">
-              <Shield className="w-5 h-5 text-[#52525B] dark:text-[#A1A1AA]" />
+            <div className="p-2 bg-[#181818] border border-[#363636] rounded-lg">
+              <Shield className="w-5 h-5 text-[#B5B5B5]" />
             </div>
             <div>
-              <h2 className="text-sm sm:text-base font-semibold text-white tracking-wide">
+              <h2 className="text-sm sm:text-base font-semibold text-[#FFFFFF] tracking-wide">
                 User Management &amp; RBAC Permissions
               </h2>
-              <p className="text-[10px] sm:text-xs text-zinc-400">
+              <p className="text-[10px] sm:text-xs text-[#B5B5B5]">
                 Manage Admin &amp; Staff accounts, granular permissions, password expiry, and active sessions
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 text-zinc-400 hover:text-white rounded-lg hover:bg-zinc-800 transition cursor-pointer"
+            className="p-1.5 text-[#B5B5B5] hover:text-[#FFFFFF] rounded-lg hover:bg-[#181818] transition cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -445,8 +445,8 @@ export default function UserManagementModal({
 
           {/* Staff Permission Matrix Editor */}
           {editingPermUser && (
-            <div className="p-3 sm:p-4 bg-zinc-900 border border-indigo-500/40 rounded-lg space-y-3">
-              <div className="flex items-center justify-between border-b border-zinc-800 pb-2">
+            <div className="p-3 sm:p-4 bg-[#181818] border border-[#363636] rounded-lg space-y-3">
+              <div className="flex items-center justify-between border-b border-[#363636] pb-2">
                 <div>
                   <h3 className="text-xs font-semibold text-white">
                     Configure Staff Permissions — {editingPermUser.name}

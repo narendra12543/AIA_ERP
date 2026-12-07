@@ -58,7 +58,7 @@ export function LoadingState({
       role="status"
       aria-live="polite"
     >
-      <Loader2 className="h-4 w-4 animate-spin text-amber-500" />
+      <Loader2 className="h-4 w-4 animate-spin text-[#080808] dark:text-[#FFFFFF]" />
       <span>{label}</span>
     </div>
   );

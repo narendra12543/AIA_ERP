@@ -15,11 +15,11 @@ export interface MetricCardProps {
 }
 
 const TONE_ICON_STYLE: Record<NonNullable<MetricCardProps["tone"]>, string> = {
-  default: "text-[#52525B] dark:text-[#A1A1AA] bg-[#F4F4F5] dark:bg-[#202023] border-[#E4E4E7] dark:border-[#303036]",
+  default: "text-[#525252] dark:text-[#B5B5B5] bg-[#F5F5F5] dark:bg-[#181818] border-[#DADADA] dark:border-[#363636]",
   success: "text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border-emerald-500/20",
-  warning: "text-[#52525B] dark:text-[#A1A1AA] bg-[#F4F4F5] dark:bg-[#202023] border-[#E4E4E7] dark:border-[#303036]",
+  warning: "text-[#525252] dark:text-[#B5B5B5] bg-[#F5F5F5] dark:bg-[#181818] border-[#DADADA] dark:border-[#363636]",
   danger: "text-rose-600 dark:text-rose-400 bg-rose-500/10 border-rose-500/20",
-  info: "text-[#52525B] dark:text-[#A1A1AA] bg-[#F4F4F5] dark:bg-[#202023] border-[#E4E4E7] dark:border-[#303036]",
+  info: "text-[#525252] dark:text-[#B5B5B5] bg-[#F5F5F5] dark:bg-[#181818] border-[#DADADA] dark:border-[#363636]",
 };
 
 export function MetricGroup({
@@ -33,7 +33,7 @@ export function MetricGroup({
     <div
       className={cn(
         AVEN_SURFACES.card,
-        "grid grid-cols-2 lg:grid-cols-4 divide-x divide-y lg:divide-y-0 divide-[#E4E4E7] dark:divide-[#303036] overflow-hidden",
+        "grid grid-cols-2 lg:grid-cols-4 divide-x divide-y lg:divide-y-0 divide-[#DADADA] dark:divide-[#363636] overflow-hidden",
         className
       )}
     >
@@ -63,14 +63,14 @@ export function MetricCard({
           : cn(
               AVEN_SURFACES.card,
               "p-2.5 sm:p-3 md:p-3.5 text-left transition-colors min-w-0",
-              onClick ? "hover:border-[#D4D4D8] dark:hover:border-[#38383D]" : ""
+              onClick ? "hover:border-[#525252] dark:hover:border-[#B5B5B5]" : ""
             ),
-        onClick ? "cursor-pointer w-full hover:bg-[#F4F4F5]/60 dark:hover:bg-[#202023]/60" : "",
+        onClick ? "cursor-pointer w-full hover:bg-[#F5F5F5]/80 dark:hover:bg-[#181818]" : "",
         className
       )}
     >
       <div className="flex items-start justify-between gap-1.5 min-w-0">
-        <span className={cn(AVEN_TYPOGRAPHY.cardHeading, "text-[#52525B] dark:text-[#A1A1AA] leading-[16px] break-words")}>
+        <span className={cn(AVEN_TYPOGRAPHY.cardHeading, "text-[#525252] dark:text-[#B5B5B5] leading-[16px] break-words")}>
           {label}
         </span>
         {icon ? (
@@ -87,7 +87,7 @@ export function MetricCard({
       <div
         className={cn(
           AVEN_TYPOGRAPHY.kpiAmount,
-          "mt-1 text-[#18181B] dark:text-[#E4E4E7] break-words"
+          "mt-1 text-[#080808] dark:text-[#FFFFFF] break-words"
         )}
       >
         {value}

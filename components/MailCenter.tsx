@@ -157,11 +157,11 @@ import {
   buildQuotationPdfName,
   buildTIPdfName,
 } from "../lib/vba-engine";
-import { parseEmailList, stripHtmlToText } from "../lib/email-sanitizer";
+import { normalizeRecipientInput, parseEmailList, stripHtmlToText } from "../lib/email-sanitizer";
 
 export interface MailComposeSeed {
-  to?: string;
-  cc?: string;
+  to?: string | string[] | Record<string, unknown>;
+  cc?: string | string[] | Record<string, unknown>;
   subject?: string;
   bodyHtml?: string;
   quotation?: Quotation;
@@ -228,7 +228,8 @@ export default function MailCenter({
 
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
-  const [mailDragX, setMailDragX] = useState<number | null>(null);
+  const mailDrawerRef = useRef<HTMLDivElement>(null);
+  const mailScrimRef = useRef<HTMLDivElement>(null);
   const mailDragXRef = useRef<number | null>(null);
   const mailSwipeRef = useRef<{ startX: number; startY: number; startTime: number; locked: "h" | "v" | null }>({
     startX: 0,
@@ -603,7 +604,8 @@ export default function MailCenter({
         setHistory(Array.isArray(data.history) ? data.history : []);
         setDrafts(Array.isArray(data.drafts) ? data.drafts : []);
         setTemplates(Array.isArray(data.templates) ? data.templates : []);
-        if (!ccEmails && data.zoho?.defaultCc) setCcEmails(data.zoho.defaultCc);
+        const normalizedDefaultCc = normalizeRecipientInput(data.zoho?.defaultCc);
+        if (!ccEmails && normalizedDefaultCc) setCcEmails(normalizedDefaultCc);
       }
       if (Array.isArray(sigData) && sigData.length > 0) {
         setSignatures(sigData);
@@ -664,8 +666,8 @@ export default function MailCenter({
     setActiveTab("compose");
     if (composeSeed.quotation) setSelectedQuoteNo(composeSeed.quotation.quotation_no);
     if (composeSeed.documentType) setDocumentType(composeSeed.documentType);
-    if (composeSeed.to) setToChips(parseEmailList(composeSeed.to));
-    if (composeSeed.cc !== undefined) setCcEmails(composeSeed.cc);
+    if (composeSeed.to !== undefined) setToChips(parseEmailList(composeSeed.to));
+    if (composeSeed.cc !== undefined) setCcEmails(normalizeRecipientInput(composeSeed.cc));
     if (composeSeed.subject !== undefined) setSubject(composeSeed.subject);
     if (composeSeed.bodyHtml !== undefined) {
       editor.commands.setContent(composeSeed.bodyHtml);
@@ -914,8 +916,8 @@ export default function MailCenter({
           quotation_no: documentType === "General" ? null : selectedQuoteNo || null,
           document_type: documentType,
           to: allRecipients,
-          cc: ccEmails,
-          bcc: bccEmails,
+          cc: normalizeRecipientInput(ccEmails),
+          bcc: normalizeRecipientInput(bccEmails),
           subject,
           body_html: finalHtml,
           attachments: attachments.map((a) => ({
@@ -952,7 +954,9 @@ export default function MailCenter({
     setStatusBanner(null);
     const allTo = [...toChips, ...parseEmailList(toInput)].join(", ");
     const plainBody = editor.getText().trim();
-    if (!allTo && !ccEmails.trim() && !bccEmails.trim() && !subject.trim() && !plainBody && attachments.length === 0) {
+    const cleanCc = normalizeRecipientInput(ccEmails);
+    const cleanBcc = normalizeRecipientInput(bccEmails);
+    if (!allTo && !cleanCc && !cleanBcc && !subject.trim() && !plainBody && attachments.length === 0) {
       setStatusBanner({
         type: "error",
         text: "Enter a recipient, subject, message, or attachment before saving a draft.",
@@ -972,8 +976,8 @@ export default function MailCenter({
           quotation_no: selectedQuoteNo || null,
           document_type: documentType,
           to_emails: allTo,
-          cc_emails: ccEmails,
-          bcc_emails: bccEmails,
+          cc_emails: cleanCc,
+          bcc_emails: cleanBcc,
           subject,
           body_html: editor.getHTML(),
           attachments: attachments.map((a) => ({
@@ -993,8 +997,8 @@ export default function MailCenter({
           quotation_no: selectedQuoteNo || null,
           document_type: documentType,
           to_emails: allTo,
-          cc_emails: ccEmails,
-          bcc_emails: bccEmails,
+          cc_emails: cleanCc,
+          bcc_emails: cleanBcc,
           subject,
           body_html: editor.getHTML(),
           attachments: attachments.map((a) => ({
@@ -1241,11 +1245,11 @@ export default function MailCenter({
   }
 
   const cardCls = isDark
-    ? "bg-[#111113] border border-zinc-800 text-zinc-100"
-    : "bg-white border border-slate-200 text-zinc-900 shadow-sm";
+    ? "bg-[#101010] border border-[#363636] text-[#FFFFFF]"
+    : "bg-[#FFFFFF] border border-[#DADADA] text-[#080808]";
   const inputCls = isDark
-    ? "bg-zinc-900 border-zinc-700 text-white placeholder-zinc-500"
-    : "bg-slate-50 border-slate-300 text-zinc-900 placeholder-zinc-400";
+    ? "bg-[#080808] border-[#363636] text-[#FFFFFF] placeholder-[#B5B5B5]"
+    : "bg-[#FFFFFF] border-[#DADADA] text-[#080808] placeholder-[#525252]";
 
   const shortMbx = activeMailbox?.email_address
     ? String(activeMailbox.email_address).split("@")[0]
@@ -1294,7 +1298,7 @@ export default function MailCenter({
     <div
       className={`${
         fullscreen
-          ? "fixed inset-0 z-50 overflow-y-auto bg-[#09090b] p-2 sm:p-4"
+          ? `fixed inset-0 z-50 overflow-y-auto p-2 sm:p-4 ${isDark ? "bg-[#080808] text-[#FFFFFF]" : "bg-[#FFFFFF] text-[#080808]"}`
           : "p-2 sm:p-3 lg:p-4 max-w-[1600px] mx-auto w-full min-w-0 lg:flex-1 lg:min-h-0 lg:overflow-hidden"
       } space-y-2.5 flex flex-col`}
     >
@@ -1307,7 +1311,7 @@ export default function MailCenter({
               type="button"
               onClick={() => setMobileDrawerOpen(true)}
               className={`lg:hidden p-1.5 rounded-lg border cursor-pointer shrink-0 ${
-                isDark ? "border-zinc-700 hover:bg-zinc-800" : "border-slate-300 hover:bg-slate-100"
+                isDark ? "border-[#363636] hover:bg-[#181818]" : "border-[#DADADA] hover:bg-[#F5F5F5]"
               }`}
               aria-label="Open Mail Menu"
             >
@@ -1317,7 +1321,7 @@ export default function MailCenter({
               type="button"
               onClick={() => setMailSidebarCollapsed((c) => !c)}
               className={`hidden lg:inline-flex p-1.5 rounded-lg border cursor-pointer shrink-0 ${
-                isDark ? "border-zinc-700 hover:bg-zinc-800" : "border-slate-300 hover:bg-slate-100"
+                isDark ? "border-[#363636] hover:bg-[#181818]" : "border-[#DADADA] hover:bg-[#F5F5F5]"
               }`}
               aria-label={mailSidebarCollapsed ? "Expand Mail Sidebar" : "Collapse Mail Sidebar"}
               title={mailSidebarCollapsed ? "Expand Mail Sidebar" : "Collapse Mail Sidebar"}
@@ -1330,7 +1334,7 @@ export default function MailCenter({
             </button>
 
             <div className="hidden lg:flex items-center gap-2 shrink-0">
-              <Mail className="w-4 h-4 text-[#52525B] dark:text-[#A1A1AA]" />
+              <Mail className={`w-4 h-4 ${isDark ? "text-[#B5B5B5]" : "text-[#525252]"}`} />
               <span className="text-[15px] leading-[22px] font-semibold">aMail</span>
             </div>
 
@@ -1534,11 +1538,12 @@ export default function MailCenter({
           aria-label="aMail navigation"
         >
           <div
-            style={{ opacity: mailDragX !== null ? Math.max(0.05, 1 + mailDragX / 310) : 1 }}
-            className="fixed inset-0 bg-black/55 backdrop-blur-[8px] transition-opacity duration-200"
+            ref={mailScrimRef}
+            className="fixed inset-0 bg-black/15 transition-opacity duration-200"
             onClick={() => setMobileDrawerOpen(false)}
           />
           <div
+            ref={mailDrawerRef}
             data-testid="amail-mobile-drawer"
             onTouchStart={(e) => {
               if (e.touches.length !== 1) return;
@@ -1561,12 +1566,25 @@ export default function MailCenter({
               if (s.locked === "h") {
                 const next = Math.min(0, dx);
                 mailDragXRef.current = next;
-                setMailDragX(next);
+                if (mailDrawerRef.current) {
+                  mailDrawerRef.current.style.transition = "none";
+                  mailDrawerRef.current.style.transform = `translate3d(${next}px, 0, 0)`;
+                }
+                if (mailScrimRef.current) {
+                  mailScrimRef.current.style.opacity = String(Math.max(0.05, 1 + next / 300));
+                }
               }
             }}
             onTouchEnd={() => {
               const s = mailSwipeRef.current;
               const cur = mailDragXRef.current;
+              if (mailDrawerRef.current) {
+                mailDrawerRef.current.style.transition = "transform 220ms cubic-bezier(0.16, 1, 0.3, 1)";
+                mailDrawerRef.current.style.transform = "translate3d(0, 0, 0)";
+              }
+              if (mailScrimRef.current) {
+                mailScrimRef.current.style.opacity = "1";
+              }
               if (cur !== null) {
                 const dt = Math.max(1, Date.now() - s.startTime);
                 const vel = cur / dt;
@@ -1574,24 +1592,18 @@ export default function MailCenter({
               }
               mailSwipeRef.current.locked = null;
               mailDragXRef.current = null;
-              setMailDragX(null);
             }}
-            style={{
-              transform: mailDragX !== null ? `translateX(${mailDragX}px)` : "translateX(0)",
-              transition: mailDragX !== null ? "none" : "transform 240ms cubic-bezier(0.16, 1, 0.3, 1)",
-            }}
-            className={`relative z-10 w-[86vw] max-w-[320px] h-[100dvh] border-r flex flex-col overflow-hidden shadow-2xl ${
-              isDark ? "bg-[#18181B] border-[#303036] text-[#E4E4E7]" : "bg-[#FFFFFF] border-[#E4E4E7] text-[#18181B]"
+            style={{ transform: "translate3d(0, 0, 0)" }}
+            className={`relative z-10 w-[80vw] max-w-[300px] h-full rounded-r-[24px] border-r flex flex-col overflow-hidden shadow-[12px_0_32px_rgba(0,0,0,0.22)] will-change-transform aven-slide-in-left ${
+              isDark ? "aven-glass-drawer-dark" : "aven-glass-drawer-light"
             }`}
           >
-            {/* Fixed Drawer Header (Never Scrolls Out of View) */}
+            {/* Fixed Minimal Glass Header (Never Scrolls Out of View) */}
             <div
               data-testid="amail-mobile-drawer-header"
-              className={`shrink-0 flex items-center justify-between px-4 py-3 border-b ${
-                isDark ? "border-[#303036] bg-[#18181B]" : "border-[#E4E4E7] bg-[#FFFFFF]"
-              }`}
+              className="shrink-0 flex items-center justify-between px-4 pt-3.5 pb-1.5"
             >
-              <span className="text-[15px] leading-[20px] font-semibold flex items-center gap-2">
+              <span className="text-[17px] leading-[22px] font-semibold flex items-center gap-2">
                 <Mail className="w-4 h-4 shrink-0" />
                 <span>aMail</span>
               </span>
@@ -1600,7 +1612,9 @@ export default function MailCenter({
                 data-testid="amail-mobile-drawer-close"
                 onClick={() => setMobileDrawerOpen(false)}
                 className={`min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-[6px] transition-colors cursor-pointer ${
-                  isDark ? "text-[#A1A1AA] hover:text-[#E4E4E7] hover:bg-[#27272A]" : "text-[#52525B] hover:text-[#18181B] hover:bg-[#EDEDF0]"
+                  isDark
+                    ? "text-[#080808]/75 hover:text-[#080808] hover:bg-black/[0.08]"
+                    : "text-[#FFFFFF]/80 hover:text-[#FFFFFF] hover:bg-white/[0.12]"
                 }`}
                 aria-label="Close Mail Menu"
               >
@@ -1615,16 +1629,30 @@ export default function MailCenter({
             >
               {/* Responsive Mobile Mailbox Selector (Full Email Visible, Zero Clipping) */}
               {mailboxes.length > 0 && (
-                <div className={`p-2.5 rounded-[8px] border space-y-2 ${isDark ? "bg-zinc-900/60 border-zinc-800" : "bg-zinc-50 border-zinc-200"}`}>
+                <div
+                  className={`p-2.5 rounded-[12px] space-y-2 ${
+                    isDark ? "bg-black/[0.05]" : "bg-white/[0.08]"
+                  }`}
+                >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] leading-[16px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                    <span
+                      className={`text-[11px] leading-[16px] font-medium uppercase tracking-wider ${
+                        isDark ? "text-[#080808]/60" : "text-[#FFFFFF]/65"
+                      }`}
+                    >
                       Mailbox
                     </span>
-                    <span className={`inline-flex items-center gap-1.5 text-[11px] leading-[16px] font-medium ${
-                      activeMailbox?.connection_status === "Connected"
-                        ? "text-emerald-600 dark:text-emerald-400"
-                        : "text-[#52525B] dark:text-[#A1A1AA] dark:text-[#52525B] dark:text-[#A1A1AA]"
-                    }`}>
+                    <span
+                      className={`inline-flex items-center gap-1.5 text-[11px] leading-[16px] font-medium ${
+                        activeMailbox?.connection_status === "Connected"
+                          ? isDark
+                            ? "text-emerald-700"
+                            : "text-emerald-300"
+                          : isDark
+                          ? "text-[#080808]/70"
+                          : "text-[#FFFFFF]/70"
+                      }`}
+                    >
                       <span
                         className={`w-2 h-2 rounded-full shrink-0 ${
                           activeMailbox?.connection_status === "Connected" ? "bg-emerald-500" : "bg-amber-500"
@@ -1641,7 +1669,9 @@ export default function MailCenter({
                       </div>
                       <div
                         data-testid="amail-mobile-active-email"
-                        className="text-[12px] leading-[18px] text-zinc-500 dark:text-zinc-400 break-all"
+                        className={`text-[12px] leading-[18px] break-all ${
+                          isDark ? "text-[#080808]/65" : "text-[#FFFFFF]/70"
+                        }`}
                       >
                         {activeMailbox.email_address}
                       </div>
@@ -1661,7 +1691,11 @@ export default function MailCenter({
                         setMobileDrawerOpen(false);
                       }
                     }}
-                    className={`w-full min-w-0 min-h-[44px] px-2.5 py-2 rounded-[6px] border text-[16px] md:text-[13px] font-normal ${inputCls}`}
+                    className={`w-full min-w-0 min-h-[42px] px-2.5 py-2 rounded-[8px] border text-[16px] md:text-[13px] font-normal ${
+                      isDark
+                        ? "bg-white/90 border-black/15 text-[#080808]"
+                        : "bg-[#141417]/90 border-white/20 text-[#FFFFFF]"
+                    }`}
                   >
                     {mailboxes.map((m) => {
                       const s = String(m.email_address || "").split("@")[0];
@@ -1679,18 +1713,26 @@ export default function MailCenter({
               <button
                 type="button"
                 onClick={handleOpenBlankCompose}
-                className="w-full min-h-[44px] py-2 rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[13px] leading-[20px] font-medium flex items-center justify-center gap-2 cursor-pointer"
+                className={`w-full min-h-[42px] py-2 rounded-[10px] text-[13px] leading-[20px] font-medium flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+                  isDark
+                    ? "bg-[#080808] hover:bg-[#1E1E1E] text-[#FFFFFF]"
+                    : "bg-[#FFFFFF] hover:bg-[#EAEAEA] text-[#080808]"
+                }`}
               >
                 <Send className="w-4 h-4" /> Compose
               </button>
 
               {/* Individual Zoho Provider Folders */}
               <div className="space-y-1">
-                <div className="text-[11px] leading-[16px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400 px-1 pb-1">
+                <div
+                  className={`text-[11px] leading-[16px] font-medium uppercase tracking-wider px-1 pb-1 ${
+                    isDark ? "text-[#080808]/55" : "text-[#FFFFFF]/55"
+                  }`}
+                >
                   Mail Folders
                 </div>
                 {loadingFolders && folders.length === 0 ? (
-                  <div className="px-2 py-2 text-[12px] text-zinc-500 dark:text-zinc-400">Loading folders...</div>
+                  <div className={`px-2 py-2 text-[12px] ${isDark ? "text-[#080808]/65" : "text-[#FFFFFF]/65"}`}>Loading folders...</div>
                 ) : folders.length === 0 ? (
                   <button
                     type="button"
@@ -1699,8 +1741,14 @@ export default function MailCenter({
                       setActiveTab("inbox");
                       setMobileDrawerOpen(false);
                     }}
-                    className={`w-full min-h-[40px] px-2.5 py-2 rounded-[6px] text-[13px] leading-[20px] font-medium flex items-center gap-2 cursor-pointer ${
-                      activeTab === "inbox" ? "bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7]" : "hover:bg-zinc-100 dark:hover:bg-zinc-800/60"
+                    className={`w-full min-h-[40px] px-2.5 py-2 rounded-[8px] text-[13px] leading-[20px] font-medium flex items-center gap-2 cursor-pointer ${
+                      activeTab === "inbox"
+                        ? isDark
+                          ? "bg-[#080808] text-[#FFFFFF]"
+                          : "bg-[#FFFFFF] text-[#080808]"
+                        : isDark
+                        ? "text-[#080808]/80 hover:bg-black/[0.06]"
+                        : "text-[#FFFFFF]/80 hover:bg-white/[0.10]"
                     }`}
                   >
                     <Inbox className="w-4 h-4" /> Inbox
@@ -1719,8 +1767,14 @@ export default function MailCenter({
                           setActiveTab("inbox");
                           setMobileDrawerOpen(false);
                         }}
-                        className={`w-full min-h-[40px] px-2.5 py-2 rounded-[6px] text-[13px] leading-[20px] font-medium flex items-center justify-between gap-2 cursor-pointer ${
-                          isAct ? "bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7]" : "hover:bg-zinc-100 dark:hover:bg-zinc-800/60"
+                        className={`w-full min-h-[40px] px-2.5 py-2 rounded-[8px] text-[13px] leading-[20px] font-medium flex items-center justify-between gap-2 cursor-pointer ${
+                          isAct
+                            ? isDark
+                              ? "bg-[#080808] text-[#FFFFFF]"
+                              : "bg-[#FFFFFF] text-[#080808]"
+                            : isDark
+                            ? "text-[#080808]/80 hover:bg-black/[0.06]"
+                            : "text-[#FFFFFF]/80 hover:bg-white/[0.10]"
                         }`}
                       >
                         <span className="flex items-center gap-2 min-w-0">
@@ -1728,7 +1782,17 @@ export default function MailCenter({
                           <span className="truncate">{f.folderName}</span>
                         </span>
                         {f.unreadCount > 0 && (
-                          <span className="text-[11px] leading-[16px] px-1.5 py-0.5 rounded-full bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D] font-medium tabular-nums">
+                          <span
+                            className={`text-[11px] leading-[16px] px-1.5 py-0.5 rounded-full font-medium tabular-nums ${
+                              isAct
+                                ? isDark
+                                  ? "bg-[#FFFFFF] text-[#080808]"
+                                  : "bg-[#080808] text-[#FFFFFF]"
+                                : isDark
+                                ? "bg-black/[0.08] text-[#080808]"
+                                : "bg-white/[0.14] text-[#FFFFFF]"
+                            }`}
+                          >
                             {f.unreadCount}
                           </span>
                         )}
@@ -1739,8 +1803,12 @@ export default function MailCenter({
               </div>
 
               {/* ERP Tools (clearly distinguished from Zoho folders) */}
-              <div className="space-y-1 pt-3 border-t border-zinc-200 dark:border-zinc-800">
-                <div className="text-[11px] leading-[16px] font-medium uppercase tracking-wider text-zinc-500 dark:text-zinc-400 px-1 pb-1">
+              <div className={`space-y-1 pt-3 border-t ${isDark ? "border-black/10" : "border-white/12"}`}>
+                <div
+                  className={`text-[11px] leading-[16px] font-medium uppercase tracking-wider px-1 pb-1 ${
+                    isDark ? "text-[#080808]/55" : "text-[#FFFFFF]/55"
+                  }`}
+                >
                   ERP Tools
                 </div>
                 {(
@@ -1752,6 +1820,7 @@ export default function MailCenter({
                   ] as const
                 ).map((item) => {
                   const Icon = item.icon;
+                  const isAct = activeTab === item.id;
                   return (
                     <button
                       key={item.id}
@@ -1761,8 +1830,14 @@ export default function MailCenter({
                         setActiveTab(item.id);
                         setMobileDrawerOpen(false);
                       }}
-                      className={`w-full min-h-[40px] text-left px-2.5 py-2 rounded-[6px] text-[13px] leading-[20px] font-medium cursor-pointer flex items-center gap-2 ${
-                        activeTab === item.id ? "bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7]" : "hover:bg-zinc-100 dark:hover:bg-zinc-800/60"
+                      className={`w-full min-h-[40px] text-left px-2.5 py-2 rounded-[8px] text-[13px] leading-[20px] font-medium cursor-pointer flex items-center gap-2 ${
+                        isAct
+                          ? isDark
+                            ? "bg-[#080808] text-[#FFFFFF]"
+                            : "bg-[#FFFFFF] text-[#080808]"
+                          : isDark
+                          ? "text-[#080808]/80 hover:bg-black/[0.06]"
+                          : "text-[#FFFFFF]/80 hover:bg-white/[0.10]"
                       }`}
                     >
                       <Icon className="w-4 h-4 shrink-0" />
@@ -1777,8 +1852,14 @@ export default function MailCenter({
                     setActiveTab("inbox");
                     setMobileDrawerOpen(false);
                   }}
-                  className={`w-full min-h-[40px] text-left px-2.5 py-2 rounded-[6px] text-[13px] leading-[20px] font-medium cursor-pointer flex items-center gap-2 ${
-                    activeTab === "inbox" && clientMode ? "bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7]" : "hover:bg-zinc-100 dark:hover:bg-zinc-800/60"
+                  className={`w-full min-h-[40px] text-left px-2.5 py-2 rounded-[8px] text-[13px] leading-[20px] font-medium cursor-pointer flex items-center gap-2 ${
+                    activeTab === "inbox" && clientMode
+                      ? isDark
+                        ? "bg-[#080808] text-[#FFFFFF]"
+                        : "bg-[#FFFFFF] text-[#080808]"
+                      : isDark
+                      ? "text-[#080808]/80 hover:bg-black/[0.06]"
+                      : "text-[#FFFFFF]/80 hover:bg-white/[0.10]"
                   }`}
                 >
                   <UserCheck className="w-4 h-4 shrink-0" />
@@ -1791,7 +1872,11 @@ export default function MailCenter({
                       setMobileDrawerOpen(false);
                       onOpenAdminSettings();
                     }}
-                    className="w-full min-h-[40px] text-left px-2.5 py-2 rounded-[6px] text-[13px] leading-[20px] font-medium cursor-pointer hover:bg-zinc-100 dark:hover:bg-zinc-800/60 flex items-center gap-2 text-[#52525B] dark:text-[#A1A1AA] dark:text-[#52525B] dark:text-[#A1A1AA]"
+                    className={`w-full min-h-[40px] text-left px-2.5 py-2 rounded-[8px] text-[13px] leading-[20px] font-medium cursor-pointer flex items-center gap-2 ${
+                      isDark
+                        ? "text-[#080808]/75 hover:bg-black/[0.06]"
+                        : "text-[#FFFFFF]/75 hover:bg-white/[0.10]"
+                    }`}
                   >
                     <Settings className="w-4 h-4 shrink-0" />
                     <span className="truncate">Manage Mail Accounts</span>
@@ -1834,7 +1919,7 @@ export default function MailCenter({
             type="button"
             onClick={handleOpenBlankCompose}
             title="Compose New Email"
-            className={`w-full py-2 rounded-lg border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer shrink-0 ${
+            className={`w-full py-2 rounded-lg border border-[#080808] dark:border-[#FFFFFF] bg-[#080808] dark:bg-[#FFFFFF] hover:bg-[#1A1A1A] dark:hover:bg-[#EAEAEA] text-[#FFFFFF] dark:text-[#080808] text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer shrink-0 ${
               mailSidebarCollapsed ? "px-0" : "px-3"
             }`}
           >
@@ -1845,7 +1930,7 @@ export default function MailCenter({
           {/* Individual Zoho Provider Folders */}
           <div className="space-y-0.5 flex-1 overflow-y-auto min-h-0 overscroll-contain pr-0.5">
             {!mailSidebarCollapsed && (
-              <div className="text-[10px] font-medium uppercase tracking-wider opacity-60 px-2 py-1">
+              <div className={`text-[10px] font-medium uppercase tracking-wider px-2 py-1 ${isDark ? "text-[#B5B5B5]" : "text-[#525252]"}`}>
                 Mail Folders
               </div>
             )}
@@ -1859,7 +1944,15 @@ export default function MailCenter({
                 }}
                 className={`w-full py-1.5 rounded-lg text-xs flex items-center gap-2 cursor-pointer ${
                   mailSidebarCollapsed ? "justify-center px-0" : "px-2.5"
-                } ${activeTab === "inbox" && !clientMode ? "bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] font-semibold" : "hover:bg-zinc-800/40"}`}
+                } ${
+                  activeTab === "inbox" && !clientMode
+                    ? isDark
+                      ? "bg-[#FFFFFF] text-[#080808] font-semibold"
+                      : "bg-[#080808] text-[#FFFFFF] font-semibold"
+                    : isDark
+                    ? "text-[#B5B5B5] hover:text-[#FFFFFF] hover:bg-[#181818]"
+                    : "text-[#525252] hover:text-[#080808] hover:bg-[#F5F5F5]"
+                }`}
               >
                 <Inbox className="w-4 h-4 shrink-0" />
                 {!mailSidebarCollapsed && <span className="truncate">Inbox</span>}
@@ -1880,14 +1973,32 @@ export default function MailCenter({
                     }}
                     className={`w-full py-1.5 rounded-lg text-xs flex items-center gap-2 cursor-pointer ${
                       mailSidebarCollapsed ? "justify-center px-0" : "justify-between px-2.5"
-                    } ${isAct ? "bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] font-semibold" : "hover:bg-zinc-800/40"}`}
+                    } ${
+                      isAct
+                        ? isDark
+                          ? "bg-[#FFFFFF] text-[#080808] font-semibold"
+                          : "bg-[#080808] text-[#FFFFFF] font-semibold"
+                        : isDark
+                        ? "text-[#B5B5B5] hover:text-[#FFFFFF] hover:bg-[#181818]"
+                        : "text-[#525252] hover:text-[#080808] hover:bg-[#F5F5F5]"
+                    }`}
                   >
                     <span className="flex items-center gap-2 min-w-0">
                       <Icon className="w-4 h-4 shrink-0" />
                       {!mailSidebarCollapsed && <span className="truncate">{f.folderName}</span>}
                     </span>
                     {!mailSidebarCollapsed && f.unreadCount > 0 && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D] font-medium shrink-0">
+                      <span
+                        className={`text-[10px] px-1.5 py-0.5 rounded-full border font-medium shrink-0 ${
+                          isAct
+                            ? isDark
+                              ? "bg-[#080808] text-[#FFFFFF] border-[#080808]"
+                              : "bg-[#FFFFFF] text-[#080808] border-[#FFFFFF]"
+                            : isDark
+                            ? "bg-[#181818] text-[#FFFFFF] border-[#363636]"
+                            : "bg-[#F5F5F5] text-[#080808] border-[#DADADA]"
+                        }`}
+                      >
                         {f.unreadCount}
                       </span>
                     )}
@@ -1897,9 +2008,9 @@ export default function MailCenter({
             )}
 
             {/* ERP Tools */}
-            <div className="pt-2 mt-2 border-t border-zinc-800/40 space-y-0.5">
+            <div className={`pt-2 mt-2 border-t space-y-0.5 ${isDark ? "border-[#363636]" : "border-[#DADADA]"}`}>
               {!mailSidebarCollapsed && (
-                <div className="text-[10px] font-medium uppercase tracking-wider opacity-60 px-2 py-1">
+                <div className={`text-[10px] font-medium uppercase tracking-wider px-2 py-1 ${isDark ? "text-[#B5B5B5]" : "text-[#525252]"}`}>
                   ERP Tools
                 </div>
               )}
@@ -1924,7 +2035,15 @@ export default function MailCenter({
                     }}
                     className={`w-full py-1.5 rounded-lg text-xs flex items-center gap-2 cursor-pointer ${
                       mailSidebarCollapsed ? "justify-center px-0" : "px-2.5"
-                    } ${isAct ? "bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] font-semibold" : "hover:bg-zinc-800/40"}`}
+                    } ${
+                      isAct
+                        ? isDark
+                          ? "bg-[#FFFFFF] text-[#080808] font-semibold"
+                          : "bg-[#080808] text-[#FFFFFF] font-semibold"
+                        : isDark
+                        ? "text-[#B5B5B5] hover:text-[#FFFFFF] hover:bg-[#181818]"
+                        : "text-[#525252] hover:text-[#080808] hover:bg-[#F5F5F5]"
+                    }`}
                   >
                     <Icon className="w-4 h-4 shrink-0" />
                     {!mailSidebarCollapsed && <span className="truncate">{item.label}</span>}
@@ -1941,7 +2060,15 @@ export default function MailCenter({
                 }}
                 className={`w-full py-1.5 rounded-lg text-xs flex items-center gap-2 cursor-pointer ${
                   mailSidebarCollapsed ? "justify-center px-0" : "px-2.5"
-                } ${activeTab === "inbox" && clientMode ? "bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] font-semibold" : "hover:bg-zinc-800/40"}`}
+                } ${
+                  activeTab === "inbox" && clientMode
+                    ? isDark
+                      ? "bg-[#FFFFFF] text-[#080808] font-semibold"
+                      : "bg-[#080808] text-[#FFFFFF] font-semibold"
+                    : isDark
+                    ? "text-[#B5B5B5] hover:text-[#FFFFFF] hover:bg-[#181818]"
+                    : "text-[#525252] hover:text-[#080808] hover:bg-[#F5F5F5]"
+                }`}
               >
                 <UserCheck className="w-4 h-4 shrink-0" />
                 {!mailSidebarCollapsed && <span className="truncate">Client Emails</span>}
@@ -1952,7 +2079,9 @@ export default function MailCenter({
                   type="button"
                   title="Manage Mail Accounts"
                   onClick={onOpenAdminSettings}
-                  className={`w-full py-1.5 rounded-lg text-xs flex items-center gap-2 cursor-pointer text-[#52525B] dark:text-[#A1A1AA] hover:bg-zinc-800/40 ${
+                  className={`w-full py-1.5 rounded-lg text-xs flex items-center gap-2 cursor-pointer ${
+                    isDark ? "text-[#B5B5B5] hover:text-[#FFFFFF] hover:bg-[#181818]" : "text-[#525252] hover:text-[#080808] hover:bg-[#F5F5F5]"
+                  } ${
                     mailSidebarCollapsed ? "justify-center px-0" : "px-2.5"
                   }`}
                 >
@@ -1983,7 +2112,9 @@ export default function MailCenter({
                 persistMailLayout(w, mailListWidth);
               }
             }}
-            className="hidden lg:flex items-center justify-center w-1.5 cursor-col-resize rounded hover:bg-amber-500/40 active:bg-amber-500/60 transition-colors shrink-0 select-none"
+            className={`hidden lg:flex items-center justify-center w-1.5 cursor-col-resize rounded transition-colors shrink-0 select-none ${
+              isDark ? "hover:bg-white/25 active:bg-white/40" : "hover:bg-black/20 active:bg-black/35"
+            }`}
             title="Drag to resize Mail Sidebar"
           />
         )}
@@ -2005,14 +2136,14 @@ export default function MailCenter({
           {/* Top Action Toolbar (Send prominent; secondary actions compact) */}
           <div
             className={`px-3 sm:px-4 py-2 border-b flex items-center justify-between gap-2 relative shrink-0 ${
-              isDark ? "bg-zinc-900/70 border-zinc-800" : "bg-slate-50 border-slate-200"
+              isDark ? "bg-[#181818] border-[#363636]" : "bg-[#F5F5F5] border-[#DADADA]"
             }`}
           >
             <div className="flex items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={() => setActiveTab("inbox")}
-                className="lg:hidden inline-flex items-center gap-1 px-2 h-[32px] rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] text-[#18181B] dark:text-[#E4E4E7] text-[12px] font-medium cursor-pointer"
+                className="lg:hidden inline-flex items-center gap-1 px-2 h-[32px] rounded-[6px] border border-[#DADADA] dark:border-[#363636] bg-[#FFFFFF] dark:bg-[#101010] text-[#080808] dark:text-[#FFFFFF] text-[12px] font-medium cursor-pointer"
                 aria-label="Back to Inbox"
               >
                 <ChevronLeft className="w-3.5 h-3.5" />
@@ -2023,7 +2154,7 @@ export default function MailCenter({
                   type="button"
                   disabled={sending}
                   onClick={handleSendEmail}
-                  className="px-3 h-[32px] rounded-[6px] text-[12px] font-medium border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+                  className="px-3.5 h-[32px] rounded-[6px] text-[12px] font-medium border border-[#080808] dark:border-[#FFFFFF] bg-[#080808] dark:bg-[#FFFFFF] hover:bg-[#1A1A1A] dark:hover:bg-[#EAEAEA] text-[#FFFFFF] dark:text-[#080808] disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
                 >
                   <Send className="w-3.5 h-3.5" /> {sending ? "Sending..." : "Send"}
                 </button>
@@ -2033,8 +2164,8 @@ export default function MailCenter({
                   type="button"
                   disabled={savingDraft}
                   onClick={handleSaveDraft}
-                  className={`hidden sm:inline-flex px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer items-center gap-1.5 disabled:opacity-50 ${
-                    isDark ? "border-zinc-700 hover:bg-zinc-800" : "border-slate-300 hover:bg-white"
+                  className={`hidden sm:inline-flex px-3 h-[32px] rounded-[6px] text-xs font-medium border cursor-pointer items-center gap-1.5 disabled:opacity-50 ${
+                    isDark ? "border-[#363636] bg-[#101010] hover:bg-[#181818] text-[#FFFFFF]" : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
                   }`}
                 >
                   <Save className="w-3.5 h-3.5" /> {savingDraft ? "Saving..." : "Save Draft"}
@@ -2043,7 +2174,7 @@ export default function MailCenter({
               <button
                 type="button"
                 onClick={handleDiscardDraft}
-                className="hidden sm:inline-flex px-3 py-1.5 rounded-lg text-xs font-semibold text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                className="hidden sm:inline-flex px-3 h-[32px] rounded-[6px] text-xs font-medium text-rose-500 hover:bg-rose-500/10 cursor-pointer items-center"
               >
                 Discard
               </button>
@@ -2053,12 +2184,12 @@ export default function MailCenter({
               <button
                 type="button"
                 onClick={() => setComposeOptionsOpen((v) => !v)}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border cursor-pointer flex items-center gap-1 ${
+                className={`px-2.5 h-[32px] rounded-[6px] text-xs font-medium border cursor-pointer flex items-center gap-1 ${
                   composeOptionsOpen
-                    ? "border-amber-500 text-[#52525B] dark:text-[#A1A1AA]"
+                    ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] border-[#080808] dark:border-[#FFFFFF]"
                     : isDark
-                    ? "border-zinc-700 hover:bg-zinc-800"
-                    : "border-slate-300 hover:bg-white"
+                    ? "border-[#363636] bg-[#101010] hover:bg-[#181818] text-[#FFFFFF]"
+                    : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
                 }`}
               >
                 <span>Options</span>
@@ -2067,8 +2198,8 @@ export default function MailCenter({
               <button
                 type="button"
                 onClick={() => setPreviewOpen(true)}
-                className={`hidden sm:inline-flex px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer items-center gap-1.5 ${
-                  isDark ? "border-zinc-700 hover:bg-zinc-800" : "border-slate-300 hover:bg-white"
+                className={`hidden sm:inline-flex px-3 h-[32px] rounded-[6px] text-xs font-medium border cursor-pointer items-center gap-1.5 ${
+                  isDark ? "border-[#363636] bg-[#101010] hover:bg-[#181818] text-[#FFFFFF]" : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
                 }`}
               >
                 <Eye className="w-3.5 h-3.5" /> Preview Email
@@ -2076,8 +2207,8 @@ export default function MailCenter({
               <button
                 type="button"
                 onClick={() => setComposeMoreOpen((v) => !v)}
-                className={`sm:hidden p-1.5 rounded-lg border cursor-pointer ${
-                  isDark ? "border-zinc-700 hover:bg-zinc-800" : "border-slate-300 hover:bg-white"
+                className={`sm:hidden p-1.5 rounded-[6px] border cursor-pointer ${
+                  isDark ? "border-[#363636] bg-[#101010] hover:bg-[#181818]" : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5]"
                 }`}
                 aria-label="Compose options"
               >
@@ -2288,7 +2419,11 @@ export default function MailCenter({
                   <button
                     type="button"
                     onClick={() => setShowRecipientPicker((v) => !v)}
-                    className="px-2.5 py-1 rounded border border-zinc-700 text-[11px] font-semibold hover:bg-zinc-800 cursor-pointer"
+                    className={`px-2.5 py-1 rounded-[6px] border text-[11px] font-medium cursor-pointer ${
+                      isDark
+                        ? "border-[#363636] bg-[#101010] hover:bg-[#181818] text-[#FFFFFF]"
+                        : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
+                    }`}
                   >
                     + Pick Client/Vendor
                   </button>
@@ -2388,10 +2523,10 @@ export default function MailCenter({
             </div>
 
             {/* Rich-Text Toolbar + AI Toolbar */}
-            <div className={`rounded-lg border overflow-hidden ${isDark ? "border-zinc-700" : "border-slate-300"}`}>
+            <div className={`rounded-lg border overflow-hidden ${isDark ? "border-[#363636]" : "border-[#DADADA]"}`}>
               <div
                 className={`aven-mail-rte-toolbar p-2 border-b flex flex-wrap items-center gap-1 ${
-                  isDark ? "bg-zinc-900 border-zinc-800" : "bg-slate-100 border-slate-200"
+                  isDark ? "bg-[#181818] border-[#363636]" : "bg-[#F5F5F5] border-[#DADADA]"
                 }`}
               >
                 <select
@@ -2429,10 +2564,10 @@ export default function MailCenter({
                   <option value="24pt">24 pt</option>
                 </select>
 
-                <button type="button" onClick={() => editor?.chain().focus().toggleBold().run()} className={`p-1.5 rounded hover:bg-emerald-500/20 cursor-pointer ${editor?.isActive("bold") ? "bg-emerald-500/25 text-emerald-400" : ""}`} title="Bold"><Bold className="w-3.5 h-3.5" /></button>
-                <button type="button" onClick={() => editor?.chain().focus().toggleItalic().run()} className={`p-1.5 rounded hover:bg-emerald-500/20 cursor-pointer ${editor?.isActive("italic") ? "bg-emerald-500/25 text-emerald-400" : ""}`} title="Italic"><Italic className="w-3.5 h-3.5" /></button>
-                <button type="button" onClick={() => editor?.chain().focus().toggleUnderline().run()} className={`p-1.5 rounded hover:bg-emerald-500/20 cursor-pointer ${editor?.isActive("underline") ? "bg-emerald-500/25 text-emerald-400" : ""}`} title="Underline"><UnderlineIcon className="w-3.5 h-3.5" /></button>
-                <button type="button" onClick={() => editor?.chain().focus().toggleStrike().run()} className={`p-1.5 rounded hover:bg-emerald-500/20 cursor-pointer ${editor?.isActive("strike") ? "bg-emerald-500/25 text-emerald-400" : ""}`} title="Strikethrough"><Strikethrough className="w-3.5 h-3.5" /></button>
+                <button type="button" onClick={() => editor?.chain().focus().toggleBold().run()} className={`p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer ${editor?.isActive("bold") ? "bg-[#080808] text-[#FFFFFF] dark:bg-[#FFFFFF] dark:text-[#080808]" : ""}`} title="Bold"><Bold className="w-3.5 h-3.5" /></button>
+                <button type="button" onClick={() => editor?.chain().focus().toggleItalic().run()} className={`p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer ${editor?.isActive("italic") ? "bg-[#080808] text-[#FFFFFF] dark:bg-[#FFFFFF] dark:text-[#080808]" : ""}`} title="Italic"><Italic className="w-3.5 h-3.5" /></button>
+                <button type="button" onClick={() => editor?.chain().focus().toggleUnderline().run()} className={`p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer ${editor?.isActive("underline") ? "bg-[#080808] text-[#FFFFFF] dark:bg-[#FFFFFF] dark:text-[#080808]" : ""}`} title="Underline"><UnderlineIcon className="w-3.5 h-3.5" /></button>
+                <button type="button" onClick={() => editor?.chain().focus().toggleStrike().run()} className={`p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer ${editor?.isActive("strike") ? "bg-[#080808] text-[#FFFFFF] dark:bg-[#FFFFFF] dark:text-[#080808]" : ""}`} title="Strikethrough"><Strikethrough className="w-3.5 h-3.5" /></button>
 
                 <input
                   type="color"
@@ -2448,15 +2583,15 @@ export default function MailCenter({
                   title="Highlight Color"
                 />
 
-                <button type="button" onClick={() => editor?.chain().focus().setTextAlign("left").run()} className={`p-1.5 rounded hover:bg-emerald-500/20 cursor-pointer ${editor?.isActive({ textAlign: "left" }) ? "bg-emerald-500/25 text-emerald-400" : ""}`} title="Align Left"><AlignLeft className="w-3.5 h-3.5" /></button>
-                <button type="button" onClick={() => editor?.chain().focus().setTextAlign("center").run()} className={`p-1.5 rounded hover:bg-emerald-500/20 cursor-pointer ${editor?.isActive({ textAlign: "center" }) ? "bg-emerald-500/25 text-emerald-400" : ""}`} title="Align Center"><AlignCenter className="w-3.5 h-3.5" /></button>
-                <button type="button" onClick={() => editor?.chain().focus().setTextAlign("right").run()} className={`p-1.5 rounded hover:bg-emerald-500/20 cursor-pointer ${editor?.isActive({ textAlign: "right" }) ? "bg-emerald-500/25 text-emerald-400" : ""}`} title="Align Right"><AlignRight className="w-3.5 h-3.5" /></button>
-                <button type="button" onClick={() => editor?.chain().focus().setTextAlign("justify").run()} className={`p-1.5 rounded hover:bg-emerald-500/20 cursor-pointer ${editor?.isActive({ textAlign: "justify" }) ? "bg-emerald-500/25 text-emerald-400" : ""}`} title="Justify"><AlignJustify className="w-3.5 h-3.5" /></button>
+                <button type="button" onClick={() => editor?.chain().focus().setTextAlign("left").run()} className={`p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer ${editor?.isActive({ textAlign: "left" }) ? "bg-[#080808] text-[#FFFFFF] dark:bg-[#FFFFFF] dark:text-[#080808]" : ""}`} title="Align Left"><AlignLeft className="w-3.5 h-3.5" /></button>
+                <button type="button" onClick={() => editor?.chain().focus().setTextAlign("center").run()} className={`p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer ${editor?.isActive({ textAlign: "center" }) ? "bg-[#080808] text-[#FFFFFF] dark:bg-[#FFFFFF] dark:text-[#080808]" : ""}`} title="Align Center"><AlignCenter className="w-3.5 h-3.5" /></button>
+                <button type="button" onClick={() => editor?.chain().focus().setTextAlign("right").run()} className={`p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer ${editor?.isActive({ textAlign: "right" }) ? "bg-[#080808] text-[#FFFFFF] dark:bg-[#FFFFFF] dark:text-[#080808]" : ""}`} title="Align Right"><AlignRight className="w-3.5 h-3.5" /></button>
+                <button type="button" onClick={() => editor?.chain().focus().setTextAlign("justify").run()} className={`p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer ${editor?.isActive({ textAlign: "justify" }) ? "bg-[#080808] text-[#FFFFFF] dark:bg-[#FFFFFF] dark:text-[#080808]" : ""}`} title="Justify"><AlignJustify className="w-3.5 h-3.5" /></button>
 
-                <button type="button" onClick={() => editor?.chain().focus().toggleBulletList().run()} className={`p-1.5 rounded hover:bg-emerald-500/20 cursor-pointer ${editor?.isActive("bulletList") ? "bg-emerald-500/25 text-emerald-400" : ""}`} title="Bullet List"><List className="w-3.5 h-3.5" /></button>
-                <button type="button" onClick={() => editor?.chain().focus().toggleOrderedList().run()} className={`p-1.5 rounded hover:bg-emerald-500/20 cursor-pointer ${editor?.isActive("orderedList") ? "bg-emerald-500/25 text-emerald-400" : ""}`} title="Numbered List"><ListOrdered className="w-3.5 h-3.5" /></button>
-                <button type="button" onClick={() => editor?.chain().focus().sinkListItem("listItem").run()} className="p-1.5 rounded hover:bg-emerald-500/20 cursor-pointer" title="Increase Indent"><Indent className="w-3.5 h-3.5" /></button>
-                <button type="button" onClick={() => editor?.chain().focus().liftListItem("listItem").run()} className="p-1.5 rounded hover:bg-emerald-500/20 cursor-pointer" title="Decrease Indent"><Outdent className="w-3.5 h-3.5" /></button>
+                <button type="button" onClick={() => editor?.chain().focus().toggleBulletList().run()} className={`p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer ${editor?.isActive("bulletList") ? "bg-[#080808] text-[#FFFFFF] dark:bg-[#FFFFFF] dark:text-[#080808]" : ""}`} title="Bullet List"><List className="w-3.5 h-3.5" /></button>
+                <button type="button" onClick={() => editor?.chain().focus().toggleOrderedList().run()} className={`p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer ${editor?.isActive("orderedList") ? "bg-[#080808] text-[#FFFFFF] dark:bg-[#FFFFFF] dark:text-[#080808]" : ""}`} title="Numbered List"><ListOrdered className="w-3.5 h-3.5" /></button>
+                <button type="button" onClick={() => editor?.chain().focus().sinkListItem("listItem").run()} className="p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer" title="Increase Indent"><Indent className="w-3.5 h-3.5" /></button>
+                <button type="button" onClick={() => editor?.chain().focus().liftListItem("listItem").run()} className="p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer" title="Decrease Indent"><Outdent className="w-3.5 h-3.5" /></button>
 
                 <button
                   type="button"
@@ -2465,7 +2600,7 @@ export default function MailCenter({
                     const url = window.prompt("Enter link URL:", prev);
                     if (url) editor?.chain().focus().setLink({ href: url }).run();
                   }}
-                  className={`p-1.5 rounded hover:bg-emerald-500/20 cursor-pointer ${editor?.isActive("link") ? "bg-emerald-500/25 text-emerald-400" : ""}`}
+                  className={`p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer ${editor?.isActive("link") ? "bg-[#080808] text-[#FFFFFF] dark:bg-[#FFFFFF] dark:text-[#080808]" : ""}`}
                   title="Insert / Edit Link"
                 >
                   <Link2 className="w-3.5 h-3.5" />
@@ -2480,24 +2615,24 @@ export default function MailCenter({
                     <Unlink className="w-3.5 h-3.5" />
                   </button>
                 )}
-                <label className="p-1.5 rounded hover:bg-emerald-500/20 cursor-pointer" title="Insert Inline Image">
+                <label className="p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer" title="Insert Inline Image">
                   <ImagePlus className="w-3.5 h-3.5" />
                   <input type="file" accept="image/png,image/jpeg,image/webp" onChange={handleInlineImageUpload} className="hidden" />
                 </label>
                 <button
                   type="button"
                   onClick={() => editor?.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()}
-                  className="p-1.5 rounded hover:bg-emerald-500/20 cursor-pointer"
+                  className="p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer"
                   title="Insert Table"
                 >
                   <Table2 className="w-3.5 h-3.5" />
                 </button>
-                <button type="button" onClick={() => setShowMoreTools((s) => !s)} className="p-1.5 rounded hover:bg-emerald-500/20 cursor-pointer" title={showMoreTools ? "Collapse Toolbar" : "Expand More Tools"}>
+                <button type="button" onClick={() => setShowMoreTools((s) => !s)} className="p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer" title={showMoreTools ? "Collapse Toolbar" : "Expand More Tools"}>
                   {showMoreTools ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                 </button>
-                <button type="button" onClick={() => editor?.chain().focus().unsetAllMarks().clearNodes().run()} className="p-1.5 rounded hover:bg-emerald-500/20 cursor-pointer" title="Clear Formatting"><Eraser className="w-3.5 h-3.5" /></button>
-                <button type="button" onClick={() => editor?.chain().focus().undo().run()} className="p-1.5 rounded hover:bg-emerald-500/20 cursor-pointer" title="Undo"><Undo2 className="w-3.5 h-3.5" /></button>
-                <button type="button" onClick={() => editor?.chain().focus().redo().run()} className="p-1.5 rounded hover:bg-emerald-500/20 cursor-pointer" title="Redo"><Redo2 className="w-3.5 h-3.5" /></button>
+                <button type="button" onClick={() => editor?.chain().focus().unsetAllMarks().clearNodes().run()} className="p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer" title="Clear Formatting"><Eraser className="w-3.5 h-3.5" /></button>
+                <button type="button" onClick={() => editor?.chain().focus().undo().run()} className="p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer" title="Undo"><Undo2 className="w-3.5 h-3.5" /></button>
+                <button type="button" onClick={() => editor?.chain().focus().redo().run()} className="p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer" title="Redo"><Redo2 className="w-3.5 h-3.5" /></button>
 
                     {showMoreTools && (
                   <div className="w-full flex flex-wrap items-center gap-1 pt-1.5 mt-1 border-t border-zinc-700/40 relative">
@@ -2518,7 +2653,7 @@ export default function MailCenter({
                     <button
                       type="button"
                       onClick={() => (editor?.chain().focus() as any).setMark("textStyle", { fontSize: "8pt" }).run()}
-                      className="px-1.5 py-1 rounded hover:bg-emerald-500/20 text-[10px] font-medium cursor-pointer"
+                      className="px-1.5 py-1 rounded hover:bg-black/10 dark:hover:bg-white/10 text-[10px] font-medium cursor-pointer"
                       title="Subscript / Small"
                     >
                       X₂
@@ -2526,16 +2661,16 @@ export default function MailCenter({
                     <button
                       type="button"
                       onClick={() => (editor?.chain().focus() as any).setMark("textStyle", { fontSize: "9pt" }).run()}
-                      className="px-1.5 py-1 rounded hover:bg-emerald-500/20 text-[10px] font-medium cursor-pointer"
+                      className="px-1.5 py-1 rounded hover:bg-black/10 dark:hover:bg-white/10 text-[10px] font-medium cursor-pointer"
                       title="Superscript / Note"
                     >
                       X²
                     </button>
-                    <button type="button" onClick={() => editor?.chain().focus().toggleBlockquote().run()} className={`p-1.5 rounded hover:bg-emerald-500/20 cursor-pointer ${editor?.isActive("blockquote") ? "bg-emerald-500/25 text-emerald-400" : ""}`} title="Blockquote"><Quote className="w-3.5 h-3.5" /></button>
-                    <button type="button" onClick={() => editor?.chain().focus().setHorizontalRule().run()} className="p-1.5 rounded hover:bg-emerald-500/20 cursor-pointer" title="Insert Horizontal Line"><Minus className="w-3.5 h-3.5" /></button>
-                    <button type="button" onClick={() => setShowEmojiPicker((p) => !p)} className="p-1.5 rounded hover:bg-emerald-500/20 cursor-pointer" title="Insert Emoji"><Smile className="w-3.5 h-3.5" /></button>
+                    <button type="button" onClick={() => editor?.chain().focus().toggleBlockquote().run()} className={`p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer ${editor?.isActive("blockquote") ? "bg-[#080808] text-[#FFFFFF] dark:bg-[#FFFFFF] dark:text-[#080808]" : ""}`} title="Blockquote"><Quote className="w-3.5 h-3.5" /></button>
+                    <button type="button" onClick={() => editor?.chain().focus().setHorizontalRule().run()} className="p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer" title="Insert Horizontal Line"><Minus className="w-3.5 h-3.5" /></button>
+                    <button type="button" onClick={() => setShowEmojiPicker((p) => !p)} className="p-1.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer" title="Insert Emoji"><Smile className="w-3.5 h-3.5" /></button>
                     {showEmojiPicker && (
-                      <div className={`flex items-center gap-1 px-2 py-1 rounded border text-sm ${isDark ? "bg-zinc-950 border-zinc-700" : "bg-white border-slate-300"}`}>
+                      <div className={`flex items-center gap-1 px-2 py-1 rounded border text-sm ${isDark ? "bg-[#080808] border-[#363636]" : "bg-[#FFFFFF] border-[#DADADA]"}`}>
                         {["👍", "🙏", "✅", "📄", "📎", "🤝", "📞", "📧", "⚙️", "🏭"].map((em) => (
                           <button
                             key={em}
@@ -2553,25 +2688,25 @@ export default function MailCenter({
                     )}
                     {editor?.isActive("table") && (
                       <>
-                        <button type="button" onClick={() => editor?.chain().focus().addRowAfter().run()} className="px-2 py-0.5 rounded text-[10px] border border-zinc-700 hover:bg-zinc-800 cursor-pointer">+ Row</button>
-                        <button type="button" onClick={() => editor?.chain().focus().addColumnAfter().run()} className="px-2 py-0.5 rounded text-[10px] border border-zinc-700 hover:bg-zinc-800 cursor-pointer">+ Col</button>
-                        <button type="button" onClick={() => editor?.chain().focus().deleteTable().run()} className="px-2 py-0.5 rounded text-[10px] border border-rose-700 text-rose-400 hover:bg-rose-950 cursor-pointer">Delete Table</button>
+                        <button type="button" onClick={() => editor?.chain().focus().addRowAfter().run()} className="px-2 py-0.5 rounded text-[10px] border border-[#DADADA] dark:border-[#363636] hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer">+ Row</button>
+                        <button type="button" onClick={() => editor?.chain().focus().addColumnAfter().run()} className="px-2 py-0.5 rounded text-[10px] border border-[#DADADA] dark:border-[#363636] hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer">+ Col</button>
+                        <button type="button" onClick={() => editor?.chain().focus().deleteTable().run()} className="px-2 py-0.5 rounded text-[10px] border border-rose-500/40 text-rose-500 hover:bg-rose-500/10 cursor-pointer">Delete Table</button>
                       </>
                     )}
                   </div>
                 )}
 
                 {canUseAi && aiEnabled && (
-                  <div className="relative flex items-center gap-1 ml-auto pl-2 border-l border-zinc-700/50">
-                    <div className="inline-flex items-stretch rounded-lg overflow-hidden border border-indigo-500/30">
+                  <div className="relative flex items-center gap-1 ml-auto pl-2 border-l border-[#DADADA] dark:border-[#363636]">
+                    <div className="inline-flex items-stretch rounded-lg overflow-hidden border border-[#DADADA] dark:border-[#363636]">
                       <button
                         type="button"
                         disabled={aiLoading}
                         onClick={() => handleAiAssist(lastAiMode)}
-                        className={`px-2.5 py-1 text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60 ${
+                        className={`px-2.5 py-1 text-[11px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60 ${
                           isDark
-                            ? "bg-indigo-500/20 text-indigo-300 hover:bg-indigo-500/35"
-                            : "bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                            ? "bg-[#FFFFFF] text-[#080808] hover:bg-[#EAEAEA]"
+                            : "bg-[#080808] text-[#FFFFFF] hover:bg-[#1A1A1A]"
                         }`}
                         title="Polish selected text or full email body"
                       >
@@ -2583,10 +2718,10 @@ export default function MailCenter({
                         disabled={aiLoading}
                         onClick={() => setAiMenuOpen((v) => !v)}
                         aria-label="Choose AI Polish action"
-                        className={`px-1.5 py-1 border-l border-indigo-500/30 cursor-pointer transition-colors disabled:opacity-60 ${
+                        className={`px-1.5 py-1 border-l cursor-pointer transition-colors disabled:opacity-60 ${
                           isDark
-                            ? "bg-indigo-500/20 text-indigo-300 hover:bg-indigo-500/35"
-                            : "bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                            ? "bg-[#FFFFFF] text-[#080808] border-[#DADADA] hover:bg-[#EAEAEA]"
+                            : "bg-[#080808] text-[#FFFFFF] border-[#363636] hover:bg-[#1A1A1A]"
                         }`}
                       >
                         <ChevronDown className="w-3.5 h-3.5" />
@@ -2595,7 +2730,7 @@ export default function MailCenter({
                     {aiMenuOpen && (
                       <div
                         className={`absolute right-0 top-full mt-1 z-30 w-56 rounded-lg border shadow-xl py-1 ${
-                          isDark ? "bg-zinc-950 border-zinc-700 text-zinc-100" : "bg-white border-slate-200 text-slate-800"
+                          isDark ? "bg-[#101010] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]"
                         }`}
                       >
                         {(
@@ -2617,8 +2752,8 @@ export default function MailCenter({
                             type="button"
                             onClick={() => handleAiAssist(mode)}
                             className={`w-full text-left px-3 py-1.5 text-xs flex items-center justify-between cursor-pointer ${
-                              isDark ? "hover:bg-zinc-800" : "hover:bg-slate-100"
-                            } ${lastAiMode === mode ? "font-semibold text-[#52525B] dark:text-[#A1A1AA]" : ""}`}
+                              isDark ? "hover:bg-[#181818]" : "hover:bg-[#F5F5F5]"
+                            } ${lastAiMode === mode ? "font-semibold" : ""}`}
                           >
                             <span>{label}</span>
                             {lastAiMode === mode && <Check className="w-3 h-3" />}
@@ -2630,7 +2765,7 @@ export default function MailCenter({
                       <button
                         type="button"
                         onClick={undoLastAiChange}
-                        className="px-2 py-1 rounded text-[11px] bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] hover:bg-amber-500/25 cursor-pointer"
+                        className="px-2 py-1 rounded text-[11px] border border-[#DADADA] dark:border-[#363636] bg-[#FFFFFF] dark:bg-[#101010] text-[#080808] dark:text-[#FFFFFF] hover:bg-[#F5F5F5] dark:hover:bg-[#181818] cursor-pointer"
                       >
                         Undo AI
                       </button>
@@ -2707,9 +2842,9 @@ export default function MailCenter({
 
             {/* AI Diff Review Panel */}
             {aiDiff && (
-              <div className="p-4 rounded-xl border border-indigo-500/40 bg-indigo-500/10 space-y-3">
+              <div className="p-4 rounded-xl border border-[#DADADA] dark:border-[#363636] bg-[#F5F5F5] dark:bg-[#181818] space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-medium text-indigo-300">
+                  <div className="flex items-center gap-2 text-xs font-medium text-[#080808] dark:text-[#FFFFFF]">
                     <Sparkles className="w-4 h-4" />
                     AI Suggestion Review ({aiDiff.mode} · {aiDiff.providerUsed})
                   </div>
@@ -2718,33 +2853,33 @@ export default function MailCenter({
                       type="button"
                       disabled={aiLoading}
                       onClick={() => handleAiAssist(aiDiff.mode as any)}
-                      className="px-3 py-1 rounded-lg text-xs border border-indigo-500/40 text-indigo-300 hover:bg-indigo-500/20 cursor-pointer disabled:opacity-50"
+                      className="px-3 py-1 rounded-lg text-xs border border-[#DADADA] dark:border-[#363636] bg-[#FFFFFF] dark:bg-[#101010] text-[#080808] dark:text-[#FFFFFF] hover:bg-[#F5F5F5] dark:hover:bg-[#181818] cursor-pointer disabled:opacity-50"
                     >
                       {aiLoading ? "Polishing..." : "Retry"}
                     </button>
                     <button
                       type="button"
                       onClick={() => setAiDiff(null)}
-                      className="px-3 py-1 rounded-lg text-xs border border-zinc-600 hover:bg-zinc-800 cursor-pointer flex items-center gap-1"
+                      className="px-3 py-1 rounded-lg text-xs border border-[#DADADA] dark:border-[#363636] hover:bg-[#F5F5F5] dark:hover:bg-[#181818] cursor-pointer flex items-center gap-1"
                     >
                       <X className="w-3.5 h-3.5" /> Reject
                     </button>
                     <button
                       type="button"
                       onClick={acceptAiSuggestion}
-                      className="px-3 py-1 rounded-lg text-xs border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] font-semibold cursor-pointer flex items-center gap-1"
+                      className="px-3 py-1 rounded-lg text-xs border border-[#080808] dark:border-[#FFFFFF] bg-[#080808] dark:bg-[#FFFFFF] hover:bg-[#1A1A1A] dark:hover:bg-[#EAEAEA] text-[#FFFFFF] dark:text-[#080808] font-medium cursor-pointer flex items-center gap-1"
                     >
                       <Check className="w-3.5 h-3.5" /> Accept
                     </button>
                   </div>
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                  <div className={`p-3 rounded-lg border ${isDark ? "bg-zinc-950 border-zinc-800" : "bg-white border-slate-200"}`}>
+                  <div className={`p-3 rounded-lg border ${isDark ? "bg-[#101010] border-[#363636]" : "bg-[#FFFFFF] border-[#DADADA]"}`}>
                     <div className="text-[10px] font-medium uppercase opacity-60 mb-1">Original</div>
                     <div className="whitespace-pre-wrap">{aiDiff.originalText}</div>
                   </div>
-                  <div className={`p-3 rounded-lg border ${isDark ? "bg-zinc-950 border-indigo-500/40" : "bg-white border-indigo-300"}`}>
-                    <div className="text-[10px] font-medium uppercase text-[#52525B] dark:text-[#A1A1AA] mb-1">AI Improved</div>
+                  <div className={`p-3 rounded-lg border ${isDark ? "bg-[#101010] border-[#FFFFFF]/40" : "bg-[#FFFFFF] border-[#080808]/40"}`}>
+                    <div className="text-[10px] font-medium uppercase text-[#525252] dark:text-[#B5B5B5] mb-1">AI Improved</div>
                     <div className="whitespace-pre-wrap">{aiDiff.improvedText}</div>
                   </div>
                 </div>
@@ -2765,21 +2900,21 @@ export default function MailCenter({
               }}
               className={`p-3.5 rounded-xl border space-y-3 transition-colors ${
                 dragOverAttach
-                  ? "border-emerald-500 bg-emerald-500/10"
+                  ? "border-[#080808] dark:border-[#FFFFFF] bg-[#F5F5F5] dark:bg-[#181818]"
                   : isDark
-                  ? "border-zinc-800 bg-zinc-900/50"
-                  : "border-slate-200 bg-slate-50"
+                  ? "border-[#363636] bg-[#181818]"
+                  : "border-[#DADADA] bg-[#F5F5F5]"
               }`}
             >
               <div className="flex flex-wrap items-center gap-2">
                 <label
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border cursor-pointer ${
                     isDark
-                      ? "border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-100"
-                      : "border-slate-300 bg-white hover:bg-slate-100 text-zinc-900"
+                      ? "border-[#363636] bg-[#101010] hover:bg-[#181818] text-[#FFFFFF]"
+                      : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
                   }`}
                 >
-                  <Paperclip className="w-3.5 h-3.5 text-[#52525B] dark:text-[#A1A1AA]" />
+                  <Paperclip className="w-3.5 h-3.5 text-[#525252] dark:text-[#B5B5B5]" />
                   <span>Attach File</span>
                   <input
                     type="file"
@@ -2790,7 +2925,7 @@ export default function MailCenter({
                   />
                 </label>
                 <span className="text-[11px] opacity-60">Max 3 MB per file &amp; total</span>
-                {attachingStatus && <span className="text-[11px] text-emerald-400 font-medium">{attachingStatus}</span>}
+                {attachingStatus && <span className="text-[11px] text-emerald-500 font-medium">{attachingStatus}</span>}
               </div>
               {attachments.length > 0 && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
@@ -2798,27 +2933,27 @@ export default function MailCenter({
                     <div
                       key={att.filename}
                       className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs border ${
-                        isDark ? "bg-zinc-950 border-zinc-700" : "bg-white border-slate-300"
+                        isDark ? "bg-[#101010] border-[#363636]" : "bg-[#FFFFFF] border-[#DADADA]"
                       }`}
                     >
                       <div className="flex items-center gap-2 min-w-0">
-                        <FileText className="w-4 h-4 text-emerald-500 shrink-0" />
+                        <FileText className="w-4 h-4 text-[#525252] dark:text-[#B5B5B5] shrink-0" />
                         <div className="min-w-0">
                           <div className="truncate font-medium" title={att.filename}>{att.filename}</div>
                           <div className="text-[10px] opacity-60">{(att.sizeBytes / 1024).toFixed(1)} KB</div>
                         </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
-                        <button type="button" onClick={() => previewAttachment(att)} className="p-1 hover:text-sky-400 cursor-pointer" title="Preview">
+                        <button type="button" onClick={() => previewAttachment(att)} className="p-1 opacity-75 hover:opacity-100 cursor-pointer" title="Preview">
                           <Eye className="w-3.5 h-3.5" />
                         </button>
-                        <button type="button" onClick={() => downloadAttachment(att)} className="p-1 hover:text-emerald-400 cursor-pointer" title="Download">
+                        <button type="button" onClick={() => downloadAttachment(att)} className="p-1 opacity-75 hover:opacity-100 cursor-pointer" title="Download">
                           <Download className="w-3.5 h-3.5" />
                         </button>
                         <button
                           type="button"
                           onClick={() => setAttachments((prev) => prev.filter((a) => a.filename !== att.filename))}
-                          className="p-1 text-rose-400 hover:text-rose-300 cursor-pointer"
+                          className="p-1 text-rose-500 hover:text-rose-400 cursor-pointer"
                           title="Remove"
                         >
                           <X className="w-3.5 h-3.5" />
@@ -2867,6 +3002,8 @@ export default function MailCenter({
                 .filter((e) => e.toLowerCase() !== selfAddr)
                 .join(", ");
               setCcEmails(filteredCc);
+            } else if (opts.mode === "new") {
+              setCcEmails(normalizeRecipientInput(zohoStatus?.defaultCc));
             } else if (opts.mode === "reply" || opts.mode === "forward") {
               setCcEmails("");
             }
@@ -2899,7 +3036,7 @@ export default function MailCenter({
               <div
                 key={d.id}
                 className={`p-3 rounded-lg border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                  isDark ? "border-zinc-800 bg-zinc-900/50" : "border-slate-200 bg-slate-50"
+                  isDark ? "border-[#363636] bg-[#181818]" : "border-[#DADADA] bg-[#F5F5F5]"
                 }`}
               >
                 <div className="min-w-0">
@@ -2919,8 +3056,8 @@ export default function MailCenter({
                       }
                       setToChips(parseEmailList(d.to_emails || ""));
                       setToInput("");
-                      setCcEmails(d.cc_emails || "");
-                      setBccEmails(d.bcc_emails || "");
+                      setCcEmails(normalizeRecipientInput(d.cc_emails));
+                      setBccEmails(normalizeRecipientInput(d.bcc_emails));
                       setSubject(d.subject || "");
                       setSelectedQuoteNo(d.quotation_no || "");
                       setDocumentType(d.document_type || "General");
@@ -2940,7 +3077,7 @@ export default function MailCenter({
                       setBodyDirty(false);
                       setActiveTab("compose");
                     }}
-                    className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] cursor-pointer"
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium border border-[#DADADA] dark:border-[#363636] bg-[#FFFFFF] dark:bg-[#101010] hover:bg-[#F5F5F5] dark:hover:bg-[#181818] text-[#080808] dark:text-[#FFFFFF] cursor-pointer"
                   >
                     Resume
                   </button>
@@ -2952,7 +3089,7 @@ export default function MailCenter({
                       });
                       await fetchMailData();
                     }}
-                    className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                    className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -2971,7 +3108,7 @@ export default function MailCenter({
           ) : (
             <table className="w-full text-left text-xs min-w-[680px]">
               <thead>
-                <tr className={`border-b ${isDark ? "border-zinc-800 text-zinc-400" : "border-slate-200 text-slate-500"}`}>
+                <tr className={`border-b ${isDark ? "border-[#363636] text-[#B5B5B5]" : "border-[#DADADA] text-[#525252]"}`}>
                   <th className="py-2 pr-3">Status</th>
                   <th className="py-2 pr-3">To</th>
                   <th className="py-2 pr-3">Subject</th>
@@ -2982,11 +3119,11 @@ export default function MailCenter({
               </thead>
               <tbody>
                 {history.map((h) => (
-                  <tr key={h.id} className={`border-b ${isDark ? "border-zinc-800/70" : "border-slate-100"}`}>
+                  <tr key={h.id} className={`border-b ${isDark ? "border-[#363636]/70" : "border-[#DADADA]"}`}>
                     <td className="py-2.5 pr-3">
                       <span
                         className={`px-2 py-0.5 rounded-full text-[10px] font-medium uppercase ${
-                          h.status === "sent" ? "bg-emerald-500/15 text-emerald-400" : "bg-rose-500/15 text-rose-400"
+                          h.status === "sent" ? "bg-emerald-500/15 text-emerald-500 dark:text-emerald-400" : "bg-rose-500/15 text-rose-500 dark:text-rose-400"
                         }`}
                       >
                         {h.status}
@@ -3025,14 +3162,14 @@ export default function MailCenter({
                     body_html: "<p>Dear {{client_contact}},</p><p></p>",
                   })
                 }
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] cursor-pointer flex items-center gap-1"
+                className="px-3 py-1.5 rounded-lg text-xs font-medium border border-[#080808] dark:border-[#FFFFFF] bg-[#080808] dark:bg-[#FFFFFF] hover:bg-[#1A1A1A] dark:hover:bg-[#EAEAEA] text-[#FFFFFF] dark:text-[#080808] cursor-pointer flex items-center gap-1"
               >
                 <Plus className="w-3.5 h-3.5" /> New Template
               </button>
             )}
           </div>
           {editingTpl && (
-            <div className={`p-4 rounded-xl border space-y-3 ${isDark ? "border-zinc-700 bg-zinc-900" : "border-slate-300 bg-slate-50"}`}>
+            <div className={`p-4 rounded-xl border space-y-3 ${isDark ? "border-[#363636] bg-[#181818]" : "border-[#DADADA] bg-[#F5F5F5]"}`}>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <input
                   type="text"
@@ -3064,10 +3201,10 @@ export default function MailCenter({
                 className={`w-full px-3 py-2 rounded-lg border text-xs font-mono ${inputCls}`}
               />
               <div className="flex justify-end gap-2">
-                <button onClick={() => setEditingTpl(null)} className="px-3 py-1.5 rounded-lg text-xs border border-zinc-600 cursor-pointer">
+                <button onClick={() => setEditingTpl(null)} className="px-3 py-1.5 rounded-lg text-xs border border-[#DADADA] dark:border-[#363636] cursor-pointer">
                   Cancel
                 </button>
-                <button onClick={saveTemplate} className="px-4 py-1.5 rounded-lg text-xs font-semibold border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] cursor-pointer">
+                <button onClick={saveTemplate} className="px-4 py-1.5 rounded-lg text-xs font-medium border border-[#080808] dark:border-[#FFFFFF] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] cursor-pointer">
                   Save Template
                 </button>
               </div>
@@ -3078,27 +3215,27 @@ export default function MailCenter({
               <div
                 key={t.id}
                 className={`p-3 rounded-lg border flex flex-col justify-between gap-2 ${
-                  isDark ? "border-zinc-800 bg-zinc-900/40" : "border-slate-200 bg-slate-50"
+                  isDark ? "border-[#363636] bg-[#181818]" : "border-[#DADADA] bg-[#F5F5F5]"
                 }`}
               >
                 <div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-medium">{t.name}</span>
-                    <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400">{t.category}</span>
+                    <span className={`text-[10px] px-2 py-0.5 rounded border ${isDark ? "bg-[#101010] border-[#363636] text-[#B5B5B5]" : "bg-[#FFFFFF] border-[#DADADA] text-[#525252]"}`}>{t.category}</span>
                   </div>
                   <div className="text-[11px] opacity-70 mt-1 truncate">{t.subject_template || t.subject}</div>
                 </div>
                 <div className="flex items-center justify-end gap-2 pt-1">
-                  <button onClick={() => applyTemplate(t)} className="px-2.5 py-1 rounded text-[11px] font-semibold border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] cursor-pointer">
+                  <button onClick={() => applyTemplate(t)} className="px-2.5 py-1 rounded text-[11px] font-medium border border-[#DADADA] dark:border-[#363636] bg-[#FFFFFF] dark:bg-[#101010] hover:bg-[#F5F5F5] dark:hover:bg-[#181818] text-[#080808] dark:text-[#FFFFFF] cursor-pointer">
                     Use Template
                   </button>
                   {canManageTemplates && (
-                    <button onClick={() => setEditingTpl(t)} className="px-2.5 py-1 rounded text-[11px] border border-zinc-600 cursor-pointer">
+                    <button onClick={() => setEditingTpl(t)} className="px-2.5 py-1 rounded text-[11px] border border-[#DADADA] dark:border-[#363636] cursor-pointer">
                       Edit
                     </button>
                   )}
                   {canManageTemplates && !t.is_default && (
-                    <button onClick={() => deleteTemplate(t.id)} className="p-1 text-rose-400 hover:bg-rose-500/10 rounded cursor-pointer">
+                    <button onClick={() => deleteTemplate(t.id)} className="p-1 text-rose-500 hover:bg-rose-500/10 rounded cursor-pointer">
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   )}

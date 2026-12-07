@@ -43,11 +43,11 @@ export function DocumentToolbar({
       )}
     >
       <div className="flex items-center gap-2 min-w-0 flex-wrap">
-        <span className="text-[13px] md:text-[14px] leading-[20px] font-semibold text-[#18181B] dark:text-[#E4E4E7] truncate">
+        <span className="text-[13px] md:text-[14px] leading-[20px] font-semibold text-[#080808] dark:text-[#FFFFFF] truncate">
           {title}
         </span>
         {documentNo ? (
-          <span className="text-[12px] leading-[16px] font-medium tabular-nums px-2 py-0.5 rounded-[5px] border border-[#E4E4E7] dark:border-[#303036] bg-[#F4F4F5] dark:bg-[#202023] text-[#52525B] dark:text-[#A1A1AA] truncate">
+          <span className="text-[12px] leading-[16px] font-medium tabular-nums px-2 py-0.5 rounded-[5px] border border-[#DADADA] dark:border-[#363636] bg-[#F5F5F5] dark:bg-[#181818] text-[#525252] dark:text-[#B5B5B5] truncate">
             {documentNo}
           </span>
         ) : null}

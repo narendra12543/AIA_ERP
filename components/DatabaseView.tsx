@@ -44,11 +44,11 @@ export default function DatabaseView({
   const [notification, setNotification] = useState("");
 
   const isDark = theme === "dark";
-  const cardBg = isDark ? "bg-[#09090b] border-zinc-800 text-zinc-100" : "bg-white border-zinc-200 text-zinc-900 shadow-sm";
-  const inputBg = isDark ? "bg-black border-zinc-700 text-white placeholder-zinc-500" : "bg-white border-zinc-300 text-zinc-900 placeholder-zinc-400";
-  const textMuted = isDark ? "text-zinc-400" : "text-zinc-500";
-  const textHeader = isDark ? "text-white" : "text-zinc-950";
-  const rowHover = isDark ? "hover:bg-zinc-900/60" : "hover:bg-zinc-50";
+  const cardBg = isDark ? "bg-[#101010] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]";
+  const inputBg = isDark ? "bg-[#080808] border-[#363636] text-[#FFFFFF] placeholder-[#B5B5B5]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808] placeholder-[#525252]";
+  const textMuted = isDark ? "text-[#B5B5B5]" : "text-[#525252]";
+  const textHeader = isDark ? "text-[#FFFFFF]" : "text-[#080808]";
+  const rowHover = isDark ? "hover:bg-[#181818]" : "hover:bg-[#F5F5F5]";
 
   function showNotification(msg: string) {
     setNotification(msg);

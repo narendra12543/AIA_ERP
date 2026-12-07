@@ -211,17 +211,17 @@ export default function FinanceOperationsView({
 
   const [previewReceipt, setPreviewReceipt] = useState<string | null>(null);
 
-  // Enterprise Neutral Design Tokens
+  // AVEN360 Signature Monochrome Tokens
   const cardBg = isDark
-    ? "bg-[#17181B] border-[#2A2C30] text-[#F4F4F5]"
-    : "bg-white border-[#E2E4E8] text-[#18181B]";
-  const subCardBg = isDark ? "bg-[#1D1F23] border-[#2A2C30]" : "bg-[#F7F8FA] border-[#E2E4E8]";
+    ? "bg-[#101010] border-[#363636] text-[#FFFFFF]"
+    : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]";
+  const subCardBg = isDark ? "bg-[#181818] border-[#363636]" : "bg-[#F5F5F5] border-[#DADADA]";
   const inputCls = isDark
-    ? "bg-[#101113] border-[#2A2C30] text-[#F4F4F5] placeholder-[#71717A] focus:border-amber-500 focus:outline-none"
-    : "bg-white border-[#E2E4E8] text-[#18181B] placeholder-[#A1A1AA] focus:border-amber-500 focus:outline-none";
-  const textMuted = isDark ? "text-[#A1A1AA]" : "text-[#71717A]";
-  const textHeader = isDark ? "text-[#F4F4F5]" : "text-[#18181B]";
-  const borderCol = isDark ? "border-[#2A2C30]" : "border-[#E2E4E8]";
+    ? "bg-[#080808] border-[#363636] text-[#FFFFFF] placeholder-[#B5B5B5] focus:border-[#B5B5B5] focus:outline-none"
+    : "bg-[#FFFFFF] border-[#DADADA] text-[#080808] placeholder-[#525252] focus:border-[#525252] focus:outline-none";
+  const textMuted = isDark ? "text-[#B5B5B5]" : "text-[#525252]";
+  const textHeader = isDark ? "text-[#FFFFFF]" : "text-[#080808]";
+  const borderCol = isDark ? "border-[#363636]" : "border-[#DADADA]";
 
   const canApprove =
     currentUser?.role === "Admin" || currentUser?.permissions?.includes("expenses.approve");
@@ -1060,11 +1060,11 @@ export default function FinanceOperationsView({
                 className="bg-transparent text-[13px] focus:outline-none cursor-pointer"
               >
                 {availableFYs.map((fy) => (
-                  <option key={fy} value={fy} className={isDark ? "bg-[#17181B] text-[#F4F4F5]" : "bg-white text-[#18181B]"}>
+                  <option key={fy} value={fy} className={isDark ? "bg-[#101010] text-[#FFFFFF]" : "bg-[#FFFFFF] text-[#080808]"}>
                     {fy === currentFY ? `${formatFYLabel(fy)} (Current)` : formatFYLabel(fy)}
                   </option>
                 ))}
-                <option value="ALL" className={isDark ? "bg-[#17181B] text-[#F4F4F5]" : "bg-white text-[#18181B]"}>
+                <option value="ALL" className={isDark ? "bg-[#101010] text-[#FFFFFF]" : "bg-[#FFFFFF] text-[#080808]"}>
                   All Financial Years
                 </option>
               </select>
@@ -1096,8 +1096,8 @@ export default function FinanceOperationsView({
             onClick={() => setActiveTab(t.id)}
             className={`h-[30px] px-2.5 rounded-[6px] text-[12px] font-medium whitespace-nowrap transition-colors duration-150 cursor-pointer flex items-center gap-1.5 border ${
               activeTab === t.id
-                ? "bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border-[#D4D4D8] dark:border-[#38383D]"
-                : `${subCardBg} ${textMuted} hover:text-[#18181B] dark:hover:text-[#E4E4E7]`
+                ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] border-[#080808] dark:border-[#FFFFFF]"
+                : `bg-transparent border-[#DADADA] dark:border-[#363636] ${textMuted} hover:bg-[#F5F5F5] dark:hover:bg-[#181818] hover:text-[#080808] dark:hover:text-[#FFFFFF]`
             }`}
           >
             {t.icon}
@@ -1189,12 +1189,12 @@ export default function FinanceOperationsView({
                         <div className="w-full flex items-end justify-center gap-1 h-full">
                           <div
                             style={{ height: `${tVal > 0 ? Math.max(6, hTurn) : 2}%` }}
-                            className="w-1/2 max-w-[18px] bg-emerald-600/85 rounded-t-sm"
+                            className={`w-1/2 max-w-[18px] rounded-t-sm ${isDark ? "bg-[#FFFFFF]/85" : "bg-[#080808]/85"}`}
                             title={`${m.month} Turnover: ${inr.format(tVal)}`}
                           />
                           <div
                             style={{ height: `${eVal > 0 ? Math.max(6, hExp) : 2}%` }}
-                            className="w-1/2 max-w-[18px] bg-amber-500/85 rounded-t-sm"
+                            className={`w-1/2 max-w-[18px] rounded-t-sm ${isDark ? "bg-[#737373]" : "bg-[#A3A3A3]"}`}
                             title={`${m.month} Expenses: ${inr.format(eVal)}`}
                           />
                         </div>
@@ -1206,10 +1206,10 @@ export default function FinanceOperationsView({
               )}
               <div className={`flex items-center gap-4 text-[11px] ${textMuted}`}>
                 <span className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-xs bg-emerald-600/85 inline-block" /> Turnover (Excl. GST)
+                  <span className={`w-2.5 h-2.5 rounded-xs inline-block ${isDark ? "bg-[#FFFFFF]" : "bg-[#080808]"}`} /> Turnover (Excl. GST)
                 </span>
                 <span className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-xs bg-amber-500/85 inline-block" /> Approved Expenses
+                  <span className={`w-2.5 h-2.5 rounded-xs inline-block ${isDark ? "bg-[#737373]" : "bg-[#A3A3A3]"}`} /> Approved Expenses
                 </span>
               </div>
             </div>
@@ -1555,7 +1555,7 @@ export default function FinanceOperationsView({
             <button
               type="submit"
               disabled={submittingDirectExp}
-              className="h-9 px-3.5 rounded-md bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-zinc-950 text-[13px] font-medium cursor-pointer flex items-center justify-center gap-1"
+              className="h-9 px-3.5 rounded-md border border-[#080808] dark:border-[#FFFFFF] bg-[#080808] dark:bg-[#FFFFFF] hover:bg-[#1A1A1A] dark:hover:bg-[#EAEAEA] disabled:opacity-60 text-[#FFFFFF] dark:text-[#080808] text-[13px] font-medium cursor-pointer flex items-center justify-center gap-1"
             >
               <Plus className="w-4 h-4" />
               <span>{submittingDirectExp ? "Saving..." : "Add Expense"}</span>
@@ -1982,8 +1982,10 @@ export default function FinanceOperationsView({
                 <button
                   type="button"
                   onClick={() => setOrderMode("quotation")}
-                  className={`h-8 px-3 rounded-md text-[12px] font-medium cursor-pointer ${
-                    orderMode === "quotation" ? "bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D]" : `${subCardBg} border ${textMuted}`
+                  className={`h-8 px-3 rounded-md text-[12px] font-medium cursor-pointer border ${
+                    orderMode === "quotation"
+                      ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] border-[#080808] dark:border-[#FFFFFF]"
+                      : `${subCardBg} ${textMuted}`
                   }`}
                 >
                   From Existing Quotation
@@ -1991,8 +1993,10 @@ export default function FinanceOperationsView({
                 <button
                   type="button"
                   onClick={() => setOrderMode("manual")}
-                  className={`h-8 px-3 rounded-md text-[12px] font-medium cursor-pointer ${
-                    orderMode === "manual" ? "bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D]" : `${subCardBg} border ${textMuted}`
+                  className={`h-8 px-3 rounded-md text-[12px] font-medium cursor-pointer border ${
+                    orderMode === "manual"
+                      ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] border-[#080808] dark:border-[#FFFFFF]"
+                      : `${subCardBg} ${textMuted}`
                   }`}
                 >
                   Manual Order Entry

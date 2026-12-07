@@ -2,32 +2,40 @@
 @tailwind components;
 @tailwind utilities;
 
-:root {
-  --background: #101012;
-  --foreground: #E4E4E7;
-  --card: #18181B;
-  --card-foreground: #E4E4E7;
-  --surface: #18181B;
-  --surface-secondary: #202023;
-  --surface-hover: #27272A;
-  --surface-elevated: #202023;
-  --sidebar-bg: #18181B;
-  --header-bg: #18181B;
-  --popover: #18181B;
-  --popover-foreground: #E4E4E7;
-  --primary: #E4E4E7;
-  --primary-foreground: #101012;
-  --secondary: #202023;
-  --secondary-foreground: #E4E4E7;
-  --muted: #27272A;
-  --muted-foreground: #A1A1AA;
-  --accent: #27272A;
-  --accent-foreground: #E4E4E7;
-  --destructive: #ef4444;
-  --border: #303036;
-  --border-interactive: #38383D;
-  --input: #38383D;
-  --ring: #71717A;
+:root,
+html.light {
+  --background: #FFFFFF;
+  --foreground: #080808;
+  --card: #FFFFFF;
+  --card-foreground: #080808;
+  --surface: #FFFFFF;
+  --surface-secondary: #F5F5F5;
+  --surface-hover: #F5F5F5;
+  --surface-elevated: #FFFFFF;
+  --sidebar-bg: #080808;
+  --sidebar-fg: #FFFFFF;
+  --sidebar-active-bg: #FFFFFF;
+  --sidebar-active-fg: #080808;
+  --sidebar-border: #1F1F1F;
+  --header-bg: #FFFFFF;
+  --popover: #FFFFFF;
+  --popover-foreground: #080808;
+  --primary: #080808;
+  --primary-foreground: #FFFFFF;
+  --secondary: #F5F5F5;
+  --secondary-foreground: #080808;
+  --muted: #F5F5F5;
+  --muted-foreground: #525252;
+  --accent: #F5F5F5;
+  --accent-foreground: #080808;
+  --destructive: #dc2626;
+  --border: #DADADA;
+  --border-interactive: #D4D4D8;
+  --input: #DADADA;
+  --input-bg: #FFFFFF;
+  --ring: #525252;
+  --tab-active-bg: #080808;
+  --tab-active-fg: #FFFFFF;
 
   /* AVEN360 Monochrome Enterprise Design System Tokens */
   --aven-font-sans: var(--font-geist-sans), Geist, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -41,32 +49,39 @@
   --aven-radius-dialog: 10px;
 }
 
-html.light {
-  --background: #F7F7F8;
-  --foreground: #18181B;
-  --card: #FFFFFF;
-  --card-foreground: #18181B;
-  --surface: #FFFFFF;
-  --surface-secondary: #F4F4F5;
-  --surface-hover: #EDEDF0;
-  --surface-elevated: #FFFFFF;
+html.dark {
+  --background: #080808;
+  --foreground: #FFFFFF;
+  --card: #101010;
+  --card-foreground: #FFFFFF;
+  --surface: #101010;
+  --surface-secondary: #181818;
+  --surface-hover: #181818;
+  --surface-elevated: #141414;
   --sidebar-bg: #FFFFFF;
-  --header-bg: #FFFFFF;
-  --popover: #FFFFFF;
-  --popover-foreground: #18181B;
-  --primary: #18181B;
-  --primary-foreground: #FFFFFF;
-  --secondary: #F4F4F5;
-  --secondary-foreground: #18181B;
-  --muted: #F4F4F5;
-  --muted-foreground: #52525B;
-  --accent: #EDEDF0;
-  --accent-foreground: #18181B;
-  --destructive: #dc2626;
-  --border: #E4E4E7;
-  --border-interactive: #D4D4D8;
-  --input: #D4D4D8;
-  --ring: #71717A;
+  --sidebar-fg: #080808;
+  --sidebar-active-bg: #080808;
+  --sidebar-active-fg: #FFFFFF;
+  --sidebar-border: #E5E5E5;
+  --header-bg: #080808;
+  --popover: #101010;
+  --popover-foreground: #FFFFFF;
+  --primary: #FFFFFF;
+  --primary-foreground: #080808;
+  --secondary: #181818;
+  --secondary-foreground: #FFFFFF;
+  --muted: #181818;
+  --muted-foreground: #B5B5B5;
+  --accent: #181818;
+  --accent-foreground: #FFFFFF;
+  --destructive: #ef4444;
+  --border: #363636;
+  --border-interactive: #363636;
+  --input: #363636;
+  --input-bg: #080808;
+  --ring: #B5B5B5;
+  --tab-active-bg: #FFFFFF;
+  --tab-active-fg: #080808;
 }
 
 @keyframes avenFadeUp {
@@ -102,10 +117,10 @@ html.light {
 
 @keyframes avenSlideInLeft {
   from {
-    transform: translateX(-100%);
+    transform: translate3d(-100%, 0, 0);
   }
   to {
-    transform: translateX(0);
+    transform: translate3d(0, 0, 0);
   }
 }
 
@@ -122,22 +137,49 @@ html.light {
 }
 
 .aven-slide-in-left {
-  animation: avenSlideInLeft 250ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: avenSlideInLeft 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Mobile Frosted-Glass Drawer Surface Helpers (Light: Obsidian Glass | Dark: Frost White Glass) */
+.aven-glass-drawer-light {
+  background: rgba(12, 12, 14, 0.90);
+  color: #FFFFFF;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .aven-glass-drawer-light {
+    background: linear-gradient(155deg, rgba(20, 20, 23, 0.62) 0%, rgba(8, 8, 10, 0.50) 100%);
+    -webkit-backdrop-filter: blur(20px);
+    backdrop-filter: blur(20px);
+  }
+}
+
+.aven-glass-drawer-dark {
+  background: rgba(244, 244, 246, 0.92);
+  color: #080808;
+  border-color: rgba(255, 255, 255, 0.32);
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .aven-glass-drawer-dark {
+    background: linear-gradient(155deg, rgba(255, 255, 255, 0.72) 0%, rgba(232, 232, 236, 0.56) 100%);
+    -webkit-backdrop-filter: blur(20px);
+    backdrop-filter: blur(20px);
+  }
 }
 
 /* Preserve dark/light theme visual consistency on browser autofill */
 .aven-autofill-dark:-webkit-autofill,
 .aven-autofill-dark:-webkit-autofill:hover,
 .aven-autofill-dark:-webkit-autofill:focus {
-  -webkit-text-fill-color: #fafafa !important;
-  -webkit-box-shadow: 0 0 0px 1000px #09090b inset !important;
+  -webkit-text-fill-color: #ffffff !important;
+  -webkit-box-shadow: 0 0 0px 1000px #080808 inset !important;
   transition: background-color 5000s ease-in-out 0s;
 }
 
 .aven-autofill-light:-webkit-autofill,
 .aven-autofill-light:-webkit-autofill:hover,
 .aven-autofill-light:-webkit-autofill:focus {
-  -webkit-text-fill-color: #18181b !important;
+  -webkit-text-fill-color: #080808 !important;
   -webkit-box-shadow: 0 0 0px 1000px #ffffff inset !important;
   transition: background-color 5000s ease-in-out 0s;
 }
@@ -391,8 +433,23 @@ body {
   }
   #screen_app_root .aquote-workspace-shell > div > div.sticky {
     top: 0px !important;
-    background-color: var(--surface) !important;
+    background-color: var(--background) !important;
     border-color: var(--border) !important;
+  }
+  /* Signature Monochrome Active/Inactive Sub-Tabs in aQuote */
+  #screen_app_root .aquote-workspace-shell [role="tab"][aria-selected="true"]:not(.a4-sheet *) {
+    background-color: var(--tab-active-bg) !important;
+    color: var(--tab-active-fg) !important;
+    border-color: var(--tab-active-bg) !important;
+  }
+  #screen_app_root .aquote-workspace-shell [role="tab"][aria-selected="false"]:not(.a4-sheet *) {
+    background-color: transparent !important;
+    color: var(--muted-foreground) !important;
+    border-color: var(--border) !important;
+  }
+  #screen_app_root .aquote-workspace-shell [role="tab"][aria-selected="false"]:hover:not(.a4-sheet *) {
+    background-color: var(--surface-hover) !important;
+    color: var(--foreground) !important;
   }
   #screen_app_root .aquote-workspace-shell > div > div:not(.sticky) {
     padding-top: 12px !important;
@@ -409,9 +466,21 @@ body {
   /* Compact Cards & Section Headings inside aQuote & aPurchase */
   #screen_app_root .aquote-workspace-shell .rounded-xl:not(.a4-sheet *),
   #screen_app_root .apurchase-form-shell .rounded-xl:not(.a4-sheet *) {
-    border-radius: 6px !important;
+    border-radius: 8px !important;
     border-color: var(--border) !important;
-    background-color: var(--surface) !important;
+    background-color: var(--card) !important;
+    color: var(--foreground) !important;
+    box-shadow: none !important;
+  }
+  #screen_app_root .aquote-workspace-shell input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not(.a4-sheet *),
+  #screen_app_root .aquote-workspace-shell select:not(.a4-sheet *),
+  #screen_app_root .aquote-workspace-shell textarea:not(.a4-sheet *),
+  #screen_app_root .apurchase-form-shell input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not(.a4-sheet *),
+  #screen_app_root .apurchase-form-shell select:not(.a4-sheet *),
+  #screen_app_root .apurchase-form-shell textarea:not(.a4-sheet *) {
+    background-color: var(--input-bg) !important;
+    border-color: var(--border) !important;
+    color: var(--foreground) !important;
   }
   #screen_app_root .aquote-workspace-shell > div > div:not(.sticky) > div > div.border:not(.a4-sheet *),
   #screen_app_root .apurchase-form-shell > div > div.border:not(.a4-sheet *) {
@@ -433,6 +502,12 @@ body {
     line-height: 16px !important;
     font-weight: 500 !important;
     color: var(--muted-foreground) !important;
+  }
+  #screen_app_root .aquote-workspace-shell thead th:not(.a4-sheet *),
+  #screen_app_root .apurchase-form-shell thead th:not(.a4-sheet *) {
+    background-color: var(--surface-secondary) !important;
+    color: var(--muted-foreground) !important;
+    border-color: var(--border) !important;
   }
   @media (min-width: 768px) {
     #screen_app_root .aquote-workspace-shell input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not(.a4-sheet *),

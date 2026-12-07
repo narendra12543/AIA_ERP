@@ -30,13 +30,13 @@ export function PageHeader({
     >
       <div className="flex items-start gap-2.5 min-w-0">
         {icon ? (
-          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] border border-[#E4E4E7] dark:border-[#303036] bg-[#F4F4F5] dark:bg-[#202023] text-[#18181B] dark:text-[#E4E4E7]">
+          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] border border-[#DADADA] dark:border-[#363636] bg-[#F5F5F5] dark:bg-[#181818] text-[#080808] dark:text-[#FFFFFF]">
             {icon}
           </div>
         ) : null}
         <div className="min-w-0 space-y-0.5">
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className={cn(AVEN_TYPOGRAPHY.pageTitle, "text-[#18181B] dark:text-[#E4E4E7] truncate")}>
+            <h1 className={cn(AVEN_TYPOGRAPHY.pageTitle, "text-[#080808] dark:text-[#FFFFFF] truncate")}>
               {title}
             </h1>
             {badge}

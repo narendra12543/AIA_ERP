@@ -59,15 +59,15 @@ export default function AdminRolesAndOrgSection({
 }) {
   const isDark = theme === "dark";
   const cardCls = isDark
-    ? "bg-[#111216] border-zinc-800 text-zinc-100"
-    : "bg-white border-zinc-200 text-zinc-900";
+    ? "bg-[#101010] border-[#363636] text-[#FFFFFF]"
+    : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]";
   const subCls = isDark
-    ? "bg-zinc-900/70 border-zinc-800"
-    : "bg-zinc-50 border-zinc-200";
+    ? "bg-[#181818] border-[#363636]"
+    : "bg-[#F5F5F5] border-[#DADADA]";
   const inputCls = isDark
-    ? "bg-zinc-950 border-zinc-700 text-zinc-100 placeholder-zinc-500"
-    : "bg-white border-zinc-300 text-zinc-900 placeholder-zinc-400";
-  const mutedCls = isDark ? "text-zinc-400" : "text-zinc-500";
+    ? "bg-[#080808] border-[#363636] text-[#FFFFFF] placeholder-[#B5B5B5]"
+    : "bg-[#FFFFFF] border-[#DADADA] text-[#080808] placeholder-[#525252]";
+  const mutedCls = isDark ? "text-[#B5B5B5]" : "text-[#525252]";
 
   const [roles, setRoles] = useState<RoleRecord[]>([]);
   const [permGroups, setPermGroups] = useState<PermissionGroup[]>([]);

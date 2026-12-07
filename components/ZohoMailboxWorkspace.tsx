@@ -606,16 +606,16 @@ export default function ZohoMailboxWorkspace({
   const activeFolderName = activeFolderObj?.folderName || "Inbox";
 
   const cardCls = isDark
-    ? "bg-[#111113] border-[#27272A] text-[#F4F4F5]"
-    : "bg-white border-slate-200 text-[#18181B]";
+    ? "bg-[#101010] border-[#363636] text-[#FFFFFF]"
+    : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]";
   const subCls = isDark
-    ? "bg-[#18181B] border-[#27272A]"
-    : "bg-slate-50 border-slate-200";
+    ? "bg-[#181818] border-[#363636] text-[#FFFFFF]"
+    : "bg-[#F5F5F5] border-[#DADADA] text-[#080808]";
   const inputCls = isDark
-    ? "bg-[#09090B] border-zinc-700 text-white"
-    : "bg-white border-slate-300 text-zinc-900";
-  const mutedCls = isDark ? "text-[#A1A1AA]" : "text-slate-500";
-  const dividerCls = isDark ? "divide-[#27272A]/70" : "divide-slate-200";
+    ? "bg-[#080808] border-[#363636] text-[#FFFFFF] placeholder:text-[#B5B5B5]"
+    : "bg-[#FFFFFF] border-[#DADADA] text-[#080808] placeholder:text-[#525252]";
+  const mutedCls = isDark ? "text-[#B5B5B5]" : "text-[#525252]";
+  const dividerCls = isDark ? "divide-[#363636]/70" : "divide-[#DADADA]";
 
   if (mailboxes.length === 0) {
     return (
@@ -713,7 +713,7 @@ export default function ZohoMailboxWorkspace({
                 ? "lg:w-[var(--mail-list-w)]"
                 : "lg:w-[32%] lg:min-w-[260px] lg:max-w-[380px] xl:w-[32%] xl:max-w-[400px]"
             } shrink-0 flex-col min-h-0 border-r ${
-              isDark ? "border-[#27272A]" : "border-slate-200"
+              isDark ? "border-[#363636]" : "border-[#DADADA]"
             }`}
           >
             {/* List Top Bar */}
@@ -758,14 +758,14 @@ export default function ZohoMailboxWorkspace({
                     <div
                       key={m.messageId}
                       onClick={() => openMessage(m)}
-                      className={`px-3 py-2.5 cursor-pointer flex items-start gap-2.5 transition-colors ${
+                      className={`px-3 py-2.5 cursor-pointer flex items-start gap-2.5 transition-colors border-l-[3px] ${
                         isActive
                           ? isDark
-                            ? "bg-amber-500/12"
-                            : "bg-amber-50"
+                            ? "bg-[#181818] border-l-[#FFFFFF]"
+                            : "bg-[#F5F5F5] border-l-[#080808]"
                           : isDark
-                          ? "hover:bg-zinc-900/70"
-                          : "hover:bg-slate-50"
+                          ? "border-l-transparent hover:bg-[#181818]/70"
+                          : "border-l-transparent hover:bg-[#F5F5F5]/80"
                       }`}
                     >
                       <input
@@ -784,22 +784,28 @@ export default function ZohoMailboxWorkspace({
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5 min-w-0">
-                            {!m.isRead && <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />}
+                            {!m.isRead && (
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                  isDark ? "bg-[#FFFFFF]" : "bg-[#080808]"
+                                }`}
+                              />
+                            )}
                             <span
                               className={`text-xs truncate ${
                                 !m.isRead
                                   ? "font-semibold"
                                   : isDark
-                                  ? "font-medium text-zinc-300"
-                                  : "font-medium text-zinc-700"
+                                  ? "font-medium text-[#B5B5B5]"
+                                  : "font-medium text-[#525252]"
                               }`}
                             >
                               {senderInfo.name}
                             </span>
                           </div>
                           <div className="flex items-center gap-1 shrink-0">
-                            {m.hasAttachment && <Paperclip className="w-3 h-3 text-zinc-400" />}
-                            {m.isStarred && <Star className="w-3 h-3 text-[#52525B] dark:text-[#A1A1AA] fill-amber-400" />}
+                            {m.hasAttachment && <Paperclip className={`w-3 h-3 ${mutedCls}`} />}
+                            {m.isStarred && <Star className={`w-3 h-3 ${mutedCls}`} />}
                             <span className={`text-[10px] ${mutedCls}`}>
                               {m.receivedTime
                                 ? new Date(m.receivedTime).toLocaleDateString(undefined, {
@@ -882,7 +888,9 @@ export default function ZohoMailboxWorkspace({
               if (e.key === "ArrowLeft") onChangeListWidth(Math.max(240, base - 16));
               if (e.key === "ArrowRight") onChangeListWidth(Math.min(480, base + 16));
             }}
-            className="hidden lg:flex w-1.5 cursor-col-resize hover:bg-amber-500/40 active:bg-amber-500/60 transition-colors shrink-0 select-none"
+            className={`hidden lg:flex w-1.5 cursor-col-resize transition-colors shrink-0 select-none ${
+              isDark ? "hover:bg-white/25 active:bg-white/40" : "hover:bg-black/20 active:bg-black/35"
+            }`}
             title="Drag to resize Email List"
           />
 
@@ -957,7 +965,7 @@ export default function ZohoMailboxWorkspace({
                     type="button"
                     data-testid="mail-back-to-list-btn"
                     onClick={handleBackToList}
-                    className="lg:hidden inline-flex items-center gap-1 h-[30px] px-2 rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] text-[12px] font-medium text-[#18181B] dark:text-[#E4E4E7] cursor-pointer shrink-0"
+                    className="lg:hidden inline-flex items-center gap-1 h-[30px] px-2 rounded-[6px] border border-[#DADADA] dark:border-[#363636] bg-[#FFFFFF] dark:bg-[#101010] hover:bg-[#F5F5F5] dark:hover:bg-[#181818] text-[12px] font-medium text-[#080808] dark:text-[#FFFFFF] cursor-pointer shrink-0"
                   >
                     <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
                     <span className="sm:hidden">Back</span>
@@ -1060,7 +1068,7 @@ export default function ZohoMailboxWorkspace({
 
                   <div className="flex items-start justify-between gap-2.5">
                     <div className="flex items-start sm:items-center gap-2.5 min-w-0 flex-1">
-                      <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-[#F4F4F5] dark:bg-[#202023] border border-[#D4D4D8] dark:border-[#38383D] text-[#52525B] dark:text-[#A1A1AA] flex items-center justify-center text-[12px] font-semibold shrink-0">
+                      <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-[#FFFFFF] dark:bg-[#101010] border border-[#DADADA] dark:border-[#363636] text-[#080808] dark:text-[#FFFFFF] flex items-center justify-center text-[12px] font-semibold shrink-0">
                         {getInitials(sender.name || sender.email)}
                       </div>
                       <div className="min-w-0 flex-1">
@@ -1076,7 +1084,7 @@ export default function ZohoMailboxWorkspace({
                             to {toList[0]?.name || toList[0]?.email || activeMailbox?.email_address || "me"}
                             {toList.length > 1 ? ` +${toList.length - 1}` : ""}
                           </span>
-                          <span className="hidden sm:inline px-1.5 py-0.5 rounded bg-zinc-500/10 border border-zinc-500/20 text-[10px] font-medium">
+                          <span className="hidden sm:inline px-1.5 py-0.5 rounded bg-[#FFFFFF] dark:bg-[#101010] border border-[#DADADA] dark:border-[#363636] text-[10px] font-medium">
                             {activeFolderName}
                           </span>
                         </div>
@@ -1088,7 +1096,7 @@ export default function ZohoMailboxWorkspace({
                       data-testid="mail-toggle-details-btn"
                       onClick={() => setDetailsExpanded((v) => !v)}
                       aria-expanded={detailsExpanded}
-                      className="sm:hidden shrink-0 inline-flex items-center gap-1 h-[30px] px-2 rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] text-[#18181B] dark:text-[#E4E4E7] text-[12px] font-medium cursor-pointer"
+                      className="sm:hidden shrink-0 inline-flex items-center gap-1 h-[30px] px-2 rounded-[6px] border border-[#DADADA] dark:border-[#363636] bg-[#FFFFFF] dark:bg-[#101010] text-[#080808] dark:text-[#FFFFFF] text-[12px] font-medium cursor-pointer"
                     >
                       <span>{detailsExpanded ? "Hide" : "Details"}</span>
                       {detailsExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
@@ -1135,12 +1143,12 @@ export default function ZohoMailboxWorkspace({
                   </div>
 
                   {activeMessage.hasBlockedRemoteImages && !allowRemoteImages && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-[#F4F4F5] dark:bg-[#202023] border border-[#D4D4D8] dark:border-[#38383D] text-[#52525B] dark:text-[#A1A1AA] text-[11px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-[#FFFFFF] dark:bg-[#101010] border border-[#DADADA] dark:border-[#363636] text-[#525252] dark:text-[#B5B5B5] text-[11px]">
                       <span>Remote images blocked to protect privacy.</span>
                       <button
                         type="button"
                         onClick={() => openMessage(activeMessage, true)}
-                        className="font-semibold underline cursor-pointer"
+                        className="font-semibold underline text-[#080808] dark:text-[#FFFFFF] cursor-pointer"
                       >
                         Load Remote Images
                       </button>

@@ -134,9 +134,9 @@ export default function SecurityCenterSection({ theme, onOpenUserManagement }: S
   }
 
   const cardCls = isDark
-    ? "bg-[#111113] border border-zinc-800 text-zinc-100"
-    : "bg-white border border-slate-200 text-zinc-900 shadow-sm";
-  const inputCls = isDark ? "bg-zinc-900 border-zinc-700 text-white" : "bg-slate-50 border-slate-300 text-zinc-900";
+    ? "bg-[#101010] border border-[#363636] text-[#FFFFFF]"
+    : "bg-[#FFFFFF] border border-[#DADADA] text-[#080808]";
+  const inputCls = isDark ? "bg-[#080808] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]";
 
   const users = data?.users || [];
   const pendingUsers = users.filter((u: any) => (u.approval_status || "Approved") === "Pending Approval");

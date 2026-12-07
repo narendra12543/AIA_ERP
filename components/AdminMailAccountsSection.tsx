@@ -171,10 +171,10 @@ export default function AdminMailAccountsSection({
     await loadAccounts();
   };
 
-  const cardCls = isDark ? "bg-[#17181B] border-[#2A2C30] text-[#F4F4F5]" : "bg-white border-[#E2E4E8] text-[#18181B]";
-  const subCls = isDark ? "bg-[#1D1F23] border-[#2A2C30]" : "bg-[#F7F8FA] border-[#E2E4E8]";
-  const inputCls = isDark ? "bg-black border-zinc-700 text-white" : "bg-white border-zinc-300 text-zinc-900";
-  const mutedCls = isDark ? "text-[#A1A1AA]" : "text-[#71717A]";
+  const cardCls = isDark ? "bg-[#101010] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]";
+  const subCls = isDark ? "bg-[#181818] border-[#363636]" : "bg-[#F5F5F5] border-[#DADADA]";
+  const inputCls = isDark ? "bg-[#080808] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]";
+  const mutedCls = isDark ? "text-[#B5B5B5]" : "text-[#525252]";
 
   return (
     <div className={`p-5 rounded-xl border space-y-4 ${cardCls}`}>
@@ -204,9 +204,9 @@ export default function AdminMailAccountsSection({
             <AlertTriangle className="w-4 h-4" />
             <span>Zoho OAuth Setup Required (ZOHO_CLIENT_ID / ZOHO_CLIENT_SECRET missing)</span>
           </div>
-          <p>
+          <p className="break-words">
             Configure <code>ZOHO_CLIENT_ID</code>, <code>ZOHO_CLIENT_SECRET</code>, and{" "}
-            <code>ZOHO_REDIRECT_URI={zohoConfig.redirectUri}</code> in Vercel Environment Variables to connect live Zoho accounts.
+            <code className="break-all">ZOHO_REDIRECT_URI={zohoConfig.redirectUri}</code> in Vercel Environment Variables to connect live Zoho accounts.
           </p>
         </div>
       )}
@@ -307,22 +307,22 @@ export default function AdminMailAccountsSection({
       </div>
 
       {/* Add Dynamic Mailbox */}
-      <div className={`p-3 rounded-lg border space-y-2 ${subCls}`}>
+      <div className={`p-3 rounded-lg border space-y-2 min-w-0 max-w-full ${subCls}`}>
         <div className="text-xs font-semibold">Add Authorized Company Mailbox</div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs min-w-0">
           <input
             type="email"
             value={newEmail}
             onChange={(e) => setNewEmail(e.target.value)}
             placeholder="accounts@avenautomation.in"
-            className={`px-2.5 py-1.5 rounded border ${inputCls}`}
+            className={`w-full min-w-0 max-w-full px-2.5 py-1.5 rounded border ${inputCls}`}
           />
           <input
             type="text"
             value={newDisplay}
             onChange={(e) => setNewDisplay(e.target.value)}
             placeholder="Display Name"
-            className={`px-2.5 py-1.5 rounded border ${inputCls}`}
+            className={`w-full min-w-0 max-w-full px-2.5 py-1.5 rounded border ${inputCls}`}
           />
           <button
             type="button"
@@ -331,7 +331,7 @@ export default function AdminMailAccountsSection({
               handleAccountAction({ action: "upsert", email_address: newEmail.trim(), display_name: newDisplay.trim() }, "Mailbox added.");
               setNewEmail("");
             }}
-            className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded bg-zinc-800 hover:bg-zinc-700 text-white font-semibold cursor-pointer"
+            className="w-full min-w-0 inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-[6px] bg-[#080808] dark:bg-[#FFFFFF] hover:bg-[#1A1A1A] dark:hover:bg-[#EAEAEA] text-[#FFFFFF] dark:text-[#080808] font-medium cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" /> Add Mailbox
           </button>
@@ -339,23 +339,23 @@ export default function AdminMailAccountsSection({
       </div>
 
       {/* Role & Employee Mailbox Permissions */}
-      <div className={`p-3 rounded-lg border space-y-2.5 ${subCls}`}>
+      <div className={`p-3 rounded-lg border space-y-2.5 min-w-0 max-w-full ${subCls}`}>
         <div className="text-xs font-semibold flex items-center gap-1.5">
-          <Shield className="w-3.5 h-3.5 text-[#52525B] dark:text-[#A1A1AA]" />
+          <Shield className="w-3.5 h-3.5 text-[#525252] dark:text-[#B5B5B5]" />
           <span>Mailbox Access Assignments</span>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
-          <select value={permMbxId} onChange={(e) => setPermMbxId(e.target.value)} className={`px-2.5 py-1.5 rounded border ${inputCls}`}>
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs min-w-0">
+          <select value={permMbxId} onChange={(e) => setPermMbxId(e.target.value)} className={`w-full min-w-0 max-w-full px-2.5 py-1.5 rounded border ${inputCls}`}>
             {mailboxes.map((m) => (
               <option key={m.id} value={m.id}>{m.email_address}</option>
             ))}
           </select>
-          <select value={permSubjectType} onChange={(e) => setPermSubjectType(e.target.value as any)} className={`px-2.5 py-1.5 rounded border ${inputCls}`}>
+          <select value={permSubjectType} onChange={(e) => setPermSubjectType(e.target.value as any)} className={`w-full min-w-0 max-w-full px-2.5 py-1.5 rounded border ${inputCls}`}>
             <option value="role">Role</option>
             <option value="user">User Email</option>
           </select>
           {permSubjectType === "role" ? (
-            <select value={permSubjectVal} onChange={(e) => setPermSubjectVal(e.target.value)} className={`px-2.5 py-1.5 rounded border ${inputCls}`}>
+            <select value={permSubjectVal} onChange={(e) => setPermSubjectVal(e.target.value)} className={`w-full min-w-0 max-w-full px-2.5 py-1.5 rounded border ${inputCls}`}>
               {ROLES.map((r) => (
                 <option key={r} value={r}>
                   {r === "Admin" ? "Admin — Full Access" : r}
@@ -367,7 +367,7 @@ export default function AdminMailAccountsSection({
               value={permSubjectVal}
               onChange={(e) => setPermSubjectVal(e.target.value)}
               placeholder="user@avenautomation.in"
-              className={`px-2.5 py-1.5 rounded border ${inputCls}`}
+              className={`w-full min-w-0 max-w-full px-2.5 py-1.5 rounded border ${inputCls}`}
             />
           )}
           <button

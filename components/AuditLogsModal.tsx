@@ -63,24 +63,24 @@ export default function AuditLogsModal({ isOpen, onClose, theme = "dark" }: Audi
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-4">
       <div
         className={`rounded-xl max-w-5xl w-full p-4 sm:p-6 shadow-2xl border max-h-[92vh] flex flex-col ${
-          isDark ? "bg-[#09090b] border-zinc-800 text-zinc-100" : "bg-white border-zinc-200 text-zinc-900"
+          isDark ? "bg-[#101010] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]"
         }`}
       >
-        <div className="flex items-center justify-between border-b border-zinc-800 pb-3 mb-4 shrink-0">
+        <div className={`flex items-center justify-between border-b pb-3 mb-4 shrink-0 ${isDark ? "border-[#363636]" : "border-[#DADADA]"}`}>
           <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-lg bg-[#F4F4F5] dark:bg-[#202023] border border-[#D4D4D8] dark:border-[#38383D] text-[#52525B] dark:text-[#A1A1AA]">
+            <div className={`p-2 rounded-lg border ${isDark ? "bg-[#181818] border-[#363636] text-[#FFFFFF]" : "bg-[#F5F5F5] border-[#DADADA] text-[#080808]"}`}>
               <ShieldAlert className="w-5 h-5" />
             </div>
             <div>
               <h2 className="text-sm sm:text-base font-semibold">Security &amp; Activity Audit Logs</h2>
-              <p className="text-[11px] text-zinc-400">
+              <p className={`text-[11px] ${isDark ? "text-[#B5B5B5]" : "text-[#525252]"}`}>
                 Total Events: {total} &bull; Passwords, tokens, and secrets are never logged
               </p>
             </div>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition cursor-pointer"
+            className={`p-1.5 rounded-lg transition cursor-pointer ${isDark ? "text-[#B5B5B5] hover:text-[#FFFFFF] hover:bg-[#181818]" : "text-[#525252] hover:text-[#080808] hover:bg-[#F5F5F5]"}`}
           >
             <X className="w-5 h-5" />
           </button>
@@ -89,7 +89,7 @@ export default function AuditLogsModal({ isOpen, onClose, theme = "dark" }: Audi
         {/* Filters */}
         <div className="flex flex-wrap items-center gap-2 mb-3 shrink-0 text-xs">
           <div className="relative flex-1 min-w-[200px]">
-            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400" />
+            <Search className={`w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 ${isDark ? "text-[#B5B5B5]" : "text-[#525252]"}`} />
             <input
               type="text"
               value={search}
@@ -97,7 +97,7 @@ export default function AuditLogsModal({ isOpen, onClose, theme = "dark" }: Audi
               onKeyDown={(e) => e.key === "Enter" && fetchLogs(1)}
               placeholder="Search actor, action, record ref..."
               className={`w-full pl-8 pr-3 py-1.5 rounded-lg border ${
-                isDark ? "bg-black border-zinc-700 text-white" : "bg-white border-zinc-300 text-zinc-900"
+                isDark ? "bg-[#080808] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]"
               }`}
             />
           </div>
@@ -105,7 +105,7 @@ export default function AuditLogsModal({ isOpen, onClose, theme = "dark" }: Audi
             value={actionFilter}
             onChange={(e) => setActionFilter(e.target.value)}
             className={`px-2.5 py-1.5 rounded-lg border ${
-              isDark ? "bg-black border-zinc-700 text-white" : "bg-white border-zinc-300 text-zinc-900"
+              isDark ? "bg-[#080808] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]"
             }`}
           >
             <option value="">All Actions</option>
@@ -120,7 +120,9 @@ export default function AuditLogsModal({ isOpen, onClose, theme = "dark" }: Audi
           </select>
           <button
             onClick={() => fetchLogs(1)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D] font-medium cursor-pointer"
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-medium cursor-pointer ${
+              isDark ? "bg-[#181818] border-[#363636] text-[#FFFFFF] hover:bg-[#222222]" : "bg-[#F5F5F5] border-[#DADADA] text-[#080808] hover:bg-[#EBEBEB]"
+            }`}
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>Refresh</span>
@@ -128,9 +130,9 @@ export default function AuditLogsModal({ isOpen, onClose, theme = "dark" }: Audi
         </div>
 
         {/* Table */}
-        <div className="flex-1 overflow-auto border border-zinc-800 rounded-lg">
+        <div className={`flex-1 overflow-auto border rounded-lg ${isDark ? "border-[#363636]" : "border-[#DADADA]"}`}>
           <table className="w-full text-left border-collapse text-xs">
-            <thead className={isDark ? "bg-zinc-900 text-zinc-300" : "bg-zinc-100 text-zinc-700"}>
+            <thead className={isDark ? "bg-[#181818] text-[#B5B5B5]" : "bg-[#F5F5F5] text-[#525252]"}>
               <tr>
                 <th className="p-2.5 font-medium">Timestamp</th>
                 <th className="p-2.5 font-medium">Actor</th>

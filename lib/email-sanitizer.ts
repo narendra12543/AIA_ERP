@@ -25,18 +25,57 @@ export function stripHtmlToText(html: string): string {
     .trim();
 }
 
-export function parseEmailList(raw: string | string[] | undefined | null): string[] {
-  if (!raw) return [];
-  const items = Array.isArray(raw) ? raw : String(raw).split(/[,;\n]+/);
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-  const valid: string[] = [];
-  for (const item of items) {
-    const cleaned = item.trim();
-    if (cleaned && emailRegex.test(cleaned) && !valid.includes(cleaned)) {
-      valid.push(cleaned);
+const EMAIL_TOKEN_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const ANGLED_EMAIL_REGEX = /<([^\s<>@]+@[^\s<>@]+\.[^\s<>@]{2,})>/;
+const STRINGIFIED_OBJECT_REGEX = /^\[object\s+[^\]]+\]$/i;
+
+function pushValidEmail(rawCandidate: string, seen: Set<string>, out: string[]): void {
+  const trimmed = rawCandidate.trim().replace(/^["']|["']$/g, "");
+  if (!trimmed || STRINGIFIED_OBJECT_REGEX.test(trimmed)) return;
+  const angled = trimmed.match(ANGLED_EMAIL_REGEX);
+  const email = (angled ? angled[1] : trimmed).trim();
+  if (!EMAIL_TOKEN_REGEX.test(email)) return;
+  const key = email.toLowerCase();
+  if (!seen.has(key)) {
+    seen.add(key);
+    out.push(email);
+  }
+}
+
+function collectRecipients(raw: unknown, seen: Set<string>, out: string[], depth = 0): void {
+  if (raw === null || raw === undefined || raw === false || depth > 4) return;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed || STRINGIFIED_OBJECT_REGEX.test(trimmed)) return;
+    for (const part of trimmed.split(/[,;\n]+/)) {
+      pushValidEmail(part, seen, out);
+    }
+    return;
+  }
+  if (Array.isArray(raw)) {
+    for (const item of raw) collectRecipients(item, seen, out, depth + 1);
+    return;
+  }
+  if (typeof raw === "object") {
+    const obj = raw as Record<string, unknown>;
+    const preferredKeys = ["email", "emailAddress", "address", "mail", "value", "recipients", "to", "cc", "bcc"];
+    for (const key of preferredKeys) {
+      if (key in obj && obj[key] !== undefined && obj[key] !== null) {
+        collectRecipients(obj[key], seen, out, depth + 1);
+      }
     }
   }
+}
+
+export function parseEmailList(raw: unknown): string[] {
+  const seen = new Set<string>();
+  const valid: string[] = [];
+  collectRecipients(raw, seen, valid);
   return valid;
+}
+
+export function normalizeRecipientInput(raw: unknown): string {
+  return parseEmailList(raw).join(", ");
 }
 
 export function sanitizeSensitiveBusinessData(text: string): {

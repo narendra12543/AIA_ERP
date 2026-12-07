@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { CompanyInfo, User } from "../lib/types";
 import { useRegisterModuleRefresh } from "../contexts/SystemRefreshContext";
+import { normalizeRecipientInput } from "../lib/email-sanitizer";
 import SecurityCenterSection from "./SecurityCenterSection";
 import AdminMailAccountsSection from "./AdminMailAccountsSection";
 import AdminRolesAndOrgSection from "./AdminRolesAndOrgSection";
@@ -124,6 +125,8 @@ export default function AdminSettingsView({
         setSmtp((prev) => ({
           ...prev,
           ...data.smtp,
+          defaultCc: normalizeRecipientInput(data.smtp?.defaultCc),
+          defaultBcc: normalizeRecipientInput(data.smtp?.defaultBcc),
           password: data.smtp?.hasPassword ? "••••••••" : "",
         }));
         setAi((prev) => ({
@@ -257,14 +260,14 @@ export default function AdminSettingsView({
   }
 
   const cardCls = isDark
-    ? "bg-[#111113] border border-zinc-800 text-zinc-100"
-    : "bg-white border border-slate-200 text-zinc-900 shadow-sm";
+    ? "bg-[#101010] border border-[#363636] text-[#FFFFFF]"
+    : "bg-[#FFFFFF] border border-[#DADADA] text-[#080808]";
   const inputCls = isDark
-    ? "bg-zinc-900 border-zinc-700 text-white placeholder-zinc-500"
-    : "bg-slate-50 border-slate-300 text-zinc-900 placeholder-zinc-400";
+    ? "bg-[#080808] border-[#363636] text-[#FFFFFF] placeholder-[#B5B5B5]"
+    : "bg-[#FFFFFF] border-[#DADADA] text-[#080808] placeholder-[#525252]";
 
   return (
-    <div className="p-3 sm:p-4 md:p-6 space-y-5 max-w-[1400px] mx-auto w-full min-w-0">
+    <div className="p-3 sm:p-4 md:p-6 space-y-5 max-w-[1400px] mx-auto w-full min-w-0 overflow-x-hidden">
       {/* Header */}
       <div className={`${AVEN_SURFACES.card} p-3 sm:p-4`}>
         <PageHeader
@@ -276,7 +279,7 @@ export default function AdminSettingsView({
               onClick={loadSettings}
               disabled={loading}
               className={`h-[44px] md:h-[36px] px-3 rounded-[6px] border text-[13px] font-medium flex items-center gap-1.5 cursor-pointer ${
-                isDark ? "border-zinc-700 hover:bg-zinc-800" : "border-slate-300 hover:bg-slate-100"
+                isDark ? "border-[#363636] bg-[#181818] hover:bg-[#222222] text-[#FFFFFF]" : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
               }`}
             >
               <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} /> Refresh
@@ -286,7 +289,7 @@ export default function AdminSettingsView({
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar sm:flex-wrap sm:overflow-visible">
+      <div className="w-full min-w-0 max-w-full flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar sm:flex-wrap sm:overflow-visible">
         {(
           [
             { id: "smtp", label: "Mail Integration", icon: Mail },
@@ -303,12 +306,12 @@ export default function AdminSettingsView({
             <button
               key={tab.id}
               onClick={() => setActiveSection(tab.id)}
-              className={`h-[31px] px-2.5 rounded-[6px] text-[12px] leading-[16px] font-medium whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer transition-colors ${
+              className={`h-[31px] px-2.5 rounded-[6px] text-[12px] leading-[16px] font-medium whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer transition-colors border ${
                 activeSection === tab.id
-                  ? "bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D]"
+                  ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] border-[#080808] dark:border-[#FFFFFF]"
                   : isDark
-                  ? "bg-zinc-900 text-zinc-400 hover:text-white border border-zinc-800"
-                  : "bg-white text-slate-600 hover:text-zinc-900 border border-slate-200"
+                  ? "bg-transparent text-[#B5B5B5] hover:text-[#FFFFFF] hover:bg-[#181818] border-[#363636]"
+                  : "bg-transparent text-[#525252] hover:text-[#080808] hover:bg-[#F5F5F5] border-[#DADADA]"
               }`}
             >
               <Icon className="w-3.5 h-3.5 shrink-0" />

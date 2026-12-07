@@ -31,14 +31,14 @@ const SheetContent = React.forwardRef<
     <DialogPrimitive.Content
       ref={ref}
       className={cn(
-        "fixed z-50 flex flex-col gap-0 bg-white dark:bg-[#0e0f12] text-zinc-900 dark:text-zinc-100 border-zinc-200 dark:border-zinc-800 shadow-2xl transition-transform duration-200 ease-out inset-y-0 h-[100dvh] w-72 max-w-[85vw]",
+        "fixed z-50 flex flex-col gap-0 bg-[#FFFFFF] dark:bg-[#101010] text-[#080808] dark:text-[#FFFFFF] border-[#DADADA] dark:border-[#363636] shadow-2xl transition-transform duration-200 ease-out inset-y-0 h-[100dvh] w-72 max-w-[85vw]",
         side === "left" ? "left-0 border-r aven-slide-in-left" : "right-0 border-l",
         className
       )}
       {...props}
     >
       {children}
-      <DialogPrimitive.Close className="absolute right-3 top-3 rounded-lg p-1.5 text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer focus:outline-none focus:ring-2 focus:ring-amber-500">
+      <DialogPrimitive.Close className="absolute right-3 top-3 rounded-lg p-1.5 text-[#525252] dark:text-[#B5B5B5] hover:text-[#080808] dark:hover:text-[#FFFFFF] hover:bg-[#F5F5F5] dark:hover:bg-[#181818] transition-colors cursor-pointer focus:outline-none focus:ring-1 focus:ring-[#525252] dark:focus:ring-[#B5B5B5]">
         <X className="h-4 w-4" />
         <span className="sr-only">Close navigation</span>
       </DialogPrimitive.Close>

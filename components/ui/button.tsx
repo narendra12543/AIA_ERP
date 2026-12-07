@@ -3,23 +3,23 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] text-[12px] leading-[16px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#71717A] disabled:pointer-events-none disabled:opacity-50 cursor-pointer select-none",
+  "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] text-[12px] leading-[16px] font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#525252] dark:focus-visible:ring-[#B5B5B5] disabled:pointer-events-none disabled:opacity-50 cursor-pointer select-none",
   {
     variants: {
       variant: {
         default:
-          "border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] text-[#18181B] dark:text-[#E4E4E7] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A]",
+          "border border-[#DADADA] dark:border-[#363636] bg-[#FFFFFF] dark:bg-[#101010] text-[#080808] dark:text-[#FFFFFF] hover:bg-[#F5F5F5] dark:hover:bg-[#181818]",
         primary:
-          "border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] text-[#18181B] dark:text-[#E4E4E7] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A]",
+          "border border-[#080808] dark:border-[#FFFFFF] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] hover:bg-[#1A1A1A] dark:hover:bg-[#EAEAEA]",
         destructive:
           "border border-rose-500/40 bg-transparent text-rose-600 dark:text-rose-400 hover:bg-rose-500/10",
         outline:
-          "border border-[#D4D4D8] dark:border-[#38383D] bg-transparent hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7]",
+          "border border-[#DADADA] dark:border-[#363636] bg-transparent hover:bg-[#F5F5F5] dark:hover:bg-[#181818] text-[#080808] dark:text-[#FFFFFF]",
         secondary:
-          "border border-[#E4E4E7] dark:border-[#303036] bg-[#F4F4F5] dark:bg-[#202023] text-[#18181B] dark:text-[#E4E4E7] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A]",
+          "border border-[#DADADA] dark:border-[#363636] bg-[#F5F5F5] dark:bg-[#181818] text-[#080808] dark:text-[#FFFFFF] hover:bg-[#EBEBEB] dark:hover:bg-[#222222]",
         ghost:
-          "hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#E4E4E7]",
-        link: "text-[#18181B] dark:text-[#E4E4E7] underline-offset-4 hover:underline",
+          "hover:bg-[#F5F5F5] dark:hover:bg-[#181818] text-[#525252] dark:text-[#B5B5B5] hover:text-[#080808] dark:hover:text-[#FFFFFF]",
+        link: "text-[#080808] dark:text-[#FFFFFF] underline-offset-4 hover:underline",
       },
       size: {
         default: "h-[32px] px-3 py-1.5",

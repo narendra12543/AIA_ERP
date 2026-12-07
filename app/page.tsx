@@ -18,7 +18,7 @@ import PurchaseOrderComponent from "../components/PurchaseOrder";
 import LoginScreen from "../components/LoginScreen";
 
 const WorkspaceFallback = () => (
-  <div className="flex items-center justify-center min-h-[240px] text-xs text-zinc-400">
+  <div className="flex items-center justify-center min-h-[240px] text-xs text-[#525252] dark:text-[#B5B5B5]">
     Loading workspace...
   </div>
 );
@@ -68,7 +68,7 @@ export default function Home() {
   const [staffTab, setStaffTab] = useState<StaffPortalTab>("dashboard");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [theme, setTheme] = useState<"dark" | "light">("light");
   const [searchTerm, setSearchTerm] = useState("");
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [isAuthChecking, setIsAuthChecking] = useState<boolean>(true);
@@ -1123,7 +1123,7 @@ export default function Home() {
   // Non-bypassable 15-day / forced password change gate
   if (mustChangePassword) {
     return (
-      <div className={`min-h-screen flex items-center justify-center ${theme === "dark" ? "bg-[#09090b] text-white" : "bg-slate-50 text-zinc-900"}`}>
+      <div className={`min-h-screen flex items-center justify-center ${theme === "dark" ? "bg-[#080808] text-[#FFFFFF]" : "bg-[#FFFFFF] text-[#080808]"}`}>
         <PasswordChangeModal
           isOpen={true}
           forced={true}
@@ -1232,14 +1232,8 @@ export default function Home() {
       {/* ============================================================ */}
       <div
         id="screen_app_root"
-        className={`h-dvh overflow-hidden flex ${
-          effectiveView === "quotation"
-            ? theme === "dark"
-              ? "bg-[#09090b] text-zinc-100"
-              : "bg-slate-50 text-zinc-900"
-            : theme === "dark"
-            ? "bg-[#101113] text-[#F4F4F5]"
-            : "bg-[#F7F8FA] text-[#18181B]"
+        className={`h-dvh overflow-hidden flex transition-colors duration-150 ${
+          theme === "dark" ? "bg-[#080808] text-[#FFFFFF]" : "bg-[#FFFFFF] text-[#080808]"
         }`}
       >
         {/* Left Sidebar */}
@@ -1411,7 +1405,7 @@ export default function Home() {
 
           {/* Quotation Optimistic Concurrency Conflict Banner */}
           {quoteConflict && (
-            <div className="mx-3 sm:mx-6 mt-3 px-3 py-2 rounded-[8px] bg-[#F4F4F5] dark:bg-[#202023] border border-[#D4D4D8] dark:border-[#38383D] text-[#18181B] dark:text-[#E4E4E7] text-[12px] leading-[18px] flex flex-col sm:flex-row sm:items-center justify-between gap-2 no-print">
+            <div className="mx-3 sm:mx-6 mt-3 px-3 py-2 rounded-[8px] bg-[#F5F5F5] dark:bg-[#181818] border border-[#DADADA] dark:border-[#363636] text-[#080808] dark:text-[#FFFFFF] text-[12px] leading-[18px] flex flex-col sm:flex-row sm:items-center justify-between gap-2 no-print">
               <span>
                 <strong className="font-semibold">Save Conflict:</strong> {quoteConflict.message} Your unsaved changes are preserved.
               </span>
@@ -1427,7 +1421,7 @@ export default function Home() {
                     setCurrentQuote(latest);
                     setQuoteConflict(null);
                   }}
-                  className="h-[30px] px-2.5 rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#FFFFFF] dark:bg-[#18181B] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] font-medium text-[12px] cursor-pointer"
+                  className="h-[30px] px-2.5 rounded-[6px] border border-[#DADADA] dark:border-[#363636] bg-[#FFFFFF] dark:bg-[#101010] hover:bg-[#F5F5F5] dark:hover:bg-[#181818] text-[#080808] dark:text-[#FFFFFF] font-medium text-[12px] cursor-pointer"
                 >
                   Reload Latest
                 </button>
@@ -1450,7 +1444,7 @@ export default function Home() {
                 </button>
                 <button
                   onClick={() => setQuoteConflict(null)}
-                  className="px-1.5 py-1 text-[#52525B] dark:text-[#A1A1AA] hover:text-[#18181B] dark:hover:text-[#E4E4E7] cursor-pointer"
+                  className="px-1.5 py-1 text-[#525252] dark:text-[#B5B5B5] hover:text-[#080808] dark:hover:text-[#FFFFFF] cursor-pointer"
                   aria-label="Dismiss conflict banner"
                 >
                   ✕
@@ -1460,7 +1454,7 @@ export default function Home() {
           )}
 
           {effectiveView === "overview" ? (
-            <div className="w-full flex-1">
+            <div className="w-full min-w-0 max-w-full flex-1">
               <Overview
                 quotations={quotations}
                 theme={theme}
@@ -1494,7 +1488,7 @@ export default function Home() {
               />
             </div>
           ) : effectiveView === "purchase_orders" && canViewPurchaseOrders ? (
-            <div className="w-full flex-1">
+            <div className="w-full min-w-0 max-w-full flex-1">
               <PurchaseOrdersWorkspace
                 theme={theme}
                 company={company}
@@ -1523,7 +1517,7 @@ export default function Home() {
               />
             </div>
           ) : effectiveView === "finance" && canViewFinance ? (
-            <div className="w-full flex-1">
+            <div className="w-full min-w-0 max-w-full flex-1">
               <FinanceOperationsView
                 currentUser={currentUser}
                 quotations={quotations}
@@ -1539,7 +1533,7 @@ export default function Home() {
               />
             </div>
           ) : effectiveView === "staff_portal" ? (
-            <div className="w-full flex-1">
+            <div className="w-full min-w-0 max-w-full flex-1">
               <StaffPortalView
                 currentUser={currentUser}
                 theme={theme}
@@ -1548,7 +1542,7 @@ export default function Home() {
               />
             </div>
           ) : effectiveView === "mail" ? (
-            <div className="w-full flex-1 flex flex-col lg:min-h-0 lg:overflow-hidden">
+            <div className="w-full min-w-0 max-w-full flex-1 flex flex-col lg:min-h-0 lg:overflow-hidden">
               <MailCenter
                 theme={theme}
                 currentUser={currentUser}
@@ -1566,7 +1560,7 @@ export default function Home() {
               />
             </div>
           ) : currentView === "settings" && (currentUser.role || "").toUpperCase() === "ADMIN" ? (
-            <div className="w-full flex-1 flex flex-col">
+            <div className="w-full min-w-0 max-w-full flex-1 flex flex-col">
               <AdminSettingsView
                 theme={theme}
                 currentUser={currentUser}
@@ -1581,7 +1575,7 @@ export default function Home() {
               />
             </div>
           ) : (
-            <div className="w-full flex-1 flex flex-col">
+            <div className="w-full min-w-0 max-w-full flex-1 flex flex-col">
               {currentQuote?.id && (
                 <RecordPresenceBanner
                   recordType="quotation"

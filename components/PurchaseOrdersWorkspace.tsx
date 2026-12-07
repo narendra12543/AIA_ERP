@@ -114,10 +114,12 @@ export default function PurchaseOrdersWorkspace({
   );
 
   const cardBg = isDark
-    ? "bg-[#17181B] border-[#2A2C30] text-[#F4F4F5]"
-    : "bg-white border-[#E2E4E8] text-[#18181B]";
-  const subCardBg = isDark ? "bg-[#1D1F23] border-[#2A2C30]" : "bg-[#F7F8FA] border-[#E2E4E8]";
-  const textMuted = isDark ? "text-[#A1A1AA]" : "text-[#71717A]";
+    ? "bg-[#101010] border-[#363636] text-[#FFFFFF]"
+    : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]";
+  const subCardBg = isDark
+    ? "bg-[#181818] border-[#363636] text-[#FFFFFF]"
+    : "bg-[#F5F5F5] border-[#DADADA] text-[#080808]";
+  const textMuted = isDark ? "text-[#B5B5B5]" : "text-[#525252]";
 
   const handleSubmitForApproval = async () => {
     if (busyAction) return;
@@ -209,7 +211,7 @@ export default function PurchaseOrdersWorkspace({
                 type="button"
                 onClick={handleSubmitForApproval}
                 disabled={busyAction}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 h-[44px] md:h-[36px] rounded-[6px] border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[13px] font-medium cursor-pointer disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 h-[44px] md:h-[36px] rounded-[6px] border border-[#080808] dark:border-[#FFFFFF] bg-[#080808] dark:bg-[#FFFFFF] hover:bg-[#1A1A1A] dark:hover:bg-[#EAEAEA] text-[#FFFFFF] dark:text-[#080808] text-[13px] font-medium cursor-pointer disabled:opacity-50"
               >
                 <Send className="w-3.5 h-3.5" />
                 <span>{busyAction ? "Submitting..." : "Submit for Approval"}</span>
@@ -243,7 +245,7 @@ export default function PurchaseOrdersWorkspace({
           <div className={`p-3 rounded-lg border space-y-2.5 ${subCardBg}`}>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-semibold">
-                <ShieldCheck className="w-4 h-4 text-[#52525B] dark:text-[#A1A1AA]" />
+                <ShieldCheck className="w-4 h-4 text-[#525252] dark:text-[#B5B5B5]" />
                 <span>Pending Purchase Order Approvals ({pendingApprovalList.length})</span>
               </div>
               <input
@@ -252,7 +254,7 @@ export default function PurchaseOrdersWorkspace({
                 onChange={(e) => setRemarks(e.target.value)}
                 placeholder="Optional approval / rejection remarks..."
                 className={`px-2.5 py-1.5 rounded-[6px] border text-[13px] w-full sm:w-64 ${
-                  isDark ? "bg-black border-zinc-700 text-white" : "bg-white border-zinc-300 text-zinc-900"
+                  isDark ? "bg-[#080808] border-[#363636] text-[#FFFFFF] placeholder:text-[#B5B5B5]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808] placeholder:text-[#525252]"
                 }`}
               />
             </div>
@@ -277,7 +279,7 @@ export default function PurchaseOrdersWorkspace({
                     <button
                       type="button"
                       onClick={() => setPoData(po)}
-                      className={`px-2.5 py-1.5 rounded border text-[11px] font-semibold cursor-pointer ${subCardBg}`}
+                      className={`px-2.5 py-1.5 rounded-[6px] border text-[11px] font-medium cursor-pointer ${subCardBg}`}
                     >
                       Open PO
                     </button>
@@ -285,7 +287,7 @@ export default function PurchaseOrdersWorkspace({
                       type="button"
                       disabled={busyAction}
                       onClick={() => handleAdminDecision(po.id || po.po_number, "approve")}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[11px] font-semibold cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[6px] border border-[#080808] dark:border-[#FFFFFF] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[11px] font-medium cursor-pointer"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" /> Approve
                     </button>
@@ -293,7 +295,7 @@ export default function PurchaseOrdersWorkspace({
                       type="button"
                       disabled={busyAction}
                       onClick={() => handleAdminDecision(po.id || po.po_number, "request_changes")}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-semibold cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[6px] border border-[#DADADA] dark:border-[#363636] bg-[#FFFFFF] dark:bg-[#101010] hover:bg-[#F5F5F5] dark:hover:bg-[#181818] text-[#080808] dark:text-[#FFFFFF] text-[11px] font-medium cursor-pointer"
                     >
                       <Clock className="w-3.5 h-3.5" /> Request Changes
                     </button>
@@ -301,7 +303,7 @@ export default function PurchaseOrdersWorkspace({
                       type="button"
                       disabled={busyAction}
                       onClick={() => handleAdminDecision(po.id || po.po_number, "reject")}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[6px] border border-rose-500/40 bg-transparent hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 text-[11px] font-medium cursor-pointer"
                     >
                       <XCircle className="w-3.5 h-3.5" /> Reject
                     </button>
@@ -315,7 +317,7 @@ export default function PurchaseOrdersWorkspace({
 
       {/* Unapproved PO Warning Banner */}
       {!isApproved && (
-        <div className="flex items-center gap-2 px-4 py-2.5 rounded-lg border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] text-[#52525B] dark:text-[#A1A1AA] text-xs">
+        <div className="flex items-center gap-2 px-4 py-2.5 rounded-lg border border-[#DADADA] dark:border-[#363636] bg-[#F5F5F5] dark:bg-[#181818] text-[#525252] dark:text-[#B5B5B5] text-xs">
           <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>Admin approval required.</span>
         </div>
