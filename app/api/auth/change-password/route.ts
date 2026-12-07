@@ -6,6 +6,7 @@ import {
   authenticateRequest,
   checkRateLimit,
   createSession,
+  extractTrustedIp,
   hashPassword,
   logAudit,
   recordFailedLogin,
@@ -14,6 +15,7 @@ import {
   validatePasswordStrength,
   verifyPassword,
 } from "@/lib/auth";
+import { evaluateTrustedDevice } from "@/lib/device-trust";
 
 export async function POST(req: NextRequest) {
   const auth = await authenticateRequest(req, { allowPasswordChangeOnly: true });
@@ -93,6 +95,20 @@ export async function POST(req: NextRequest) {
 
     await resetLoginAttempts(rateKey);
 
+    const ip = extractTrustedIp(req);
+    const ua = req.headers.get("user-agent") || "";
+    const devCheck = await evaluateTrustedDevice({
+      req,
+      userId: userRow.id,
+      userEmail: userRow.email,
+      role: session.role,
+      ip,
+      ua,
+    });
+    if (devCheck.allowed === false) {
+      return devCheck.response;
+    }
+
     const newHash = hashPassword(newPassword);
     const updatedHistory = [userRow.password, ...history].filter(Boolean).slice(0, PASSWORD_HISTORY_LIMIT);
     const policyDays = Number(userRow.password_policy_days || DEFAULT_PASSWORD_EXPIRY_DAYS) || DEFAULT_PASSWORD_EXPIRY_DAYS;
@@ -111,7 +127,7 @@ export async function POST(req: NextRequest) {
       [newHash, now.toISOString(), expiresAt.toISOString(), JSON.stringify(updatedHistory), session.userId]
     );
 
-    // Revoke all previous sessions across all devices/tabs and issue a fresh full session
+    // Revoke all previous sessions across all devices/tabs and issue a fresh full session bound to this verified device
     await revokeAllUserSessions(session.userId);
 
     const newSession = await createSession(
@@ -124,13 +140,22 @@ export async function POST(req: NextRequest) {
         status: userRow.status,
         password_expires_at: expiresAt.toISOString(),
       },
-      { mustChangePassword: false, passwordExpiresAt: expiresAt.toISOString() }
+      {
+        mustChangePassword: false,
+        passwordExpiresAt: expiresAt.toISOString(),
+        mfaVerified: Boolean(userRow.mfa_enabled),
+        deviceVerified: true,
+        deviceId: devCheck.deviceId,
+        ipApprox: ip,
+        userAgent: ua,
+        authMethod: session.authMethod,
+      }
     );
 
     await logAudit(
       session.userId,
       session.mustChangePassword ? "FORCED_PASSWORD_CHANGED" : "PASSWORD_CHANGED",
-      { email: session.email, nextExpiry: expiresAt.toISOString() },
+      { email: session.email, nextExpiry: expiresAt.toISOString(), deviceId: devCheck.deviceId },
       { actorName: session.name, module: "auth", outcome: "SUCCESS" }
     );
 
@@ -152,6 +177,15 @@ export async function POST(req: NextRequest) {
       path: "/",
       expires: newSession.expiresAt,
     });
+    if (devCheck.setNewDeviceCookie && devCheck.deviceToken) {
+      res.cookies.set("aven_device", devCheck.deviceToken, {
+        httpOnly: true,
+        secure: isProduction,
+        sameSite: "strict",
+        path: "/",
+        maxAge: 60 * 60 * 24 * 90,
+      });
+    }
 
     return res;
   } catch (err: any) {

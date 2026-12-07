@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Underline from "@tiptap/extension-underline";
@@ -157,7 +158,49 @@ import {
   buildQuotationPdfName,
   buildTIPdfName,
 } from "../lib/vba-engine";
-import { normalizeRecipientInput, parseEmailList, stripHtmlToText } from "../lib/email-sanitizer";
+import {
+  cleanPastedEmailHtml,
+  formatOutgoingEmailHtml,
+  normalizeRecipientInput,
+  parseEmailList,
+  stripHtmlToText,
+} from "../lib/email-sanitizer";
+import { RecipientChipInput, commitRecipientText } from "./RecipientChipInput";
+
+const MAX_COMPOSE_TABS = 5;
+const DEFAULT_COMPOSE_BODY = `<p>Dear Sir/Madam,</p><p>Please find attached the requested document for your review and kind consideration.</p>`;
+
+interface ComposeTabState {
+  tabId: string;
+  draftId: string | null;
+  composeMode: "new" | "reply" | "replyAll" | "forward";
+  replyMeta: { originalMessageId?: string; inReplyTo?: string };
+  selectedQuoteNo: string;
+  documentType: string;
+  mailboxId: string | null;
+  toChips: string[];
+  toInput: string;
+  ccChips: string[];
+  ccInput: string;
+  bccChips: string[];
+  bccInput: string;
+  showCc: boolean;
+  showBcc: boolean;
+  subject: string;
+  bodyHtml: string;
+  bodyDirty: boolean;
+  attachments: PendingAttachment[];
+  selectedSigId: string;
+  includeSignature: boolean;
+  userTouchedSignature: boolean;
+  customSigOverrideHtml: string | null;
+  editingCurrentSig: boolean;
+  fontFamily: string;
+  fontSize: string;
+  lineSpacing: string;
+  sending: boolean;
+  savingDraft: boolean;
+}
 
 export interface MailComposeSeed {
   to?: string | string[] | Record<string, unknown>;
@@ -179,6 +222,9 @@ interface MailCenterProps {
   composeSeed?: MailComposeSeed | null;
   onClearSeed?: () => void;
   onOpenAdminSettings?: () => void;
+  recoveredMailPayload?: { tabs?: any[]; activeComposeTabId?: string | null; omittedAttachmentNames?: string[] } | null;
+  onComposeRecoveryChange?: (payload: { tabs: any[]; activeComposeTabId: string | null } | null) => void;
+  onClearRecoveredMail?: () => void;
 }
 
 interface PendingAttachment {
@@ -212,6 +258,9 @@ export default function MailCenter({
   composeSeed,
   onClearSeed,
   onOpenAdminSettings,
+  recoveredMailPayload,
+  onComposeRecoveryChange,
+  onClearRecoveredMail,
 }: MailCenterProps) {
   const isDark = theme === "dark";
   const { selectedFY } = useFinancialYear();
@@ -331,8 +380,6 @@ export default function MailCenter({
   const [loading, setLoading] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
-  const [showCc, setShowCc] = useState(true);
-  const [showBcc, setShowBcc] = useState(false);
   const [showMoreTools, setShowMoreTools] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [dragOverAttach, setDragOverAttach] = useState(false);
@@ -355,28 +402,21 @@ export default function MailCenter({
   const [drafts, setDrafts] = useState<EmailDraft[]>([]);
   const [templates, setTemplates] = useState<EmailTemplate[]>([]);
   const [signatures, setSignatures] = useState<EmailSignature[]>([FALLBACK_AVEN_SIGNATURE]);
-  const [selectedSigId, setSelectedSigId] = useState<string>("sig_aven_default");
-  const [includeSignature, setIncludeSignature] = useState(true);
-  const [userTouchedSignature, setUserTouchedSignature] = useState(false);
-  const [customSigOverrideHtml, setCustomSigOverrideHtml] = useState<string | null>(null);
-  const [editingCurrentSig, setEditingCurrentSig] = useState(false);
-  const [lineSpacing, setLineSpacing] = useState("1.5");
+  const [defaultSigId, setDefaultSigId] = useState<string>("sig_aven_default");
+  const [defaultIncludeSignature, setDefaultIncludeSignature] = useState(true);
+  const [defaultLineSpacing, setDefaultLineSpacing] = useState("1.5");
+  const [defaultFontFamily, setDefaultFontFamily] = useState("Verdana");
+  const [defaultFontSize, setDefaultFontSize] = useState("10pt");
 
-  // Composer state
-  const [draftId, setDraftId] = useState<string | null>(null);
-  const [selectedQuoteNo, setSelectedQuoteNo] = useState<string>("");
-  const [documentType, setDocumentType] = useState<string>("General");
-  const [toChips, setToChips] = useState<string[]>([]);
-  const [toInput, setToInput] = useState("");
-  const [ccEmails, setCcEmails] = useState("");
-  const [bccEmails, setBccEmails] = useState("");
-  const [subject, setSubject] = useState("");
-  const [bodyDirty, setBodyDirty] = useState(false);
-  const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  // Multi-tab composer state (max 5 simultaneous independent tabs)
+  const [composeTabs, setComposeTabs] = useState<ComposeTabState[]>([]);
+  const composeTabsRef = useRef<ComposeTabState[]>([]);
+  composeTabsRef.current = composeTabs;
+  const [activeComposeTabId, setActiveComposeTabId] = useState<string | null>(null);
+  const activeComposeTabIdRef = useRef<string | null>(null);
+  const suppressEditorUpdateRef = useRef(false);
+  const hadDirtyComposeRef = useRef(false);
   const [attachingStatus, setAttachingStatus] = useState("");
-  const [sending, setSending] = useState(false);
-  const [savingDraft, setSavingDraft] = useState(false);
-  const savingDraftRef = useRef(false);
   const [statusBanner, setStatusBanner] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [recipientSearch, setRecipientSearch] = useState("");
   const [showRecipientPicker, setShowRecipientPicker] = useState(false);
@@ -400,19 +440,19 @@ export default function MailCenter({
   // Multi-account Zoho Mailbox & Folder state
   const [mailboxes, setMailboxes] = useState<any[]>([]);
   const [activeMailbox, setActiveMailbox] = useState<any | null>(null);
+  const activeMailboxIdRef = useRef<string | null>(null);
+  activeMailboxIdRef.current = activeMailbox?.id || null;
   const [folders, setFolders] = useState<any[]>([]);
   const [activeFolderId, setActiveFolderId] = useState<string>("");
   const [loadingFolders, setLoadingFolders] = useState(false);
   const folderCacheRef = useRef<Map<string, any[]>>(new Map());
   const folderAbortRef = useRef<AbortController | null>(null);
-  const [composeMode, setComposeMode] = useState<"new" | "reply" | "replyAll" | "forward">("new");
-  const [replyMeta, setReplyMeta] = useState<{ originalMessageId?: string; inReplyTo?: string }>({});
+  const folderInFlightRef = useRef<{ mailboxId: string; promise: Promise<void> } | null>(null);
 
   const loadFolders = useCallback(async (mailboxId: string, forceRefresh = false) => {
-    folderAbortRef.current?.abort();
-    const ctrl = new AbortController();
-    folderAbortRef.current = ctrl;
-
+    if (!forceRefresh && folderInFlightRef.current?.mailboxId === mailboxId) {
+      return folderInFlightRef.current.promise;
+    }
     const cached = !forceRefresh ? folderCacheRef.current.get(mailboxId) : undefined;
     if (cached) {
       setFolders(cached);
@@ -422,31 +462,42 @@ export default function MailCenter({
       return;
     }
 
+    folderAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    folderAbortRef.current = ctrl;
+
     setFolders([]);
     setActiveFolderId("");
     setLoadingFolders(true);
-    try {
-      const res = await fetch(`/api/mail/folders?mailboxId=${encodeURIComponent(mailboxId)}`, {
-        signal: ctrl.signal,
-        cache: "no-store",
-        headers: getAuthHeaders(),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (ctrl.signal.aborted) return;
-      if (!res.ok) return;
-      const list = Array.isArray(json.folders) ? json.folders : [];
-      folderCacheRef.current.set(mailboxId, list);
-      setFolders(list);
-      const inbox =
-        list.find((f: any) => String(f.folderType || f.folderName).toLowerCase() === "inbox") || list[0];
-      if (inbox) setActiveFolderId(inbox.folderId);
-    } catch (err: any) {
-      if (err?.name !== "AbortError") {
-        console.warn("Folder load error:", err);
+    const runPromise = (async () => {
+      try {
+        const res = await fetch(`/api/mail/folders?mailboxId=${encodeURIComponent(mailboxId)}`, {
+          signal: ctrl.signal,
+          cache: "no-store",
+          headers: getAuthHeaders(),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (ctrl.signal.aborted) return;
+        if (!res.ok) return;
+        const list = Array.isArray(json.folders) ? json.folders : [];
+        folderCacheRef.current.set(mailboxId, list);
+        setFolders(list);
+        const inbox =
+          list.find((f: any) => String(f.folderType || f.folderName).toLowerCase() === "inbox") || list[0];
+        if (inbox) setActiveFolderId(inbox.folderId);
+      } catch (err: any) {
+        if (err?.name !== "AbortError") {
+          console.warn("Folder load error:", err);
+        }
+      } finally {
+        if (folderInFlightRef.current?.mailboxId === mailboxId) {
+          folderInFlightRef.current = null;
+        }
+        if (!ctrl.signal.aborted) setLoadingFolders(false);
       }
-    } finally {
-      if (!ctrl.signal.aborted) setLoadingFolders(false);
-    }
+    })();
+    folderInFlightRef.current = { mailboxId, promise: runPromise };
+    return runPromise;
   }, []);
 
   useEffect(() => {
@@ -472,28 +523,82 @@ export default function MailCenter({
   // Template & Signature editor state
   const [editingTpl, setEditingTpl] = useState<Partial<EmailTemplate> | null>(null);
   const [editingSig, setEditingSig] = useState<Partial<EmailSignature> | null>(null);
-  const [fontFamily, setFontFamily] = useState("Verdana");
-  const [fontSize, setFontSize] = useState("10pt");
+
+  const activeComposeTab = useMemo(
+    () => composeTabs.find((t) => t.tabId === activeComposeTabId) || composeTabs[0] || null,
+    [composeTabs, activeComposeTabId]
+  );
+
+  const updateComposeTab = useCallback(
+    (tabId: string, updater: Partial<ComposeTabState> | ((prev: ComposeTabState) => ComposeTabState)) => {
+      setComposeTabs((prev) =>
+        prev.map((t) => {
+          if (t.tabId !== tabId) return t;
+          return typeof updater === "function" ? updater(t) : { ...t, ...updater };
+        })
+      );
+    },
+    []
+  );
+
+  const updateActiveTab = useCallback(
+    (updater: Partial<ComposeTabState> | ((prev: ComposeTabState) => ComposeTabState)) => {
+      const tid = activeComposeTabIdRef.current;
+      if (!tid) return;
+      updateComposeTab(tid, updater);
+    },
+    [updateComposeTab]
+  );
+
+  const activeTabSigId = activeComposeTab?.selectedSigId ?? defaultSigId;
+  const activeTabIncludeSig = activeComposeTab?.includeSignature ?? defaultIncludeSignature;
+  const activeTabCustomSig = activeComposeTab?.customSigOverrideHtml ?? null;
+  const activeTabMailbox = useMemo(() => {
+    const mbxId = activeComposeTab?.mailboxId || activeMailbox?.id;
+    return mailboxes.find((m) => m.id === mbxId) || activeMailbox || null;
+  }, [activeComposeTab?.mailboxId, activeMailbox, mailboxes]);
 
   const activeSignature = useMemo(() => {
     const list = signatures.length > 0 ? signatures : [FALLBACK_AVEN_SIGNATURE];
     return (
-      list.find((s) => s.id === selectedSigId) ||
+      list.find((s) => s.id === activeTabSigId) ||
       list.find((s) => s.is_default) ||
       list[0] ||
       FALLBACK_AVEN_SIGNATURE
     );
-  }, [signatures, selectedSigId]);
+  }, [signatures, activeTabSigId]);
+
+  const resolveSignatureHtmlForTab = useCallback(
+    (tab: ComposeTabState | null) => {
+      if (!tab) return "";
+      if (!tab.includeSignature) return "";
+      const list = signatures.length > 0 ? signatures : [FALLBACK_AVEN_SIGNATURE];
+      const sigObj =
+        list.find((s) => s.id === tab.selectedSigId) ||
+        list.find((s) => s.is_default) ||
+        list[0] ||
+        FALLBACK_AVEN_SIGNATURE;
+      if (!sigObj) return "";
+      const raw = tab.customSigOverrideHtml !== null ? tab.customSigOverrideHtml : sigObj.html_content || "";
+      const tabMbx = mailboxes.find((m) => m.id === (tab.mailboxId || activeMailbox?.id)) || activeMailbox;
+      return resolveSignaturePlaceholders(raw, {
+        email: tabMbx?.email_address || zohoStatus?.senderEmail || "sales@avenautomation.in",
+        name: currentUser?.name,
+        companyName: company?.name || "Aven Industrial Automation",
+      });
+    },
+    [signatures, mailboxes, activeMailbox, zohoStatus?.senderEmail, currentUser?.name, company?.name]
+  );
 
   const activeSignatureHtml = useMemo(() => {
-    if (!includeSignature || !activeSignature) return "";
-    const raw = customSigOverrideHtml !== null ? customSigOverrideHtml : activeSignature.html_content || "";
+    if (!activeTabIncludeSig || !activeSignature) return "";
+    const raw = activeTabCustomSig !== null ? activeTabCustomSig : activeSignature.html_content || "";
     return resolveSignaturePlaceholders(raw, {
-      email: activeMailbox?.email_address || zohoStatus?.senderEmail || "sales@avenautomation.in",
+      email: activeTabMailbox?.email_address || zohoStatus?.senderEmail || "sales@avenautomation.in",
       name: currentUser?.name,
       companyName: company?.name || "Aven Industrial Automation",
     });
-  }, [includeSignature, activeSignature, customSigOverrideHtml, activeMailbox?.email_address, zohoStatus?.senderEmail, currentUser?.name, company?.name]);
+  }, [activeTabIncludeSig, activeSignature, activeTabCustomSig, activeTabMailbox?.email_address, zohoStatus?.senderEmail, currentUser?.name, company?.name]);
 
   const editor = useEditor({
     extensions: [
@@ -511,20 +616,269 @@ export default function MailCenter({
       TableHeader,
       TableCell,
     ],
-    content: `<p style="font-family: Verdana, sans-serif; font-size: 10pt;">Dear Sir/Madam,</p><p style="font-family: Verdana, sans-serif; font-size: 10pt;">Please find attached the requested document for your review and kind consideration.</p>`,
+    content: DEFAULT_COMPOSE_BODY,
     immediatelyRender: false,
-    onUpdate: () => {
+    onUpdate: ({ editor: ed }) => {
+      if (suppressEditorUpdateRef.current) return;
       editVersionRef.current += 1;
-      setBodyDirty(true);
+      const tid = activeComposeTabIdRef.current;
+      if (tid) {
+        const html = ed.getHTML();
+        setComposeTabs((prev) =>
+          prev.map((t) => (t.tabId === tid ? { ...t, bodyHtml: html, bodyDirty: true } : t))
+        );
+      }
     },
     editorProps: {
+      transformPastedHTML: (html) => cleanPastedEmailHtml(html),
       attributes: {
-        style: `font-family: ${fontFamily}, Geneva, sans-serif; font-size: ${fontSize}; line-height: 1.5;`,
         class: "min-h-[240px] max-h-[440px] overflow-y-auto p-4 focus:outline-none bg-white text-zinc-900",
       },
     },
   });
 
+  const setEditorHtmlSilently = useCallback(
+    (html: string) => {
+      if (!editor) return;
+      suppressEditorUpdateRef.current = true;
+      try {
+        editor.commands.setContent(html || DEFAULT_COMPOSE_BODY);
+      } finally {
+        suppressEditorUpdateRef.current = false;
+      }
+    },
+    [editor]
+  );
+
+  const buildFreshTab = useCallback(
+    (overrides: Partial<ComposeTabState> = {}): ComposeTabState => {
+      const defaultCcList = parseEmailList(zohoStatus?.defaultCc);
+      const ccChips = overrides.ccChips !== undefined ? overrides.ccChips : defaultCcList;
+      return {
+        tabId: overrides.tabId || `cmp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        draftId: overrides.draftId ?? null,
+        composeMode: overrides.composeMode || "new",
+        replyMeta: overrides.replyMeta || {},
+        selectedQuoteNo: overrides.selectedQuoteNo || "",
+        documentType: overrides.documentType || "General",
+        mailboxId: overrides.mailboxId !== undefined ? overrides.mailboxId : activeMailbox?.id || null,
+        toChips: overrides.toChips || [],
+        toInput: overrides.toInput || "",
+        ccChips,
+        ccInput: overrides.ccInput || "",
+        bccChips: overrides.bccChips || [],
+        bccInput: overrides.bccInput || "",
+        showCc: overrides.showCc !== undefined ? overrides.showCc : ccChips.length > 0 || true,
+        showBcc: overrides.showBcc !== undefined ? overrides.showBcc : (overrides.bccChips?.length || 0) > 0,
+        subject: overrides.subject || "",
+        bodyHtml: overrides.bodyHtml !== undefined ? overrides.bodyHtml : DEFAULT_COMPOSE_BODY,
+        bodyDirty: overrides.bodyDirty ?? false,
+        attachments: overrides.attachments || [],
+        selectedSigId: overrides.selectedSigId || defaultSigId,
+        includeSignature: overrides.includeSignature ?? defaultIncludeSignature,
+        userTouchedSignature: overrides.userTouchedSignature ?? false,
+        customSigOverrideHtml: overrides.customSigOverrideHtml ?? null,
+        editingCurrentSig: false,
+        fontFamily: overrides.fontFamily || defaultFontFamily,
+        fontSize: overrides.fontSize || defaultFontSize,
+        lineSpacing: overrides.lineSpacing || defaultLineSpacing,
+        sending: false,
+        savingDraft: false,
+      };
+    },
+    [zohoStatus?.defaultCc, activeMailbox?.id, defaultSigId, defaultIncludeSignature, defaultFontFamily, defaultFontSize, defaultLineSpacing]
+  );
+
+  const switchComposeTab = useCallback(
+    (targetTabId: string, tabSnapshot?: ComposeTabState) => {
+      const prevId = activeComposeTabIdRef.current;
+      const latestHtml = editor ? editor.getHTML() : null;
+      setComposeTabs((prev) =>
+        prev.map((t) =>
+          prevId && t.tabId === prevId && latestHtml !== null && t.tabId !== targetTabId
+            ? { ...t, bodyHtml: latestHtml }
+            : t
+        )
+      );
+      const nextTab = tabSnapshot || composeTabs.find((t) => t.tabId === targetTabId);
+      activeComposeTabIdRef.current = targetTabId;
+      setActiveComposeTabId(targetTabId);
+      setActiveTab("compose");
+      setShowRecipientPicker(false);
+      setMobileDrawerOpen(false);
+      if (nextTab) {
+        setEditorHtmlSilently(nextTab.bodyHtml);
+      }
+    },
+    [composeTabs, editor, setEditorHtmlSilently]
+  );
+
+  const openNewComposeTab = useCallback(
+    (overrides: Partial<ComposeTabState> = {}): ComposeTabState | null => {
+      if (overrides.draftId) {
+        const existing = composeTabs.find((t) => t.draftId === overrides.draftId);
+        if (existing) {
+          switchComposeTab(existing.tabId, existing);
+          return existing;
+        }
+      }
+      if (composeTabs.length >= MAX_COMPOSE_TABS) {
+        toast.error(`Maximum ${MAX_COMPOSE_TABS} compose tabs allowed. Please send or close an open draft first.`, {
+          duration: 3000,
+        });
+        return null;
+      }
+      const newTab = buildFreshTab(overrides);
+      const prevId = activeComposeTabIdRef.current;
+      const latestHtml = editor ? editor.getHTML() : null;
+      setComposeTabs((prev) => [
+        ...prev.map((t) =>
+          prevId && t.tabId === prevId && latestHtml !== null ? { ...t, bodyHtml: latestHtml } : t
+        ),
+        newTab,
+      ]);
+      activeComposeTabIdRef.current = newTab.tabId;
+      setActiveComposeTabId(newTab.tabId);
+      setActiveTab("compose");
+      setShowRecipientPicker(false);
+      setMobileDrawerOpen(false);
+      setEditorHtmlSilently(newTab.bodyHtml);
+      return newTab;
+    },
+    [buildFreshTab, composeTabs, editor, setEditorHtmlSilently, switchComposeTab]
+  );
+
+  const isComposeTabDirty = useCallback((t: ComposeTabState): boolean => {
+    return (
+      t.bodyDirty ||
+      t.toChips.length > 0 ||
+      t.bccChips.length > 0 ||
+      t.toInput.trim().length > 0 ||
+      t.ccInput.trim().length > 0 ||
+      t.bccInput.trim().length > 0 ||
+      Boolean(t.subject.trim()) ||
+      t.attachments.length > 0 ||
+      t.customSigOverrideHtml !== null
+    );
+  }, []);
+
+  const closeComposeTab = useCallback(
+    (targetTabId: string, force = false) => {
+      const target = composeTabs.find((t) => t.tabId === targetTabId);
+      if (!target) return;
+      if (!force && target.sending) {
+        toast.error("Cannot close a compose tab while its email is being sent.", { duration: 2500 });
+        return;
+      }
+      if (!force && isComposeTabDirty(target)) {
+        if (!window.confirm("Close this compose tab and discard unsaved changes?")) {
+          return;
+        }
+      }
+      const idx = composeTabs.findIndex((t) => t.tabId === targetTabId);
+      const remaining = composeTabs.filter((t) => t.tabId !== targetTabId);
+      setComposeTabs(remaining);
+      if (activeComposeTabIdRef.current === targetTabId) {
+        if (remaining.length > 0) {
+          const fallback = remaining[Math.max(0, idx - 1)] || remaining[0];
+          activeComposeTabIdRef.current = fallback.tabId;
+          setActiveComposeTabId(fallback.tabId);
+          setEditorHtmlSilently(fallback.bodyHtml);
+        } else {
+          activeComposeTabIdRef.current = null;
+          setActiveComposeTabId(null);
+          setEditorHtmlSilently(DEFAULT_COMPOSE_BODY);
+          if (activeTab === "compose") {
+            setActiveTab("inbox");
+          }
+        }
+      }
+    },
+    [activeTab, composeTabs, isComposeTabDirty, setEditorHtmlSilently]
+  );
+
+  // Sync dirty multi-tab compose snapshots for intelligent recovery; clear only when user actually clears/sends
+  useEffect(() => {
+    if (!onComposeRecoveryChange) return;
+    const dirtyTabs = composeTabs.filter((t) => isComposeTabDirty(t));
+    if (dirtyTabs.length === 0) {
+      if (hadDirtyComposeRef.current) {
+        hadDirtyComposeRef.current = false;
+        onComposeRecoveryChange(null);
+      }
+      return;
+    }
+    hadDirtyComposeRef.current = true;
+    const serializableTabs = composeTabs.map((t) => ({
+      ...t,
+      sending: false,
+      savingDraft: false,
+    }));
+    onComposeRecoveryChange({
+      tabs: serializableTabs,
+      activeComposeTabId: activeComposeTabIdRef.current || serializableTabs[0]?.tabId || null,
+    });
+  }, [composeTabs, activeComposeTabId, isComposeTabDirty, onComposeRecoveryChange]);
+
+  // Restore saved multi-tab compose workspace when requested by user after re-login
+  useEffect(() => {
+    if (!recoveredMailPayload?.tabs || !Array.isArray(recoveredMailPayload.tabs) || recoveredMailPayload.tabs.length === 0) {
+      return;
+    }
+    const omittedFiles: string[] = Array.isArray(recoveredMailPayload.omittedAttachmentNames)
+      ? recoveredMailPayload.omittedAttachmentNames.map(String)
+      : [];
+    const restoredTabs: ComposeTabState[] = recoveredMailPayload.tabs
+      .slice(0, MAX_COMPOSE_TABS)
+      .map((rawTab: any, idx: number) => {
+        const rawAtts = Array.isArray(rawTab?.attachments) ? rawTab.attachments : [];
+        const usableAtts: PendingAttachment[] = [];
+        for (const a of rawAtts) {
+          if (a?.omittedOnRecovery || !a?.base64) {
+            if (a?.filename && !omittedFiles.includes(String(a.filename))) {
+              omittedFiles.push(String(a.filename));
+            }
+          } else {
+            usableAtts.push(a);
+          }
+        }
+        return {
+          ...rawTab,
+          tabId: String(rawTab?.tabId || `tab_rec_${Date.now()}_${idx}`),
+          toChips: Array.isArray(rawTab?.toChips) ? rawTab.toChips : [],
+          toInput: String(rawTab?.toInput || ""),
+          ccChips: Array.isArray(rawTab?.ccChips) ? rawTab.ccChips : [],
+          ccInput: String(rawTab?.ccInput || ""),
+          bccChips: Array.isArray(rawTab?.bccChips) ? rawTab.bccChips : [],
+          bccInput: String(rawTab?.bccInput || ""),
+          subject: String(rawTab?.subject || ""),
+          bodyHtml: String(rawTab?.bodyHtml || DEFAULT_COMPOSE_BODY),
+          bodyDirty: Boolean(rawTab?.bodyDirty),
+          attachments: usableAtts,
+          customSigOverrideHtml: rawTab?.customSigOverrideHtml ?? null,
+          sending: false,
+          savingDraft: false,
+        };
+      });
+    if (restoredTabs.length > 0) {
+      const targetActive =
+        restoredTabs.find((t) => t.tabId === recoveredMailPayload.activeComposeTabId) || restoredTabs[0];
+      setComposeTabs(restoredTabs);
+      activeComposeTabIdRef.current = targetActive.tabId;
+      setActiveComposeTabId(targetActive.tabId);
+      setActiveTab("compose");
+      setEditorHtmlSilently(targetActive.bodyHtml || DEFAULT_COMPOSE_BODY);
+      if (omittedFiles.length > 0) {
+        setStatusBanner({
+          type: "error",
+          text: `Restored compose text & recipients. Large attachment(s) omitted from recovery snapshot must be re-attached before sending: ${omittedFiles.join(", ")}`,
+        });
+      }
+    }
+    onClearRecoveredMail?.();
+  }, [recoveredMailPayload, onClearRecoveredMail, setEditorHtmlSilently]);
+
+  const selectedQuoteNo = activeComposeTab?.selectedQuoteNo || "";
   const activeQuoteObj = useMemo(
     () => quotations.find((q) => q.quotation_no === selectedQuoteNo) || currentQuote,
     [quotations, selectedQuoteNo, currentQuote]
@@ -565,58 +919,65 @@ export default function MailCenter({
   async function fetchMailData() {
     setLoading(true);
     try {
-      const results = await Promise.allSettled([
-        fetch("/api/mail", { cache: "no-store", credentials: "same-origin", headers: getAuthHeaders() }),
-        fetch("/api/mail/signatures", { cache: "no-store", credentials: "same-origin", headers: getAuthHeaders() }),
-        fetch("/api/mail/accounts", { cache: "no-store", headers: getAuthHeaders() }),
-      ]);
-      let mailRes = results[0].status === "fulfilled" ? results[0].value : null;
-      const sigRes = results[1].status === "fulfilled" ? results[1].value : null;
-      let accRes = results[2].status === "fulfilled" ? results[2].value : null;
-      if (!mailRes || !mailRes.ok) {
-        mailRes = await fetch("/api/mail", { cache: "no-store", credentials: "same-origin", headers: getAuthHeaders() }).catch(() => null);
-      }
-      if (!accRes || !accRes.ok) {
-        accRes = await fetch("/api/mail/accounts", { cache: "no-store", headers: getAuthHeaders() }).catch(() => null);
-      }
-
-      const [dataRes, sigJsonRes, accJsonRes] = await Promise.allSettled([
-        mailRes?.ok ? mailRes.json() : Promise.resolve(null),
-        sigRes?.ok ? sigRes.json() : Promise.resolve(null),
-        accRes?.ok ? accRes.json() : Promise.resolve(null),
-      ]);
-      const data = dataRes.status === "fulfilled" ? dataRes.value : null;
-      const sigData = sigJsonRes.status === "fulfilled" ? sigJsonRes.value : null;
-      const accData = accJsonRes.status === "fulfilled" ? accJsonRes.value : null;
-
-      if (accData && Array.isArray(accData.mailboxes)) {
-        setMailboxes(accData.mailboxes);
-        setActiveMailbox((prev: any) =>
-          accData.mailboxes.find((m: any) => m.id === prev?.id) ||
-          accData.mailboxes.find((m: any) => m.is_default) ||
-          accData.mailboxes[0] ||
-          null
-        );
-      }
-      if (data) {
-        setZohoStatus(data.zoho);
-        setAiEnabled(Boolean(data.aiEnabled));
-        setHistory(Array.isArray(data.history) ? data.history : []);
-        setDrafts(Array.isArray(data.drafts) ? data.drafts : []);
-        setTemplates(Array.isArray(data.templates) ? data.templates : []);
-        const normalizedDefaultCc = normalizeRecipientInput(data.zoho?.defaultCc);
-        if (!ccEmails && normalizedDefaultCc) setCcEmails(normalizedDefaultCc);
-      }
-      if (Array.isArray(sigData) && sigData.length > 0) {
-        setSignatures(sigData);
-        const def = sigData.find((s) => s.is_default) || sigData[0];
-        if (!selectedSigId || !sigData.some((s) => s.id === selectedSigId)) {
-          setSelectedSigId(def.id);
-          if (!userTouchedSignature) {
-            setIncludeSignature(def.auto_insert !== false);
+      const mailTask = (async () => {
+        let mailRes = await fetch("/api/mail", { cache: "no-store", credentials: "same-origin", headers: getAuthHeaders() }).catch(() => null);
+        if (!mailRes || !mailRes.ok) {
+          mailRes = await fetch("/api/mail", { cache: "no-store", credentials: "same-origin", headers: getAuthHeaders() }).catch(() => null);
+        }
+        const data = mailRes?.ok ? await mailRes.json().catch(() => null) : null;
+        if (data) {
+          setZohoStatus(data.zoho);
+          setAiEnabled(Boolean(data.aiEnabled));
+          setHistory(Array.isArray(data.history) ? data.history : []);
+          setDrafts(Array.isArray(data.drafts) ? data.drafts : []);
+          setTemplates(Array.isArray(data.templates) ? data.templates : []);
+          const normalizedDefaultCc = parseEmailList(data.zoho?.defaultCc);
+          if (normalizedDefaultCc.length > 0) {
+            setComposeTabs((prev) =>
+              prev.map((t) =>
+                t.composeMode === "new" && t.ccChips.length === 0 && !t.bodyDirty
+                  ? { ...t, ccChips: normalizedDefaultCc, showCc: true }
+                  : t
+              )
+            );
           }
         }
-      }
+      })();
+
+      const sigTask = (async () => {
+        const sigRes = await fetch("/api/mail/signatures", { cache: "no-store", credentials: "same-origin", headers: getAuthHeaders() }).catch(() => null);
+        const sigData = sigRes?.ok ? await sigRes.json().catch(() => null) : null;
+        if (Array.isArray(sigData) && sigData.length > 0) {
+          setSignatures(sigData);
+          const def = sigData.find((s) => s.is_default) || sigData[0];
+          setDefaultSigId((prevId) => (prevId && sigData.some((s) => s.id === prevId) ? prevId : def.id));
+          setDefaultIncludeSignature(def.auto_insert !== false);
+        }
+      })();
+
+      const accTask = (async () => {
+        let accRes = await fetch("/api/mail/accounts", { cache: "no-store", headers: getAuthHeaders() }).catch(() => null);
+        if (!accRes || !accRes.ok) {
+          accRes = await fetch("/api/mail/accounts", { cache: "no-store", headers: getAuthHeaders() }).catch(() => null);
+        }
+        const accData = accRes?.ok ? await accRes.json().catch(() => null) : null;
+        if (accData && Array.isArray(accData.mailboxes)) {
+          setMailboxes(accData.mailboxes);
+          const resolvedDefault =
+            accData.mailboxes.find((m: any) => m.is_default) ||
+            accData.mailboxes[0] ||
+            null;
+          const picked =
+            accData.mailboxes.find((m: any) => m.id === activeMailboxIdRef.current) ||
+            resolvedDefault;
+          setActiveMailbox(picked);
+          if (picked?.id) {
+            void loadFolders(picked.id);
+          }
+        }
+      })();
+
+      await Promise.allSettled([mailTask, sigTask, accTask]);
     } catch (e) {
       console.warn("Could not load Mail Center data", e);
     } finally {
@@ -644,64 +1005,50 @@ export default function MailCenter({
     setRefreshNonce((n) => n + 1);
   });
 
-  function addRecipients(raw: string) {
-    const parsed = parseEmailList(raw);
-    if (parsed.length === 0) return;
-    setToChips((prev) => {
-      const set = new Set(prev.map((e) => e.toLowerCase()));
-      const next = [...prev];
-      for (const em of parsed) {
-        if (!set.has(em.toLowerCase())) {
-          set.add(em.toLowerCase());
-          next.push(em);
-        }
-      }
-      return next;
-    });
-    setToInput("");
-  }
-
   useEffect(() => {
     if (!composeSeed || !editor) return;
-    setActiveTab("compose");
-    if (composeSeed.quotation) setSelectedQuoteNo(composeSeed.quotation.quotation_no);
-    if (composeSeed.documentType) setDocumentType(composeSeed.documentType);
-    if (composeSeed.to !== undefined) setToChips(parseEmailList(composeSeed.to));
-    if (composeSeed.cc !== undefined) setCcEmails(normalizeRecipientInput(composeSeed.cc));
-    if (composeSeed.subject !== undefined) setSubject(composeSeed.subject);
-    if (composeSeed.bodyHtml !== undefined) {
-      editor.commands.setContent(composeSeed.bodyHtml);
-      setBodyDirty(false);
-    }
-    if (composeSeed.autoAttachDoc) {
-      void attachErpDocument(composeSeed.autoAttachDoc, composeSeed.quotation || currentQuote);
+    const toList = composeSeed.to !== undefined ? parseEmailList(composeSeed.to) : [];
+    const ccList = composeSeed.cc !== undefined ? parseEmailList(composeSeed.cc) : parseEmailList(zohoStatus?.defaultCc);
+    const created = openNewComposeTab({
+      selectedQuoteNo: composeSeed.quotation?.quotation_no || "",
+      documentType: composeSeed.documentType || "General",
+      toChips: toList,
+      ccChips: ccList,
+      showCc: true,
+      subject: composeSeed.subject || "",
+      bodyHtml: composeSeed.bodyHtml !== undefined ? composeSeed.bodyHtml : DEFAULT_COMPOSE_BODY,
+      bodyDirty: false,
+    });
+    if (created && composeSeed.autoAttachDoc) {
+      void attachErpDocument(composeSeed.autoAttachDoc, composeSeed.quotation || currentQuote, created.tabId);
     }
     if (onClearSeed) onClearSeed();
   }, [composeSeed, editor]);
 
   function handleLinkedDocumentChange(quoteNo: string, docType: string) {
-    setSelectedQuoteNo(quoteNo);
-    setDocumentType(docType);
-    if (docType === "General") return;
-
-    const q = quotations.find((x) => x.quotation_no === quoteNo) || currentQuote;
-    if (docType === "Purchase Order") {
-      const vEmail = vendors.find((v) => v.operational_status !== "Blocked")?.email || "";
-      if (vEmail) setToChips(parseEmailList(vEmail));
-      setSubject(`Purchase Order PO-2026-011 - ${company.name || "AVEN Industrial Automation"}`);
-    } else if (q) {
-      if (q.client_email && q.client_email.includes("@")) {
-        setToChips(parseEmailList(q.client_email));
-      } else {
-        setToChips([]);
+    const tid = activeComposeTabIdRef.current;
+    if (!tid) return;
+    const patch: Partial<ComposeTabState> = {
+      selectedQuoteNo: quoteNo,
+      documentType: docType,
+    };
+    if (docType !== "General") {
+      const q = quotations.find((x) => x.quotation_no === quoteNo) || currentQuote;
+      if (docType === "Purchase Order") {
+        const vEmail = vendors.find((v) => v.operational_status !== "Blocked")?.email || "";
+        if (vEmail) patch.toChips = parseEmailList(vEmail);
+        patch.subject = `Purchase Order PO-2026-011 - ${company.name || "AVEN Industrial Automation"}`;
+      } else if (q) {
+        patch.toChips = q.client_email && q.client_email.includes("@") ? parseEmailList(q.client_email) : [];
+        const subjMap: Record<string, string> = {
+          Quotation: `Quotation ${q.quotation_no} for ${q.product_type || "Industrial Automation"} - ${company.name}`,
+          "Proforma Invoice": `Proforma Invoice ${q.pi_number || q.quotation_no} - ${company.name}`,
+          "Tax Invoice": `Tax Invoice ${q.tax_invoice_number || q.quotation_no} - ${company.name}`,
+        };
+        if (subjMap[docType]) patch.subject = subjMap[docType];
       }
-      const subjMap: Record<string, string> = {
-        Quotation: `Quotation ${q.quotation_no} for ${q.product_type || "Industrial Automation"} - ${company.name}`,
-        "Proforma Invoice": `Proforma Invoice ${q.pi_number || q.quotation_no} - ${company.name}`,
-        "Tax Invoice": `Tax Invoice ${q.tax_invoice_number || q.quotation_no} - ${company.name}`,
-      };
-      if (subjMap[docType]) setSubject(subjMap[docType]);
     }
+    updateComposeTab(tid, patch);
   }
 
   function fillPlaceholders(raw: string, q: Quotation | undefined): string {
@@ -725,17 +1072,26 @@ export default function MailCenter({
 
   function applyTemplate(tpl: EmailTemplate) {
     if (!editor) return;
-    if (bodyDirty && !window.confirm("Replace current email body with the selected template?")) return;
-    setSubject(fillPlaceholders(tpl.subject_template || tpl.subject || "", activeQuoteObj));
-    editor.commands.setContent(fillPlaceholders(tpl.body_html, activeQuoteObj));
-    setBodyDirty(false);
-    setActiveTab("compose");
+    const tid = activeComposeTabIdRef.current;
+    const targetTab = tid ? composeTabs.find((t) => t.tabId === tid) : null;
+    if (targetTab?.bodyDirty && !window.confirm("Replace current email body with the selected template?")) return;
+    const newSubj = fillPlaceholders(tpl.subject_template || tpl.subject || "", activeQuoteObj);
+    const newBody = fillPlaceholders(tpl.body_html, activeQuoteObj);
+    if (targetTab) {
+      updateComposeTab(targetTab.tabId, { subject: newSubj, bodyHtml: newBody, bodyDirty: false });
+      setEditorHtmlSilently(newBody);
+      setActiveTab("compose");
+    } else {
+      openNewComposeTab({ subject: newSubj, bodyHtml: newBody, bodyDirty: false });
+    }
   }
 
   async function attachErpDocument(
     docKind: "quotation" | "pi" | "ti" | "po",
-    quoteForName?: Quotation
+    quoteForName?: Quotation,
+    explicitTabId?: string
   ) {
+    const targetTabId = explicitTabId || activeComposeTabIdRef.current;
     const q = quoteForName || activeQuoteObj;
     let elements: (HTMLElement | null)[] = [];
     let fileName = "Document.pdf";
@@ -762,22 +1118,24 @@ export default function MailCenter({
     });
     setAttachingStatus("");
 
-    if (!result) return;
-    setAttachments((prev) => {
-      const filtered = prev.filter((a) => a.filename !== result.fileName);
-      return [
-        ...filtered,
+    if (!result || !targetTabId) return;
+    updateComposeTab(targetTabId, (prev) => ({
+      ...prev,
+      attachments: [
+        ...prev.attachments.filter((a) => a.filename !== result.fileName),
         {
           filename: result.fileName,
           contentType: "application/pdf",
           base64: result.base64,
           sizeBytes: result.sizeBytes,
         },
-      ];
-    });
+      ],
+    }));
   }
 
-  function processUploadedFiles(files: FileList | File[]) {
+  function processUploadedFiles(files: FileList | File[], explicitTabId?: string) {
+    const targetTabId = explicitTabId || activeComposeTabIdRef.current;
+    if (!targetTabId) return;
     Array.from(files).forEach((file) => {
       if (BLOCKED_ATTACH_EXT.test(file.name)) {
         setStatusBanner({ type: "error", text: `Blocked unsafe file type: ${file.name}` });
@@ -794,15 +1152,18 @@ export default function MailCenter({
       reader.onload = () => {
         const result = String(reader.result || "");
         const base64 = result.includes(",") ? result.split(",")[1] : result;
-        setAttachments((prev) => [
-          ...prev.filter((a) => a.filename !== file.name),
-          {
-            filename: file.name,
-            contentType: file.type || "application/octet-stream",
-            base64,
-            sizeBytes: file.size,
-          },
-        ]);
+        updateComposeTab(targetTabId, (prev) => ({
+          ...prev,
+          attachments: [
+            ...prev.attachments.filter((a) => a.filename !== file.name),
+            {
+              filename: file.name,
+              contentType: file.type || "application/octet-stream",
+              base64,
+              sizeBytes: file.size,
+            },
+          ],
+        }));
       };
       reader.readAsDataURL(file);
     });
@@ -848,9 +1209,14 @@ export default function MailCenter({
     window.open(url, "_blank", "noopener");
   }
 
-  function buildFinalEmailHtml(): string {
-    const body = editor?.getHTML() || "";
-    const wrappedBody = `<div style="font-family: ${fontFamily}, Geneva, sans-serif; font-size: ${fontSize}; line-height: ${lineSpacing}; color: #1f2937;">${body}</div>`;
+  function buildFinalEmailHtml(tabOverride?: ComposeTabState | null, bodyHtmlOverride?: string): string {
+    const tab = tabOverride || activeComposeTab;
+    const rawBody =
+      bodyHtmlOverride !== undefined
+        ? bodyHtmlOverride
+        : tab && tab.tabId === activeComposeTabIdRef.current
+        ? editor?.getHTML() || tab.bodyHtml || ""
+        : tab?.bodyHtml || "";
     const assetBase = (
       process.env.NEXT_PUBLIC_APP_URL ||
       (typeof window !== "undefined" &&
@@ -858,26 +1224,62 @@ export default function MailCenter({
         ? window.location.origin
         : "https://aven360.avenautomation.in")
     ).replace(/\/$/, "");
-    const sigNormalized = activeSignatureHtml
-      ? activeSignatureHtml.replace(/src=["']\/assets\//gi, `src="${assetBase}/assets/`)
-      : "";
-    return sigNormalized ? `${wrappedBody}<br/>${sigNormalized}` : wrappedBody;
+    const sigRaw = tab ? resolveSignatureHtmlForTab(tab) : activeSignatureHtml;
+    const sigNormalized = sigRaw ? sigRaw.replace(/src=["']\/assets\//gi, `src="${assetBase}/assets/`) : "";
+    return formatOutgoingEmailHtml({
+      bodyHtml: rawBody,
+      signatureHtml: sigNormalized,
+      fontFamily: tab?.fontFamily || defaultFontFamily,
+      fontSizePt: (tab?.fontSize || defaultFontSize).replace("pt", ""),
+      lineHeight: tab?.lineSpacing || defaultLineSpacing,
+    });
   }
 
-  async function handleSendEmail() {
-    if (!canSend || !editor || sending) return;
+  async function handleSendEmail(explicitTabId?: string) {
+    const tid = explicitTabId || activeComposeTabIdRef.current;
+    if (!canSend || !editor || !tid) return;
+    const targetTab = composeTabs.find((t) => t.tabId === tid);
+    if (!targetTab || targetTab.sending) return;
     setStatusBanner(null);
 
-    const allRecipients = [...toChips, ...parseEmailList(toInput)];
-    if (allRecipients.length === 0) {
+    const committedTo = commitRecipientText(targetTab.toChips, targetTab.toInput);
+    const committedCc = commitRecipientText(targetTab.ccChips, targetTab.ccInput);
+    const committedBcc = commitRecipientText(targetTab.bccChips, targetTab.bccInput);
+
+    // Sync any newly committed chips before validating/sending while preserving invalid input text
+    updateComposeTab(tid, {
+      toChips: committedTo.nextChips,
+      toInput: committedTo.invalidTokens.join(", "),
+      ccChips: committedCc.nextChips,
+      ccInput: committedCc.invalidTokens.join(", "),
+      bccChips: committedBcc.nextChips,
+      bccInput: committedBcc.invalidTokens.join(", "),
+    });
+
+    const invalidAll = [
+      ...committedTo.invalidTokens,
+      ...committedCc.invalidTokens,
+      ...committedBcc.invalidTokens,
+    ];
+    if (invalidAll.length > 0) {
+      setStatusBanner({
+        type: "error",
+        text: `Invalid recipient email address: ${invalidAll[0]}. Please fix or remove it before sending.`,
+      });
+      return;
+    }
+
+    if (committedTo.nextChips.length === 0) {
       setStatusBanner({ type: "error", text: "Please enter at least one valid recipient email address in To." });
       return;
     }
-    if (!subject.trim()) {
+    if (!targetTab.subject.trim()) {
       setStatusBanner({ type: "error", text: "Email subject is required." });
       return;
     }
-    if (!activeMailbox?.id || activeMailbox?.connection_status !== "Connected") {
+
+    const tabMailbox = mailboxes.find((m) => m.id === (targetTab.mailboxId || activeMailbox?.id)) || activeMailbox;
+    if (!tabMailbox?.id || tabMailbox?.connection_status !== "Connected") {
       setStatusBanner({
         type: "error",
         text: "No connected Zoho Mail account selected. Connect a Zoho OAuth mailbox in aAdmin → Mail Accounts.",
@@ -885,7 +1287,7 @@ export default function MailCenter({
       return;
     }
 
-    const totalBytes = attachments.reduce((s, a) => s + a.sizeBytes, 0);
+    const totalBytes = targetTab.attachments.reduce((s, a) => s + a.sizeBytes, 0);
     if (totalBytes > 3 * 1024 * 1024) {
       setStatusBanner({
         type: "error",
@@ -894,8 +1296,10 @@ export default function MailCenter({
       return;
     }
 
-    const finalHtml = buildFinalEmailHtml();
-    if (/\[REDACTED_[A-Z_]+\]|AVEN_PROT_\d+/i.test(finalHtml + " " + subject)) {
+    const currentBodyHtml =
+      tid === activeComposeTabIdRef.current ? editor.getHTML() : targetTab.bodyHtml;
+    const finalHtml = buildFinalEmailHtml(targetTab, currentBodyHtml);
+    if (/\[REDACTED_[A-Z_]+\]|AVEN_PROT_\d+/i.test(finalHtml + " " + targetTab.subject)) {
       setStatusBanner({
         type: "error",
         text: "Send blocked: Unresolved redaction placeholders detected. Please restore actual values first.",
@@ -903,60 +1307,104 @@ export default function MailCenter({
       return;
     }
 
-    setSending(true);
+    updateComposeTab(tid, { sending: true, bodyHtml: currentBodyHtml });
     try {
       const res = await fetch("/api/mail/messages", {
         method: "POST",
         headers: getAuthHeaders(),
         body: JSON.stringify({
-          mailboxId: activeMailbox.id,
-          mode: composeMode,
-          originalMessageId: replyMeta.originalMessageId,
-          inReplyTo: replyMeta.inReplyTo,
-          quotation_no: documentType === "General" ? null : selectedQuoteNo || null,
-          document_type: documentType,
-          to: allRecipients,
-          cc: normalizeRecipientInput(ccEmails),
-          bcc: normalizeRecipientInput(bccEmails),
-          subject,
+          mailboxId: tabMailbox.id,
+          mode: targetTab.composeMode,
+          originalMessageId: targetTab.replyMeta.originalMessageId,
+          inReplyTo: targetTab.replyMeta.inReplyTo,
+          quotation_no: targetTab.documentType === "General" ? null : targetTab.selectedQuoteNo || null,
+          document_type: targetTab.documentType,
+          to: committedTo.nextChips,
+          cc: committedCc.nextChips.join(", "),
+          bcc: committedBcc.nextChips.join(", "),
+          subject: targetTab.subject,
           body_html: finalHtml,
-          attachments: attachments.map((a) => ({
+          attachments: targetTab.attachments.map((a) => ({
             filename: a.filename,
             contentType: a.contentType,
             base64: a.base64,
           })),
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        updateComposeTab(tid, { sending: false });
         setStatusBanner({ type: "error", text: data.error || "Email delivery failed." });
         return;
       }
-      setStatusBanner({
-        type: "success",
-        text: `Email sent successfully via Zoho Mail API (${activeMailbox.email_address})!`,
-      });
-      setDraftId(null);
-      setComposeMode("new");
-      setReplyMeta({});
-      setAttachments([]);
-      setBodyDirty(false);
-      await fetchMailData();
+
+      // If this compose tab originated from a saved ERP draft, clear that draft now that send succeeded
+      if (targetTab.draftId) {
+        const sentDraftId = targetTab.draftId;
+        setDrafts((prev) => prev.filter((d) => String(d.id) !== sentDraftId));
+        void fetch(`/api/mail/drafts?id=${encodeURIComponent(sentDraftId)}`, {
+          method: "DELETE",
+          headers: getAuthHeaders(),
+        }).catch(() => {});
+      }
+
+      // Remove ONLY the successfully sent compose tab and leave all other open tabs intact
+      const liveTabs = composeTabsRef.current;
+      const idx = liveTabs.findIndex((t) => t.tabId === tid);
+      const remaining = liveTabs.filter((t) => t.tabId !== tid);
+      setComposeTabs((prev) => prev.filter((t) => t.tabId !== tid));
+
+      if (activeComposeTabIdRef.current === tid) {
+        if (remaining.length > 0) {
+          const nextFocus = remaining[Math.max(0, idx - 1)] || remaining[0];
+          activeComposeTabIdRef.current = nextFocus.tabId;
+          setActiveComposeTabId(nextFocus.tabId);
+          setEditorHtmlSilently(nextFocus.bodyHtml);
+        } else {
+          activeComposeTabIdRef.current = null;
+          setActiveComposeTabId(null);
+          setEditorHtmlSilently(DEFAULT_COMPOSE_BODY);
+          setActiveTab("inbox");
+        }
+      }
+
+      setStatusBanner(null);
+      toast.success("Email sent successfully.", { duration: 2000 });
+      void fetchMailData();
+      if (activeMailbox?.id) void loadFolders(activeMailbox.id, true);
+      setRefreshNonce((n) => n + 1);
     } catch {
+      updateComposeTab(tid, { sending: false });
       setStatusBanner({ type: "error", text: "Network error while sending email." });
-    } finally {
-      setSending(false);
     }
   }
 
-  async function handleSaveDraft() {
-    if (!canSend || !editor || savingDraftRef.current) return;
+  async function handleSaveDraft(explicitTabId?: string) {
+    const tid = explicitTabId || activeComposeTabIdRef.current;
+    if (!canSend || !editor || !tid) return;
+    const targetTab = composeTabs.find((t) => t.tabId === tid);
+    if (!targetTab || targetTab.savingDraft) return;
     setStatusBanner(null);
-    const allTo = [...toChips, ...parseEmailList(toInput)].join(", ");
-    const plainBody = editor.getText().trim();
-    const cleanCc = normalizeRecipientInput(ccEmails);
-    const cleanBcc = normalizeRecipientInput(bccEmails);
-    if (!allTo && !cleanCc && !cleanBcc && !subject.trim() && !plainBody && attachments.length === 0) {
+
+    const committedTo = commitRecipientText(targetTab.toChips, targetTab.toInput);
+    const committedCc = commitRecipientText(targetTab.ccChips, targetTab.ccInput);
+    const committedBcc = commitRecipientText(targetTab.bccChips, targetTab.bccInput);
+
+    updateComposeTab(tid, {
+      toChips: committedTo.nextChips,
+      toInput: committedTo.invalidTokens.join(", "),
+      ccChips: committedCc.nextChips,
+      ccInput: committedCc.invalidTokens.join(", "),
+      bccChips: committedBcc.nextChips,
+      bccInput: committedBcc.invalidTokens.join(", "),
+    });
+
+    const currentHtml = tid === activeComposeTabIdRef.current ? editor.getHTML() : targetTab.bodyHtml;
+    const plainBody = stripHtmlToText(currentHtml).trim();
+    const allTo = committedTo.nextChips.join(", ");
+    const cleanCc = committedCc.nextChips.join(", ");
+    const cleanBcc = committedBcc.nextChips.join(", ");
+    if (!allTo && !cleanCc && !cleanBcc && !targetTab.subject.trim() && !plainBody && targetTab.attachments.length === 0) {
       setStatusBanner({
         type: "error",
         text: "Enter a recipient, subject, message, or attachment before saving a draft.",
@@ -964,80 +1412,82 @@ export default function MailCenter({
       return;
     }
 
-    savingDraftRef.current = true;
-    setSavingDraft(true);
+    const totalAttachBytes = targetTab.attachments.reduce((s, a) => s + a.sizeBytes, 0);
+    if (totalAttachBytes > 3 * 1024 * 1024) {
+      setStatusBanner({
+        type: "error",
+        text: "Draft attachments exceed the 3 MB raw limit.",
+      });
+      return;
+    }
+
+    updateComposeTab(tid, { savingDraft: true, bodyHtml: currentHtml });
     try {
+      const attachmentPayload = targetTab.attachments.map((a) => ({
+        name: a.filename,
+        mimeType: a.contentType,
+        size: a.sizeBytes,
+        filename: a.filename,
+        contentType: a.contentType,
+        sizeBytes: a.sizeBytes,
+        base64: a.base64,
+      }));
       const res = await fetch("/api/mail/drafts", {
         method: "POST",
         headers: getAuthHeaders(),
         body: JSON.stringify({
-          id: draftId || undefined,
-          mailbox_id: activeMailbox?.id || null,
-          quotation_no: selectedQuoteNo || null,
-          document_type: documentType,
+          id: targetTab.draftId || undefined,
+          mailbox_id: targetTab.mailboxId || activeMailbox?.id || null,
+          quotation_no: targetTab.selectedQuoteNo || null,
+          document_type: targetTab.documentType,
           to_emails: allTo,
           cc_emails: cleanCc,
           bcc_emails: cleanBcc,
-          subject,
-          body_html: editor.getHTML(),
-          attachments: attachments.map((a) => ({
-            filename: a.filename,
-            contentType: a.contentType,
-            sizeBytes: a.sizeBytes,
-          })),
+          subject: targetTab.subject,
+          body_html: currentHtml,
+          attachments: attachmentPayload,
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data?.id) {
         const savedId = String(data.id);
-        setDraftId(savedId);
+        updateComposeTab(tid, { draftId: savedId, savingDraft: false, bodyDirty: false });
         const savedDraftItem = {
           id: savedId,
-          mailbox_id: activeMailbox?.id || null,
-          quotation_no: selectedQuoteNo || null,
-          document_type: documentType,
+          mailbox_id: targetTab.mailboxId || activeMailbox?.id || null,
+          quotation_no: targetTab.selectedQuoteNo || null,
+          document_type: targetTab.documentType,
           to_emails: allTo,
           cc_emails: cleanCc,
           bcc_emails: cleanBcc,
-          subject,
-          body_html: editor.getHTML(),
-          attachments: attachments.map((a) => ({
-            name: a.filename,
-            mimeType: a.contentType,
-            size: a.sizeBytes,
-          })),
+          subject: targetTab.subject,
+          body_html: currentHtml,
+          attachments: attachmentPayload,
           updated_at: new Date().toISOString(),
-        };
+        } as unknown as EmailDraft;
         setDrafts((prev) => {
           const exists = prev.some((d) => String(d.id) === savedId);
           return exists
             ? prev.map((d) => (String(d.id) === savedId ? { ...d, ...savedDraftItem } : d))
             : [savedDraftItem, ...prev];
         });
-        setStatusBanner({ type: "success", text: "Draft saved successfully." });
-        savingDraftRef.current = false;
-        setSavingDraft(false);
+        toast.success("Draft saved successfully.", { duration: 2000 });
         void fetchMailData();
       } else {
+        updateComposeTab(tid, { savingDraft: false });
         setStatusBanner({ type: "error", text: data?.error || "Failed to save email draft." });
       }
     } catch {
+      updateComposeTab(tid, { savingDraft: false });
       setStatusBanner({ type: "error", text: "Failed to save email draft." });
-    } finally {
-      savingDraftRef.current = false;
-      setSavingDraft(false);
     }
   }
 
   function handleDiscardDraft() {
-    if (!window.confirm("Discard current draft and reset composer?")) return;
-    setDraftId(null);
-    setToChips([]);
-    setToInput("");
-    setSubject("");
-    setAttachments([]);
-    setBodyDirty(false);
-    editor?.commands.setContent(`<p>Dear Sir/Madam,</p><p></p>`);
+    const tid = activeComposeTabIdRef.current;
+    if (!tid) return;
+    if (!window.confirm("Discard current draft and close this compose tab?")) return;
+    closeComposeTab(tid, true);
   }
 
   async function handleAiAssist(
@@ -1085,7 +1535,7 @@ export default function MailCenter({
         method: "POST",
         headers: getAuthHeaders(),
         signal: ctrl.signal,
-        body: JSON.stringify({ mode, text: originalText, subject }),
+        body: JSON.stringify({ mode, text: originalText, subject: activeComposeTab?.subject || "" }),
       });
       const data = await res.json().catch(() => ({}));
       if (ctrl.signal.aborted || reqSeq !== aiReqSeqRef.current) return;
@@ -1106,19 +1556,13 @@ export default function MailCenter({
           selectionFrom: selectedText ? from : undefined,
           selectionTo: selectedText ? to : undefined,
         });
-        setStatusBanner({
-          type: "success",
-          text: "Draft changed while AI was running — review suggestion below.",
-        });
+        toast.info("Draft changed while AI was running — review suggestion below.", { duration: 2500 });
         return;
       }
 
       const improved = String(data.improvedText || "").trim();
       if (!improved || data.unchanged || improved === originalText.trim()) {
-        setStatusBanner({
-          type: "success",
-          text: "No changes needed — your draft already looks good.",
-        });
+        toast.info("No changes needed — your draft already looks good.", { duration: 2000 });
         return;
       }
 
@@ -1133,21 +1577,18 @@ export default function MailCenter({
       } else {
         const paragraphs = improved
           .split(/\n{2,}/)
-          .map((p) => `<p style="font-family: Verdana, sans-serif; font-size: 10pt;">${p.replace(/\n/g, "<br/>")}</p>`)
+          .map((p) => `<p>${p.replace(/\n/g, "<br/>")}</p>`)
           .join("");
         editor.commands.setContent(`${paragraphs}${quotedHtmlSuffix}`);
       }
-      setBodyDirty(true);
+      updateActiveTab({ bodyDirty: true });
       const providerLabel =
         data.providerUsed === "gemini_free"
           ? "Gemini"
           : data.providerUsed === "languagetool"
           ? "LanguageTool"
           : "Local B2B Engine";
-      setStatusBanner({
-        type: "success",
-        text: `Email polished (${providerLabel}). Use Undo AI if you want to revert.`,
-      });
+      toast.success(`Email polished (${providerLabel}).`, { duration: 2000 });
     } catch (err: any) {
       if (err?.name !== "AbortError") {
         setStatusBanner({ type: "error", text: "AI Polish request failed. Original text preserved." });
@@ -1272,12 +1713,13 @@ export default function MailCenter({
       : "Signatures";
 
   const handleOpenBlankCompose = () => {
-    setComposeMode("new");
-    setReplyMeta({});
-    setSelectedQuoteNo("");
-    setDocumentType("General");
-    setActiveTab("compose");
-    setMobileDrawerOpen(false);
+    openNewComposeTab({
+      composeMode: "new",
+      replyMeta: {},
+      selectedQuoteNo: "",
+      documentType: "General",
+      bodyDirty: false,
+    });
   };
 
   const localRefreshInFlightRef = useRef<Promise<void> | null>(null);
@@ -1376,7 +1818,7 @@ export default function MailCenter({
                   aria-label="Select Authorized Mailbox"
                   value={activeMailbox?.id || ""}
                   onChange={(e) => {
-                    if (bodyDirty && !window.confirm("Switch mailbox? Unsaved compose changes will remain.")) return;
+                    if (composeTabs.some((t) => isComposeTabDirty(t)) && !window.confirm("Switch mailbox? Unsaved compose changes will remain.")) return;
                     const found = mailboxes.find((m) => m.id === e.target.value);
                     if (found) setActiveMailbox(found);
                   }}
@@ -1682,7 +2124,7 @@ export default function MailCenter({
                     aria-label="Mobile Select Mailbox"
                     value={activeMailbox?.id || ""}
                     onChange={(e) => {
-                      if (bodyDirty && !window.confirm("Switch mailbox? Unsaved compose changes will remain.")) return;
+                      if (composeTabs.some((t) => isComposeTabDirty(t)) && !window.confirm("Switch mailbox? Unsaved compose changes will remain.")) return;
                       const found = mailboxes.find((m) => m.id === e.target.value);
                       if (found) {
                         setActiveMailbox(found);
@@ -1890,18 +2332,119 @@ export default function MailCenter({
 
       {statusBanner && (
         <div
-          className={`p-3 rounded-lg text-xs flex items-center gap-2 border ${
+          role="alert"
+          data-testid="mail-status-banner"
+          className={`px-3 py-2.5 rounded-lg text-xs flex items-center justify-between gap-2 border ${
             statusBanner.type === "success"
-              ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
-              : "bg-rose-500/10 border-rose-500/30 text-rose-400"
+              ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400"
+              : "bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-400"
           }`}
         >
-          {statusBanner.type === "success" ? (
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-          ) : (
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-          )}
-          <span>{statusBanner.text}</span>
+          <div className="flex items-center gap-2 min-w-0">
+            {statusBanner.type === "success" ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+            )}
+            <span className="min-w-0 break-words">{statusBanner.text}</span>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss message"
+            onClick={() => setStatusBanner(null)}
+            className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 shrink-0 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Zoho-style Internal Mail & Multi-Compose Tab Strip (up to 5 independent compose tabs) */}
+      {composeTabs.length > 0 && (
+        <div
+          data-testid="mail-compose-tabbar"
+          className="flex items-center gap-1.5 overflow-x-auto pb-0.5 shrink-0"
+        >
+          <button
+            type="button"
+            data-testid="mail-tab-mailbox"
+            onClick={() => setActiveTab("inbox")}
+            className={`px-3 h-[30px] rounded-[7px] border text-xs font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors ${
+              activeTab !== "compose"
+                ? isDark
+                  ? "bg-[#FFFFFF] text-[#080808] border-[#FFFFFF]"
+                  : "bg-[#080808] text-[#FFFFFF] border-[#080808]"
+                : isDark
+                ? "bg-[#101010] text-[#B5B5B5] border-[#363636] hover:text-[#FFFFFF] hover:bg-[#181818]"
+                : "bg-[#FFFFFF] text-[#525252] border-[#DADADA] hover:text-[#080808] hover:bg-[#F5F5F5]"
+            }`}
+          >
+            <Mail className="w-3.5 h-3.5 shrink-0" />
+            <span>Mail</span>
+          </button>
+
+          {composeTabs.map((t) => {
+            const isTabActive = activeTab === "compose" && activeComposeTab?.tabId === t.tabId;
+            const tabLabel = t.subject.trim() || "No Subject";
+            return (
+              <div
+                key={t.tabId}
+                data-testid={`mail-compose-tab-${t.tabId}`}
+                className={`h-[30px] rounded-[7px] border text-xs inline-flex items-center shrink-0 max-w-[145px] sm:max-w-[220px] transition-colors ${
+                  isTabActive
+                    ? isDark
+                      ? "bg-[#FFFFFF] text-[#080808] border-[#FFFFFF] font-semibold"
+                      : "bg-[#080808] text-[#FFFFFF] border-[#080808] font-semibold"
+                    : isDark
+                    ? "bg-[#101010] text-[#E4E4E7] border-[#363636] hover:bg-[#181818]"
+                    : "bg-[#FFFFFF] text-[#18181B] border-[#DADADA] hover:bg-[#F5F5F5]"
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => switchComposeTab(t.tabId, t)}
+                  title={tabLabel}
+                  className="pl-2.5 pr-1.5 h-full inline-flex items-center gap-1.5 min-w-0 flex-1 cursor-pointer"
+                >
+                  <FileEdit className="w-3 h-3 shrink-0 opacity-75" />
+                  <span className="truncate">{tabLabel}</span>
+                  {t.sending && <span className="text-[10px] opacity-70 shrink-0">...</span>}
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Close compose tab: ${tabLabel}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeComposeTab(t.tabId);
+                  }}
+                  className="pr-2 pl-1 h-full inline-flex items-center justify-center shrink-0 cursor-pointer opacity-70 hover:opacity-100"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            );
+          })}
+
+          <button
+            type="button"
+            data-testid="mail-compose-new-tab-btn"
+            onClick={handleOpenBlankCompose}
+            title={
+              composeTabs.length >= MAX_COMPOSE_TABS
+                ? `Maximum ${MAX_COMPOSE_TABS} compose tabs open`
+                : "New Compose Tab"
+            }
+            className={`px-2.5 h-[30px] rounded-[7px] border text-xs font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer transition-colors ${
+              composeTabs.length >= MAX_COMPOSE_TABS ? "opacity-50" : ""
+            } ${
+              isDark
+                ? "bg-[#101010] text-[#FFFFFF] border-[#363636] hover:bg-[#181818]"
+                : "bg-[#FFFFFF] text-[#080808] border-[#DADADA] hover:bg-[#F5F5F5]"
+            }`}
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">New</span>
+          </button>
         </div>
       )}
 
@@ -2128,7 +2671,7 @@ export default function MailCenter({
           }`}
         >
       {/* COMPOSE WORKSPACE */}
-      {activeTab === "compose" && (
+      {activeTab === "compose" && activeComposeTab && (
         <div
           data-testid="mail-compose-panel"
           className={`${cardCls} rounded-xl flex flex-col lg:flex-1 lg:min-h-0 overflow-hidden`}
@@ -2152,23 +2695,23 @@ export default function MailCenter({
               {canSend && (
                 <button
                   type="button"
-                  disabled={sending}
-                  onClick={handleSendEmail}
+                  disabled={activeComposeTab.sending}
+                  onClick={() => handleSendEmail(activeComposeTab.tabId)}
                   className="px-3.5 h-[32px] rounded-[6px] text-[12px] font-medium border border-[#080808] dark:border-[#FFFFFF] bg-[#080808] dark:bg-[#FFFFFF] hover:bg-[#1A1A1A] dark:hover:bg-[#EAEAEA] text-[#FFFFFF] dark:text-[#080808] disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
                 >
-                  <Send className="w-3.5 h-3.5" /> {sending ? "Sending..." : "Send"}
+                  <Send className="w-3.5 h-3.5" /> {activeComposeTab.sending ? "Sending..." : "Send"}
                 </button>
               )}
               {canSend && (
                 <button
                   type="button"
-                  disabled={savingDraft}
-                  onClick={handleSaveDraft}
+                  disabled={activeComposeTab.savingDraft}
+                  onClick={() => handleSaveDraft(activeComposeTab.tabId)}
                   className={`hidden sm:inline-flex px-3 h-[32px] rounded-[6px] text-xs font-medium border cursor-pointer items-center gap-1.5 disabled:opacity-50 ${
                     isDark ? "border-[#363636] bg-[#101010] hover:bg-[#181818] text-[#FFFFFF]" : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
                   }`}
                 >
-                  <Save className="w-3.5 h-3.5" /> {savingDraft ? "Saving..." : "Save Draft"}
+                  <Save className="w-3.5 h-3.5" /> {activeComposeTab.savingDraft ? "Saving..." : "Save Draft"}
                 </button>
               )}
               <button
@@ -2227,7 +2770,7 @@ export default function MailCenter({
                     type="button"
                     onClick={() => {
                       setComposeMoreOpen(false);
-                      handleSaveDraft();
+                      void handleSaveDraft(activeComposeTab.tabId);
                     }}
                     className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-zinc-800/40 flex items-center gap-2 cursor-pointer"
                   >
@@ -2268,8 +2811,8 @@ export default function MailCenter({
               <div>
                 <label className="block text-[11px] font-semibold mb-1 opacity-75">Linked Quotation</label>
                 <select
-                  value={selectedQuoteNo}
-                  onChange={(e) => handleLinkedDocumentChange(e.target.value, documentType)}
+                  value={activeComposeTab.selectedQuoteNo}
+                  onChange={(e) => handleLinkedDocumentChange(e.target.value, activeComposeTab.documentType)}
                   className={`w-full h-9 px-3 rounded-lg border text-xs ${inputCls}`}
                 >
                   <option value="">None (Standard Email)</option>
@@ -2283,8 +2826,8 @@ export default function MailCenter({
               <div>
                 <label className="block text-[11px] font-semibold mb-1 opacity-75">Document Type</label>
                 <select
-                  value={documentType}
-                  onChange={(e) => handleLinkedDocumentChange(selectedQuoteNo, e.target.value)}
+                  value={activeComposeTab.documentType}
+                  onChange={(e) => handleLinkedDocumentChange(activeComposeTab.selectedQuoteNo, e.target.value)}
                   className={`w-full h-9 px-3 rounded-lg border text-xs ${inputCls}`}
                 >
                   <option value="General">General Email</option>
@@ -2318,13 +2861,19 @@ export default function MailCenter({
                 <label className="block text-[11px] font-semibold mb-1 opacity-75">Signature</label>
                 <div className="flex items-center gap-2">
                   <select
-                    value={includeSignature ? selectedSigId : "__none__"}
+                    value={activeComposeTab.includeSignature ? activeComposeTab.selectedSigId : "__none__"}
                     onChange={(e) => {
-                      setUserTouchedSignature(true);
-                      if (e.target.value === "__none__") setIncludeSignature(false);
-                      else {
-                        setIncludeSignature(true);
-                        setSelectedSigId(e.target.value);
+                      if (e.target.value === "__none__") {
+                        setDefaultIncludeSignature(false);
+                        updateComposeTab(activeComposeTab.tabId, { userTouchedSignature: true, includeSignature: false });
+                      } else {
+                        setDefaultIncludeSignature(true);
+                        setDefaultSigId(e.target.value);
+                        updateComposeTab(activeComposeTab.tabId, {
+                          userTouchedSignature: true,
+                          includeSignature: true,
+                          selectedSigId: e.target.value,
+                        });
                       }
                     }}
                     className={`w-full h-9 px-3 rounded-lg border text-xs ${inputCls}`}
@@ -2349,13 +2898,16 @@ export default function MailCenter({
                 {mailboxes.length > 0 ? (
                   <select
                     aria-label="Sending Mailbox"
-                    value={activeMailbox?.id || ""}
+                    value={activeTabMailbox?.id || ""}
                     onChange={(e) => {
-                      if (bodyDirty && !window.confirm("Switch sending mailbox? Unsaved compose changes will remain in the editor.")) {
+                      if (activeComposeTab.bodyDirty && !window.confirm("Switch sending mailbox? Unsaved compose changes will remain in this tab.")) {
                         return;
                       }
                       const found = mailboxes.find((m) => m.id === e.target.value);
-                      if (found) setActiveMailbox(found);
+                      if (found) {
+                        updateComposeTab(activeComposeTab.tabId, { mailboxId: found.id });
+                        setActiveMailbox(found);
+                      }
                     }}
                     className={`flex-1 min-w-0 max-w-full sm:flex-initial px-2 py-1 rounded border text-xs font-medium truncate ${inputCls}`}
                   >
@@ -2372,76 +2924,52 @@ export default function MailCenter({
                 )}
               </div>
 
-              {/* To (Chips + Searchable Picker + CC/BCC toggles) */}
-              <div className="flex flex-wrap items-center px-3 py-2 gap-2 text-xs relative">
-                <span className="w-14 shrink-0 font-semibold opacity-65">To</span>
-                <div className="flex-1 flex flex-wrap items-center gap-1.5 min-w-0 sm:min-w-[200px]">
-                  {toChips.map((em) => (
-                    <span
-                      key={em}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#F4F4F5] dark:bg-[#202023] border border-[#D4D4D8] dark:border-[#38383D] text-[#18181B] dark:text-[#E4E4E7] text-[11px] font-medium max-w-full"
-                    >
-                      <span className="truncate">{em}</span>
+              {/* To (Unified Chips + Autocomplete + Client/Vendor Picker + CC/BCC toggles) */}
+              <div className="relative">
+                <RecipientChipInput
+                  fieldLabel="To"
+                  fieldTestId="mail-to-field"
+                  chips={activeComposeTab.toChips}
+                  inputValue={activeComposeTab.toInput}
+                  onChipsChange={(nextChips) => updateComposeTab(activeComposeTab.tabId, { toChips: nextChips })}
+                  onInputChange={(nextText) => updateComposeTab(activeComposeTab.tabId, { toInput: nextText })}
+                  placeholder="Type email & press Enter"
+                  isDark={isDark}
+                  directory={recipientDirectory}
+                  rightActions={
+                    <>
                       <button
                         type="button"
-                        onClick={() => setToChips((prev) => prev.filter((x) => x !== em))}
-                        className="hover:opacity-75 cursor-pointer shrink-0"
+                        onClick={() => setShowRecipientPicker((v) => !v)}
+                        className={`px-2.5 py-1 rounded-[6px] border text-[11px] font-medium cursor-pointer ${
+                          isDark
+                            ? "border-[#363636] bg-[#101010] hover:bg-[#181818] text-[#FFFFFF]"
+                            : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
+                        }`}
                       >
-                        <X className="w-3 h-3" />
+                        + Pick Client/Vendor
                       </button>
-                    </span>
-                  ))}
-                  <input
-                    type="text"
-                    value={toInput}
-                    onChange={(e) => setToInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (["Enter", ",", ";", "Tab"].includes(e.key) && toInput.trim()) {
-                        e.preventDefault();
-                        addRecipients(toInput);
-                      }
-                    }}
-                    onBlur={() => {
-                      if (toInput.trim()) addRecipients(toInput);
-                    }}
-                    onPaste={(e) => {
-                      const text = e.clipboardData.getData("text");
-                      if (text.includes(",") || text.includes(";")) {
-                        e.preventDefault();
-                        addRecipients(text);
-                      }
-                    }}
-                    placeholder="Type email & press Enter"
-                    className="flex-1 min-w-[120px] sm:min-w-[180px] bg-transparent focus:outline-none text-xs py-1"
-                  />
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setShowRecipientPicker((v) => !v)}
-                    className={`px-2.5 py-1 rounded-[6px] border text-[11px] font-medium cursor-pointer ${
-                      isDark
-                        ? "border-[#363636] bg-[#101010] hover:bg-[#181818] text-[#FFFFFF]"
-                        : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
-                    }`}
-                  >
-                    + Pick Client/Vendor
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowCc((v) => !v)}
-                    className="text-[11px] opacity-70 hover:opacity-100 cursor-pointer"
-                  >
-                    Cc
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowBcc((v) => !v)}
-                    className="text-[11px] opacity-70 hover:opacity-100 cursor-pointer"
-                  >
-                    Bcc
-                  </button>
-                </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateComposeTab(activeComposeTab.tabId, (t) => ({ ...t, showCc: !t.showCc }))
+                        }
+                        className="text-[11px] opacity-70 hover:opacity-100 cursor-pointer"
+                      >
+                        Cc
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateComposeTab(activeComposeTab.tabId, (t) => ({ ...t, showBcc: !t.showBcc }))
+                        }
+                        className="text-[11px] opacity-70 hover:opacity-100 cursor-pointer"
+                      >
+                        Bcc
+                      </button>
+                    </>
+                  }
+                />
 
                 {showRecipientPicker && (
                   <div
@@ -2462,7 +2990,8 @@ export default function MailCenter({
                           key={r.email}
                           type="button"
                           onClick={() => {
-                            addRecipients(r.email);
+                            const { nextChips } = commitRecipientText(activeComposeTab.toChips, r.email);
+                            updateComposeTab(activeComposeTab.tabId, { toChips: nextChips });
                             setShowRecipientPicker(false);
                           }}
                           className={`w-full text-left px-2 py-1.5 rounded text-xs flex items-center justify-between cursor-pointer ${
@@ -2481,32 +3010,34 @@ export default function MailCenter({
                 )}
               </div>
 
-              {/* CC */}
-              {showCc && (
-                <div className="flex items-center px-3 py-2 gap-3 text-xs">
-                  <span className="w-14 shrink-0 font-semibold opacity-65">Cc</span>
-                  <input
-                    type="text"
-                    value={ccEmails}
-                    onChange={(e) => setCcEmails(e.target.value)}
-                    placeholder="info@avenautomation.in"
-                    className="flex-1 bg-transparent focus:outline-none text-xs"
-                  />
-                </div>
+              {/* CC (Unified Chip Input) */}
+              {activeComposeTab.showCc && (
+                <RecipientChipInput
+                  fieldLabel="Cc"
+                  fieldTestId="mail-cc-field"
+                  chips={activeComposeTab.ccChips}
+                  inputValue={activeComposeTab.ccInput}
+                  onChipsChange={(nextChips) => updateComposeTab(activeComposeTab.tabId, { ccChips: nextChips })}
+                  onInputChange={(nextText) => updateComposeTab(activeComposeTab.tabId, { ccInput: nextText })}
+                  placeholder="Add CC recipient..."
+                  isDark={isDark}
+                  directory={recipientDirectory}
+                />
               )}
 
-              {/* BCC */}
-              {showBcc && (
-                <div className="flex items-center px-3 py-2 gap-3 text-xs">
-                  <span className="w-14 shrink-0 font-semibold opacity-65">Bcc</span>
-                  <input
-                    type="text"
-                    value={bccEmails}
-                    onChange={(e) => setBccEmails(e.target.value)}
-                    placeholder="Optional BCC addresses"
-                    className="flex-1 bg-transparent focus:outline-none text-xs"
-                  />
-                </div>
+              {/* BCC (Unified Chip Input) */}
+              {activeComposeTab.showBcc && (
+                <RecipientChipInput
+                  fieldLabel="Bcc"
+                  fieldTestId="mail-bcc-field"
+                  chips={activeComposeTab.bccChips}
+                  inputValue={activeComposeTab.bccInput}
+                  onChipsChange={(nextChips) => updateComposeTab(activeComposeTab.tabId, { bccChips: nextChips })}
+                  onInputChange={(nextText) => updateComposeTab(activeComposeTab.tabId, { bccInput: nextText })}
+                  placeholder="Add BCC recipient..."
+                  isDark={isDark}
+                  directory={recipientDirectory}
+                />
               )}
 
               {/* Subject */}
@@ -2514,8 +3045,8 @@ export default function MailCenter({
                 <span className="w-14 shrink-0 font-semibold opacity-65">Subject</span>
                 <input
                   type="text"
-                  value={subject}
-                  onChange={(e) => setSubject(e.target.value)}
+                  value={activeComposeTab.subject}
+                  onChange={(e) => updateComposeTab(activeComposeTab.tabId, { subject: e.target.value })}
                   placeholder="Enter email subject..."
                   className="flex-1 bg-transparent focus:outline-none text-xs font-medium"
                 />
@@ -2530,10 +3061,12 @@ export default function MailCenter({
                 }`}
               >
                 <select
-                  value={fontFamily}
+                  value={activeComposeTab.fontFamily}
                   onChange={(e) => {
-                    setFontFamily(e.target.value);
-                    editor?.chain().focus().setFontFamily(e.target.value).run();
+                    const ff = e.target.value;
+                    setDefaultFontFamily(ff);
+                    updateComposeTab(activeComposeTab.tabId, { fontFamily: ff });
+                    editor?.chain().focus().setFontFamily(ff).run();
                   }}
                   className={`h-7 px-2 rounded border text-[11px] ${inputCls}`}
                   title="Font Family"
@@ -2545,10 +3078,11 @@ export default function MailCenter({
                   <option value="Times New Roman">Times New Roman</option>
                 </select>
                 <select
-                  value={fontSize}
+                  value={activeComposeTab.fontSize}
                   onChange={(e) => {
                     const sz = e.target.value;
-                    setFontSize(sz);
+                    setDefaultFontSize(sz);
+                    updateComposeTab(activeComposeTab.tabId, { fontSize: sz });
                     (editor?.chain().focus() as any).setMark("textStyle", { fontSize: sz }).run();
                   }}
                   className={`h-7 px-2 rounded border text-[11px] ${inputCls}`}
@@ -2637,9 +3171,11 @@ export default function MailCenter({
                     {showMoreTools && (
                   <div className="w-full flex flex-wrap items-center gap-1 pt-1.5 mt-1 border-t border-zinc-700/40 relative">
                     <select
-                      value={lineSpacing}
+                      value={activeComposeTab.lineSpacing}
                       onChange={(e) => {
-                        setLineSpacing(e.target.value);
+                        const ls = e.target.value;
+                        setDefaultLineSpacing(ls);
+                        updateComposeTab(activeComposeTab.tabId, { lineSpacing: ls });
                       }}
                       className={`h-7 px-1.5 rounded border text-[11px] ${inputCls}`}
                       title="Line Spacing"
@@ -2775,32 +3311,56 @@ export default function MailCenter({
               </div>
 
               {/* White B2B Email Compose Canvas (prevents dark-mode bleed into outgoing emails) */}
-              <EditorContent editor={editor} />
+              <div
+                className="aven-mail-editor bg-white text-zinc-900"
+                style={{
+                  fontFamily: `${activeComposeTab.fontFamily}, Geneva, sans-serif`,
+                  fontSize: activeComposeTab.fontSize,
+                  lineHeight: activeComposeTab.lineSpacing,
+                }}
+              >
+                <EditorContent editor={editor} />
+              </div>
 
-              {/* Separated Non-AI-Touched Signature Preview Block */}
-              {includeSignature && activeSignatureHtml && (
-                <div className="bg-white border-t border-slate-200 px-4 py-3 text-zinc-900">
-                  <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold mb-1.5 flex flex-wrap items-center justify-between gap-2">
+              {/* Separated Non-AI-Touched Signature Preview Block (excluded from outgoing body; signature attached cleanly on send) */}
+              {activeComposeTab.includeSignature && activeSignatureHtml && (
+                <div
+                  data-aven-signature-preview="1"
+                  className="bg-white border-t border-slate-200 px-4 py-3 text-zinc-900"
+                >
+                  <div
+                    data-aven-signature-chrome="1"
+                    className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold mb-1.5 flex flex-wrap items-center justify-between gap-2 select-none"
+                  >
                     <span>Email Signature ({activeSignature?.name})</span>
                     <div className="flex items-center gap-3 normal-case">
                       <button
                         type="button"
                         onClick={() => {
-                          if (!editingCurrentSig && customSigOverrideHtml === null) {
-                            setCustomSigOverrideHtml(activeSignatureHtml);
+                          if (!activeComposeTab.editingCurrentSig && activeComposeTab.customSigOverrideHtml === null) {
+                            updateComposeTab(activeComposeTab.tabId, {
+                              customSigOverrideHtml: activeSignatureHtml,
+                              editingCurrentSig: true,
+                            });
+                          } else {
+                            updateComposeTab(activeComposeTab.tabId, (t) => ({
+                              ...t,
+                              editingCurrentSig: !t.editingCurrentSig,
+                            }));
                           }
-                          setEditingCurrentSig((v) => !v);
                         }}
                         className="text-sky-600 hover:underline cursor-pointer"
                       >
-                        {editingCurrentSig ? "Done Editing" : "Edit for This Email"}
+                        {activeComposeTab.editingCurrentSig ? "Done Editing" : "Edit for This Email"}
                       </button>
-                      {customSigOverrideHtml !== null && (
+                      {activeComposeTab.customSigOverrideHtml !== null && (
                         <button
                           type="button"
                           onClick={() => {
-                            setCustomSigOverrideHtml(null);
-                            setEditingCurrentSig(false);
+                            updateComposeTab(activeComposeTab.tabId, {
+                              customSigOverrideHtml: null,
+                              editingCurrentSig: false,
+                            });
                           }}
                           className="text-[#52525B] dark:text-[#A1A1AA] hover:underline cursor-pointer"
                         >
@@ -2810,8 +3370,10 @@ export default function MailCenter({
                       <button
                         type="button"
                         onClick={() => {
-                          setUserTouchedSignature(true);
-                          setIncludeSignature(false);
+                          updateComposeTab(activeComposeTab.tabId, {
+                            userTouchedSignature: true,
+                            includeSignature: false,
+                          });
                         }}
                         className="text-rose-600 hover:underline cursor-pointer"
                       >
@@ -2826,11 +3388,13 @@ export default function MailCenter({
                       </button>
                     </div>
                   </div>
-                  {editingCurrentSig ? (
+                  {activeComposeTab.editingCurrentSig ? (
                     <textarea
                       rows={5}
-                      value={customSigOverrideHtml ?? activeSignatureHtml}
-                      onChange={(e) => setCustomSigOverrideHtml(e.target.value)}
+                      value={activeComposeTab.customSigOverrideHtml ?? activeSignatureHtml}
+                      onChange={(e) =>
+                        updateComposeTab(activeComposeTab.tabId, { customSigOverrideHtml: e.target.value })
+                      }
                       className="w-full p-2 border border-slate-300 rounded text-xs font-mono text-zinc-900 bg-slate-50"
                     />
                   ) : (
@@ -2927,9 +3491,9 @@ export default function MailCenter({
                 <span className="text-[11px] opacity-60">Max 3 MB per file &amp; total</span>
                 {attachingStatus && <span className="text-[11px] text-emerald-500 font-medium">{attachingStatus}</span>}
               </div>
-              {attachments.length > 0 && (
+              {activeComposeTab.attachments.length > 0 && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                  {attachments.map((att) => (
+                  {activeComposeTab.attachments.map((att) => (
                     <div
                       key={att.filename}
                       className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs border ${
@@ -2952,7 +3516,12 @@ export default function MailCenter({
                         </button>
                         <button
                           type="button"
-                          onClick={() => setAttachments((prev) => prev.filter((a) => a.filename !== att.filename))}
+                          onClick={() =>
+                            updateComposeTab(activeComposeTab.tabId, (prev) => ({
+                              ...prev,
+                              attachments: prev.attachments.filter((a) => a.filename !== att.filename),
+                            }))
+                          }
                           className="p-1 text-rose-500 hover:text-rose-400 cursor-pointer"
                           title="Remove"
                         >
@@ -2989,39 +3558,35 @@ export default function MailCenter({
           onRefreshFolders={() => activeMailbox?.id && loadFolders(activeMailbox.id, true)}
           onOpenAdminSettings={onOpenAdminSettings}
           onComposeAction={(opts) => {
-            setComposeMode(opts.mode);
-            setReplyMeta({ originalMessageId: opts.originalMessageId, inReplyTo: opts.inReplyTo });
             const selfAddr = (activeMailbox?.email_address || "").toLowerCase();
-            if (opts.to) {
-              setToChips(parseEmailList(opts.to).filter((e) => opts.mode !== "replyAll" || e.toLowerCase() !== selfAddr));
-            } else if (opts.mode === "new" || opts.mode === "forward") {
-              setToChips([]);
-            }
-            if (opts.cc !== undefined) {
-              const filteredCc = parseEmailList(opts.cc)
-                .filter((e) => e.toLowerCase() !== selfAddr)
-                .join(", ");
-              setCcEmails(filteredCc);
-            } else if (opts.mode === "new") {
-              setCcEmails(normalizeRecipientInput(zohoStatus?.defaultCc));
-            } else if (opts.mode === "reply" || opts.mode === "forward") {
-              setCcEmails("");
-            }
+            const toList = opts.to
+              ? parseEmailList(opts.to).filter((e) => opts.mode !== "replyAll" || e.toLowerCase() !== selfAddr)
+              : [];
+            const ccList =
+              opts.cc !== undefined
+                ? parseEmailList(opts.cc).filter((e) => e.toLowerCase() !== selfAddr)
+                : opts.mode === "new"
+                ? parseEmailList(zohoStatus?.defaultCc)
+                : [];
+            let nextSubj = opts.subject || "";
             if (opts.subject !== undefined) {
               const cleanSubj = opts.subject.replace(/^(Re:\s*|Fwd:\s*)+/i, "").trim();
               if (opts.mode === "reply" || opts.mode === "replyAll") {
-                setSubject(`Re: ${cleanSubj}`);
+                nextSubj = `Re: ${cleanSubj}`;
               } else if (opts.mode === "forward") {
-                setSubject(`Fwd: ${cleanSubj}`);
-              } else {
-                setSubject(opts.subject);
+                nextSubj = `Fwd: ${cleanSubj}`;
               }
             }
-            if (opts.bodyHtml !== undefined && editor) {
-              editor.commands.setContent(opts.bodyHtml);
-              setBodyDirty(false);
-            }
-            setActiveTab("compose");
+            openNewComposeTab({
+              composeMode: opts.mode,
+              replyMeta: { originalMessageId: opts.originalMessageId, inReplyTo: opts.inReplyTo },
+              toChips: toList,
+              ccChips: ccList,
+              showCc: ccList.length > 0 || opts.mode === "new",
+              subject: nextSubj,
+              bodyHtml: opts.bodyHtml !== undefined ? opts.bodyHtml : DEFAULT_COMPOSE_BODY,
+              bodyDirty: false,
+            });
           }}
         />
       )}
@@ -3049,33 +3614,37 @@ export default function MailCenter({
                   <button
                     onClick={() => {
                       const draftAny = d as any;
-                      setDraftId(d.id);
                       if (draftAny.mailbox_id) {
                         const mbx = mailboxes.find((m: any) => m.id === draftAny.mailbox_id);
                         if (mbx) setActiveMailbox(mbx);
                       }
-                      setToChips(parseEmailList(d.to_emails || ""));
-                      setToInput("");
-                      setCcEmails(normalizeRecipientInput(d.cc_emails));
-                      setBccEmails(normalizeRecipientInput(d.bcc_emails));
-                      setSubject(d.subject || "");
-                      setSelectedQuoteNo(d.quotation_no || "");
-                      setDocumentType(d.document_type || "General");
-                      if (Array.isArray(draftAny.attachments)) {
-                        setAttachments(
-                          draftAny.attachments
-                            .filter((a: any) => a && a.filename && a.base64)
+                      const restoredAttachments: PendingAttachment[] = Array.isArray(draftAny.attachments)
+                        ? draftAny.attachments
+                            .filter((a: any) => a && (a.filename || a.name) && a.base64)
                             .map((a: any) => ({
-                              filename: String(a.filename),
-                              contentType: String(a.contentType || "application/pdf"),
+                              filename: String(a.filename || a.name),
+                              contentType: String(a.contentType || a.mimeType || "application/pdf"),
                               base64: String(a.base64),
-                              sizeBytes: Number(a.sizeBytes || 0),
+                              sizeBytes: Number(a.sizeBytes || a.size || 0),
                             }))
-                        );
-                      }
-                      editor?.commands.setContent(d.body_html || "");
-                      setBodyDirty(false);
-                      setActiveTab("compose");
+                        : [];
+                      const draftCc = parseEmailList(d.cc_emails || "");
+                      const draftBcc = parseEmailList(d.bcc_emails || "");
+                      openNewComposeTab({
+                        draftId: d.id,
+                        mailboxId: draftAny.mailbox_id || activeMailbox?.id || null,
+                        toChips: parseEmailList(d.to_emails || ""),
+                        ccChips: draftCc,
+                        bccChips: draftBcc,
+                        showCc: draftCc.length > 0 || true,
+                        showBcc: draftBcc.length > 0,
+                        subject: d.subject || "",
+                        selectedQuoteNo: d.quotation_no || "",
+                        documentType: d.document_type || "General",
+                        attachments: restoredAttachments,
+                        bodyHtml: d.body_html || DEFAULT_COMPOSE_BODY,
+                        bodyDirty: false,
+                      });
                     }}
                     className="px-3 py-1.5 rounded-lg text-xs font-medium border border-[#DADADA] dark:border-[#363636] bg-[#FFFFFF] dark:bg-[#101010] hover:bg-[#F5F5F5] dark:hover:bg-[#181818] text-[#080808] dark:text-[#FFFFFF] cursor-pointer"
                   >
@@ -3260,22 +3829,25 @@ export default function MailCenter({
       </div>
 
       {/* Email Preview Modal */}
-      {previewOpen && (
+      {previewOpen && activeComposeTab && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
           <div className="bg-white text-zinc-900 rounded-xl max-w-3xl w-full max-h-[85vh] flex flex-col overflow-hidden shadow-2xl">
-            <div className="px-4 py-3 border-b flex items-center justify-between bg-slate-50">
-              <div>
-                <div className="text-xs font-medium">{subject || "(No Subject)"}</div>
-                <div className="text-[11px] text-slate-500">
-                  To: {[...toChips, ...parseEmailList(toInput)].join(", ") || "-"}
+            <div className="px-4 py-3 border-b flex items-center justify-between bg-slate-50 gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-medium truncate">{activeComposeTab.subject || "(No Subject)"}</div>
+                <div className="text-[11px] text-slate-500 truncate">
+                  To: {commitRecipientText(activeComposeTab.toChips, activeComposeTab.toInput).nextChips.join(", ") || "-"}
                 </div>
               </div>
-              <button onClick={() => setPreviewOpen(false)} className="p-1.5 rounded hover:bg-slate-200 cursor-pointer">
+              <button onClick={() => setPreviewOpen(false)} className="p-1.5 rounded hover:bg-slate-200 cursor-pointer shrink-0">
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-5 overflow-y-auto flex-1">
-              <div dangerouslySetInnerHTML={{ __html: buildFinalEmailHtml() }} />
+            <div className="p-5 overflow-y-auto flex-1 bg-white text-zinc-900">
+              <div
+                className="aven-email-content"
+                dangerouslySetInnerHTML={{ __html: buildFinalEmailHtml(activeComposeTab) }}
+              />
             </div>
           </div>
         </div>

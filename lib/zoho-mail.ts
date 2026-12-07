@@ -382,9 +382,16 @@ export async function zohoFetch(
       let fetchBody: any = undefined;
       if (options.body !== undefined) {
         if (options.isBinary || Buffer.isBuffer(options.body) || options.body instanceof Uint8Array) {
+          const hasCt = Object.keys(headers).some((k) => k.toLowerCase() === "content-type");
+          if (!hasCt) {
+            headers["Content-Type"] = "application/octet-stream";
+          }
           fetchBody = options.body;
         } else {
-          headers["Content-Type"] = headers["Content-Type"] || "application/json";
+          const hasCt = Object.keys(headers).some((k) => k.toLowerCase() === "content-type");
+          if (!hasCt) {
+            headers["Content-Type"] = "application/json";
+          }
           fetchBody = JSON.stringify(options.body);
         }
       }

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { query, initDb } from "@/lib/db";
-import { authenticateRequest, logAudit, revokeAllUserSessions, verifyStepUpPassword } from "@/lib/auth";
+import { authenticateRequest, logAudit, revokeAllUserSessions, verifyStepUpAuthorization, verifyStepUpPassword } from "@/lib/auth";
 import {
   ALL_PERMISSIONS,
   PERMISSION_GROUPS,
@@ -15,6 +15,9 @@ const PRIVILEGED_PERMS = new Set<string>([
   "users.manage",
   "permissions.manage",
   "security.manage",
+  "banking.manage",
+  "company.manage",
+  "mail.manage_accounts",
   "database.import",
   "database.export",
 ]);
@@ -117,10 +120,12 @@ export async function POST(req: NextRequest) {
     }
 
     if (hasPrivilegedPerm(permissions)) {
-      const okStepUp = await verifyStepUpPassword(auth.user.userId, body.stepUpPassword);
+      const okStepUp =
+        (await verifyStepUpAuthorization(auth.user, ["security_admin", "sensitive_op"])) ||
+        (await verifyStepUpPassword(auth.user.userId, body.stepUpPassword));
       if (!okStepUp) {
         return NextResponse.json(
-          { error: "Step-up password verification required to create a role with administrative permissions.", code: "STEP_UP_REQUIRED" },
+          { error: "Step-up verification required to create a role with administrative permissions.", code: "STEP_UP_REQUIRED" },
           { status: 403 }
         );
       }
@@ -223,10 +228,12 @@ export async function PUT(req: NextRequest) {
     );
 
     if (newlyAddedPrivileged) {
-      const okStepUp = await verifyStepUpPassword(auth.user.userId, body.stepUpPassword);
+      const okStepUp =
+        (await verifyStepUpAuthorization(auth.user, ["security_admin", "sensitive_op"])) ||
+        (await verifyStepUpPassword(auth.user.userId, body.stepUpPassword));
       if (!okStepUp) {
         return NextResponse.json(
-          { error: "Step-up password verification required to grant administrative permissions.", code: "STEP_UP_REQUIRED" },
+          { error: "Step-up verification required to grant administrative permissions.", code: "STEP_UP_REQUIRED" },
           { status: 403 }
         );
       }

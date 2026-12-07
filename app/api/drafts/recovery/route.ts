@@ -1,0 +1,432 @@
+import { NextRequest, NextResponse } from "next/server";
+import { query, initDb, isDbConfigured } from "@/lib/db";
+import { authenticateRequest, checkOriginCsrf, logAudit, type SessionData } from "@/lib/auth";
+import { withTransaction } from "@/lib/db-integrity";
+import type { PermissionKey } from "@/lib/permissions";
+
+export const dynamic = "force-dynamic";
+
+export type RecoveryModule =
+  | "quotation"
+  | "mail"
+  | "purchase_order"
+  | "finance_form"
+  | "expense_form"
+  | "spec_profile"
+  | "admin_form";
+
+const MODULE_PERMISSIONS: Record<RecoveryModule, PermissionKey[]> = {
+  quotation: ["quotations.create", "quotations.edit"],
+  mail: ["mail.compose", "mail.send"],
+  purchase_order: ["purchase_order.create", "purchase_order.submit", "purchase_order.approve"],
+  finance_form: ["finance.orders", "finance.payments", "finance.accounts", "finance.dashboard"],
+  expense_form: ["expenses.submit", "expenses.create"],
+  spec_profile: ["spec_profiles.manage"],
+  admin_form: ["company.manage", "mail.settings", "security.manage", "users.manage"],
+};
+
+const MAX_SNAPSHOT_BYTES = Math.floor(3.5 * 1024 * 1024);
+
+const SENSITIVE_KEY_RE =
+  /^(password|currentpassword|newpassword|confirmpassword|passcode|pin|totp|totpcode|secret|apikey|api_key|token|accesstoken|refreshtoken|idtoken|privatekey|recoverycode|recoverycodes|stepuppassword|assertion|attestation|challengetoken|smtppassword|zohosecret|authorization)$/i;
+
+function isValidModule(m: string): m is RecoveryModule {
+  return Object.prototype.hasOwnProperty.call(MODULE_PERMISSIONS, m);
+}
+
+function hasModuleRecoveryPermission(user: SessionData, mod: RecoveryModule): boolean {
+  if (user.role === "Admin") return true;
+  const required = MODULE_PERMISSIONS[mod] || [];
+  return required.some((perm) => user.permissions.includes(perm));
+}
+
+function sanitizeRecordKey(raw: unknown): string {
+  const val = String(raw || "default").trim() || "default";
+  const safe = val.replace(/[^a-zA-Z0-9._:-]/g, "_").slice(0, 150);
+  return safe || "default";
+}
+
+function stripSensitiveFields(input: unknown, depth = 0): unknown {
+  if (depth > 25) return null;
+  if (input === null || input === undefined) return input;
+  if (typeof input === "string" || typeof input === "number" || typeof input === "boolean") {
+    return input;
+  }
+  if (Array.isArray(input)) {
+    return input.map((item) => stripSensitiveFields(item, depth + 1));
+  }
+  if (typeof input === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+      if (SENSITIVE_KEY_RE.test(k)) {
+        continue;
+      }
+      out[k] = stripSensitiveFields(v, depth + 1);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function trimOversizeMailBlobs(payload: any): {
+  payload: any;
+  trimmed: boolean;
+  omittedAttachmentNames: string[];
+} {
+  if (!payload || typeof payload !== "object" || !Array.isArray(payload.tabs)) {
+    return { payload, trimmed: false, omittedAttachmentNames: [] };
+  }
+  let trimmed = false;
+  const omittedAttachmentNames: string[] = [];
+  const nextTabs = payload.tabs.map((tab: any) => {
+    if (!tab || typeof tab !== "object") return tab;
+    const nextTab = { ...tab };
+    if (Array.isArray(tab.attachments)) {
+      nextTab.attachments = tab.attachments.map((att: any) => {
+        if (!att || typeof att !== "object") return att;
+        const nextAtt = { ...att };
+        const hasOversizeBase64 =
+          (typeof nextAtt.base64 === "string" && nextAtt.base64.length > 256 * 1024) ||
+          (typeof nextAtt.contentBase64 === "string" && nextAtt.contentBase64.length > 256 * 1024) ||
+          (typeof nextAtt.dataUrl === "string" && nextAtt.dataUrl.length > 256 * 1024);
+        if (hasOversizeBase64) {
+          delete nextAtt.base64;
+          delete nextAtt.contentBase64;
+          delete nextAtt.dataUrl;
+          nextAtt.omittedOnRecovery = true;
+          trimmed = true;
+          if (nextAtt.filename) omittedAttachmentNames.push(String(nextAtt.filename));
+        }
+        return nextAtt;
+      });
+    }
+    for (const htmlKey of ["bodyHtml", "body"] as const) {
+      if (typeof nextTab[htmlKey] === "string" && nextTab[htmlKey].length > 500 * 1024) {
+        const replaced = nextTab[htmlKey].replace(
+          /data:image\/[a-zA-Z0-9+.-]+;base64,[A-Za-z0-9+/=]{200000,}/g,
+          ""
+        );
+        if (replaced !== nextTab[htmlKey]) {
+          nextTab[htmlKey] = replaced;
+          trimmed = true;
+        }
+      }
+    }
+    return nextTab;
+  });
+  return { payload: { ...payload, tabs: nextTabs }, trimmed, omittedAttachmentNames };
+}
+
+export async function GET(req: NextRequest) {
+  const auth = await authenticateRequest(req);
+  if ("error" in auth) {
+    return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
+  }
+  if (!isDbConfigured()) {
+    return NextResponse.json({ error: "Database unavailable." }, { status: 503 });
+  }
+
+  try {
+    await initDb();
+
+    // Opportunistically expire snapshots past their 7-day TTL
+    await query(`DELETE FROM workspace_recovery_snapshots WHERE expires_at <= NOW()`).catch(() => {});
+
+    const filterModule = req.nextUrl.searchParams.get("module");
+    if (filterModule) {
+      if (!isValidModule(filterModule)) {
+        return NextResponse.json({ error: "Invalid recovery module." }, { status: 400 });
+      }
+      if (!hasModuleRecoveryPermission(auth.user, filterModule)) {
+        return NextResponse.json(
+          { error: "You no longer have permission to access this module draft.", code: "FORBIDDEN" },
+          { status: 403 }
+        );
+      }
+    }
+
+    const res = await query(
+      `SELECT id, module, record_key, base_version, snapshot_version, payload, expires_at, created_at, updated_at
+       FROM workspace_recovery_snapshots
+       WHERE user_id = $1
+         AND expires_at > NOW()
+         ${filterModule ? "AND module = $2" : ""}
+       ORDER BY updated_at DESC`,
+      filterModule ? [auth.user.userId, filterModule] : [auth.user.userId]
+    );
+
+    const rows = res?.rows || [];
+    const authorizedSnapshots: any[] = [];
+
+    for (const row of rows) {
+      const mod = String(row.module || "");
+      if (!isValidModule(mod) || !hasModuleRecoveryPermission(auth.user, mod)) {
+        continue;
+      }
+      const cleanPayload = stripSensitiveFields(row.payload);
+      let conflict = false;
+      let conflictReason: string | null = null;
+
+      // Detect stale-record conflicts against live authoritative database rows
+      if (mod === "quotation" && cleanPayload && typeof cleanPayload === "object") {
+        const p = cleanPayload as any;
+        const quoteId = String(p.quote?.id || p.recordId || "").trim();
+        if (quoteId) {
+          const liveQ = await query(
+            `SELECT id, COALESCE(version, 1) AS version, updated_at FROM quotes WHERE id = $1 LIMIT 1`,
+            [quoteId]
+          ).catch(() => null);
+          const liveRow = liveQ?.rows[0];
+          if (liveRow) {
+            const liveVer = Number(liveRow.version || 1);
+            const snapBaseVer = Number(row.base_version || 1);
+            if (liveVer > snapBaseVer) {
+              conflict = true;
+              conflictReason = `Quotation was updated on server (v${liveVer} vs draft v${snapBaseVer}).`;
+            } else if (p.loadedUpdatedAt && liveRow.updated_at) {
+              const liveMs = new Date(liveRow.updated_at).getTime();
+              const snapLoadedMs = new Date(p.loadedUpdatedAt).getTime();
+              if (Number.isFinite(liveMs) && Number.isFinite(snapLoadedMs) && liveMs > snapLoadedMs + 1000) {
+                conflict = true;
+                conflictReason = "Quotation was modified by another session after this draft was saved.";
+              }
+            }
+          }
+        }
+      } else if (mod === "purchase_order" && cleanPayload && typeof cleanPayload === "object") {
+        const p = cleanPayload as any;
+        const poId = String(p.po?.id || p.recordId || "").trim();
+        if (poId) {
+          const livePo = await query(
+            `SELECT id, updated_at FROM purchase_orders WHERE id = $1 LIMIT 1`,
+            [poId]
+          ).catch(() => null);
+          const liveRow = livePo?.rows[0];
+          if (liveRow?.updated_at && p.loadedUpdatedAt) {
+            const liveMs = new Date(liveRow.updated_at).getTime();
+            const snapLoadedMs = new Date(p.loadedUpdatedAt).getTime();
+            if (Number.isFinite(liveMs) && Number.isFinite(snapLoadedMs) && liveMs > snapLoadedMs + 1000) {
+              conflict = true;
+              conflictReason = "Purchase Order was updated on the server after this draft was captured.";
+            }
+          }
+        }
+      }
+
+      authorizedSnapshots.push({
+        id: row.id,
+        module: mod,
+        recordKey: row.record_key,
+        baseVersion: Number(row.base_version || 1),
+        snapshotVersion: Number(row.snapshot_version || 1),
+        payload: cleanPayload,
+        expiresAt: row.expires_at,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        conflict,
+        conflictReason,
+      });
+    }
+
+    return NextResponse.json({ snapshots: authorizedSnapshots });
+  } catch (err: any) {
+    console.error("Failed to fetch recovery snapshots:", err);
+    return NextResponse.json({ error: "Failed to load workspace recovery drafts." }, { status: 500 });
+  }
+}
+
+export async function PUT(req: NextRequest) {
+  if (!checkOriginCsrf(req)) {
+    return NextResponse.json({ error: "Forbidden: Cross-site request blocked", code: "CSRF_BLOCKED" }, { status: 403 });
+  }
+  const auth = await authenticateRequest(req);
+  if ("error" in auth) {
+    return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
+  }
+  if (!isDbConfigured()) {
+    return NextResponse.json({ error: "Database unavailable." }, { status: 503 });
+  }
+
+  try {
+    const body = await req.json();
+
+    if (body.userId && String(body.userId) !== auth.user.userId) {
+      await logAudit(
+        auth.user.userId,
+        "RECOVERY_SNAPSHOT_CROSS_USER_BLOCKED",
+        { targetUserId: String(body.userId) },
+        { actorName: auth.user.name, module: "security", outcome: "BLOCKED" }
+      );
+      return NextResponse.json({ error: "Forbidden: Cross-user draft access denied.", code: "FORBIDDEN" }, { status: 403 });
+    }
+
+    const mod = String(body.module || "").trim();
+    if (!isValidModule(mod)) {
+      return NextResponse.json({ error: "Invalid workspace recovery module." }, { status: 400 });
+    }
+    if (!hasModuleRecoveryPermission(auth.user, mod)) {
+      return NextResponse.json(
+        { error: "Forbidden: You lack permission to save drafts for this module.", code: "FORBIDDEN" },
+        { status: 403 }
+      );
+    }
+
+    const recordKey = sanitizeRecordKey(body.recordKey);
+    const baseVersion = Math.max(1, Number(body.baseVersion || 1) || 1);
+    const expectedSnapshotVersion =
+      body.expectedSnapshotVersion !== undefined ? Number(body.expectedSnapshotVersion) : undefined;
+    const enforceSnapshotVersion = body.enforceSnapshotVersion === true;
+
+    let sanitizedPayload = stripSensitiveFields(body.payload ?? {});
+    if (!sanitizedPayload || typeof sanitizedPayload !== "object") {
+      return NextResponse.json({ error: "Valid object payload is required." }, { status: 400 });
+    }
+
+    let trimmedLargeAttachments = false;
+    let omittedAttachmentNames: string[] = [];
+    let serialized = JSON.stringify(sanitizedPayload);
+    if (Buffer.byteLength(serialized, "utf8") > MAX_SNAPSHOT_BYTES) {
+      if (mod === "mail") {
+        const trimmed = trimOversizeMailBlobs(sanitizedPayload);
+        sanitizedPayload = trimmed.payload;
+        trimmedLargeAttachments = trimmed.trimmed;
+        omittedAttachmentNames = trimmed.omittedAttachmentNames;
+        serialized = JSON.stringify(sanitizedPayload);
+      }
+      if (Buffer.byteLength(serialized, "utf8") > MAX_SNAPSHOT_BYTES) {
+        return NextResponse.json(
+          { error: "Draft snapshot exceeds maximum allowed recovery storage limit (3.5 MB)." },
+          { status: 413 }
+        );
+      }
+    }
+
+    await initDb();
+    const id = `wrs_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    const saved = await withTransaction(async (client) => {
+      const existing = await client.query(
+        `SELECT id, snapshot_version FROM workspace_recovery_snapshots
+         WHERE user_id = $1 AND module = $2 AND record_key = $3
+         FOR UPDATE`,
+        [auth.user.userId, mod, recordKey]
+      );
+
+      if (existing.rows.length > 0) {
+        const curVer = Number(existing.rows[0].snapshot_version || 1);
+        if (
+          enforceSnapshotVersion &&
+          expectedSnapshotVersion !== undefined &&
+          Number.isFinite(expectedSnapshotVersion) &&
+          curVer > expectedSnapshotVersion
+        ) {
+          return { conflict: true, currentVersion: curVer };
+        }
+        const upd = await client.query(
+          `UPDATE workspace_recovery_snapshots
+           SET payload = $1::jsonb,
+               base_version = $2,
+               snapshot_version = snapshot_version + 1,
+               updated_at = CURRENT_TIMESTAMP,
+               expires_at = CURRENT_TIMESTAMP + INTERVAL '7 days'
+           WHERE user_id = $3 AND module = $4 AND record_key = $5
+           RETURNING id, module, record_key, base_version, snapshot_version, expires_at, updated_at`,
+          [serialized, baseVersion, auth.user.userId, mod, recordKey]
+        );
+        return { conflict: false, row: upd.rows[0] };
+      } else {
+        const ins = await client.query(
+          `INSERT INTO workspace_recovery_snapshots
+             (id, user_id, module, record_key, base_version, snapshot_version, payload, expires_at, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, 1, $6::jsonb, CURRENT_TIMESTAMP + INTERVAL '7 days', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+           RETURNING id, module, record_key, base_version, snapshot_version, expires_at, updated_at`,
+          [id, auth.user.userId, mod, recordKey, baseVersion, serialized]
+        );
+        return { conflict: false, row: ins.rows[0] };
+      }
+    });
+
+    if (saved.conflict) {
+      return NextResponse.json(
+        { error: "Newer recovery snapshot already exists on server.", code: "SNAPSHOT_CONFLICT", serverVersion: saved.currentVersion },
+        { status: 409 }
+      );
+    }
+
+    return NextResponse.json({
+      success: true,
+      snapshot: {
+        id: saved.row.id,
+        module: saved.row.module,
+        recordKey: saved.row.record_key,
+        baseVersion: Number(saved.row.base_version),
+        snapshotVersion: Number(saved.row.snapshot_version),
+        expiresAt: saved.row.expires_at,
+        updatedAt: saved.row.updated_at,
+        trimmedLargeAttachments,
+        omittedAttachmentNames,
+      },
+    });
+  } catch (err: any) {
+    console.error("Failed to save recovery snapshot:", err);
+    return NextResponse.json({ error: "Failed to save recovery snapshot." }, { status: 500 });
+  }
+}
+
+export async function DELETE(req: NextRequest) {
+  if (!checkOriginCsrf(req)) {
+    return NextResponse.json({ error: "Forbidden: Cross-site request blocked", code: "CSRF_BLOCKED" }, { status: 403 });
+  }
+  const auth = await authenticateRequest(req);
+  if ("error" in auth) {
+    return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
+  }
+  if (!isDbConfigured()) {
+    return NextResponse.json({ error: "Database unavailable." }, { status: 503 });
+  }
+
+  try {
+    await initDb();
+    const idParam = req.nextUrl.searchParams.get("id");
+    const modParam = req.nextUrl.searchParams.get("module");
+    const keyParam = req.nextUrl.searchParams.get("recordKey");
+    const allParam = req.nextUrl.searchParams.get("all");
+
+    if (allParam === "true") {
+      await query(`DELETE FROM workspace_recovery_snapshots WHERE user_id = $1`, [auth.user.userId]);
+      return NextResponse.json({ success: true });
+    }
+
+    if (idParam) {
+      const del = await query(
+        `DELETE FROM workspace_recovery_snapshots WHERE id = $1 AND user_id = $2 RETURNING id`,
+        [idParam, auth.user.userId]
+      );
+      if (!del || del.rows.length === 0) {
+        return NextResponse.json({ error: "Draft snapshot not found." }, { status: 404 });
+      }
+      return NextResponse.json({ success: true });
+    }
+
+    if (!modParam || !isValidModule(modParam)) {
+      return NextResponse.json({ error: "Valid module or snapshot id is required." }, { status: 400 });
+    }
+
+    if (keyParam) {
+      await query(
+        `DELETE FROM workspace_recovery_snapshots WHERE user_id = $1 AND module = $2 AND record_key = $3`,
+        [auth.user.userId, modParam, sanitizeRecordKey(keyParam)]
+      );
+    } else {
+      await query(
+        `DELETE FROM workspace_recovery_snapshots WHERE user_id = $1 AND module = $2`,
+        [auth.user.userId, modParam]
+      );
+    }
+
+    return NextResponse.json({ success: true });
+  } catch (err: any) {
+    console.error("Failed to discard recovery snapshot:", err);
+    return NextResponse.json({ error: "Failed to discard recovery draft." }, { status: 500 });
+  }
+}

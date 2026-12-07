@@ -11,6 +11,7 @@ import {
 import { DEFAULT_STAFF_PERMISSIONS, getDefaultPermissionsForRole, isSystemRoleSlug, normalizeRole } from "@/lib/permissions";
 import { generateNextEmployeeId } from "@/lib/employee-id";
 import { withTransaction } from "@/lib/db-integrity";
+import { revokeAllUserPasskeys, isPrivilegedAccount } from "@/lib/webauthn";
 
 export const dynamic = "force-dynamic";
 
@@ -251,7 +252,11 @@ export async function PUT(req: NextRequest) {
 
     const target = await withTransaction(async (client) => {
       const tRes = await client.query(
-        `SELECT id, email, role, role_id, status, approval_status FROM users WHERE id = $1 FOR UPDATE`,
+        `SELECT u.id, u.email, u.role, u.role_id, u.permissions, u.status, u.approval_status,
+                r.slug AS role_slug, r.permissions AS role_permissions
+         FROM users u
+         LEFT JOIN roles r ON u.role_id = r.id
+         WHERE u.id = $1 FOR UPDATE OF u`,
         [id]
       );
       if (tRes.rows.length === 0) {
@@ -269,6 +274,15 @@ export async function PUT(req: NextRequest) {
       }
       return t;
     });
+
+    const wasPrivileged = target
+      ? isPrivilegedAccount({
+          role: target.role,
+          roleSlug: target.role_slug,
+          permissions: target.permissions,
+          rolePermissions: target.role_permissions,
+        })
+      : false;
 
     if (!target) {
       return NextResponse.json({ error: "User not found" }, { status: 404 });
@@ -306,16 +320,24 @@ export async function PUT(req: NextRequest) {
     }
 
     if (roleId) {
-      const rRes = await query(`SELECT id, slug, is_active FROM roles WHERE id = $1 LIMIT 1`, [String(roleId)]);
+      const rRes = await query(`SELECT id, slug, permissions, is_active FROM roles WHERE id = $1 LIMIT 1`, [String(roleId)]);
       const roleRow = rRes?.rows[0];
       if (!roleRow || roleRow.is_active === false) {
         return NextResponse.json({ error: "Selected role does not exist or is inactive." }, { status: 400 });
       }
       const nextCanonical = isSystemRoleSlug(roleRow.slug) ? normalizeRole(roleRow.slug) : "Staff";
+      const willBePrivileged = isPrivilegedAccount({
+        role: nextCanonical,
+        roleSlug: roleRow.slug,
+        rolePermissions: roleRow.permissions,
+      });
       await query(
         `UPDATE users SET role_id = $1, role = $2, permissions = NULL, permission_version = COALESCE(permission_version, 1) + 1, updated_at = NOW() WHERE id = $3`,
         [roleRow.id, nextCanonical, id]
       );
+      if (wasPrivileged && !willBePrivileged) {
+        await revokeAllUserPasskeys(id, admin.email, "Role downgraded from privileged access");
+      }
       await revokeAllUserSessions(id);
       await logAudit(
         admin.userId,
@@ -326,10 +348,14 @@ export async function PUT(req: NextRequest) {
     } else if (role) {
       const canonicalRole = normalizeRole(role);
       const mappedRoleId = `role_${canonicalRole.toLowerCase()}`;
+      const willBePrivileged = isPrivilegedAccount({ role: canonicalRole, roleSlug: canonicalRole.toLowerCase() });
       await query(
         `UPDATE users SET role = $1, role_id = $2, permissions = NULL, permission_version = COALESCE(permission_version, 1) + 1, updated_at = NOW() WHERE id = $3`,
         [canonicalRole, mappedRoleId, id]
       );
+      if (wasPrivileged && !willBePrivileged) {
+        await revokeAllUserPasskeys(id, admin.email, "Role downgraded from privileged access");
+      }
       await revokeAllUserSessions(id);
       await logAudit(
         admin.userId,
@@ -393,15 +419,25 @@ export async function PUT(req: NextRequest) {
         [admin.email, reason, id]
       );
       await query(`UPDATE trusted_devices SET is_active = false WHERE user_id = $1`, [id]).catch(() => null);
+      await revokeAllUserPasskeys(id, admin.email, reason);
       await revokeAllUserSessions(id);
       await logAudit(admin.userId, "EMPLOYEE_OFFBOARDED", { targetEmail: target.email, reason }, { actorName: admin.name, module: "users", recordRef: id, outcome: "SUCCESS" });
     }
 
     if (Array.isArray(permissions)) {
-      await query(`UPDATE users SET permissions = $1, updated_at = NOW() WHERE id = $2`, [
+      const willBePrivileged = isPrivilegedAccount({
+        role: target.role,
+        roleSlug: target.role_slug,
+        permissions,
+      });
+      await query(`UPDATE users SET permissions = $1, permission_version = COALESCE(permission_version, 1) + 1, updated_at = NOW() WHERE id = $2`, [
         JSON.stringify(permissions),
         id,
       ]);
+      if (wasPrivileged && !willBePrivileged) {
+        await revokeAllUserPasskeys(id, admin.email, "Permissions downgraded from privileged access");
+        await revokeAllUserSessions(id);
+      }
       await logAudit(
         admin.userId,
         "PERMISSIONS_UPDATED",
@@ -417,6 +453,7 @@ export async function PUT(req: NextRequest) {
         id,
       ]);
       if (status !== "active") {
+        await revokeAllUserPasskeys(id, admin.email, `User status set to ${status}`);
         await revokeAllUserSessions(id);
       }
       await logAudit(
@@ -440,6 +477,7 @@ export async function PUT(req: NextRequest) {
           `UPDATE users SET approval_status = 'Rejected', status = 'inactive', rejected_by = $1, rejected_at = NOW(), last_modified_by = $1, updated_at = NOW() WHERE id = $2`,
           [admin.email, id]
         );
+        await revokeAllUserPasskeys(id, admin.email, "User registration rejected");
         await revokeAllUserSessions(id);
         await logAudit(admin.userId, "USER_REJECTED", { targetEmail: target.email }, { actorName: admin.name, module: "users", recordRef: id, outcome: "SUCCESS" });
       } else if (act === "revoke") {
@@ -447,6 +485,7 @@ export async function PUT(req: NextRequest) {
           `UPDATE users SET approval_status = 'Revoked', status = 'inactive', last_modified_by = $1, updated_at = NOW() WHERE id = $2`,
           [admin.email, id]
         );
+        await revokeAllUserPasskeys(id, admin.email, "User access revoked by administrator");
         await revokeAllUserSessions(id);
         await logAudit(admin.userId, "USER_ACCESS_REVOKED", { targetEmail: target.email }, { actorName: admin.name, module: "users", recordRef: id, outcome: "SUCCESS" });
       } else if (act === "suspend") {
@@ -454,6 +493,7 @@ export async function PUT(req: NextRequest) {
           `UPDATE users SET status = 'suspended', suspended_by = $1, suspension_reason = $2, last_modified_by = $1, updated_at = NOW() WHERE id = $3`,
           [admin.email, String(suspensionReason || "Suspended by Administrator"), id]
         );
+        await revokeAllUserPasskeys(id, admin.email, String(suspensionReason || "Suspended by Administrator"));
         await revokeAllUserSessions(id);
         await logAudit(admin.userId, "USER_SUSPENDED", { targetEmail: target.email, reason: suspensionReason || "" }, { actorName: admin.name, module: "users", recordRef: id, outcome: "SUCCESS" });
       }

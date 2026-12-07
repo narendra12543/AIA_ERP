@@ -58,6 +58,9 @@ interface FinanceOperationsViewProps {
   quotations: Quotation[];
   theme?: "dark" | "light";
   onOpenAddEmployee?: () => void;
+  recoveredFinancePayload?: any;
+  onFinanceRecoveryChange?: (payload: any | null) => void;
+  onClearRecoveredFinance?: () => void;
 }
 
 interface OrderItemDraft {
@@ -77,6 +80,9 @@ export default function FinanceOperationsView({
   quotations,
   theme = "dark",
   onOpenAddEmployee,
+  recoveredFinancePayload,
+  onFinanceRecoveryChange,
+  onClearRecoveredFinance,
 }: FinanceOperationsViewProps) {
   const isDark = theme === "dark";
   const { selectedFY, setSelectedFY, currentFY, resetToCurrentFY } = useFinancialYear();
@@ -166,6 +172,143 @@ export default function FinanceOperationsView({
   const [payAccountId, setPayAccountId] = useState("");
   const [payRef, setPayRef] = useState("");
   const [payNotes, setPayNotes] = useState("");
+  const hadDirtyFinanceRef = useRef(false);
+
+  useEffect(() => {
+    if (!onFinanceRecoveryChange) return;
+    const orderDirty =
+      orderModalOpen &&
+      Boolean(
+        ordClientName.trim() ||
+          ordProjectName.trim() ||
+          ordCustPoNo.trim() ||
+          ordRemarks.trim() ||
+          ordItems.some((it) => it.product_name.trim() || Number(it.selling_price) > 0)
+      );
+    const paymentDirty = Boolean(payAmount.trim() || payRef.trim() || payNotes.trim());
+    if (!orderDirty && !paymentDirty) {
+      if (hadDirtyFinanceRef.current) {
+        hadDirtyFinanceRef.current = false;
+        onFinanceRecoveryChange(null);
+      }
+      return;
+    }
+    hadDirtyFinanceRef.current = true;
+    onFinanceRecoveryChange({
+      orderDraft: orderDirty
+        ? {
+            editingOrderId,
+            orderMode,
+            selectedQuoteId,
+            ordClientId,
+            ordClientName,
+            ordClientContact,
+            ordClientEmail,
+            ordClientGstin,
+            ordClientAddress,
+            ordClientState,
+            ordQuotationNo,
+            ordDate,
+            ordProjectName,
+            ordProjectDesc,
+            ordCustPoNo,
+            ordCustPoDate,
+            ordDueDate,
+            ordStatus,
+            ordRemarks,
+            ordGstRate,
+            ordItems,
+          }
+        : null,
+      paymentDraft: paymentDirty
+        ? {
+            payOrderId,
+            payAmount,
+            payDate,
+            payMode,
+            payType,
+            payAccountId,
+            payRef,
+            payNotes,
+          }
+        : null,
+    });
+  }, [
+    orderModalOpen,
+    editingOrderId,
+    orderMode,
+    selectedQuoteId,
+    ordClientId,
+    ordClientName,
+    ordClientContact,
+    ordClientEmail,
+    ordClientGstin,
+    ordClientAddress,
+    ordClientState,
+    ordQuotationNo,
+    ordDate,
+    ordProjectName,
+    ordProjectDesc,
+    ordCustPoNo,
+    ordCustPoDate,
+    ordDueDate,
+    ordStatus,
+    ordRemarks,
+    ordGstRate,
+    ordItems,
+    payOrderId,
+    payAmount,
+    payDate,
+    payMode,
+    payType,
+    payAccountId,
+    payRef,
+    payNotes,
+    onFinanceRecoveryChange,
+  ]);
+
+  useEffect(() => {
+    if (!recoveredFinancePayload || typeof recoveredFinancePayload !== "object") return;
+    const od = recoveredFinancePayload.orderDraft;
+    if (od && typeof od === "object") {
+      if (od.editingOrderId !== undefined) setEditingOrderId(od.editingOrderId);
+      if (od.orderMode) setOrderMode(od.orderMode);
+      if (od.selectedQuoteId !== undefined) setSelectedQuoteId(String(od.selectedQuoteId || ""));
+      if (od.ordClientId !== undefined) setOrdClientId(String(od.ordClientId || ""));
+      if (od.ordClientName !== undefined) setOrdClientName(String(od.ordClientName || ""));
+      if (od.ordClientContact !== undefined) setOrdClientContact(String(od.ordClientContact || ""));
+      if (od.ordClientEmail !== undefined) setOrdClientEmail(String(od.ordClientEmail || ""));
+      if (od.ordClientGstin !== undefined) setOrdClientGstin(String(od.ordClientGstin || ""));
+      if (od.ordClientAddress !== undefined) setOrdClientAddress(String(od.ordClientAddress || ""));
+      if (od.ordClientState) setOrdClientState(String(od.ordClientState));
+      if (od.ordQuotationNo !== undefined) setOrdQuotationNo(String(od.ordQuotationNo || ""));
+      if (od.ordDate) setOrdDate(String(od.ordDate));
+      if (od.ordProjectName !== undefined) setOrdProjectName(String(od.ordProjectName || ""));
+      if (od.ordProjectDesc !== undefined) setOrdProjectDesc(String(od.ordProjectDesc || ""));
+      if (od.ordCustPoNo !== undefined) setOrdCustPoNo(String(od.ordCustPoNo || ""));
+      if (od.ordCustPoDate !== undefined) setOrdCustPoDate(String(od.ordCustPoDate || ""));
+      if (od.ordDueDate !== undefined) setOrdDueDate(String(od.ordDueDate || ""));
+      if (od.ordStatus) setOrdStatus(String(od.ordStatus));
+      if (od.ordRemarks !== undefined) setOrdRemarks(String(od.ordRemarks || ""));
+      if (od.ordGstRate !== undefined) setOrdGstRate(Number(od.ordGstRate) || 18);
+      if (Array.isArray(od.ordItems) && od.ordItems.length > 0) setOrdItems(od.ordItems);
+      setActiveTab("orders");
+      setOrderModalOpen(true);
+    }
+    const pd = recoveredFinancePayload.paymentDraft;
+    if (pd && typeof pd === "object") {
+      if (pd.payOrderId !== undefined) setPayOrderId(String(pd.payOrderId || ""));
+      if (pd.payAmount !== undefined) setPayAmount(String(pd.payAmount || ""));
+      if (pd.payDate) setPayDate(String(pd.payDate));
+      if (pd.payMode) setPayMode(String(pd.payMode));
+      if (pd.payType) setPayType(String(pd.payType));
+      if (pd.payAccountId !== undefined) setPayAccountId(String(pd.payAccountId || ""));
+      if (pd.payRef !== undefined) setPayRef(String(pd.payRef || ""));
+      if (pd.payNotes !== undefined) setPayNotes(String(pd.payNotes || ""));
+      if (!od) setActiveTab("payments");
+    }
+    onClearRecoveredFinance?.();
+  }, [recoveredFinancePayload, onClearRecoveredFinance]);
 
   // Expense Filters & Modals
   const [expenseFilter, setExpenseFilter] = useState("ALL");

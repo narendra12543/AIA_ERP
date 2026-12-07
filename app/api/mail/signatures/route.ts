@@ -16,7 +16,10 @@ const DEFAULT_SIGNATURE_HTML = `<div data-aven-sig="true" style="font-family: Ve
   <img src="${DEFAULT_AVEN_LOGO}" alt="AVEN Industrial Automation" style="height: 46px; width: auto; display: block;" />
 </div>`;
 
+let defaultSignatureSeeded = false;
+
 async function ensureDefaultSignatureSeeded() {
+  if (defaultSignatureSeeded) return;
   try {
     const existing = await query("SELECT COUNT(*)::int AS cnt FROM email_signatures", []);
     if ((existing?.rows[0]?.cnt || 0) === 0) {
@@ -27,6 +30,7 @@ async function ensureDefaultSignatureSeeded() {
         ["sig_aven_default", "AVEN Official Signature", DEFAULT_SIGNATURE_HTML, DEFAULT_AVEN_LOGO]
       );
     }
+    defaultSignatureSeeded = true;
   } catch (e) {
     console.warn("Could not seed default email signature:", e);
   }
@@ -38,11 +42,14 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }
 
-  await initDb();
-  await ensureDefaultSignatureSeeded();
+  const withMeta = req.nextUrl.searchParams.get("withMeta") === "1";
   try {
+    if (!defaultSignatureSeeded) {
+      await initDb();
+      await ensureDefaultSignatureSeeded();
+    }
     const isAdmin = normalizeRole(auth.user.role) === "Admin";
-    const res = await query(
+    const sigPromise = query(
       `SELECT id, name, user_email, html_content, logo_url, font_family, font_size, is_default, auto_insert,
               mailbox_id, assigned_mailbox_ids, assigned_roles, assigned_user_ids, template_key, config_json,
               locked_branding, is_disabled, updated_at
@@ -62,22 +69,29 @@ export async function GET(req: NextRequest) {
       );
     });
 
-    const empRes = await query(
-      `SELECT u.name, u.email, u.role, e.designation, e.department, e.mobile
-       FROM users u
-       LEFT JOIN employees e ON e.user_id = u.id
-       WHERE u.id = $1
-       LIMIT 1`,
-      [auth.user.userId]
-    ).catch(() => ({ rows: [] }));
-
-    if (req.nextUrl.searchParams.get("withMeta") === "1") {
-      return NextResponse.json({
-        signatures: res?.rows || [],
-        employeeProfile: empRes?.rows[0] || { name: auth.user.name, email: auth.user.email, role: auth.user.role },
-      });
+    if (!withMeta) {
+      const res = await sigPromise;
+      return NextResponse.json(res?.rows || []);
     }
-    return NextResponse.json(res?.rows || []);
+
+    const [res, empRes] = await Promise.all([
+      sigPromise,
+      query(
+        `SELECT u.name, u.email, u.role, e.designation, e.department, e.mobile
+         FROM users u
+         LEFT JOIN employees e ON e.user_id = u.id
+         WHERE u.id = $1
+         LIMIT 1`,
+        [auth.user.userId]
+      ).catch(() =>
+        query(`SELECT name, email, role FROM users WHERE id = $1 LIMIT 1`, [auth.user.userId]).catch(() => ({ rows: [] }))
+      ),
+    ]);
+
+    return NextResponse.json({
+      signatures: res?.rows || [],
+      employeeProfile: empRes?.rows[0] || { name: auth.user.name, email: auth.user.email, role: auth.user.role },
+    });
   } catch (err: any) {
     return NextResponse.json({ error: "Failed to load signatures." }, { status: 500 });
   }

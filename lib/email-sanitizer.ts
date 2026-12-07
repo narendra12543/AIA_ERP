@@ -301,3 +301,161 @@ export const DEFAULT_EMAIL_TEMPLATES: DefaultEmailTemplateDef[] = [
     body_html: `<p>Dear {{client_contact}},</p><p>Thank you for your continued trust in <strong>{{company_name}}</strong>. Please let us know how we can assist you further.</p>`,
   },
 ];
+
+function removeDivsWithMarker(html: string, markerRegex: RegExp): string {
+  let result = html;
+  let guard = 0;
+  while (guard < 20) {
+    guard++;
+    const match = markerRegex.exec(result);
+    if (!match) break;
+    const startIdx = match.index;
+    let depth = 0;
+    let pos = startIdx;
+    const tagRe = /<\/?div\b[^>]*>/gi;
+    tagRe.lastIndex = startIdx;
+    let endIdx = -1;
+    let m: RegExpExecArray | null;
+    while ((m = tagRe.exec(result)) !== null) {
+      if (m[0].toLowerCase().startsWith("</div")) {
+        depth--;
+        if (depth <= 0) {
+          endIdx = m.index + m[0].length;
+          break;
+        }
+      } else {
+        depth++;
+      }
+      pos = tagRe.lastIndex;
+      if (pos <= startIdx) break;
+    }
+    if (endIdx === -1) break;
+    result = result.slice(0, startIdx) + result.slice(endIdx);
+  }
+  return result;
+}
+
+export function stripSignatureBlocks(html: string): string {
+  if (!html) return "";
+  let cleaned = removeDivsWithMarker(html, /<div\b[^>]*data-aven-signature\s*=\s*["']?1["']?[^>]*>/i);
+  cleaned = removeDivsWithMarker(cleaned, /<div\b[^>]*data-aven-signature-chrome\s*=\s*["']?1["']?[^>]*>/i);
+  cleaned = cleaned.replace(
+    /<(?:p|div|span|button)[^>]*>\s*(?:EMAIL SIGNATURE|AVEN OFFICIAL SIGNATURE|Edit for This Email|Manage Signatures)\s*<\/(?:p|div|span|button)>/gi,
+    ""
+  );
+  return cleaned.trim();
+}
+
+export function cleanPastedEmailHtml(rawHtml: string): string {
+  if (!rawHtml) return "";
+  let html = String(rawHtml)
+    .replace(/<!--\[if[\s\S]*?<!\[endif\]-->/gi, "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<xml\b[\s\S]*?<\/xml>/gi, "")
+    .replace(/<style\b[\s\S]*?<\/style>/gi, "")
+    .replace(/<title\b[\s\S]*?<\/title>/gi, "")
+    .replace(/<(?:meta|link)\b[^>]*>/gi, "")
+    .replace(/<\/?o:p\b[^>]*>/gi, "")
+    .replace(/<\/?(?:w|v|m):[^>]*>/gi, "");
+
+  html = sanitizeEmailHtml(html);
+
+  // Strip noisy editor/framework metadata from ChatGPT, Word, Outlook, Gmail, Zoho
+  html = html.replace(/\s+(?:class|id|data-[\w-]+|aria-[\w-]+)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+
+  // Keep only semantic inline style cues (font-weight, font-style, text-decoration, text-align)
+  // so pasted dark-mode backgrounds, white text colors, and oversized margins/font-stacks never leak in.
+  html = html.replace(/\sstyle\s*=\s*("([^"]*)"|'([^']*)')/gi, (_m, _q, dQuoted, sQuoted) => {
+    const rawStyle = String(dQuoted ?? sQuoted ?? "");
+    const kept: string[] = [];
+    for (const decl of rawStyle.split(";")) {
+      const idx = decl.indexOf(":");
+      if (idx <= 0) continue;
+      const prop = decl.slice(0, idx).trim().toLowerCase();
+      const val = decl.slice(idx + 1).trim();
+      if (!val || /var\s*\(/i.test(val)) continue;
+      if (prop === "font-weight" || prop === "font-style" || prop === "text-decoration" || prop === "text-align") {
+        kept.push(`${prop}:${val}`);
+      }
+    }
+    return kept.length > 0 ? ` style="${kept.join(";")}"` : "";
+  });
+
+  // Remove empty spacer spans & Composer signature artifacts if accidentally pasted
+  html = stripSignatureBlocks(html);
+  return html.trim();
+}
+
+function addInlineStyleToTag(tagHtml: string, defaultStyle: string): string {
+  if (/style\s*=\s*"/i.test(tagHtml)) {
+    return tagHtml.replace(/style\s*=\s*"([^"]*)"/i, (_m, existing) => {
+      const cleanExisting = String(existing || "").trim().replace(/;+$/, "");
+      return `style="${defaultStyle}${cleanExisting ? ";" + cleanExisting : ""}"`;
+    });
+  }
+  if (/style\s*=\s*'/i.test(tagHtml)) {
+    return tagHtml.replace(/style\s*=\s*'([^']*)'/i, (_m, existing) => {
+      const cleanExisting = String(existing || "").trim().replace(/;+$/, "");
+      return `style="${defaultStyle}${cleanExisting ? ";" + cleanExisting : ""}"`;
+    });
+  }
+  return tagHtml.replace(/>$/, ` style="${defaultStyle}">`);
+}
+
+function mapFontSizePtToCss(fontSizePt?: string): string {
+  const val = String(fontSizePt || "10").trim();
+  const n = Number(val);
+  if (!Number.isFinite(n) || n < 8 || n > 36) return "13px";
+  return `${Math.round(n * 1.333)}px`;
+}
+
+export function formatOutgoingEmailHtml(params: {
+  bodyHtml: string;
+  signatureHtml?: string;
+  fontFamily?: string;
+  fontSizePt?: string;
+  lineHeight?: string;
+}): string {
+  const fontFamily = String(params.fontFamily || "Verdana, Geneva, sans-serif").replace(/"/g, "'");
+  const fontSizeCss = mapFontSizePtToCss(params.fontSizePt);
+  const lineHeight = String(params.lineHeight || "1.6").trim() || "1.6";
+
+  let body = stripSignatureBlocks(sanitizeEmailHtml(String(params.bodyHtml || "")));
+
+  // Normalize empty paragraphs (<p></p> / <p><br></p>) so blank-line spacing survives email clients
+  body = body.replace(/<p\b([^>]*)>\s*(?:<br\s*\/?>)?\s*<\/p>/gi, `<p$1>&nbsp;</p>`);
+
+  // Ensure <p> inside <li> keeps margin:0 instead of adding double spacing inside lists
+  const liParagraphStyles = `margin:0;line-height:${lineHeight};`;
+  body = body.replace(/<li\b[^>]*>[\s\S]*?<\/li>/gi, (liBlock) =>
+    liBlock.replace(/<p\b[^>]*>/gi, (pTag) => addInlineStyleToTag(pTag, liParagraphStyles))
+  );
+
+  // Add client-safe inline styles to remaining top-level tags
+  body = body
+    .replace(/<p\b(?![^>]*data-list-p)[^>]*>/gi, (t) =>
+      /margin\s*:/i.test(t) ? t : addInlineStyleToTag(t, `margin:0 0 10px 0;line-height:${lineHeight};`)
+    )
+    .replace(/<h1\b[^>]*>/gi, (t) => addInlineStyleToTag(t, "margin:14px 0 8px 0;font-size:18px;font-weight:700;line-height:1.35;"))
+    .replace(/<h2\b[^>]*>/gi, (t) => addInlineStyleToTag(t, "margin:12px 0 6px 0;font-size:16px;font-weight:700;line-height:1.35;"))
+    .replace(/<h3\b[^>]*>/gi, (t) => addInlineStyleToTag(t, "margin:10px 0 6px 0;font-size:14px;font-weight:600;line-height:1.4;"))
+    .replace(/<h4\b[^>]*>/gi, (t) => addInlineStyleToTag(t, "margin:8px 0 4px 0;font-size:13px;font-weight:600;line-height:1.4;"))
+    .replace(/<ul\b[^>]*>/gi, (t) => addInlineStyleToTag(t, "margin:6px 0 12px 0;padding-left:22px;list-style-type:disc;"))
+    .replace(/<ol\b[^>]*>/gi, (t) => addInlineStyleToTag(t, "margin:6px 0 12px 0;padding-left:22px;list-style-type:decimal;"))
+    .replace(/<li\b[^>]*>/gi, (t) => addInlineStyleToTag(t, `margin:4px 0;line-height:${lineHeight};`))
+    .replace(/<blockquote\b[^>]*>/gi, (t) => addInlineStyleToTag(t, "margin:10px 0;padding:4px 0 4px 12px;border-left:3px solid #d4d4d8;color:#3f3f46;"))
+    .replace(/<table\b[^>]*>/gi, (t) => addInlineStyleToTag(t, "border-collapse:collapse;width:100%;max-width:100%;margin:10px 0;font-size:inherit;"))
+    .replace(/<th\b[^>]*>/gi, (t) => addInlineStyleToTag(t, "border:1px solid #d4d4d8;padding:6px 10px;text-align:left;font-weight:600;background-color:#f4f4f5;vertical-align:top;"))
+    .replace(/<td\b[^>]*>/gi, (t) => addInlineStyleToTag(t, "border:1px solid #d4d4d8;padding:6px 10px;text-align:left;vertical-align:top;"))
+    .replace(/<hr\b[^>]*>/gi, (t) => addInlineStyleToTag(t, "border:0;border-top:1px solid #e4e4e7;margin:14px 0;"))
+    .replace(/<a\b[^>]*>/gi, (t) => addInlineStyleToTag(t, "color:#1d4ed8;text-decoration:underline;"));
+
+  const cleanSig = stripSignatureBlocks(sanitizeEmailHtml(String(params.signatureHtml || "")));
+  const sigBlock = cleanSig
+    ? `<div data-aven-signature="1" style="margin-top:16px;padding-top:12px;border-top:1px solid #e4e4e7;font-size:12px;line-height:1.5;color:#3f3f46;">${cleanSig}</div>`
+    : "";
+
+  return sanitizeEmailHtml(
+    `<div style="font-family:${fontFamily};font-size:${fontSizeCss};line-height:${lineHeight};color:#18181b;">${body}${sigBlock}</div>`
+  );
+}

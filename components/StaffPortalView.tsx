@@ -38,6 +38,7 @@ import { MetricCard, MetricGroup } from "./ui/metric-card";
 import { StatusBadge } from "./ui/status-badge";
 import { formatDisplayDate, formatDisplayTimestamp, formatINR } from "../lib/format";
 import { AVEN_SURFACES, AVEN_TYPOGRAPHY } from "../lib/design-system";
+import PasskeyManagementCard from "./PasskeyManagementCard";
 
 export type StaffPortalTab =
   | "dashboard"
@@ -52,6 +53,9 @@ interface StaffPortalViewProps {
   theme?: "dark" | "light";
   activeTab: StaffPortalTab;
   onTabChange: (tab: StaffPortalTab) => void;
+  recoveredExpensePayload?: any;
+  onExpenseRecoveryChange?: (payload: any | null) => void;
+  onClearRecoveredExpense?: () => void;
 }
 
 interface ExpenseCategory {
@@ -120,6 +124,9 @@ export default function StaffPortalView({
   theme = "dark",
   activeTab,
   onTabChange,
+  recoveredExpensePayload,
+  onExpenseRecoveryChange,
+  onClearRecoveredExpense,
 }: StaffPortalViewProps) {
   const isDark = theme === "dark";
   const { selectedFY, setSelectedFY, currentFY } = useFinancialYear();
@@ -150,6 +157,62 @@ export default function StaffPortalView({
   const [billNo, setBillNo] = useState("");
   const [description, setDescription] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const hadDirtyExpenseRef = React.useRef(false);
+
+  React.useEffect(() => {
+    if (!onExpenseRecoveryChange) return;
+    const isDirty = Boolean(
+      amount.trim() || title.trim() || vendorOrPayee.trim() || billNo.trim() || description.trim() || receiptUrl
+    );
+    if (!isDirty) {
+      if (hadDirtyExpenseRef.current) {
+        hadDirtyExpenseRef.current = false;
+        onExpenseRecoveryChange(null);
+      }
+      return;
+    }
+    hadDirtyExpenseRef.current = true;
+    onExpenseRecoveryChange({
+      editingClaimId,
+      amount,
+      categoryId,
+      title,
+      expenseDate,
+      paymentMode,
+      receiptUrl,
+      vendorOrPayee,
+      billNo,
+      description,
+    });
+  }, [
+    editingClaimId,
+    amount,
+    categoryId,
+    title,
+    expenseDate,
+    paymentMode,
+    receiptUrl,
+    vendorOrPayee,
+    billNo,
+    description,
+    onExpenseRecoveryChange,
+  ]);
+
+  React.useEffect(() => {
+    if (!recoveredExpensePayload || typeof recoveredExpensePayload !== "object") return;
+    setEditingClaimId(recoveredExpensePayload.editingClaimId ?? null);
+    if (recoveredExpensePayload.amount !== undefined) setAmount(String(recoveredExpensePayload.amount || ""));
+    if (recoveredExpensePayload.categoryId !== undefined) setCategoryId(String(recoveredExpensePayload.categoryId || ""));
+    if (recoveredExpensePayload.title !== undefined) setTitle(String(recoveredExpensePayload.title || ""));
+    if (recoveredExpensePayload.expenseDate) setExpenseDate(String(recoveredExpensePayload.expenseDate));
+    if (recoveredExpensePayload.paymentMode) setPaymentMode(String(recoveredExpensePayload.paymentMode));
+    if (recoveredExpensePayload.receiptUrl !== undefined) setReceiptUrl(String(recoveredExpensePayload.receiptUrl || ""));
+    if (recoveredExpensePayload.vendorOrPayee !== undefined) setVendorOrPayee(String(recoveredExpensePayload.vendorOrPayee || ""));
+    if (recoveredExpensePayload.billNo !== undefined) setBillNo(String(recoveredExpensePayload.billNo || ""));
+    if (recoveredExpensePayload.description !== undefined) setDescription(String(recoveredExpensePayload.description || ""));
+    onTabChange("add_expense");
+    onClearRecoveredExpense?.();
+  }, [recoveredExpensePayload, onClearRecoveredExpense, onTabChange]);
 
   // Filters
   const [claimStatusFilter, setClaimStatusFilter] = useState("ALL");
@@ -1166,6 +1229,10 @@ export default function StaffPortalView({
               <p className={AVEN_TYPOGRAPHY.secondary}>Phone</p>
               <p className={`font-medium mt-0.5 tabular-nums ${textHeader}`}>{profile?.phone || "—"}</p>
             </div>
+          </div>
+
+          <div className="pt-2">
+            <PasskeyManagementCard theme={theme} />
           </div>
         </div>
       )}

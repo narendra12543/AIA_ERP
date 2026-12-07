@@ -24,19 +24,72 @@ const ALLOWED_MIME_TYPES = new Set([
   "image/jpg",
 ]);
 
+let defaultTemplatesSeeded = false;
+let cachedMailSchemaMeta: {
+  hasHistoryQuoteNo: boolean;
+  hasHistoryDocType: boolean;
+  hasHistoryBcc: boolean;
+  hasTplSubjectTemplate: boolean;
+  hasTplIsDefault: boolean;
+} | null = null;
+
+async function getMailSchemaMeta() {
+  if (cachedMailSchemaMeta) return cachedMailSchemaMeta;
+  try {
+    const res = await query(
+      `SELECT table_name, column_name
+       FROM information_schema.columns
+       WHERE table_name IN ('email_history', 'email_templates')`,
+      []
+    );
+    const histCols = new Set<string>();
+    const tplCols = new Set<string>();
+    for (const r of res?.rows || []) {
+      const tbl = String(r.table_name || "").toLowerCase();
+      const col = String(r.column_name || "").toLowerCase();
+      if (tbl === "email_history") histCols.add(col);
+      else if (tbl === "email_templates") tplCols.add(col);
+    }
+    cachedMailSchemaMeta = {
+      hasHistoryQuoteNo: histCols.has("quotation_no"),
+      hasHistoryDocType: histCols.has("document_type"),
+      hasHistoryBcc: histCols.has("bcc_emails"),
+      hasTplSubjectTemplate: tplCols.has("subject_template"),
+      hasTplIsDefault: tplCols.has("is_default"),
+    };
+    return cachedMailSchemaMeta;
+  } catch {
+    return {
+      hasHistoryQuoteNo: true,
+      hasHistoryDocType: true,
+      hasHistoryBcc: true,
+      hasTplSubjectTemplate: true,
+      hasTplIsDefault: true,
+    };
+  }
+}
+
 async function ensureDefaultTemplatesSeeded() {
+  if (defaultTemplatesSeeded) return;
   try {
     const existing = await query("SELECT COUNT(*)::int AS cnt FROM email_templates", []);
     if ((existing?.rows[0]?.cnt || 0) === 0) {
+      const meta = await getMailSchemaMeta();
+      const subjCol = meta.hasTplSubjectTemplate ? "subject_template" : "subject";
       for (const tpl of DEFAULT_EMAIL_TEMPLATES) {
         await query(
-          `INSERT INTO email_templates (id, name, category, subject_template, body_html, is_default, created_by)
-           VALUES ($1, $2, $3, $4, $5, true, 'system')
-           ON CONFLICT (id) DO NOTHING`,
+          meta.hasTplIsDefault
+            ? `INSERT INTO email_templates (id, name, category, ${subjCol}, body_html, is_default, created_by)
+               VALUES ($1, $2, $3, $4, $5, true, 'system')
+               ON CONFLICT (id) DO NOTHING`
+            : `INSERT INTO email_templates (id, name, category, ${subjCol}, body_html, created_by)
+               VALUES ($1, $2, $3, $4, $5, 'system')
+               ON CONFLICT (id) DO NOTHING`,
           [tpl.id, tpl.name, tpl.category, tpl.subject_template, tpl.body_html]
-        );
+        ).catch(() => {});
       }
     }
+    defaultTemplatesSeeded = true;
   } catch (e) {
     console.warn("Could not seed default email templates:", e);
   }
@@ -48,13 +101,16 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }
 
-  const zoho = await getEffectiveSmtpConfig();
-  const aiCfg = await getEffectiveAiConfig();
-  await ensureDefaultTemplatesSeeded();
-
   try {
+    const [zoho, aiCfg, , draftCols, mailMeta] = await Promise.all([
+      getEffectiveSmtpConfig(),
+      getEffectiveAiConfig(),
+      ensureDefaultTemplatesSeeded(),
+      getEmailDraftsColumns(),
+      getMailSchemaMeta(),
+    ]);
+
     const isAdmin = normalizeRole(auth.user.role) === "Admin";
-    const draftCols = await getEmailDraftsColumns();
     const quoteExpr = draftCols.has("quotation_no")
       ? "quotation_no"
       : draftCols.has("quote_ref")
@@ -83,56 +139,49 @@ export async function GET(req: NextRequest) {
       : "";
     const draftParams = !isAdmin && draftOwnerWhere ? [String(auth.user.id), auth.user.email] : [];
 
-    let historyRes: any = null;
-    try {
-      historyRes = await query(
+    const histQuoteExpr = mailMeta.hasHistoryQuoteNo ? "quotation_no" : "NULL::text AS quotation_no";
+    const histDocTypeExpr = mailMeta.hasHistoryDocType ? "document_type" : "'General'::text AS document_type";
+    const histBccExpr = mailMeta.hasHistoryBcc ? "bcc_emails" : "''::text AS bcc_emails";
+    const draftBccExpr = draftCols.has("bcc_emails") ? "bcc_emails" : "''::text AS bcc_emails";
+    const tplSubjExpr = mailMeta.hasTplSubjectTemplate ? "subject_template" : "subject AS subject_template";
+    const tplDefaultExpr = mailMeta.hasTplIsDefault ? "is_default" : "true AS is_default";
+    const tplOrderExpr = mailMeta.hasTplIsDefault ? "ORDER BY is_default DESC, name ASC" : "ORDER BY name ASC";
+
+    const [historyRes, draftsRes, templatesRes] = await Promise.all([
+      query(
         isAdmin
-          ? `SELECT id, quotation_no, document_type, from_email, to_emails, cc_emails, bcc_emails,
-                    subject, body_html, attachments, status, error_message, provider_message_id,
+          ? `SELECT id, ${histQuoteExpr}, ${histDocTypeExpr}, from_email, to_emails, cc_emails, ${histBccExpr},
+                    subject, ''::text AS body_html, '[]'::jsonb AS attachments, status, error_message, provider_message_id,
                     sent_by, sent_at
              FROM email_history
              ORDER BY sent_at DESC
              LIMIT 100`
-          : `SELECT id, quotation_no, document_type, from_email, to_emails, cc_emails, bcc_emails,
-                    subject, body_html, attachments, status, error_message, provider_message_id,
+          : `SELECT id, ${histQuoteExpr}, ${histDocTypeExpr}, from_email, to_emails, cc_emails, ${histBccExpr},
+                    subject, ''::text AS body_html, '[]'::jsonb AS attachments, status, error_message, provider_message_id,
                     sent_by, sent_at
              FROM email_history
              WHERE LOWER(sent_by) = LOWER($1)
              ORDER BY sent_at DESC
              LIMIT 100`,
         isAdmin ? [] : [auth.user.email]
-      );
-    } catch {
-      historyRes = null;
-    }
-
-    let draftsRes: any = null;
-    try {
-      draftsRes = await query(
+      ).catch(() => null),
+      query(
         `SELECT id, ${quoteExpr}, ${docTypeExpr}, ${mailboxExpr},
-                to_emails, cc_emails, bcc_emails,
+                to_emails, cc_emails, ${draftBccExpr},
                 subject, body_html, attachments, ${updatedByExpr}, updated_at
          FROM email_drafts
          ${draftOwnerWhere}
          ORDER BY updated_at DESC
          LIMIT 50`,
         draftParams
-      );
-    } catch {
-      draftsRes = null;
-    }
-
-    let templatesRes: any = null;
-    try {
-      templatesRes = await query(
-        `SELECT id, name, category, subject_template, body_html, is_default, updated_at
+      ).catch(() => null),
+      query(
+        `SELECT id, name, category, ${tplSubjExpr}, body_html, ${tplDefaultExpr}, updated_at
          FROM email_templates
-         ORDER BY is_default DESC, name ASC`,
+         ${tplOrderExpr}`,
         []
-      );
-    } catch {
-      templatesRes = null;
-    }
+      ).catch(() => null),
+    ]);
 
     return NextResponse.json({
       zoho: {

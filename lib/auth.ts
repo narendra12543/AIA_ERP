@@ -117,6 +117,8 @@ const COMMON_WEAK_PASSWORDS = new Set([
   "spareconn1234",
 ]);
 
+export type SessionAuthMethod = "password" | "password_mfa" | "passkey" | "recovery";
+
 export interface SessionData {
   id: string;
   userId: string;
@@ -132,6 +134,11 @@ export interface SessionData {
   permissionVersion?: number;
   mustChangePassword: boolean;
   passwordExpiresAt?: string | null;
+  authMethod?: SessionAuthMethod;
+  passkeyCredentialId?: string | null;
+  deviceId?: string | null;
+  stepUpVerifiedAt?: string | null;
+  stepUpPurpose?: string | null;
   expiresAt: Date;
   token: string;
 }
@@ -274,6 +281,8 @@ export async function createSession(
     deviceId?: string | null;
     ipApprox?: string | null;
     userAgent?: string | null;
+    authMethod?: SessionAuthMethod;
+    passkeyCredentialId?: string | null;
   }
 ): Promise<SessionData> {
   await initDb();
@@ -282,6 +291,7 @@ export async function createSession(
   const sessionId = "sess_" + crypto.randomBytes(12).toString("hex");
   const canonicalRole = normalizeRole(user.role);
   const mustChangePassword = Boolean(options?.mustChangePassword);
+  const authMethod: SessionAuthMethod = options?.authMethod || (options?.mfaVerified ? "password_mfa" : "password");
 
   // Fixed Session Expiry from login: ADMIN 20 mins, STAFF 15 mins (restricted challenge: 10 mins)
   const durationMinutes = mustChangePassword ? 10 : canonicalRole === "Admin" ? 20 : 15;
@@ -297,15 +307,20 @@ export async function createSession(
     permissions: effectivePermissions,
     mustChangePassword,
     passwordExpiresAt: options?.passwordExpiresAt ?? user.password_expires_at ?? null,
+    authMethod,
+    passkeyCredentialId: options?.passkeyCredentialId || null,
+    deviceId: options?.deviceId || null,
     expiresAt,
     token,
   };
-  activeSessions.set(token, sessionData);
+  if (!isDbConfigured()) {
+    activeSessions.set(token, sessionData);
+  }
 
   try {
     await query(
-      `INSERT INTO sessions (id, user_id, role, token, token_hash, expires_at, must_change_password, mfa_verified, device_verified, device_id, ip_approx, user_agent)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+      `INSERT INTO sessions (id, user_id, role, token, token_hash, expires_at, must_change_password, mfa_verified, device_verified, device_id, ip_approx, user_agent, auth_method, passkey_credential_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
       [
         sessionId,
         user.id,
@@ -319,19 +334,42 @@ export async function createSession(
         options?.deviceId || null,
         options?.ipApprox || null,
         options?.userAgent ? options.userAgent.slice(0, 240) : null,
+        authMethod,
+        options?.passkeyCredentialId || null,
       ]
     );
   } catch {
     try {
       await query(
-        `INSERT INTO sessions (id, user_id, role, token, expires_at, must_change_password)
-         VALUES ($1, $2, $3, $4, $5, $6)`,
-        [sessionId, user.id, canonicalRole, token, expiresAt.toISOString(), mustChangePassword]
+        `INSERT INTO sessions (id, user_id, role, token, token_hash, expires_at, must_change_password, mfa_verified, device_verified, device_id, ip_approx, user_agent)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+        [
+          sessionId,
+          user.id,
+          canonicalRole,
+          token,
+          tokenHash,
+          expiresAt.toISOString(),
+          mustChangePassword,
+          Boolean(options?.mfaVerified),
+          options?.deviceVerified !== undefined ? Boolean(options.deviceVerified) : true,
+          options?.deviceId || null,
+          options?.ipApprox || null,
+          options?.userAgent ? options.userAgent.slice(0, 240) : null,
+        ]
       );
-    } catch (e: any) {
-      console.error("Failed to persist session in PostgreSQL:", e?.message || e);
-      if (isProduction) {
-        throw new Error("Unable to persist authenticated session to database.");
+    } catch {
+      try {
+        await query(
+          `INSERT INTO sessions (id, user_id, role, token, expires_at, must_change_password)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [sessionId, user.id, canonicalRole, token, expiresAt.toISOString(), mustChangePassword]
+        );
+      } catch (e: any) {
+        console.error("Failed to persist session in PostgreSQL:", e?.message || e);
+        if (isProduction) {
+          throw new Error("Unable to persist authenticated session to database.");
+        }
       }
     }
   }
@@ -339,7 +377,7 @@ export async function createSession(
   await logAudit(
     user.id,
     mustChangePassword ? "LOGIN_PASSWORD_CHANGE_REQUIRED" : "LOGIN_SUCCESS",
-    { role: canonicalRole, email: user.email },
+    { role: canonicalRole, email: user.email, authMethod },
     { actorName: user.name, module: "auth", outcome: "SUCCESS" }
   );
 
@@ -361,6 +399,17 @@ export async function verifyStepUpPassword(
   }
 }
 
+export async function verifyStepUpAuthorization(
+  session: SessionData,
+  allowedPurposes: string[],
+  maxAgeSeconds: number = 300
+): Promise<boolean> {
+  if (!session?.id || !session.stepUpVerifiedAt || !session.stepUpPurpose) return false;
+  if (!allowedPurposes.includes(session.stepUpPurpose)) return false;
+  const ageMs = Date.now() - new Date(session.stepUpVerifiedAt).getTime();
+  return Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= maxAgeSeconds * 1000;
+}
+
 export async function verifySession(token: string): Promise<SessionData | null> {
   if (!token) return null;
   await initDb();
@@ -368,26 +417,56 @@ export async function verifySession(token: string): Promise<SessionData | null> 
   try {
     let res = await query(
       `SELECT s.id, s.user_id, s.role, s.expires_at, s.token, s.must_change_password AS sess_must_change,
-              s.mfa_verified, s.device_verified,
+              s.mfa_verified, s.device_verified, s.device_id,
+              s.auth_method AS sess_auth_method, s.passkey_credential_id, s.step_up_verified_at, s.step_up_purpose,
               u.email, u.name, u.role AS user_role, u.role_id, u.department_id,
-              u.status, u.approval_status, u.mfa_enabled, u.offboarded_at,
+              u.status, u.approval_status, u.mfa_enabled, u.offboarded_at, u.passkey_first_enabled,
               u.permissions, u.record_scopes, u.confidential_fields, u.permission_version,
               u.must_change_password AS user_must_change, u.password_expires_at,
               r.slug AS role_slug, r.is_active AS role_active,
               r.permissions AS role_permissions, r.record_scopes AS role_record_scopes,
-              r.confidential_fields AS role_confidential_fields, r.permission_version AS role_perm_version
+              r.confidential_fields AS role_confidential_fields, r.permission_version AS role_perm_version,
+              td.approval_status AS device_approval_status,
+              EXISTS (
+                SELECT 1 FROM user_passkeys up
+                WHERE up.user_id = u.id
+                  AND up.credential_id = s.passkey_credential_id
+                  AND up.revoked_at IS NULL
+              ) AS passkey_cred_active
        FROM sessions s
        JOIN users u ON s.user_id = u.id
        LEFT JOIN roles r ON u.role_id = r.id
+       LEFT JOIN trusted_devices td ON s.device_id = td.id
        WHERE s.token = $1`,
       [token]
     ).catch(() => null);
 
-    // Backward-compatible fallback query if migration 011 / 004 not yet applied
+    // Backward-compatible fallback query if migration 013 / 011 / 004 not yet applied
     if (!res) {
       res = await query(
         `SELECT s.id, s.user_id, s.role, s.expires_at, s.token, s.must_change_password AS sess_must_change,
-                s.mfa_verified, s.device_verified,
+                s.mfa_verified, s.device_verified, s.device_id,
+                u.email, u.name, u.role AS user_role, u.role_id, u.department_id,
+                u.status, u.approval_status, u.mfa_enabled, u.offboarded_at,
+                u.permissions, u.record_scopes, u.confidential_fields, u.permission_version,
+                u.must_change_password AS user_must_change, u.password_expires_at,
+                r.slug AS role_slug, r.is_active AS role_active,
+                r.permissions AS role_permissions, r.record_scopes AS role_record_scopes,
+                r.confidential_fields AS role_confidential_fields, r.permission_version AS role_perm_version,
+                td.approval_status AS device_approval_status
+         FROM sessions s
+         JOIN users u ON s.user_id = u.id
+         LEFT JOIN roles r ON u.role_id = r.id
+         LEFT JOIN trusted_devices td ON s.device_id = td.id
+         WHERE s.token = $1`,
+        [token]
+      ).catch(() => null);
+    }
+
+    if (!res) {
+      res = await query(
+        `SELECT s.id, s.user_id, s.role, s.expires_at, s.token, s.must_change_password AS sess_must_change,
+                s.mfa_verified, s.device_verified, s.device_id,
                 u.email, u.name, u.role AS user_role, u.status, u.approval_status, u.mfa_enabled,
                 u.permissions, u.must_change_password AS user_must_change, u.password_expires_at
          FROM sessions s
@@ -433,6 +512,22 @@ export async function verifySession(token: string): Promise<SessionData | null> 
         return null;
       }
 
+      if (row.sess_auth_method === "passkey" && row.passkey_credential_id && row.passkey_cred_active === false) {
+        await revokeSession(token);
+        return null;
+      }
+
+      if (
+        row.device_id &&
+        (!row.device_approval_status ||
+          ["Blocked", "Rejected", "Revoked", "Pending Approval"].includes(String(row.device_approval_status)))
+      ) {
+        if (row.device_approval_status !== undefined) {
+          await revokeSession(token);
+          return null;
+        }
+      }
+
       if (expiresAt.getTime() <= Date.now()) {
         await revokeSession(token);
         return null;
@@ -443,7 +538,16 @@ export async function verifySession(token: string): Promise<SessionData | null> 
         ENABLE_PASSWORD_EXPIRY &&
         row.password_expires_at &&
         new Date(row.password_expires_at).getTime() <= Date.now();
-      const mustChangePassword = Boolean(row.sess_must_change || row.user_must_change || pwExpired);
+      // Narrow owner-approved exception (Point 3):
+      // ONLY server-verified Passkey sessions for Passkey-first-enrolled accounts with active unrevoked credential
+      // avoid blocking solely on expired 15-day password_expires_at; explicit must_change_password resets still apply.
+      const passkeyExpiryExemption =
+        row.sess_auth_method === "passkey" &&
+        Boolean(row.passkey_credential_id) &&
+        Boolean(row.passkey_first_enabled) &&
+        Boolean(row.passkey_cred_active);
+      const effectivePwExpired = Boolean(pwExpired && !passkeyExpiryExemption);
+      const mustChangePassword = Boolean(row.sess_must_change || row.user_must_change || effectivePwExpired);
       const effectivePermissions = Array.from(
         resolveEffectivePermissions({
           role: canonicalRole,
@@ -476,15 +580,24 @@ export async function verifySession(token: string): Promise<SessionData | null> 
         permissionVersion: Number(row.permission_version || 1) + Number(row.role_perm_version || 1),
         mustChangePassword,
         passwordExpiresAt: row.password_expires_at ? new Date(row.password_expires_at).toISOString() : null,
+        authMethod: (row.sess_auth_method as SessionAuthMethod) || "password",
+        passkeyCredentialId: row.passkey_credential_id || null,
+        deviceId: row.device_id || null,
+        stepUpVerifiedAt: row.step_up_verified_at ? new Date(row.step_up_verified_at).toISOString() : null,
+        stepUpPurpose: row.step_up_purpose || null,
         expiresAt,
         token: row.token,
       };
-      activeSessions.set(token, sessionData);
       return sessionData;
     }
-  } catch {}
+    return null;
+  } catch {
+    if (isDbConfigured()) {
+      return null;
+    }
+  }
 
-  if (!isProduction) {
+  if (!isProduction && !isDbConfigured()) {
     const memSession = activeSessions.get(token);
     if (memSession) {
       if (memSession.expiresAt.getTime() <= Date.now()) {
@@ -505,6 +618,18 @@ export async function revokeSession(token: string): Promise<boolean> {
     await query(`DELETE FROM sessions WHERE token = $1`, [token]);
   } catch {}
   return true;
+}
+
+export async function revokeDeviceSessions(deviceId: string): Promise<void> {
+  if (!deviceId) return;
+  for (const [tok, sess] of Array.from(activeSessions.entries())) {
+    if (sess.deviceId === deviceId) {
+      activeSessions.delete(tok);
+    }
+  }
+  try {
+    await query(`DELETE FROM sessions WHERE device_id = $1`, [deviceId]);
+  } catch {}
 }
 
 export async function revokeAllUserSessions(userId: string): Promise<void> {

@@ -22,13 +22,10 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const mailboxes = await getAuthorizedMailboxes(auth.user);
     const isAdmin =
       normalizeRole(auth.user.role) === "Admin" || hasPermission(auth.user, "mail.manage_accounts");
 
-    let permissionsMatrix: any[] = [];
     let zohoConfig: { configured: boolean; redirectUri: string; accountsBase: string; mailBase: string } | null = null;
-
     if (isAdmin) {
       const cfg = getZohoConfig(req.nextUrl.origin);
       zohoConfig = {
@@ -37,22 +34,27 @@ export async function GET(req: NextRequest) {
         accountsBase: cfg.accountsBase,
         mailBase: cfg.mailBase,
       };
-      const permRes = await query(
-        `SELECT id, mailbox_id, subject_type, subject_value,
-                can_read, can_compose, can_send, can_reply_forward,
-                can_download_attachments, can_manage_folders, can_archive, can_trash, can_manage_labels,
-                assigned_by, updated_at
-         FROM mail_account_permissions
-         ORDER BY mailbox_id ASC, subject_type ASC, subject_value ASC`,
-        []
-      ).catch(() => ({ rows: [] }));
-      permissionsMatrix = permRes?.rows || [];
     }
+
+    const [mailboxes, permRes] = await Promise.all([
+      getAuthorizedMailboxes(auth.user),
+      isAdmin
+        ? query(
+            `SELECT id, mailbox_id, subject_type, subject_value,
+                    can_read, can_compose, can_send, can_reply_forward,
+                    can_download_attachments, can_manage_folders, can_archive, can_trash, can_manage_labels,
+                    assigned_by, updated_at
+             FROM mail_account_permissions
+             ORDER BY mailbox_id ASC, subject_type ASC, subject_value ASC`,
+            []
+          ).catch(() => ({ rows: [] }))
+        : Promise.resolve({ rows: [] }),
+    ]);
 
     return NextResponse.json({
       mailboxes,
       isAdmin,
-      permissions: permissionsMatrix,
+      permissions: permRes?.rows || [],
       zohoConfig,
     });
   } catch (err: any) {

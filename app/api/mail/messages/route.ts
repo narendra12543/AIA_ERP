@@ -859,22 +859,34 @@ export async function POST(req: NextRequest) {
       // Upload attachments to Zoho if present
       const uploadedAttachments: Array<{ storeName: string; attachmentName: string; attachmentPath: string }> = [];
       for (const att of rawAttachments) {
-        if (!att?.base64) continue;
+        if (!att?.base64) {
+          throw new Error(`Attachment "${String(att?.filename || "file")}" is missing binary content and cannot be sent.`);
+        }
+        const rawBase64 = String(att.base64).replace(/^data:[^;]+;base64,/, "").trim();
         const filename = String(att.filename || "attachment.pdf").replace(/[^\w.\- ()]/g, "_");
-        const buf = Buffer.from(String(att.base64), "base64");
+        const buf = Buffer.from(rawBase64, "base64");
+        if (buf.length === 0) {
+          throw new Error(`Attachment "${filename}" is empty and cannot be uploaded.`);
+        }
+        // Zoho Mail API requires raw binary uploads on /messages/attachments?fileName=... to use
+        // Content-Type: application/octet-stream (otherwise Zoho rejects with HTTP 415) and returns JSON metadata.
         const upRes = await zohoFetch(mailboxId, `/messages/attachments?fileName=${encodeURIComponent(filename)}`, {
           method: "POST",
           body: buf,
-          isBinary: true,
-          headers: { "Content-Type": String(att.contentType || "application/pdf") },
+          headers: {
+            "Content-Type": "application/octet-stream",
+            Accept: "application/json",
+          },
         });
-        if (upRes.data) {
-          uploadedAttachments.push({
-            storeName: String(upRes.data.storeName || ""),
-            attachmentName: String(upRes.data.attachmentName || filename),
-            attachmentPath: String(upRes.data.attachmentPath || ""),
-          });
+        const uploadedItem = Array.isArray(upRes.data) ? upRes.data[0] : upRes.data;
+        if (!uploadedItem?.storeName || !uploadedItem?.attachmentPath) {
+          throw new Error(`Zoho attachment upload did not return storage metadata for "${filename}".`);
         }
+        uploadedAttachments.push({
+          storeName: String(uploadedItem.storeName),
+          attachmentName: String(uploadedItem.attachmentName || filename),
+          attachmentPath: String(uploadedItem.attachmentPath),
+        });
       }
 
       const payload: Record<string, any> = {

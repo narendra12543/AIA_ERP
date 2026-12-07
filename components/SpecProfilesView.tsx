@@ -35,6 +35,58 @@ export default function SpecProfilesView({
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [newProfileName, setNewProfileName] = useState("");
   const [newProfileProduct, setNewProfileProduct] = useState("");
+  const hadDirtySpecRef = React.useRef(false);
+
+  React.useEffect(() => {
+    const dirtySpec = isSpecModalOpen && Boolean(specKey.trim() || specVal.trim());
+    const dirtyProf = isProfileModalOpen && Boolean(newProfileName.trim() || newProfileProduct.trim());
+    if (!dirtySpec && !dirtyProf) {
+      if (hadDirtySpecRef.current) {
+        hadDirtySpecRef.current = false;
+        void fetch("/api/drafts/recovery?module=spec_profile&recordKey=default", { method: "DELETE" }).catch(() => {});
+      }
+      return;
+    }
+    hadDirtySpecRef.current = true;
+    const t = setTimeout(() => {
+      void fetch("/api/drafts/recovery", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          module: "spec_profile",
+          recordKey: "default",
+          baseVersion: 1,
+          payload: {
+            selectedProfileName,
+            specModal: dirtySpec ? { editingKey, specKey, specVal } : null,
+            profileModal: dirtyProf ? { newProfileName, newProfileProduct } : null,
+          },
+        }),
+      }).catch(() => {});
+    }, 3000);
+    return () => clearTimeout(t);
+  }, [isSpecModalOpen, editingKey, specKey, specVal, isProfileModalOpen, newProfileName, newProfileProduct, selectedProfileName]);
+
+  React.useEffect(() => {
+    const handler = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (!detail || typeof detail !== "object") return;
+      if (detail.selectedProfileName) setSelectedProfileName(String(detail.selectedProfileName));
+      if (detail.specModal && typeof detail.specModal === "object") {
+        setEditingKey(detail.specModal.editingKey ?? null);
+        setSpecKey(String(detail.specModal.specKey || ""));
+        setSpecVal(String(detail.specModal.specVal || ""));
+        setIsSpecModalOpen(true);
+      }
+      if (detail.profileModal && typeof detail.profileModal === "object") {
+        setNewProfileName(String(detail.profileModal.newProfileName || ""));
+        setNewProfileProduct(String(detail.profileModal.newProfileProduct || ""));
+        setIsProfileModalOpen(true);
+      }
+    };
+    window.addEventListener("aven:restore-spec-profile", handler);
+    return () => window.removeEventListener("aven:restore-spec-profile", handler);
+  }, []);
 
   const isDark = theme === "dark";
   const cardBg = isDark ? "bg-[#101010] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]";

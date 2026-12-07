@@ -35,6 +35,9 @@ interface AdminSettingsViewProps {
   onOpenAuditLogs: () => void;
   oauthFeedback?: { status: string; message: string } | null;
   onClearOAuthFeedback?: () => void;
+  recoveredAdminPayload?: any;
+  onAdminRecoveryChange?: (payload: any | null) => void;
+  onClearRecoveredAdmin?: () => void;
 }
 
 function getAuthHeaders(): Record<string, string> {
@@ -59,6 +62,9 @@ export default function AdminSettingsView({
   onOpenAuditLogs,
   oauthFeedback,
   onClearOAuthFeedback,
+  recoveredAdminPayload,
+  onAdminRecoveryChange,
+  onClearRecoveredAdmin,
 }: AdminSettingsViewProps) {
   const isDark = theme === "dark";
   const [activeSection, setActiveSection] = useState<
@@ -122,11 +128,30 @@ export default function AdminSettingsView({
       const res = await fetch("/api/settings", { cache: "no-store", headers: getAuthHeaders() });
       const data = await res.json();
       if (res.ok) {
+        const nextSmtp = {
+          displayName: data.smtp?.displayName ?? "AVEN Industrial Automation",
+          senderEmail: data.smtp?.senderEmail ?? "",
+          replyTo: data.smtp?.replyTo ?? "",
+          defaultCc: normalizeRecipientInput(data.smtp?.defaultCc),
+          defaultBcc: normalizeRecipientInput(data.smtp?.defaultBcc),
+          signatureHtml: data.smtp?.signatureHtml ?? "",
+        };
+        baselineAdminRef.current = JSON.stringify({
+          displayName: nextSmtp.displayName,
+          senderEmail: nextSmtp.senderEmail,
+          replyTo: nextSmtp.replyTo,
+          defaultCc: nextSmtp.defaultCc,
+          defaultBcc: nextSmtp.defaultBcc,
+          signatureHtml: nextSmtp.signatureHtml,
+          defaultTone: data.ai?.defaultTone ?? "professional",
+          dailyLimit: data.ai?.dailyLimit ?? 50,
+          testRecipient: "",
+        });
         setSmtp((prev) => ({
           ...prev,
           ...data.smtp,
-          defaultCc: normalizeRecipientInput(data.smtp?.defaultCc),
-          defaultBcc: normalizeRecipientInput(data.smtp?.defaultBcc),
+          defaultCc: nextSmtp.defaultCc,
+          defaultBcc: nextSmtp.defaultBcc,
           password: data.smtp?.hasPassword ? "••••••••" : "",
         }));
         setAi((prev) => ({
@@ -148,6 +173,70 @@ export default function AdminSettingsView({
       setLoading(false);
     }
   }
+
+  const baselineAdminRef = React.useRef<string>("");
+  const hadDirtyAdminRef = React.useRef<boolean>(false);
+
+  React.useEffect(() => {
+    if (!onAdminRecoveryChange || loading || !baselineAdminRef.current) return;
+    // Strictly capture ONLY non-sensitive admin form edits (never SMTP passwords, API keys, or secrets)
+    const nonSecretPayload = {
+      displayName: smtp.displayName,
+      senderEmail: smtp.senderEmail,
+      replyTo: smtp.replyTo,
+      defaultCc: smtp.defaultCc,
+      defaultBcc: smtp.defaultBcc,
+      signatureHtml: smtp.signatureHtml,
+      defaultTone: ai.defaultTone,
+      dailyLimit: ai.dailyLimit,
+      testRecipient,
+    };
+    const serialized = JSON.stringify(nonSecretPayload);
+    if (serialized === baselineAdminRef.current) {
+      if (hadDirtyAdminRef.current) {
+        hadDirtyAdminRef.current = false;
+        onAdminRecoveryChange(null);
+      }
+      return;
+    }
+    hadDirtyAdminRef.current = true;
+    onAdminRecoveryChange({ activeSection, ...nonSecretPayload });
+  }, [
+    loading,
+    smtp.displayName,
+    smtp.senderEmail,
+    smtp.replyTo,
+    smtp.defaultCc,
+    smtp.defaultBcc,
+    smtp.signatureHtml,
+    ai.defaultTone,
+    ai.dailyLimit,
+    testRecipient,
+    onAdminRecoveryChange,
+  ]);
+
+  React.useEffect(() => {
+    if (!recoveredAdminPayload || typeof recoveredAdminPayload !== "object") return;
+    if (recoveredAdminPayload.activeSection) setActiveSection(recoveredAdminPayload.activeSection);
+    setSmtp((prev) => ({
+      ...prev,
+      ...(recoveredAdminPayload.displayName !== undefined ? { displayName: String(recoveredAdminPayload.displayName) } : {}),
+      ...(recoveredAdminPayload.senderEmail !== undefined ? { senderEmail: String(recoveredAdminPayload.senderEmail) } : {}),
+      ...(recoveredAdminPayload.replyTo !== undefined ? { replyTo: String(recoveredAdminPayload.replyTo) } : {}),
+      ...(recoveredAdminPayload.defaultCc !== undefined ? { defaultCc: String(recoveredAdminPayload.defaultCc) } : {}),
+      ...(recoveredAdminPayload.defaultBcc !== undefined ? { defaultBcc: String(recoveredAdminPayload.defaultBcc) } : {}),
+      ...(recoveredAdminPayload.signatureHtml !== undefined ? { signatureHtml: String(recoveredAdminPayload.signatureHtml) } : {}),
+    }));
+    setAi((prev) => ({
+      ...prev,
+      ...(recoveredAdminPayload.defaultTone !== undefined ? { defaultTone: String(recoveredAdminPayload.defaultTone) } : {}),
+      ...(recoveredAdminPayload.dailyLimit !== undefined ? { dailyLimit: Number(recoveredAdminPayload.dailyLimit) || 50 } : {}),
+    }));
+    if (recoveredAdminPayload.testRecipient !== undefined) {
+      setTestRecipient(String(recoveredAdminPayload.testRecipient));
+    }
+    onClearRecoveredAdmin?.();
+  }, [recoveredAdminPayload, onClearRecoveredAdmin]);
 
   useRegisterModuleRefresh("admin_settings", async () => {
     await loadSettings();

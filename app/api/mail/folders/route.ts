@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import { query, initDb } from "@/lib/db";
 import { authenticateRequest, logAudit } from "@/lib/auth";
 import { authorizeMailboxAction } from "@/lib/mail-auth";
@@ -66,18 +66,27 @@ export async function GET(req: NextRequest) {
       }));
     }
 
-    for (const f of folders) {
-      await query(
-        `INSERT INTO mail_folders_cache (id, mailbox_id, folder_id, folder_name, folder_type, unread_count, message_count, updated_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,NOW())
-         ON CONFLICT (mailbox_id, folder_id) DO UPDATE SET
-           folder_name = EXCLUDED.folder_name,
-           folder_type = EXCLUDED.folder_type,
-           unread_count = EXCLUDED.unread_count,
-           message_count = EXCLUDED.message_count,
-           updated_at = NOW()`,
-        [`${mailboxId}_${f.folderId}`, mailboxId, f.folderId, f.folderName, f.folderType, f.unreadCount, f.messageCount]
-      ).catch(() => {});
+    // Refresh folder cache cleanly via Next.js after() lifecycle (safe in Vercel serverless)
+    const syncCache = () =>
+      Promise.allSettled(
+        folders.map((f) =>
+          query(
+            `INSERT INTO mail_folders_cache (id, mailbox_id, folder_id, folder_name, folder_type, unread_count, message_count, updated_at)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,NOW())
+             ON CONFLICT (mailbox_id, folder_id) DO UPDATE SET
+               folder_name = EXCLUDED.folder_name,
+               folder_type = EXCLUDED.folder_type,
+               unread_count = EXCLUDED.unread_count,
+               message_count = EXCLUDED.message_count,
+               updated_at = NOW()`,
+            [`${mailboxId}_${f.folderId}`, mailboxId, f.folderId, f.folderName, f.folderType, f.unreadCount, f.messageCount]
+          )
+        )
+      );
+    try {
+      after(syncCache);
+    } catch {
+      void syncCache();
     }
 
     return NextResponse.json({

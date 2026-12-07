@@ -25,6 +25,12 @@ const WorkspaceFallback = () => (
 
 const Overview = dynamic(() => import("../components/Overview"), { loading: WorkspaceFallback });
 const QuotationSystem = dynamic(() => import("../components/QuotationSystem"), { loading: WorkspaceFallback });
+import {
+  WorkspaceRecoveryScheduler,
+  fetchRecoverySnapshots,
+  type DraftSaveStatus,
+  type RecoverySnapshotRecord,
+} from "../lib/draft-recovery";
 const PurchaseOrdersWorkspace = dynamic(() => import("../components/PurchaseOrdersWorkspace"), { loading: WorkspaceFallback });
 const FinanceOperationsView = dynamic(() => import("../components/FinanceOperationsView"), { loading: WorkspaceFallback });
 const StaffPortalView = dynamic(() => import("../components/StaffPortalView"), { loading: WorkspaceFallback });
@@ -115,6 +121,84 @@ export default function Home() {
   const [sessionExpiredMsg, setSessionExpiredMsg] = useState<string>("");
   const [sessionSecondsLeft, setSessionSecondsLeft] = useState<number>(1200);
   const [showSessionWarning, setShowSessionWarning] = useState<boolean>(false);
+  const [showPreExpiryNotice, setShowPreExpiryNotice] = useState<boolean>(false);
+
+  // Automatic Server-Backed Workspace Recovery State
+  const [draftSaveStatus, setDraftSaveStatus] = useState<DraftSaveStatus>("idle");
+  const [draftLastSavedAt, setDraftLastSavedAt] = useState<string | null>(null);
+  const [draftStatusDetail, setDraftStatusDetail] = useState<string | null>(null);
+  const [pendingRecoverySnapshots, setPendingRecoverySnapshots] = useState<RecoverySnapshotRecord[]>([]);
+  const [recoveredMailPayload, setRecoveredMailPayload] = useState<any | null>(null);
+  const [recoveredExpensePayload, setRecoveredExpensePayload] = useState<any | null>(null);
+  const [recoveredFinancePayload, setRecoveredFinancePayload] = useState<any | null>(null);
+  const [recoveredAdminPayload, setRecoveredAdminPayload] = useState<any | null>(null);
+  const recoveryLoadedRef = useRef<boolean>(false);
+  const recoverySchedulerRef = useRef<WorkspaceRecoveryScheduler | null>(null);
+
+  if (!recoverySchedulerRef.current) {
+    recoverySchedulerRef.current = new WorkspaceRecoveryScheduler((status, savedAt, detail) => {
+      setDraftSaveStatus(status);
+      setDraftLastSavedAt(savedAt);
+      setDraftStatusDetail(detail ?? null);
+    });
+  }
+
+  const refreshRecoverySnapshots = useCallback(async () => {
+    if (recoveryLoadedRef.current) return;
+    recoveryLoadedRef.current = true;
+    const snaps = await fetchRecoverySnapshots();
+    if (snaps.length > 0) {
+      setPendingRecoverySnapshots(snaps);
+    }
+  }, []);
+
+  const handleComposeRecoveryChange = useCallback((payload: any | null) => {
+    if (!payload) {
+      void recoverySchedulerRef.current?.discardSnapshot("mail", "default");
+    } else {
+      recoverySchedulerRef.current?.scheduleSave("mail", "default", payload, 1);
+    }
+  }, []);
+
+  const handleClearRecoveredMail = useCallback(() => {
+    setRecoveredMailPayload(null);
+  }, []);
+
+  const handleExpenseRecoveryChange = useCallback((payload: any | null) => {
+    if (!payload) {
+      void recoverySchedulerRef.current?.discardSnapshot("expense_form", "default");
+    } else {
+      recoverySchedulerRef.current?.scheduleSave("expense_form", "default", payload, 1);
+    }
+  }, []);
+
+  const handleClearRecoveredExpense = useCallback(() => {
+    setRecoveredExpensePayload(null);
+  }, []);
+
+  const handleFinanceRecoveryChange = useCallback((payload: any | null) => {
+    if (!payload) {
+      void recoverySchedulerRef.current?.discardSnapshot("finance_form", "default");
+    } else {
+      recoverySchedulerRef.current?.scheduleSave("finance_form", "default", payload, 1);
+    }
+  }, []);
+
+  const handleClearRecoveredFinance = useCallback(() => {
+    setRecoveredFinancePayload(null);
+  }, []);
+
+  const handleAdminRecoveryChange = useCallback((payload: any | null) => {
+    if (!payload) {
+      void recoverySchedulerRef.current?.discardSnapshot("admin_form", "default");
+    } else {
+      recoverySchedulerRef.current?.scheduleSave("admin_form", "default", payload, 1);
+    }
+  }, []);
+
+  const handleClearRecoveredAdmin = useCallback(() => {
+    setRecoveredAdminPayload(null);
+  }, []);
 
   // Dedicated PO Vendors state - strictly separated from customer/client database
   const [vendors, setVendors] = useState<Vendor[]>(initialData.vendors || initialVendors);
@@ -150,37 +234,55 @@ export default function Home() {
   // PDF Export Status
   const [exportStatus, setExportStatus] = useState<string>("");
   const loadPersistentInFlightRef = useRef<Promise<void> | null>(null);
+  const quotesLoadedRef = useRef<boolean>(false);
+  const vendorsLoadedRef = useRef<boolean>(false);
   const specsLoadedRef = useRef<boolean>(false);
   const usersLoadedRef = useRef<boolean>(false);
 
   // Helper to load persistent records from API with tab-scoped token (deduplicated & view-aware)
-  async function loadPersistentData(token?: string, userObj?: User | null) {
+  async function loadPersistentData(token?: string, userObj?: User | null, targetView?: AppView) {
     if (loadPersistentInFlightRef.current) {
       return loadPersistentInFlightRef.current;
     }
 
     const runLoad = async () => {
+      recoverySchedulerRef.current?.setEnabled(true);
+      void refreshRecoverySnapshots();
       const headers: HeadersInit = token ? { "x-tab-session": token } : {};
       const targetUser = userObj ?? currentUser;
       const role = targetUser ? normalizeRole(targetUser.role) : "";
+      const resolvedView = targetView || currentView;
+      const viewNeedsQuotes =
+        resolvedView === "overview" ||
+        resolvedView === "quotation" ||
+        resolvedView === "purchase_orders" ||
+        resolvedView === "finance";
+      const viewNeedsVendors =
+        resolvedView === "overview" ||
+        resolvedView === "quotation" ||
+        resolvedView === "purchase_orders";
+
       const allowQuotes =
-        !targetUser ||
-        hasPermission(targetUser, "quotations.view_all") ||
-        hasPermission(targetUser, "quotations.view_own");
+        (!targetUser ||
+          hasPermission(targetUser, "quotations.view_all") ||
+          hasPermission(targetUser, "quotations.view_own")) &&
+        viewNeedsQuotes;
       const allowVendors =
-        !targetUser ||
-        role === "Admin" ||
-        hasPermission(targetUser, "purchase_order.create") ||
-        hasPermission(targetUser, "purchase_order.view_all") ||
-        hasPermission(targetUser, "purchase_order.view_own") ||
-        hasPermission(targetUser, "purchase_order.approve") ||
-        hasPermission(targetUser, "quotations.view_all");
+        (!targetUser ||
+          role === "Admin" ||
+          hasPermission(targetUser, "purchase_order.create") ||
+          hasPermission(targetUser, "purchase_order.view_all") ||
+          hasPermission(targetUser, "purchase_order.view_own") ||
+          hasPermission(targetUser, "purchase_order.approve") ||
+          hasPermission(targetUser, "quotations.view_all")) &&
+        viewNeedsVendors;
 
       await Promise.allSettled([
         ...(allowQuotes
           ? [
               (async () => {
                 try {
+                  quotesLoadedRef.current = true;
                   const qRes = await fetch("/api/quotes", { headers });
                   if (qRes.ok) {
                     const qData = await qRes.json();
@@ -193,6 +295,7 @@ export default function Home() {
                     }
                   }
                 } catch (e) {
+                  quotesLoadedRef.current = false;
                   console.warn("Could not load quotes from API", e);
                 }
               })(),
@@ -213,12 +316,14 @@ export default function Home() {
           ? [
               (async () => {
                 try {
+                  vendorsLoadedRef.current = true;
                   const vRes = await fetch("/api/vendors", { headers });
                   if (vRes.ok) {
                     const vData = await vRes.json();
                     if (Array.isArray(vData) && vData.length > 0) setVendors(vData);
                   }
                 } catch (e) {
+                  vendorsLoadedRef.current = false;
                   console.warn("Could not load vendors from API", e);
                 }
               })(),
@@ -234,7 +339,7 @@ export default function Home() {
     return p;
   }
 
-  // Lazy-load spec profiles and users only when entering a workspace that uses them
+  // Lazy-load heavy datasets (quotes, vendors, spec profiles, users) only when entering views that use them
   useEffect(() => {
     if (!currentUser || mustChangePassword) return;
     let token = "";
@@ -243,6 +348,48 @@ export default function Home() {
       if (raw) token = JSON.parse(raw)?.token || "";
     } catch {}
     const headers: HeadersInit = token ? { "x-tab-session": token } : {};
+    const role = normalizeRole(currentUser.role);
+
+    if (
+      (currentView === "overview" || currentView === "quotation" || currentView === "purchase_orders" || currentView === "finance") &&
+      !quotesLoadedRef.current &&
+      (hasPermission(currentUser, "quotations.view_all") || hasPermission(currentUser, "quotations.view_own"))
+    ) {
+      quotesLoadedRef.current = true;
+      fetch("/api/quotes", { headers })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((qData) => {
+          if (Array.isArray(qData) && qData.length > 0) {
+            persistedQuoteIdsRef.current = new Set(qData.map((q: any) => String(q.id || "")).filter(Boolean));
+            setQuotations(qData);
+            setCurrentQuote(qData[0]);
+          }
+        })
+        .catch(() => {
+          quotesLoadedRef.current = false;
+        });
+    }
+
+    if (
+      (currentView === "overview" || currentView === "quotation" || currentView === "purchase_orders") &&
+      !vendorsLoadedRef.current &&
+      (role === "Admin" ||
+        hasPermission(currentUser, "purchase_order.create") ||
+        hasPermission(currentUser, "purchase_order.view_all") ||
+        hasPermission(currentUser, "purchase_order.view_own") ||
+        hasPermission(currentUser, "purchase_order.approve") ||
+        hasPermission(currentUser, "quotations.view_all"))
+    ) {
+      vendorsLoadedRef.current = true;
+      fetch("/api/vendors", { headers })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((vData) => {
+          if (Array.isArray(vData) && vData.length > 0) setVendors(vData);
+        })
+        .catch(() => {
+          vendorsLoadedRef.current = false;
+        });
+    }
 
     if (
       currentView === "quotation" &&
@@ -317,7 +464,11 @@ export default function Home() {
                   const left = Math.max(0, Math.floor((serverExpiresMs - Date.now()) / 1000));
                   setSessionSecondsLeft(left);
                   if (!data.mustChangePassword) {
-                    loadPersistentData(tabSession.token, data.user);
+                    const initialRestoredView =
+                      hadMailOauth && (data.user.role || "").toUpperCase() === "ADMIN"
+                        ? "settings"
+                        : currentView;
+                    loadPersistentData(tabSession.token, data.user, initialRestoredView);
                     if (hadMailOauth && (data.user.role || "").toUpperCase() === "ADMIN") {
                       setCurrentView("settings");
                     }
@@ -352,9 +503,11 @@ export default function Home() {
   // Server/Client Fixed Session Expiry from Login (Non-resetting)
   // ADMIN: 20 minutes (1200s), USER: 15 minutes (900s)
   // Per Master Prompt Section 10: Fixed session deadline. Do NOT reset on mouse movement, scrolling, typing or activity.
+  // Auto-logout countdown & 5-minute warning + 2-minute pre-expiry draft flush (preserves exact session timeout)
   useEffect(() => {
     if (!currentUser || !sessionExpiresAt) return;
     let warningFired = false;
+    let preExpiryFlushFired = false;
 
     const timer = setInterval(() => {
       const now = Date.now();
@@ -368,9 +521,17 @@ export default function Home() {
         setTimeout(() => setShowSessionWarning(false), 5000);
       }
 
+      // 2-minute pre-expiry intelligent draft flush (never alters or extends sessionExpiresAt)
+      if (left <= 120 && left > 0 && !preExpiryFlushFired) {
+        preExpiryFlushFired = true;
+        setShowPreExpiryNotice(true);
+        void recoverySchedulerRef.current?.flushAll({ keepalive: true, timeoutMs: 2500 });
+      }
+
       // Auto-logout on expiry
       if (left <= 0) {
         clearInterval(timer);
+        setShowPreExpiryNotice(false);
         handleLogout("Your session has expired. For enterprise security, please sign in again.");
       }
     }, 1000);
@@ -506,6 +667,11 @@ export default function Home() {
         if (resolvedId) persistedQuoteIdsRef.current.add(resolvedId);
         setQuoteConflict(null);
         quoteDirtyRef.current = false;
+        void recoverySchedulerRef.current?.discardSnapshot("quotation", resolvedId || quote.id);
+        recoverySchedulerRef.current?.seedSavedHash("quotation", resolvedId || quote.id, {
+          quote,
+          recordId: resolvedId || quote.id,
+        });
 
         const syncedQuote: Quotation = {
           ...quote,
@@ -850,7 +1016,8 @@ export default function Home() {
     }
   ) {
     setCurrentUser(user);
-    setCurrentView(defaultViewForRole(user));
+    const nextDefaultView = defaultViewForRole(user);
+    setCurrentView(nextDefaultView);
     const forcedChange = Boolean(sessionInfo?.mustChangePassword || user.must_change_password);
     setMustChangePassword(forcedChange);
     setPasswordExpiresAt(sessionInfo?.passwordExpiresAt || user.password_expires_at || null);
@@ -874,11 +1041,26 @@ export default function Home() {
       localStorage.removeItem("aven_current_user");
     }
     if (!forcedChange) {
-      loadPersistentData(token, user);
+      loadPersistentData(token, user, nextDefaultView);
     }
   }
 
   async function handleLogout(reason?: string) {
+    const isExpiredAuto = typeof reason === "string" && reason.toLowerCase().includes("expired");
+    recoverySchedulerRef.current?.setEnabled(false);
+    if (!isExpiredAuto && currentUser) {
+      await recoverySchedulerRef.current?.flushAll({ keepalive: true, timeoutMs: 1800 });
+    }
+    recoveryLoadedRef.current = false;
+    setPendingRecoverySnapshots([]);
+    setRecoveredMailPayload(null);
+    setRecoveredExpensePayload(null);
+    setRecoveredFinancePayload(null);
+    setRecoveredAdminPayload(null);
+    setDraftStatusDetail(null);
+    setShowPreExpiryNotice(false);
+    setDraftSaveStatus("idle");
+    setDraftLastSavedAt(null);
     setCurrentUser(null);
     setSessionExpiresAt(null);
     setMustChangePassword(false);
@@ -1115,6 +1297,7 @@ export default function Home() {
         }}
         availableUsers={users}
         theme={theme}
+        onToggleTheme={() => handleToggleTheme(theme === "dark" ? "light" : "dark")}
         sessionMessage={sessionExpiredMsg}
       />
     );
@@ -1403,6 +1586,140 @@ export default function Home() {
             </div>
           )}
 
+          {/* 2-Minute Pre-Expiry Draft Protection Banner */}
+          {showPreExpiryNotice && (
+            <div className="mx-3 sm:mx-6 mt-3 px-4 py-2 rounded-[8px] bg-[#F5F5F5] dark:bg-[#181818] border border-[#DADADA] dark:border-[#363636] text-[#080808] dark:text-[#FFFFFF] text-[12px] flex items-center justify-between gap-2 no-print">
+              <span>
+                <strong className="font-semibold">Session ending soon (&lt; 2 min):</strong> Unsaved workspace drafts have been secured for recovery on next sign-in.
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowPreExpiryNotice(false)}
+                className="text-xs opacity-70 hover:opacity-100 cursor-pointer px-1.5"
+                aria-label="Dismiss notice"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
+          {/* Subtle Auto-Draft Status Pill (only shown when active/offline/error) */}
+          {draftSaveStatus !== "idle" && (
+            <div className="mx-3 sm:mx-6 mt-2 flex justify-end no-print" aria-live="polite">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-[#DADADA] dark:border-[#363636] bg-[#FFFFFF] dark:bg-[#101010] text-[10px] text-[#525252] dark:text-[#B5B5B5]">
+                {draftSaveStatus === "saving"
+                  ? "Saving workspace draft…"
+                  : draftSaveStatus === "saved"
+                    ? `Draft protected${draftLastSavedAt ? ` · ${new Date(draftLastSavedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}`
+                    : draftSaveStatus === "partial"
+                      ? draftStatusDetail || "Draft text saved; oversized attachment(s) omitted"
+                      : draftSaveStatus === "offline"
+                        ? draftStatusDetail || "Offline — draft pending sync"
+                        : draftStatusDetail || "Draft sync warning — retrying"}
+              </span>
+            </div>
+          )}
+
+          {/* Automatic Workspace Recovery Banner after Re-Login */}
+          {pendingRecoverySnapshots.length > 0 && (
+            <div
+              data-testid="workspace-recovery-banner"
+              className="mx-3 sm:mx-6 mt-3 px-4 py-3 rounded-[8px] bg-[#FFFFFF] dark:bg-[#101010] border border-[#080808]/25 dark:border-[#FFFFFF]/25 text-[#080808] dark:text-[#FFFFFF] text-[12px] leading-[18px] flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm no-print"
+            >
+              <div className="space-y-1">
+                <div className="font-semibold">
+                  Unsaved Workspace Drafts Available ({pendingRecoverySnapshots.length})
+                </div>
+                <div className="text-[11px] text-[#525252] dark:text-[#B5B5B5] flex flex-wrap items-center gap-1.5">
+                  <span>Modules:</span>
+                  {pendingRecoverySnapshots.map((snap) => (
+                    <span
+                      key={snap.id}
+                      className="px-2 py-0.5 rounded border border-[#DADADA] dark:border-[#363636] bg-[#F5F5F5] dark:bg-[#181818] text-[10px] font-medium"
+                    >
+                      {snap.module === "quotation"
+                        ? "aQuote"
+                        : snap.module === "mail"
+                          ? "aMail"
+                          : snap.module === "purchase_order"
+                            ? "aPurchase"
+                            : snap.module === "finance_form"
+                              ? "aFinance"
+                              : snap.module === "expense_form"
+                                ? "aExpense"
+                                : snap.module === "spec_profile"
+                                  ? "Spec Profiles"
+                                  : snap.module === "admin_form"
+                                    ? "aAdmin"
+                                    : snap.module}
+                      {snap.conflict ? " (Conflict Detected)" : ""}
+                    </span>
+                  ))}
+                </div>
+                {pendingRecoverySnapshots.some((s) => s.conflict && s.conflictReason) && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                    Notice: {pendingRecoverySnapshots.find((s) => s.conflict)?.conflictReason}
+                  </p>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    let targetView: AppView | null = null;
+                    for (const snap of pendingRecoverySnapshots) {
+                      if (snap.module === "quotation" && snap.payload?.quote) {
+                        quoteDirtyRef.current = true;
+                        setCurrentQuote(snap.payload.quote);
+                        if (!targetView) targetView = "quotation";
+                      } else if (snap.module === "mail" && snap.payload?.tabs) {
+                        setRecoveredMailPayload(snap.payload);
+                        if (!targetView) targetView = "mail";
+                      } else if (snap.module === "purchase_order" && snap.payload?.po) {
+                        setWorkspacePoData(snap.payload.po);
+                        if (!targetView) targetView = "purchase_orders";
+                      } else if (snap.module === "expense_form" && snap.payload) {
+                        setRecoveredExpensePayload(snap.payload);
+                        setStaffTab("add_expense");
+                        if (!targetView) targetView = "staff_portal";
+                      } else if (snap.module === "finance_form" && snap.payload) {
+                        setRecoveredFinancePayload(snap.payload);
+                        if (!targetView) targetView = "finance";
+                      } else if (snap.module === "admin_form" && snap.payload) {
+                        setRecoveredAdminPayload(snap.payload);
+                        if (!targetView) targetView = "settings";
+                      } else if (snap.module === "spec_profile" && snap.payload) {
+                        if (!targetView) targetView = "quotation";
+                        setTimeout(() => {
+                          if (typeof window !== "undefined") {
+                            window.dispatchEvent(
+                              new CustomEvent("aven:restore-spec-profile", { detail: snap.payload })
+                            );
+                          }
+                        }, 300);
+                      }
+                    }
+                    setPendingRecoverySnapshots([]);
+                    if (targetView) setCurrentView(targetView);
+                  }}
+                  className="px-3.5 py-1.5 rounded-[6px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] font-semibold text-xs cursor-pointer"
+                >
+                  Restore Workspace
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setPendingRecoverySnapshots([]);
+                    await recoverySchedulerRef.current?.discardSnapshot();
+                  }}
+                  className="px-3 py-1.5 rounded-[6px] border border-[#DADADA] dark:border-[#363636] text-xs font-medium cursor-pointer"
+                >
+                  Discard
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Quotation Optimistic Concurrency Conflict Banner */}
           {quoteConflict && (
             <div className="mx-3 sm:mx-6 mt-3 px-3 py-2 rounded-[8px] bg-[#F5F5F5] dark:bg-[#181818] border border-[#DADADA] dark:border-[#363636] text-[#080808] dark:text-[#FFFFFF] text-[12px] leading-[18px] flex flex-col sm:flex-row sm:items-center justify-between gap-2 no-print">
@@ -1496,7 +1813,18 @@ export default function Home() {
                 allQuotations={quotations}
                 currentQuote={currentQuote}
                 poData={workspacePoData}
-                setPoData={setWorkspacePoData}
+                setPoData={(updater) => {
+                  setWorkspacePoData((prev) => {
+                    const next = typeof updater === "function" ? updater(prev) : updater;
+                    recoverySchedulerRef.current?.scheduleSave(
+                      "purchase_order",
+                      next.id || "current",
+                      { po: next, recordId: next.id, loadedUpdatedAt: (next as any).updated_at || null },
+                      1
+                    );
+                    return next;
+                  });
+                }}
                 currentUser={currentUser}
                 onOpenVendorModal={() => setIsVendorModalOpen(true)}
                 onPrintPo={(po) => {
@@ -1522,6 +1850,9 @@ export default function Home() {
                 currentUser={currentUser}
                 quotations={quotations}
                 theme={theme}
+                recoveredFinancePayload={recoveredFinancePayload}
+                onClearRecoveredFinance={handleClearRecoveredFinance}
+                onFinanceRecoveryChange={handleFinanceRecoveryChange}
                 onOpenAddEmployee={
                   hasPermission(currentUser, "users.manage")
                     ? () => {
@@ -1539,6 +1870,9 @@ export default function Home() {
                 theme={theme}
                 activeTab={staffTab}
                 onTabChange={(t) => setStaffTab(t)}
+                recoveredExpensePayload={recoveredExpensePayload}
+                onClearRecoveredExpense={handleClearRecoveredExpense}
+                onExpenseRecoveryChange={handleExpenseRecoveryChange}
               />
             </div>
           ) : effectiveView === "mail" ? (
@@ -1552,6 +1886,9 @@ export default function Home() {
                 vendors={vendors}
                 composeSeed={mailSeed}
                 onClearSeed={() => setMailSeed(null)}
+                recoveredMailPayload={recoveredMailPayload}
+                onClearRecoveredMail={handleClearRecoveredMail}
+                onComposeRecoveryChange={handleComposeRecoveryChange}
                 onOpenAdminSettings={
                   (currentUser.role || "").toUpperCase() === "ADMIN"
                     ? () => setCurrentView("settings")
@@ -1565,6 +1902,9 @@ export default function Home() {
                 theme={theme}
                 currentUser={currentUser}
                 company={company}
+                recoveredAdminPayload={recoveredAdminPayload}
+                onClearRecoveredAdmin={handleClearRecoveredAdmin}
+                onAdminRecoveryChange={handleAdminRecoveryChange}
                 onOpenUserManagement={() => {
                   refreshUsers();
                   setIsUserModalOpen(true);
@@ -1624,6 +1964,16 @@ export default function Home() {
                   onUpdateQuote={(q) => {
                     quoteDirtyRef.current = q.id === currentQuote.id || q.quotation_no === currentQuote.quotation_no;
                     setCurrentQuote(q);
+                    recoverySchedulerRef.current?.scheduleSave(
+                      "quotation",
+                      q.id || "current",
+                      {
+                        quote: q,
+                        recordId: q.id,
+                        loadedUpdatedAt: (q as any).updated_at || null,
+                      },
+                      Number((q as any).version || 1)
+                    );
                   }}
                   onSaveQuote={handleSaveQuotation}
                   onNewQuote={handleNewQuotation}
