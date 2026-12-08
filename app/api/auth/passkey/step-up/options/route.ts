@@ -19,7 +19,7 @@ const ALLOWED_STEPUP_PURPOSES = new Set([
 ]);
 
 export async function POST(req: NextRequest) {
-  const auth = await authenticateRequest(req, { allowPasswordChangeOnly: false });
+  const auth = await authenticateRequest(req, { allowPasswordChangeOnly: false, allowOnboardingOnly: true });
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }

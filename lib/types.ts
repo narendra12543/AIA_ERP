@@ -144,6 +144,9 @@ export interface User {
   status?: string;
   approval_status?: string;
   mfa_enabled?: boolean;
+  onboarding_required?: boolean;
+  onboarding_status?: string;
+  employee_id?: string | null;
   active?: boolean;
   password?: string;
   permissions?: string[];

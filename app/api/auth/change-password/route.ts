@@ -18,7 +18,7 @@ import {
 import { evaluateTrustedDevice } from "@/lib/device-trust";
 
 export async function POST(req: NextRequest) {
-  const auth = await authenticateRequest(req, { allowPasswordChangeOnly: true });
+  const auth = await authenticateRequest(req, { allowPasswordChangeOnly: true, allowOnboardingOnly: true });
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
@@ -115,6 +115,11 @@ export async function POST(req: NextRequest) {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + policyDays * 24 * 60 * 60 * 1000);
 
+    const onboardingRequired = Boolean(userRow.onboarding_required);
+    const nextOnboardingStatus = onboardingRequired && (!userRow.onboarding_status || ["Invitation Pending", "Invitation Sent", "Invitation Delivery Failed"].includes(userRow.onboarding_status))
+      ? "Password Configured"
+      : userRow.onboarding_status || "Legacy_Exempt";
+
     await query(
       `UPDATE users
        SET password = $1,
@@ -122,12 +127,14 @@ export async function POST(req: NextRequest) {
            password_expires_at = $3,
            must_change_password = false,
            password_history = $4,
+           onboarding_password_set_at = COALESCE(onboarding_password_set_at, NOW()),
+           onboarding_status = $5,
            updated_at = NOW()
-       WHERE id = $5`,
-      [newHash, now.toISOString(), expiresAt.toISOString(), JSON.stringify(updatedHistory), session.userId]
+       WHERE id = $6`,
+      [newHash, now.toISOString(), expiresAt.toISOString(), JSON.stringify(updatedHistory), nextOnboardingStatus, session.userId]
     );
 
-    // Revoke all previous sessions across all devices/tabs and issue a fresh full session bound to this verified device
+    // Revoke all previous sessions across all devices/tabs and issue a fresh session bound to this verified device
     await revokeAllUserSessions(session.userId);
 
     const newSession = await createSession(
@@ -142,6 +149,8 @@ export async function POST(req: NextRequest) {
       },
       {
         mustChangePassword: false,
+        onboardingRequired,
+        onboardingStatus: nextOnboardingStatus,
         passwordExpiresAt: expiresAt.toISOString(),
         mfaVerified: Boolean(userRow.mfa_enabled),
         deviceVerified: true,
@@ -162,10 +171,14 @@ export async function POST(req: NextRequest) {
     const res = NextResponse.json({
       success: true,
       passwordExpiresAt: expiresAt.toISOString(),
+      onboardingRequired,
+      onboardingStatus: nextOnboardingStatus,
       session: {
         token: newSession.token,
         expiresAt: newSession.expiresAt.toISOString(),
         mustChangePassword: false,
+        onboardingRequired,
+        onboardingStatus: nextOnboardingStatus,
         passwordExpiresAt: expiresAt.toISOString(),
       },
     });

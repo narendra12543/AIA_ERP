@@ -19,6 +19,11 @@ import {
   Ban,
   History,
   Eye,
+  Send,
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  RotateCcw,
 } from "lucide-react";
 import { User } from "../lib/types";
 import {
@@ -62,6 +67,24 @@ export default function UserManagementModal({
   const [actionError, setActionError] = useState("");
   const [actionSuccess, setActionSuccess] = useState("");
   const [busy, setBusy] = useState(false);
+
+  // Employee Onboarding & Zoho Invitation state
+  const [userFilter, setUserFilter] = useState<"all" | "pending" | "completed">("all");
+  const [createMode, setCreateMode] = useState<"invite" | "legacy_password">("invite");
+  const [inviteMailboxes, setInviteMailboxes] = useState<any[]>([]);
+  const [selectedSenderMailboxId, setSelectedSenderMailboxId] = useState<string>("");
+  const [onboardingRoles, setOnboardingRoles] = useState<any[]>([]);
+  const [stepUpValid, setStepUpValid] = useState<boolean>(false);
+  const [adminStepUpPassword, setAdminStepUpPassword] = useState<string>("");
+  const [adminStepUpTotp, setAdminStepUpTotp] = useState<string>("");
+  const [emailPreview, setEmailPreview] = useState<{ subject: string; html: string; senderEmail: string } | null>(null);
+  const [inviteActionUser, setInviteActionUser] = useState<{
+    user: User;
+    mode: "resend" | "revoke" | "recovery";
+  } | null>(null);
+  const [recoveryResetMfa, setRecoveryResetMfa] = useState(true);
+  const [recoveryResetPasskeys, setRecoveryResetPasskeys] = useState(true);
+  const [recoverySendEmail, setRecoverySendEmail] = useState(true);
 
   // Compact Admin Mailbox Access Management state
   const [modalTab, setModalTab] = useState<"users" | "mailboxes">("users");
@@ -155,7 +178,30 @@ export default function UserManagementModal({
     }
   }
 
+  async function loadOnboardingMeta() {
+    try {
+      const res = await fetch("/api/users/onboarding", {
+        cache: "no-store",
+        credentials: "same-origin",
+        headers: getAuthHeaders(),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const mbx = Array.isArray(json.mailboxes) ? json.mailboxes : [];
+        setInviteMailboxes(mbx);
+        if (!selectedSenderMailboxId && mbx[0]?.id) {
+          setSelectedSenderMailboxId(mbx[0].id);
+        }
+        if (Array.isArray(json.roles)) setOnboardingRoles(json.roles);
+        setStepUpValid(Boolean(json.stepUpValid));
+      }
+    } catch {}
+  }
+
   useEffect(() => {
+    if (isOpen) {
+      void loadOnboardingMeta();
+    }
     if (isOpen && modalTab === "mailboxes") {
       void loadMailboxMeta();
     }
@@ -175,8 +221,176 @@ export default function UserManagementModal({
     };
   }
 
+  async function handlePreviewOnboardingEmail(opts?: { targetUserId?: string; mailboxId?: string }) {
+    setActionError("");
+    setBusy(true);
+    try {
+      const res = await fetch("/api/users/onboarding", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          action: "preview_email",
+          targetUserId: opts?.targetUserId || undefined,
+          senderMailboxId: opts?.mailboxId || selectedSenderMailboxId || undefined,
+          name: name || "New Employee",
+          email: email || "employee@avenautomation.in",
+          role,
+          department: department.trim() || undefined,
+          designation: designation.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setActionError(data.error || "Unable to preview Welcome Email.");
+      } else {
+        setEmailPreview({
+          subject: data.subject,
+          html: data.html,
+          senderEmail: data.senderEmail,
+        });
+      }
+    } catch {
+      setActionError("Network error while building Welcome Email preview.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCreateOnboardingInvite(sendEmail: boolean) {
+    setActionError("");
+    setActionSuccess("");
+    if (!name.trim() || !email.trim()) {
+      setActionError("Employee full name and work email are required.");
+      return;
+    }
+    if (sendEmail && !selectedSenderMailboxId) {
+      setActionError("Select an authorized Zoho sender mailbox before sending an invitation.");
+      return;
+    }
+    if (!stepUpValid && !adminStepUpPassword) {
+      setActionError("Confirm your Admin password for step-up authorization.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch("/api/users/onboarding", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          action: "create_invite",
+          name: name.trim(),
+          email: email.trim().toLowerCase(),
+          role,
+          designation: designation.trim() || undefined,
+          department: department.trim() || undefined,
+          joiningDate: joiningDate || undefined,
+          sendEmail,
+          senderMailboxId: selectedSenderMailboxId || undefined,
+          adminPassword: adminStepUpPassword || undefined,
+          adminTotpCode: adminStepUpTotp || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setActionError(data.error || "Failed to create employee invitation.");
+      } else {
+        setStepUpValid(true);
+        setAdminStepUpPassword("");
+        setAdminStepUpTotp("");
+        if (sendEmail && data.emailDelivery && !data.emailDelivery.success) {
+          setActionSuccess(
+            `Employee created (${data.employeeId || email}), but Zoho delivery failed (${data.emailDelivery.error || "error"}). You can safely retry Send Invitation from the list below.`
+          );
+        } else {
+          setActionSuccess(
+            sendEmail
+              ? `Employee ${email} created (${data.employeeId || "ID assigned"}) & activation invitation sent via Zoho.`
+              : `Invited employee ${email} created (${data.employeeId || "ID assigned"}). Send invitation when ready.`
+          );
+        }
+        setName("");
+        setEmail("");
+        setPassword("");
+        setDesignation("");
+        setDepartment("");
+        setJoiningDate("");
+        setShowAddForm(false);
+        onRefreshUsers();
+        void loadOnboardingMeta();
+      }
+    } catch {
+      setActionError("Network error while creating employee invitation.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitInviteUserAction(e: React.FormEvent) {
+    e.preventDefault();
+    if (!inviteActionUser) return;
+    if (!stepUpValid && !adminStepUpPassword) {
+      setActionError("Confirm your Admin password to authorize this onboarding operation.");
+      return;
+    }
+    setActionError("");
+    setActionSuccess("");
+    setBusy(true);
+    const { user: target, mode } = inviteActionUser;
+    const actionName =
+      mode === "resend"
+        ? "resend_invite"
+        : mode === "revoke"
+        ? "revoke_invite"
+        : "admin_reset_onboarding";
+
+    try {
+      const res = await fetch("/api/users/onboarding", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          action: actionName,
+          targetUserId: target.id,
+          senderMailboxId: selectedSenderMailboxId || undefined,
+          adminPassword: adminStepUpPassword || undefined,
+          adminTotpCode: adminStepUpTotp || undefined,
+          resetMfa: recoveryResetMfa,
+          resetPasskeys: recoveryResetPasskeys,
+          sendEmail: recoverySendEmail,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setActionError(data.error || "Onboarding action failed.");
+      } else {
+        setStepUpValid(true);
+        setAdminStepUpPassword("");
+        setAdminStepUpTotp("");
+        setInviteActionUser(null);
+        setActionSuccess(
+          mode === "resend"
+            ? `Fresh single-use activation email sent to ${target.email}.`
+            : mode === "revoke"
+            ? `Pending invitations revoked for ${target.email}.`
+            : `Onboarding recovery completed for ${target.email}.`
+        );
+        onRefreshUsers();
+      }
+    } catch {
+      setActionError("Network error executing onboarding action.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleCreateUser(e: React.FormEvent) {
     e.preventDefault();
+    if (createMode === "invite") {
+      await handleCreateOnboardingInvite(true);
+      return;
+    }
     setActionError("");
     setActionSuccess("");
     if (password.length < 12) {
@@ -776,26 +990,72 @@ export default function UserManagementModal({
           </div>
         ) : (
         <div className="flex-1 overflow-y-auto space-y-4 pr-1">
-          <div className="flex justify-between items-center">
-            <span className="text-xs font-semibold text-zinc-300">System Accounts ({users.length})</span>
+          <div className="flex flex-wrap justify-between items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-zinc-300">System Accounts ({users.length})</span>
+              <div className="inline-flex rounded-lg border border-zinc-800 bg-black/50 p-0.5 text-[10px]">
+                {(["all", "pending", "completed"] as const).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    data-testid={`usermgmt-filter-${f}`}
+                    onClick={() => setUserFilter(f)}
+                    className={`px-2 py-1 rounded-md font-medium cursor-pointer transition ${
+                      userFilter === f ? "bg-white text-black" : "text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    {f === "all" ? "All" : f === "pending" ? "Onboarding Pending" : "Completed / Active"}
+                  </button>
+                ))}
+              </div>
+            </div>
             <button
-              onClick={() => setShowAddForm(!showAddForm)}
+              data-testid="usermgmt-add-user-btn"
+              onClick={() => {
+                setShowAddForm(!showAddForm);
+                setCreateMode("invite");
+              }}
               className="flex items-center gap-1.5 text-xs font-medium bg-white text-black px-3 py-1.5 rounded-lg hover:bg-zinc-200 transition cursor-pointer"
             >
               <UserPlus className="w-3.5 h-3.5" />
-              <span>{showAddForm ? "Cancel" : "Add User"}</span>
+              <span>{showAddForm ? "Cancel" : "Add & Invite Employee"}</span>
             </button>
           </div>
 
           {showAddForm && (
             <form onSubmit={handleCreateUser} className="p-3 sm:p-4 bg-zinc-900 border border-zinc-800 rounded-lg space-y-3">
-              <h3 className="text-xs font-semibold text-white uppercase tracking-wider">Create New Account</h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-white uppercase tracking-wider">Create New Account</h3>
+                <div className="inline-flex rounded-lg border border-zinc-700 bg-black/60 p-0.5 text-[10px]">
+                  <button
+                    type="button"
+                    data-testid="create-mode-invite"
+                    onClick={() => setCreateMode("invite")}
+                    className={`px-2.5 py-1 rounded font-medium cursor-pointer ${
+                      createMode === "invite" ? "bg-white text-black" : "text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    Activation Invite (No Shared Password)
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="create-mode-legacy"
+                    onClick={() => setCreateMode("legacy_password")}
+                    className={`px-2.5 py-1 rounded font-medium cursor-pointer ${
+                      createMode === "legacy_password" ? "bg-white text-black" : "text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    Manual Temp Password
+                  </button>
+                </div>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <div>
                   <label className="block text-[11px] font-semibold text-zinc-400 mb-1">Full Name</label>
                   <input
                     type="text"
                     required
+                    data-testid="invite-fullname-input"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="e.g. Sales Executive"
@@ -808,39 +1068,65 @@ export default function UserManagementModal({
                     type="email"
                     required
                     autoComplete="off"
+                    data-testid="invite-email-input"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="staff@avenautomation.in"
                     className="w-full bg-black border border-zinc-700 rounded px-2.5 py-2 text-white"
                   />
                 </div>
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-[11px] font-semibold text-zinc-400">
-                      Temporary Password (Min 12 chars)
-                    </label>
-                    <button
-                      type="button"
-                      onClick={generateStrongPassword}
-                      className="text-[10px] font-semibold text-[#52525B] dark:text-[#A1A1AA] hover:text-[#52525B] dark:text-[#A1A1AA] cursor-pointer"
-                    >
-                      Generate Strong
-                    </button>
+                {createMode === "legacy_password" ? (
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-[11px] font-semibold text-zinc-400">
+                        Temporary Password (Min 12 chars)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={generateStrongPassword}
+                        className="text-[10px] font-semibold text-[#52525B] dark:text-[#A1A1AA] hover:text-white cursor-pointer"
+                      >
+                        Generate Strong
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      required
+                      minLength={12}
+                      autoComplete="new-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Min 12 characters"
+                      className="w-full bg-black border border-zinc-700 rounded px-2.5 py-2 text-white font-mono"
+                    />
                   </div>
-                  <input
-                    type="text"
-                    required
-                    minLength={12}
-                    autoComplete="new-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Min 12 characters"
-                    className="w-full bg-black border border-zinc-700 rounded px-2.5 py-2 text-white font-mono"
-                  />
-                </div>
+                ) : (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-zinc-400 mb-1">
+                      Authorized Zoho Sender Mailbox
+                    </label>
+                    <select
+                      data-testid="invite-sender-mailbox-select"
+                      value={selectedSenderMailboxId}
+                      onChange={(e) => setSelectedSenderMailboxId(e.target.value)}
+                      className="w-full bg-black border border-zinc-700 rounded px-2.5 py-2 text-white"
+                    >
+                      {inviteMailboxes.length === 0 ? (
+                        <option value="">No connected sender mailbox</option>
+                      ) : (
+                        inviteMailboxes.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.email_address} ({m.display_name || m.mailbox_type})
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+                )}
                 <div>
                   <label className="block text-[11px] font-semibold text-zinc-400 mb-1">Role</label>
                   <select
+                    data-testid="invite-role-select"
                     value={role}
                     onChange={(e) => setRole(e.target.value as "Admin" | "Sales" | "Accounts" | "Purchase" | "Store" | "Staff")}
                     className="w-full bg-black border border-zinc-700 rounded px-2.5 py-2 text-white"
@@ -874,22 +1160,208 @@ export default function UserManagementModal({
                   />
                 </div>
               </div>
-              <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={mustChangeOnFirst}
-                  onChange={(e) => setMustChangeOnFirst(e.target.checked)}
+
+              {createMode === "invite" && !stepUpValid && (
+                <div className="p-2.5 rounded-lg border border-zinc-700 bg-black/50 grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                  <div>
+                    <label className="block text-[10px] font-semibold text-zinc-400 mb-1">
+                      Admin Step-Up Password Required
+                    </label>
+                    <input
+                      type="password"
+                      data-testid="invite-admin-stepup-password"
+                      value={adminStepUpPassword}
+                      onChange={(e) => setAdminStepUpPassword(e.target.value)}
+                      placeholder="Enter your Admin password to authorize"
+                      className="w-full bg-black border border-zinc-700 rounded px-2.5 py-1.5 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold text-zinc-400 mb-1">
+                      Admin 6-Digit 2FA Code (If MFA Enabled)
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={adminStepUpTotp}
+                      onChange={(e) => setAdminStepUpTotp(e.target.value.replace(/\D/g, ""))}
+                      placeholder="123456"
+                      className="w-full bg-black border border-zinc-700 rounded px-2.5 py-1.5 text-white font-mono"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {createMode === "legacy_password" ? (
+                <>
+                  <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={mustChangeOnFirst}
+                      onChange={(e) => setMustChangeOnFirst(e.target.checked)}
+                    />
+                    <span>Require password change on first login</span>
+                  </label>
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="flex items-center gap-1.5 border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-xs font-medium px-4 py-2 rounded-lg cursor-pointer"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Create Account</span>
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <button
+                    type="button"
+                    data-testid="invite-preview-email-btn"
+                    disabled={busy}
+                    onClick={() => void handlePreviewOnboardingEmail()}
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-700 bg-black hover:bg-zinc-800 text-zinc-200 text-xs font-medium cursor-pointer"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>Preview Welcome Email</span>
+                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="invite-create-only-btn"
+                      disabled={busy}
+                      onClick={() => void handleCreateOnboardingInvite(false)}
+                      className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-700 bg-zinc-800 hover:bg-zinc-700 text-white text-xs font-medium cursor-pointer"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Create User</span>
+                    </button>
+                    <button
+                      type="submit"
+                      data-testid="invite-create-send-btn"
+                      disabled={busy || inviteMailboxes.length === 0}
+                      className="flex items-center gap-1.5 bg-white text-black hover:bg-zinc-200 disabled:opacity-50 text-xs font-semibold px-4 py-2 rounded-lg cursor-pointer"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>Create User &amp; Send Invitation</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </form>
+          )}
+
+          {/* Sanitized Corporate Welcome Email Preview */}
+          {emailPreview && (
+            <div data-testid="onboarding-email-preview-panel" className="p-3 bg-zinc-950 border border-zinc-700 rounded-lg space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-white truncate">{emailPreview.subject}</div>
+                  <div className="text-[10px] text-zinc-400">
+                    From: {emailPreview.senderEmail} &bull; Live activation token stays sealed until official Zoho dispatch
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEmailPreview(null)}
+                  className="p-1 text-zinc-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="bg-white rounded-lg overflow-hidden border border-zinc-800">
+                <iframe
+                  title="Welcome Email Preview"
+                  srcDoc={emailPreview.html}
+                  className="w-full h-80 border-0"
+                  sandbox=""
                 />
-                <span>Require password change on first login</span>
-              </label>
-              <div className="flex justify-end">
+              </div>
+            </div>
+          )}
+
+          {/* Inline Step-Up Action Panel for Resend / Revoke / Recovery */}
+          {inviteActionUser && (
+            <form onSubmit={submitInviteUserAction} className="p-3 rounded-lg border border-zinc-700 bg-zinc-900 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between">
+                <div className="font-semibold text-white">
+                  {inviteActionUser.mode === "resend"
+                    ? `Send / Reissue Single-Use Activation Invite — ${inviteActionUser.user.name}`
+                    : inviteActionUser.mode === "revoke"
+                    ? `Revoke Pending Activation Invitations — ${inviteActionUser.user.name}`
+                    : `Admin-Assisted Onboarding Recovery — ${inviteActionUser.user.name}`}
+                </div>
+                <button type="button" onClick={() => setInviteActionUser(null)} className="text-zinc-400 hover:text-white cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {(inviteActionUser.mode === "resend" || inviteActionUser.mode === "recovery") && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] text-zinc-400 mb-1">Zoho Sender Mailbox</label>
+                    <select
+                      value={selectedSenderMailboxId}
+                      onChange={(e) => setSelectedSenderMailboxId(e.target.value)}
+                      className="w-full bg-black border border-zinc-700 rounded px-2.5 py-1.5 text-white"
+                    >
+                      {inviteMailboxes.map((m) => (
+                        <option key={m.id} value={m.id}>{m.email_address}</option>
+                      ))}
+                    </select>
+                  </div>
+                  {inviteActionUser.mode === "recovery" && (
+                    <div className="flex flex-col justify-center gap-1 text-[11px] text-zinc-300">
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input type="checkbox" checked={recoveryResetMfa} onChange={(e) => setRecoveryResetMfa(e.target.checked)} />
+                        <span>Reset TOTP 2FA</span>
+                      </label>
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input type="checkbox" checked={recoveryResetPasskeys} onChange={(e) => setRecoveryResetPasskeys(e.target.checked)} />
+                        <span>Revoke Lost Passkeys</span>
+                      </label>
+                      <label className="flex items-center gap-1.5 cursor-pointer">
+                        <input type="checkbox" checked={recoverySendEmail} onChange={(e) => setRecoverySendEmail(e.target.checked)} />
+                        <span>Email fresh activation link immediately</span>
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {!stepUpValid && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="password"
+                    required
+                    value={adminStepUpPassword}
+                    onChange={(e) => setAdminStepUpPassword(e.target.value)}
+                    placeholder="Admin Password (Step-Up Verification)"
+                    className="bg-black border border-zinc-700 rounded px-2.5 py-1.5 text-white"
+                  />
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={adminStepUpTotp}
+                    onChange={(e) => setAdminStepUpTotp(e.target.value.replace(/\D/g, ""))}
+                    placeholder="Admin 2FA Code (if enabled)"
+                    className="bg-black border border-zinc-700 rounded px-2.5 py-1.5 text-white font-mono"
+                  />
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setInviteActionUser(null)} className="px-3 py-1.5 rounded border border-zinc-700 text-zinc-300 cursor-pointer">
+                  Cancel
+                </button>
                 <button
                   type="submit"
                   disabled={busy}
-                  className="flex items-center gap-1.5 border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-xs font-medium px-4 py-2 rounded-lg cursor-pointer"
+                  className="px-4 py-1.5 rounded bg-white text-black font-semibold hover:bg-zinc-200 cursor-pointer"
                 >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>Create Account</span>
+                  {busy ? "Processing..." : "Confirm & Execute"}
                 </button>
               </div>
             </form>
@@ -1059,14 +1531,29 @@ export default function UserManagementModal({
 
           {/* Users List */}
           <div className="space-y-2.5">
-            {users.map((u) => {
+            {users
+              .filter((u: any) => {
+                if (userFilter === "pending") return Boolean(u.onboarding_required);
+                if (userFilter === "completed") return !u.onboarding_required;
+                return true;
+              })
+              .map((u: any) => {
               const canonRole = normalizeRole(u.role);
               const isSelf = u.id === currentUserId;
               const isInactive = u.status === "inactive";
               const isLocked = Boolean(u.locked_until && u.locked_until > Date.now());
+              const inv = u.latest_invitation;
+              const onbBadge = u.onboarding_required
+                ? u.onboarding_device_pending
+                  ? "Device Approval Pending"
+                  : u.onboarding_status || "Invitation Pending"
+                : u.onboarding_status === "Completed"
+                ? "Onboarding Completed"
+                : "Legacy Exempt";
               return (
                 <div
                   key={u.id}
+                  data-testid={`user-card-${u.email}`}
                   className="p-3 bg-zinc-900/60 border border-zinc-800 rounded-lg space-y-2.5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1119,8 +1606,36 @@ export default function UserManagementModal({
                               PW Reset Req
                             </span>
                           )}
+                          <span
+                            className={`text-[9px] px-1.5 py-0.5 rounded border ${
+                              u.onboarding_required
+                                ? "bg-amber-500/10 text-amber-300 border-amber-500/30"
+                                : "bg-zinc-800 text-zinc-300 border-zinc-700"
+                            }`}
+                          >
+                            {onbBadge}
+                          </span>
+                          {u.employee_id && (
+                            <span className="text-[9px] font-mono bg-zinc-800 text-zinc-300 border border-zinc-700 px-1.5 py-0.5 rounded">
+                              {u.employee_id}
+                            </span>
+                          )}
                         </div>
-                        <div className="text-[11px] text-zinc-400 truncate">{u.email}</div>
+                        <div className="text-[11px] text-zinc-400 truncate">
+                          {u.email}
+                          {inv?.lastSentAt ? ` • Invite sent via ${inv.senderEmail || "Zoho"}` : ""}
+                          {inv?.deliveryStatus === "failed" ? ` • Delivery Failed: ${inv.lastDeliveryError || "Error"}` : ""}
+                        </div>
+                        {(u.onboarding_required || u.onboarding_status === "Completed") && (
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[9px] text-zinc-400">
+                            <span className={u.onboarding_password_set ? "text-emerald-300" : "text-zinc-500"}>PW:{u.onboarding_password_set ? "✓" : "○"}</span>
+                            <span className={u.mfa_enabled ? "text-emerald-300" : "text-zinc-500"}>2FA:{u.mfa_enabled ? "✓" : "○"}</span>
+                            <span className={u.primary_passkey_verified ? "text-emerald-300" : "text-zinc-500"}>PK1:{u.primary_passkey_verified ? "✓" : "○"}</span>
+                            <span className={u.backup_passkey_verified ? "text-emerald-300" : "text-zinc-500"}>PK2:{u.backup_passkey_verified ? "✓" : "○"}</span>
+                            <span className={u.onboarding_recovery_acked ? "text-emerald-300" : "text-zinc-500"}>Rec:{u.onboarding_recovery_acked ? "✓" : "○"}</span>
+                            <span className={u.passkey_first_enabled ? "text-emerald-300" : "text-zinc-500"}>PK-First:{u.passkey_first_enabled ? "✓" : "○"}</span>
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -1186,6 +1701,52 @@ export default function UserManagementModal({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
+                      {!isSelf && u.onboarding_required && (
+                        <>
+                          <button
+                            type="button"
+                            data-testid={`user-resend-invite-${u.email}`}
+                            onClick={() => setInviteActionUser({ user: u, mode: "resend" })}
+                            className="flex items-center gap-1 px-2 py-1 rounded bg-white text-black font-semibold hover:bg-zinc-200 cursor-pointer"
+                            title="Send or Reissue Single-Use Activation Invitation"
+                          >
+                            <Send className="w-3 h-3" />
+                            <span>{inv ? "Resend Invite" : "Send Invite"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handlePreviewOnboardingEmail({ targetUserId: u.id })}
+                            className="flex items-center gap-1 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+                            title="Preview Welcome Email"
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>Preview Email</span>
+                          </button>
+                          {inv?.status === "pending" && (
+                            <button
+                              type="button"
+                              data-testid={`user-revoke-invite-${u.email}`}
+                              onClick={() => setInviteActionUser({ user: u, mode: "revoke" })}
+                              className="flex items-center gap-1 px-2 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 cursor-pointer"
+                            >
+                              <Ban className="w-3 h-3" />
+                              <span>Revoke Invite</span>
+                            </button>
+                          )}
+                        </>
+                      )}
+                      {!isSelf && (
+                        <button
+                          type="button"
+                          data-testid={`user-recovery-onboarding-${u.email}`}
+                          onClick={() => setInviteActionUser({ user: u, mode: "recovery" })}
+                          className="flex items-center gap-1 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 cursor-pointer"
+                          title="Admin-Assisted Onboarding Recovery & Reset"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>Recover Setup</span>
+                        </button>
+                      )}
                       {isLocked && (
                         <button
                           type="button"

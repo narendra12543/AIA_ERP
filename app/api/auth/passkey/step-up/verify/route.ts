@@ -21,7 +21,7 @@ const ALLOWED_STEPUP_PURPOSES = new Set([
 ]);
 
 export async function POST(req: NextRequest) {
-  const auth = await authenticateRequest(req, { allowPasswordChangeOnly: false });
+  const auth = await authenticateRequest(req, { allowPasswordChangeOnly: false, allowOnboardingOnly: true });
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }
@@ -104,7 +104,7 @@ export async function POST(req: NextRequest) {
     const chal = consumed.challenge;
     const resolvedPurpose = String(chal.metadata?.targetPurpose || targetPurpose);
     const credRes = await query(
-      `SELECT id, credential_id, public_key, counter, transports, device_type, revoked_at
+      `SELECT id, credential_id, public_key, counter, transports, device_type, is_primary, is_backup, revoked_at
        FROM user_passkeys
        WHERE user_id = $1 AND credential_id = $2
        LIMIT 1`,
@@ -152,6 +152,21 @@ export async function POST(req: NextRequest) {
         cred.id,
       ]
     );
+
+    if (session.onboardingRequired && (cred.is_primary || cred.is_backup)) {
+      const nextStatus = cred.is_backup ? "Backup Passkey Verified" : "Primary Passkey Verified";
+      await query(
+        `UPDATE users
+         SET onboarding_status = CASE
+           WHEN COALESCE(onboarding_required, false) = true AND onboarding_status NOT IN ('Recovery Codes Acknowledged', 'Completed')
+           THEN $1
+           ELSE onboarding_status
+         END,
+         updated_at = NOW()
+         WHERE id = $2`,
+        [nextStatus, session.userId]
+      ).catch(() => {});
+    }
 
     await query(
       `UPDATE sessions

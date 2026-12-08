@@ -89,7 +89,7 @@ async function startMfaEnrollmentChallenge(userId: string) {
 
 // GET /api/auth/mfa — Generate QR & temp secret for authenticated user's MFA enrollment
 export async function GET(req: NextRequest) {
-  const auth = await authenticateRequest(req);
+  const auth = await authenticateRequest(req, { allowOnboardingOnly: true });
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }
@@ -111,7 +111,7 @@ export async function POST(req: NextRequest) {
     const ua = req.headers.get("user-agent") || "";
 
     if (action === "enroll_start") {
-      const auth = await authenticateRequest(req);
+      const auth = await authenticateRequest(req, { allowOnboardingOnly: true });
       if ("error" in auth) {
         return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
       }
@@ -119,7 +119,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "enroll_confirm") {
-      const auth = await authenticateRequest(req);
+      const auth = await authenticateRequest(req, { allowOnboardingOnly: true });
       if ("error" in auth) {
         return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
       }
@@ -162,12 +162,28 @@ export async function POST(req: NextRequest) {
       const recoveryHashes = recoveryCodes.map(hashRecoveryCode);
 
       await query(
-        `UPDATE users SET mfa_enabled = true, mfa_secret_enc = $1, mfa_recovery_hashes = $2, mfa_enrolled_at = CURRENT_TIMESTAMP, mfa_last_used_step = $3 WHERE id = $4`,
+        `UPDATE users
+         SET mfa_enabled = true,
+             mfa_secret_enc = $1,
+             mfa_recovery_hashes = $2,
+             mfa_enrolled_at = CURRENT_TIMESTAMP,
+             mfa_last_used_step = $3,
+             onboarding_status = CASE
+               WHEN COALESCE(onboarding_required, false) = true AND onboarding_status IN ('Invitation Pending', 'Invitation Sent', 'Invitation Delivery Failed', 'Password Configured')
+               THEN 'Authenticator Configured'
+               ELSE onboarding_status
+             END
+         WHERE id = $4`,
         [encryptSecret(secret), JSON.stringify(recoveryHashes), check.matchedStep || null, auth.user.userId]
       );
-      // Mark only the caller's current session as MFA-verified since they just proved currentPassword + live TOTP
+      // Mark only the caller's current session as MFA-verified (and passkey_enroll step-up authorized during onboarding)
+      // since they just cryptographically proved currentPassword + live TOTP
       await query(
-        `UPDATE sessions SET mfa_verified = true WHERE id = $1 AND user_id = $2`,
+        `UPDATE sessions
+         SET mfa_verified = true,
+             step_up_verified_at = CASE WHEN COALESCE(onboarding_required, false) = true THEN NOW() ELSE step_up_verified_at END,
+             step_up_purpose = CASE WHEN COALESCE(onboarding_required, false) = true THEN 'passkey_enroll' ELSE step_up_purpose END
+         WHERE id = $1 AND user_id = $2`,
         [auth.user.id, auth.user.userId]
       );
       await query(`UPDATE auth_challenges SET consumed = true WHERE id = $1`, [chal.id]);
@@ -339,6 +355,8 @@ export async function POST(req: NextRequest) {
       }
 
       const mustChangePassword = Boolean(userRow.must_change_password) || (userRow.password_expires_at && new Date(userRow.password_expires_at).getTime() <= Date.now());
+      const onboardingRequired = Boolean(userRow.onboarding_required);
+      const onboardingStatus = String(userRow.onboarding_status || "Legacy_Exempt");
       const session = await createSession(
         {
           id: userRow.id,
@@ -351,6 +369,8 @@ export async function POST(req: NextRequest) {
         },
         {
           mustChangePassword,
+          onboardingRequired,
+          onboardingStatus,
           passwordExpiresAt: userRow.password_expires_at ? new Date(userRow.password_expires_at).toISOString() : null,
           mfaVerified: true,
           deviceVerified: true,
@@ -368,6 +388,8 @@ export async function POST(req: NextRequest) {
         permissions: Array.from(resolveEffectivePermissions({ role: session.role, permissions: userRow.permissions })),
         status: userRow.status,
         must_change_password: mustChangePassword,
+        onboarding_required: onboardingRequired,
+        onboarding_status: onboardingStatus,
         password_expires_at: session.passwordExpiresAt,
       };
 
@@ -375,10 +397,14 @@ export async function POST(req: NextRequest) {
         success: true,
         user: safeUser,
         mustChangePassword,
+        onboardingRequired,
+        onboardingStatus,
         session: {
           expiresAt: session.expiresAt.toISOString(),
           token: session.token,
           mustChangePassword,
+          onboardingRequired,
+          onboardingStatus,
           passwordExpiresAt: session.passwordExpiresAt,
         },
       });

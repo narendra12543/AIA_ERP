@@ -43,6 +43,7 @@ const VendorManagementModal = dynamic(() => import("../components/VendorManageme
 const PasswordChangeModal = dynamic(() => import("../components/PasswordChangeModal"), { ssr: false });
 const PersonalSecurityModal = dynamic(() => import("../components/PersonalSecurityModal"), { ssr: false });
 const AuditLogsModal = dynamic(() => import("../components/AuditLogsModal"), { ssr: false });
+const OnboardingSecurityWizard = dynamic(() => import("../components/OnboardingSecurityWizard"), { ssr: false });
 import { CompanyInfo, CompanyProfile, PurchaseOrder as POType, Quotation, SpecProfile, User, Vendor } from "../lib/types";
 import { hasPermission, normalizeRole } from "../lib/permissions";
 import { initialData } from "../lib/mock-data";
@@ -83,6 +84,7 @@ export default function Home() {
   const [isAuthChecking, setIsAuthChecking] = useState<boolean>(true);
   const [sessionExpiresAt, setSessionExpiresAt] = useState<number | null>(null);
   const [mustChangePassword, setMustChangePassword] = useState<boolean>(false);
+  const [onboardingRequired, setOnboardingRequired] = useState<boolean>(false);
   const [passwordExpiresAt, setPasswordExpiresAt] = useState<string | null>(null);
   const [isPasskeyExpiryExempt, setIsPasskeyExpiryExempt] = useState<boolean>(false);
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState<boolean>(false);
@@ -357,7 +359,7 @@ export default function Home() {
 
   // Lazy-load heavy datasets (quotes, vendors, spec profiles, users) only when entering views that use them
   useEffect(() => {
-    if (!currentUser || mustChangePassword) return;
+    if (!currentUser || mustChangePassword || onboardingRequired) return;
     let token = "";
     try {
       const raw = sessionStorage.getItem("aven_tab_session");
@@ -430,7 +432,7 @@ export default function Home() {
         })
         .catch(() => {});
     }
-  }, [currentUser, currentView, mustChangePassword]);
+  }, [currentUser, currentView, mustChangePassword, onboardingRequired]);
 
   // Strict Tab-Level Authentication Check (Section 6)
   // When a new tab is opened in the browser, sessionStorage is empty by browser architecture.
@@ -474,13 +476,15 @@ export default function Home() {
                 if (data && data.authenticated && data.user) {
                   setCurrentUser(data.user);
                   setMustChangePassword(Boolean(data.mustChangePassword));
+                  const needsOnb = Boolean(data.onboardingRequired || data.user?.onboarding_required);
+                  setOnboardingRequired(needsOnb);
                   setPasswordExpiresAt(data.passwordExpiresAt || data.user.password_expires_at || null);
                   setIsPasskeyExpiryExempt(Boolean(data.passkeyExpiryExempt));
                   const serverExpiresMs = new Date(data.expiresAt).getTime();
                   setSessionExpiresAt(serverExpiresMs);
                   const left = Math.max(0, Math.floor((serverExpiresMs - Date.now()) / 1000));
                   setSessionSecondsLeft(left);
-                  if (!data.mustChangePassword) {
+                  if (!data.mustChangePassword && !needsOnb) {
                     const initialRestoredView =
                       hadMailOauth && (data.user.role || "").toUpperCase() === "ADMIN"
                         ? "settings"
@@ -1123,6 +1127,7 @@ export default function Home() {
       expiresAt?: string;
       token?: string;
       mustChangePassword?: boolean;
+      onboardingRequired?: boolean;
       passwordExpiresAt?: string | null;
       passkeyExpiryExempt?: boolean;
     }
@@ -1131,7 +1136,9 @@ export default function Home() {
     const nextDefaultView = defaultViewForRole(user);
     setCurrentView(nextDefaultView);
     const forcedChange = Boolean(sessionInfo?.mustChangePassword || user.must_change_password);
+    const needsOnb = Boolean(sessionInfo?.onboardingRequired || user.onboarding_required);
     setMustChangePassword(forcedChange);
+    setOnboardingRequired(needsOnb);
     setPasswordExpiresAt(sessionInfo?.passwordExpiresAt || user.password_expires_at || null);
     setIsPasskeyExpiryExempt(Boolean(sessionInfo?.passkeyExpiryExempt));
     const token = sessionInfo?.token || "";
@@ -1153,7 +1160,7 @@ export default function Home() {
       );
       localStorage.removeItem("aven_current_user");
     }
-    if (!forcedChange) {
+    if (!forcedChange && !needsOnb) {
       loadPersistentData(token, user, nextDefaultView);
     }
   }
@@ -1177,6 +1184,7 @@ export default function Home() {
     setCurrentUser(null);
     setSessionExpiresAt(null);
     setMustChangePassword(false);
+    setOnboardingRequired(false);
     setPasswordExpiresAt(null);
     setIsPasskeyExpiryExempt(false);
     setIsChangePasswordOpen(false);
@@ -1422,6 +1430,40 @@ export default function Home() {
         }}
         availableUsers={users}
         sessionMessage={sessionExpiredMsg}
+      />
+    );
+  }
+
+  // Non-bypassable Mandatory First-Login Security Setup Wizard (Steps 1-6)
+  if (onboardingRequired) {
+    return (
+      <OnboardingSecurityWizard
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
+        currentUser={currentUser}
+        onLogout={handleLogout}
+        onCompleted={({ user: unlockedUser, session: unlockedSession }) => {
+          setOnboardingRequired(false);
+          setMustChangePassword(false);
+          setCurrentUser(unlockedUser);
+          setIsPasskeyExpiryExempt(Boolean(unlockedSession.passkeyExpiryExempt));
+          const expMs = new Date(unlockedSession.expiresAt).getTime();
+          setSessionExpiresAt(expMs);
+          setSessionSecondsLeft(Math.max(0, Math.floor((expMs - Date.now()) / 1000)));
+          const nextDefaultView = defaultViewForRole(unlockedUser);
+          setCurrentView(nextDefaultView);
+          if (typeof window !== "undefined") {
+            sessionStorage.setItem(
+              "aven_tab_session",
+              JSON.stringify({
+                user: unlockedUser,
+                expiresAt: unlockedSession.expiresAt,
+                token: unlockedSession.token,
+              })
+            );
+          }
+          loadPersistentData(unlockedSession.token, unlockedUser, nextDefaultView);
+        }}
       />
     );
   }

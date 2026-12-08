@@ -54,6 +54,20 @@ const nextConfig = {
           },
         ],
       },
+      {
+        source: "/activate",
+        headers: [
+          { key: "Referrer-Policy", value: "no-referrer" },
+          { key: "Cache-Control", value: "no-store, no-cache, must-revalidate, private" },
+        ],
+      },
+      {
+        source: "/api/auth/onboarding/activate",
+        headers: [
+          { key: "Referrer-Policy", value: "no-referrer" },
+          { key: "Cache-Control", value: "no-store, no-cache, must-revalidate, private" },
+        ],
+      },
     ];
   },
 };

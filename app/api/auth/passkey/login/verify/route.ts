@@ -103,7 +103,9 @@ export async function POST(req: NextRequest) {
               p.device_type, p.backed_up, p.revoked_at,
               u.id, u.email, u.name, u.role, u.role_id, u.department_id,
               u.permissions, u.status, u.approval_status, u.offboarded_at,
-              u.must_change_password, u.password_expires_at, u.passkey_first_enabled
+              u.must_change_password, u.password_expires_at, u.passkey_first_enabled,
+              COALESCE(u.onboarding_required, false) AS onboarding_required,
+              COALESCE(u.onboarding_status, 'Legacy_Exempt') AS onboarding_status
        FROM user_passkeys p
        JOIN users u ON p.user_id = u.id
        WHERE p.credential_id = $1
@@ -238,6 +240,9 @@ export async function POST(req: NextRequest) {
 
     await query(`UPDATE users SET last_login_at = NOW(), updated_at = NOW() WHERE id = $1`, [row.id]).catch(() => {});
 
+    const onboardingRequired = Boolean(row.onboarding_required);
+    const onboardingStatus = String(row.onboarding_status || "Legacy_Exempt");
+
     const session = await createSession(
       {
         id: row.id,
@@ -250,6 +255,8 @@ export async function POST(req: NextRequest) {
       },
       {
         mustChangePassword: effectiveMustChangePassword,
+        onboardingRequired,
+        onboardingStatus,
         passwordExpiresAt,
         mfaVerified: true,
         deviceVerified: true,
@@ -269,6 +276,8 @@ export async function POST(req: NextRequest) {
       permissions: Array.from(resolveEffectivePermissions({ role: session.role, permissions: row.permissions })),
       status: row.status,
       must_change_password: effectiveMustChangePassword,
+      onboarding_required: onboardingRequired,
+      onboarding_status: onboardingStatus,
       password_expires_at: passwordExpiresAt,
     };
 
@@ -276,12 +285,16 @@ export async function POST(req: NextRequest) {
       success: true,
       user: safeUser,
       mustChangePassword: effectiveMustChangePassword,
+      onboardingRequired,
+      onboardingStatus,
       authMethod: "passkey",
       passkeyExpiryExempt: passkeyFirstActive,
       session: {
         expiresAt: session.expiresAt.toISOString(),
         token: session.token,
         mustChangePassword: effectiveMustChangePassword,
+        onboardingRequired,
+        onboardingStatus,
         passwordExpiresAt,
         passkeyExpiryExempt: passkeyFirstActive,
       },

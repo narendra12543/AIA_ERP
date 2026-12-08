@@ -133,6 +133,8 @@ export interface SessionData {
   confidentialFields?: ConfidentialFieldPolicy;
   permissionVersion?: number;
   mustChangePassword: boolean;
+  onboardingRequired: boolean;
+  onboardingStatus?: string;
   passwordExpiresAt?: string | null;
   authMethod?: SessionAuthMethod;
   passkeyCredentialId?: string | null;
@@ -276,6 +278,8 @@ export async function createSession(
   user: User,
   options?: {
     mustChangePassword?: boolean;
+    onboardingRequired?: boolean;
+    onboardingStatus?: string;
     passwordExpiresAt?: string | null;
     mfaVerified?: boolean;
     deviceVerified?: boolean;
@@ -292,10 +296,11 @@ export async function createSession(
   const sessionId = "sess_" + crypto.randomBytes(12).toString("hex");
   const canonicalRole = normalizeRole(user.role);
   const mustChangePassword = Boolean(options?.mustChangePassword);
+  const onboardingRequired = Boolean(options?.onboardingRequired);
   const authMethod: SessionAuthMethod = options?.authMethod || (options?.mfaVerified ? "password_mfa" : "password");
 
-  // Fixed Session Expiry from login: ADMIN 20 mins, STAFF 15 mins (restricted challenge: 10 mins)
-  const durationMinutes = mustChangePassword ? 10 : canonicalRole === "Admin" ? 20 : 15;
+  // Fixed Session Expiry from login: ADMIN 20 mins, STAFF 15 mins (restricted challenge/onboarding: 10 mins)
+  const durationMinutes = mustChangePassword || onboardingRequired ? 10 : canonicalRole === "Admin" ? 20 : 15;
   const expiresAt = new Date(Date.now() + durationMinutes * 60 * 1000);
   const effectivePermissions = Array.from(resolveEffectivePermissions({ role: canonicalRole, permissions: user.permissions }));
 
@@ -307,6 +312,8 @@ export async function createSession(
     role: canonicalRole,
     permissions: effectivePermissions,
     mustChangePassword,
+    onboardingRequired,
+    onboardingStatus: options?.onboardingStatus || (onboardingRequired ? "Onboarding Pending" : "Legacy_Exempt"),
     passwordExpiresAt: options?.passwordExpiresAt ?? user.password_expires_at ?? null,
     authMethod,
     passkeyCredentialId: options?.passkeyCredentialId || null,
@@ -320,8 +327,8 @@ export async function createSession(
 
   try {
     await query(
-      `INSERT INTO sessions (id, user_id, role, token, token_hash, expires_at, must_change_password, mfa_verified, device_verified, device_id, ip_approx, user_agent, auth_method, passkey_credential_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+      `INSERT INTO sessions (id, user_id, role, token, token_hash, expires_at, must_change_password, onboarding_required, mfa_verified, device_verified, device_id, ip_approx, user_agent, auth_method, passkey_credential_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
       [
         sessionId,
         user.id,
@@ -330,6 +337,7 @@ export async function createSession(
         tokenHash,
         expiresAt.toISOString(),
         mustChangePassword,
+        onboardingRequired,
         Boolean(options?.mfaVerified),
         options?.deviceVerified !== undefined ? Boolean(options.deviceVerified) : true,
         options?.deviceId || null,
@@ -342,8 +350,8 @@ export async function createSession(
   } catch {
     try {
       await query(
-        `INSERT INTO sessions (id, user_id, role, token, token_hash, expires_at, must_change_password, mfa_verified, device_verified, device_id, ip_approx, user_agent)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+        `INSERT INTO sessions (id, user_id, role, token, token_hash, expires_at, must_change_password, mfa_verified, device_verified, device_id, ip_approx, user_agent, auth_method, passkey_credential_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
         [
           sessionId,
           user.id,
@@ -357,6 +365,8 @@ export async function createSession(
           options?.deviceId || null,
           options?.ipApprox || null,
           options?.userAgent ? options.userAgent.slice(0, 240) : null,
+          authMethod,
+          options?.passkeyCredentialId || null,
         ]
       );
     } catch {
@@ -418,10 +428,13 @@ export async function verifySession(token: string): Promise<SessionData | null> 
   try {
     let res = await query(
       `SELECT s.id, s.user_id, s.role, s.expires_at, s.token, s.must_change_password AS sess_must_change,
+              COALESCE(s.onboarding_required, false) AS sess_onboarding_required,
               s.mfa_verified, s.device_verified, s.device_id,
               s.auth_method AS sess_auth_method, s.passkey_credential_id, s.step_up_verified_at, s.step_up_purpose,
               u.email, u.name, u.role AS user_role, u.role_id, u.department_id,
               u.status, u.approval_status, u.mfa_enabled, u.offboarded_at, u.passkey_first_enabled,
+              COALESCE(u.onboarding_required, false) AS user_onboarding_required,
+              COALESCE(u.onboarding_status, 'Legacy_Exempt') AS user_onboarding_status,
               u.permissions, u.record_scopes, u.confidential_fields, u.permission_version,
               u.must_change_password AS user_must_change, u.password_expires_at,
               r.slug AS role_slug, r.is_active AS role_active,
@@ -442,7 +455,34 @@ export async function verifySession(token: string): Promise<SessionData | null> 
       [token]
     ).catch(() => null);
 
-    // Backward-compatible fallback query if migration 013 / 011 / 004 not yet applied
+    // Backward-compatible fallback query if migration 015 / 013 / 011 / 004 not yet applied
+    if (!res) {
+      res = await query(
+        `SELECT s.id, s.user_id, s.role, s.expires_at, s.token, s.must_change_password AS sess_must_change,
+                s.mfa_verified, s.device_verified, s.device_id,
+                s.auth_method AS sess_auth_method, s.passkey_credential_id, s.step_up_verified_at, s.step_up_purpose,
+                u.email, u.name, u.role AS user_role, u.role_id, u.department_id,
+                u.status, u.approval_status, u.mfa_enabled, u.offboarded_at, u.passkey_first_enabled,
+                u.permissions, u.record_scopes, u.confidential_fields, u.permission_version,
+                u.must_change_password AS user_must_change, u.password_expires_at,
+                r.slug AS role_slug, r.is_active AS role_active,
+                r.permissions AS role_permissions, r.record_scopes AS role_record_scopes,
+                r.confidential_fields AS role_confidential_fields, r.permission_version AS role_perm_version,
+                td.approval_status AS device_approval_status,
+                EXISTS (
+                  SELECT 1 FROM user_passkeys up
+                  WHERE up.user_id = u.id
+                    AND up.credential_id = s.passkey_credential_id
+                    AND up.revoked_at IS NULL
+                ) AS passkey_cred_active
+         FROM sessions s
+         JOIN users u ON s.user_id = u.id
+         LEFT JOIN roles r ON u.role_id = r.id
+         LEFT JOIN trusted_devices td ON s.device_id = td.id
+         WHERE s.token = $1`,
+        [token]
+      ).catch(() => null);
+    }
     if (!res) {
       res = await query(
         `SELECT s.id, s.user_id, s.role, s.expires_at, s.token, s.must_change_password AS sess_must_change,
@@ -566,6 +606,8 @@ export async function verifySession(token: string): Promise<SessionData | null> 
         ...(row.confidential_fields && typeof row.confidential_fields === "object" ? row.confidential_fields : {}),
       };
 
+      const onboardingRequired = Boolean(row.user_onboarding_required || row.sess_onboarding_required);
+
       const sessionData: SessionData = {
         id: row.id,
         userId: row.user_id,
@@ -580,6 +622,8 @@ export async function verifySession(token: string): Promise<SessionData | null> 
         confidentialFields,
         permissionVersion: Number(row.permission_version || 1) + Number(row.role_perm_version || 1),
         mustChangePassword,
+        onboardingRequired,
+        onboardingStatus: row.user_onboarding_status || (onboardingRequired ? "Onboarding Pending" : "Legacy_Exempt"),
         passwordExpiresAt: row.password_expires_at ? new Date(row.password_expires_at).toISOString() : null,
         authMethod: (row.sess_auth_method as SessionAuthMethod) || "password",
         passkeyCredentialId: row.passkey_credential_id || null,
@@ -694,6 +738,7 @@ export interface AuthGuardOptions {
   requiredRole?: "Admin" | "Staff";
   requiredPermission?: PermissionKey;
   allowPasswordChangeOnly?: boolean;
+  allowOnboardingOnly?: boolean;
 }
 
 export async function authenticateRequest(
@@ -748,7 +793,15 @@ export async function authenticateRequest(
       ? { requiredRole: roleOrOptions === "Admin" ? "Admin" : "Staff" }
       : roleOrOptions || {};
 
-  if (session.mustChangePassword && !opts.allowPasswordChangeOnly) {
+  if (session.onboardingRequired && !opts.allowOnboardingOnly) {
+    return {
+      error: "Mandatory security onboarding setup must be completed before accessing ERP modules.",
+      status: 403,
+      code: "ONBOARDING_REQUIRED",
+    };
+  }
+
+  if (session.mustChangePassword && !opts.allowPasswordChangeOnly && !(session.onboardingRequired && opts.allowOnboardingOnly)) {
     return {
       error: "Password change required before accessing ERP modules.",
       status: 403,

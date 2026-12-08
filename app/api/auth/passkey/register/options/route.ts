@@ -15,7 +15,7 @@ import {
 } from "@/lib/webauthn";
 
 export async function POST(req: NextRequest) {
-  const auth = await authenticateRequest(req);
+  const auth = await authenticateRequest(req, { allowOnboardingOnly: true });
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }

@@ -11,7 +11,7 @@ import {
 } from "@/lib/webauthn";
 
 export async function POST(req: NextRequest) {
-  const auth = await authenticateRequest(req);
+  const auth = await authenticateRequest(req, { allowOnboardingOnly: true });
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }
@@ -74,6 +74,17 @@ export async function POST(req: NextRequest) {
     }
 
     const publicKeyB64 = Buffer.from(credential.publicKey).toString("base64url");
+    const existingCredCheck = await query(
+      `SELECT id, is_primary, is_backup FROM user_passkeys WHERE user_id = $1 AND credential_id = $2 AND revoked_at IS NULL LIMIT 1`,
+      [session.userId, credential.id]
+    ).catch(() => null);
+    if (existingCredCheck && existingCredCheck.rows.length > 0) {
+      return NextResponse.json(
+        { error: "Primary and Backup Passkeys must be distinct credentials (different authenticator or device/provider)." },
+        { status: 409 }
+      );
+    }
+
     const pkId = "pk_" + crypto.randomBytes(10).toString("hex");
     const label = String(body.label || chal.metadata?.label || (slot === "backup" ? "Backup Passkey" : "Primary Passkey"))
       .trim()

@@ -35,18 +35,61 @@ export async function GET(req: NextRequest) {
               u.reporting_manager_id, u.record_scopes, u.confidential_fields, u.offboarded_at,
               u.status, u.permissions,
               u.approval_status, u.approved_by, u.approved_at, u.created_by,
-              u.mfa_enabled,
+              u.mfa_enabled, u.passkey_first_enabled,
+              COALESCE(u.onboarding_required, false) AS onboarding_required,
+              COALESCE(u.onboarding_status, 'Legacy_Exempt') AS onboarding_status,
+              u.onboarding_started_at, u.onboarding_completed_at,
+              u.onboarding_password_set_at, u.onboarding_recovery_acked_at,
+              COALESCE(u.onboarding_device_pending, false) AS onboarding_device_pending,
               u.password_changed_at, u.password_expires_at, u.must_change_password,
               u.password_policy_days, u.last_login_at, u.created_at,
               r.name AS role_name, r.slug AS role_slug,
               d.name AS department_name, ds.name AS designation_name,
-              la.locked_until
+              ep.employee_id,
+              la.locked_until,
+              EXISTS (SELECT 1 FROM user_passkeys up WHERE up.user_id = u.id AND up.revoked_at IS NULL AND up.is_primary = true AND up.verified_at IS NOT NULL) AS primary_passkey_verified,
+              EXISTS (SELECT 1 FROM user_passkeys up WHERE up.user_id = u.id AND up.revoked_at IS NULL AND up.is_backup = true AND up.verified_at IS NOT NULL) AS backup_passkey_verified,
+              inv.id AS latest_invite_id,
+              inv.status AS latest_invite_status,
+              inv.expires_at AS latest_invite_expires_at,
+              inv.delivery_status AS latest_invite_delivery_status,
+              inv.delivery_attempts AS latest_invite_attempts,
+              inv.sender_email AS latest_invite_sender_email,
+              inv.last_sent_at AS latest_invite_last_sent_at,
+              inv.last_delivery_error AS latest_invite_error
        FROM users u
        LEFT JOIN roles r ON u.role_id = r.id
        LEFT JOIN departments d ON u.department_id = d.id
        LEFT JOIN designations ds ON u.designation_id = ds.id
+       LEFT JOIN employee_profiles ep ON ep.user_id = u.id
        LEFT JOIN login_attempts la ON LOWER(u.email) = la.key
+       LEFT JOIN LATERAL (
+         SELECT id, status, expires_at, delivery_status, delivery_attempts, sender_email, last_sent_at, last_delivery_error
+         FROM user_invitations ui
+         WHERE ui.user_id = u.id
+         ORDER BY ui.created_at DESC
+         LIMIT 1
+       ) inv ON true
        ORDER BY u.created_at ASC`
+    ).catch(() =>
+      query(
+        `SELECT u.id, u.email, u.name, u.role, u.role_id, u.department_id, u.designation_id,
+                u.reporting_manager_id, u.record_scopes, u.confidential_fields, u.offboarded_at,
+                u.status, u.permissions,
+                u.approval_status, u.approved_by, u.approved_at, u.created_by,
+                u.mfa_enabled,
+                u.password_changed_at, u.password_expires_at, u.must_change_password,
+                u.password_policy_days, u.last_login_at, u.created_at,
+                r.name AS role_name, r.slug AS role_slug,
+                d.name AS department_name, ds.name AS designation_name,
+                la.locked_until
+         FROM users u
+         LEFT JOIN roles r ON u.role_id = r.id
+         LEFT JOIN departments d ON u.department_id = d.id
+         LEFT JOIN designations ds ON u.designation_id = ds.id
+         LEFT JOIN login_attempts la ON LOWER(u.email) = la.key
+         ORDER BY u.created_at ASC`
+      )
     );
 
     if (!res) {
@@ -68,6 +111,7 @@ export async function GET(req: NextRequest) {
       departmentName: r.department_name || null,
       designationId: r.designation_id || null,
       designationName: r.designation_name || null,
+      employee_id: r.employee_id || null,
       reportingManagerId: r.reporting_manager_id || null,
       recordScopes: r.record_scopes || {},
       confidentialFields: r.confidential_fields || {},
@@ -78,6 +122,33 @@ export async function GET(req: NextRequest) {
       approved_at: r.approved_at || null,
       created_by: r.created_by || null,
       mfa_enabled: Boolean(r.mfa_enabled),
+      passkey_first_enabled: Boolean(r.passkey_first_enabled),
+      onboarding_required: Boolean(r.onboarding_required),
+      onboarding_status: r.onboarding_status || "Legacy_Exempt",
+      onboarding_started_at: r.onboarding_started_at || null,
+      onboarding_completed_at: r.onboarding_completed_at || null,
+      onboarding_password_set: !r.must_change_password && Boolean(r.onboarding_password_set_at || r.password_changed_at),
+      onboarding_recovery_acked: Boolean(r.onboarding_recovery_acked_at),
+      onboarding_device_pending: Boolean(r.onboarding_device_pending),
+      primary_passkey_verified: Boolean(r.primary_passkey_verified),
+      backup_passkey_verified: Boolean(r.backup_passkey_verified),
+      latest_invitation: r.latest_invite_id
+        ? {
+            id: r.latest_invite_id,
+            status:
+              r.latest_invite_status === "pending" &&
+              r.latest_invite_expires_at &&
+              new Date(r.latest_invite_expires_at).getTime() <= Date.now()
+                ? "expired"
+                : r.latest_invite_status,
+            expiresAt: r.latest_invite_expires_at,
+            deliveryStatus: r.latest_invite_delivery_status,
+            deliveryAttempts: Number(r.latest_invite_attempts || 0),
+            senderEmail: r.latest_invite_sender_email || null,
+            lastSentAt: r.latest_invite_last_sent_at || null,
+            lastDeliveryError: r.latest_invite_error || null,
+          }
+        : null,
       permissions: Array.isArray(r.permissions) ? r.permissions : undefined,
       password_changed_at: r.password_changed_at,
       password_expires_at: r.password_expires_at,

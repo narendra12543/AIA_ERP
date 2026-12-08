@@ -13,7 +13,7 @@ import { isPrivilegedAccount } from "@/lib/webauthn";
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
-  const auth = await authenticateRequest(req);
+  const auth = await authenticateRequest(req, { allowOnboardingOnly: true });
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }
@@ -85,7 +85,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = await authenticateRequest(req);
+  const auth = await authenticateRequest(req, { allowOnboardingOnly: true });
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }
@@ -96,6 +96,13 @@ export async function POST(req: NextRequest) {
     const ip = extractTrustedIp(req);
     const body = await req.json();
     const action = String(body.action || "");
+
+    if (session.onboardingRequired && (action === "activate_passkey_first" || action === "deactivate_passkey_first")) {
+      return NextResponse.json(
+        { error: "Complete mandatory security onboarding Step 6 via the onboarding wizard.", code: "ONBOARDING_REQUIRED" },
+        { status: 403 }
+      );
+    }
 
     if (action === "rename") {
       const id = String(body.id || "");
@@ -122,6 +129,12 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "activate_passkey_first") {
+      if (session.onboardingRequired) {
+        return NextResponse.json(
+          { error: "Complete mandatory security onboarding Step 6 via the onboarding wizard.", code: "ONBOARDING_REQUIRED" },
+          { status: 403 }
+        );
+      }
       const [uRes, pkRes] = await Promise.all([
         query(
           `SELECT u.role, u.permissions, u.mfa_enabled, r.slug AS role_slug, r.permissions AS role_permissions

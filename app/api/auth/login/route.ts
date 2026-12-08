@@ -78,6 +78,8 @@ export async function POST(req: NextRequest) {
 
     let mfaEnabled = false;
     let approvalStatus = "Approved";
+    let onboardingRequired = false;
+    let onboardingStatus = "Legacy_Exempt";
 
     const dbRes = await query(`SELECT * FROM users WHERE LOWER(email) = $1`, [trimmedEmail]);
     if (dbRes && dbRes.rows.length > 0) {
@@ -85,6 +87,8 @@ export async function POST(req: NextRequest) {
       const row = dbRes.rows[0];
       mfaEnabled = Boolean(row.mfa_enabled);
       approvalStatus = row.approval_status || "Approved";
+      onboardingRequired = Boolean(row.onboarding_required);
+      onboardingStatus = row.onboarding_status || "Legacy_Exempt";
       policyDays = Number(row.password_policy_days || DEFAULT_PASSWORD_EXPIRY_DAYS) || DEFAULT_PASSWORD_EXPIRY_DAYS;
       passwordExpiresAt = row.password_expires_at ? new Date(row.password_expires_at).toISOString() : null;
       const expiredByDate =
@@ -238,9 +242,11 @@ export async function POST(req: NextRequest) {
       } catch {}
     }
 
-    // Create session (restricted if mustChangePassword is true)
+    // Create session (restricted if mustChangePassword or onboardingRequired is true)
     const session = await createSession(userRecord, {
       mustChangePassword,
+      onboardingRequired,
+      onboardingStatus,
       passwordExpiresAt,
       deviceVerified: true,
       deviceId: devCheck?.deviceId || null,
@@ -257,6 +263,8 @@ export async function POST(req: NextRequest) {
       permissions: Array.from(resolveEffectivePermissions({ role: session.role, permissions: userRecord.permissions })),
       status: userRecord.status,
       must_change_password: mustChangePassword,
+      onboarding_required: onboardingRequired,
+      onboarding_status: onboardingStatus,
       password_expires_at: passwordExpiresAt,
     };
 
@@ -264,10 +272,14 @@ export async function POST(req: NextRequest) {
       success: true,
       user: safeUser,
       mustChangePassword,
+      onboardingRequired,
+      onboardingStatus,
       session: {
         expiresAt: session.expiresAt.toISOString(),
         token: session.token,
         mustChangePassword,
+        onboardingRequired,
+        onboardingStatus,
         passwordExpiresAt,
       },
     });
