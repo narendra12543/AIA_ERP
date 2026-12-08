@@ -263,18 +263,28 @@ export function resolveEffectiveCompany(
   profiles: CompanyInfo[] = [],
   defaultCompany?: CompanyInfo | null
 ): CompanyInfo {
+  const withLogoFallback = (c: CompanyInfo, companyId?: string | null): CompanyInfo => {
+    if (c.logo_url && c.logo_url.trim()) return c;
+    const cid = companyId || c.id || "primary";
+    const match = profiles.find((p) => p.id === cid);
+    const resolvedLogo =
+      (match?.logo_url && match.logo_url.trim()) ||
+      (defaultCompany?.id === cid && defaultCompany?.logo_url?.trim() ? defaultCompany.logo_url.trim() : "") ||
+      (cid === "primary" ? "/assets/logo.png" : "");
+    return resolvedLogo ? { ...c, logo_url: resolvedLogo } : c;
+  };
   if (doc?.company_snapshot && doc.company_snapshot.name) {
-    return doc.company_snapshot;
+    return withLogoFallback(doc.company_snapshot, doc.issuing_company_id || doc.company_snapshot.id);
   }
   if (doc?.issuing_company_id && profiles.length > 0) {
     const found = profiles.find((p) => p.id === doc.issuing_company_id);
-    if (found) return found;
+    if (found) return withLogoFallback(found, doc.issuing_company_id);
   }
   if (defaultCompany && defaultCompany.name) {
-    return defaultCompany;
+    return withLogoFallback(defaultCompany, defaultCompany.id);
   }
   const def = profiles.find((p) => p.is_default) || profiles[0];
-  return def || getFallbackDefaultCompany();
+  return withLogoFallback(def || getFallbackDefaultCompany(), def?.id || "primary");
 }
 
 export function isProfilePermittedForUser(

@@ -123,15 +123,25 @@ export async function GET(req: NextRequest) {
       }
       return NextResponse.json({ ...res.rows[0].data, version: Number(res.rows[0].version || 1) });
     } else {
+      const fullMode = searchParams.get("full") === "1";
       const whereSql = scopeClause ? `WHERE 1=1${scopeClause}` : "";
-      const res = await query(
-        `SELECT data, COALESCE(version, 1) AS version FROM quotes ${whereSql} ORDER BY updated_at DESC`,
-        scopeParams
-      );
+      const selectSql = fullMode
+        ? `SELECT data, COALESCE(version, 1) AS version FROM quotes ${whereSql} ORDER BY updated_at DESC`
+        : `SELECT (data - 'design_image_path' - 'company_snapshot') AS data, COALESCE(version, 1) AS version, (COALESCE(length(data->>'design_image_path'), 0) > 0) AS has_design_image FROM quotes ${whereSql} ORDER BY updated_at DESC`;
+      const res = await query(selectSql, scopeParams);
       if (!res) {
         return dbUnavailableResponse("DATABASE_UNAVAILABLE: Failed to retrieve quotations from persistent storage.");
       }
-      const quotes = res.rows.map((r) => ({ ...r.data, version: Number(r.version || 1) }));
+      const quotes = res.rows.map((r) =>
+        fullMode
+          ? { ...r.data, version: Number(r.version || 1) }
+          : {
+              ...r.data,
+              version: Number(r.version || 1),
+              has_design_image: Boolean(r.has_design_image),
+              _lightweight: true,
+            }
+      );
       return NextResponse.json(quotes);
     }
   } catch (dbErr: any) {
@@ -297,6 +307,8 @@ export async function POST(req: NextRequest) {
       delete (newQuote as any).auto_ti_number;
       delete (newQuote as any).manual_number;
       delete (newQuote as any).confirm_company_switch;
+      delete (newQuote as any)._lightweight;
+      delete (newQuote as any).has_design_image;
 
       if (hasCompanyProfiles) {
         await client.query(
@@ -478,9 +490,14 @@ export async function PUT(req: NextRequest) {
         }
 
         const nextVer = currentVer + 1;
+        const preservedDesignImage =
+          body._lightweight === true || body.design_image_path === undefined
+            ? row.data?.design_image_path || ""
+            : body.design_image_path;
         const nextQuote = {
           ...body,
           id: row.id,
+          design_image_path: preservedDesignImage,
           pi_number: finalPiNo,
           tax_invoice_number: finalTiNo,
           issuing_company_id: issuingCompanyId,
@@ -492,6 +509,8 @@ export async function PUT(req: NextRequest) {
         delete nextQuote.auto_ti_number;
         delete nextQuote.manual_number;
         delete nextQuote.confirm_company_switch;
+        delete nextQuote._lightweight;
+        delete nextQuote.has_design_image;
 
         if (hasCompanyProfiles) {
           await client.query(

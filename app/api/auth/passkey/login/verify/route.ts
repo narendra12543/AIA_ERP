@@ -14,6 +14,7 @@ import {
   WEBAUTHN_MAX_FAILURES_PER_15M,
   WEBAUTHN_SHARED_IP_MAX_FAILURES_PER_15M,
   checkWebAuthnRateLimit,
+  checkWebAuthnRateLimitsBatch,
   computeWebAuthnContextHash,
   consumeWebAuthnChallengeAtomically,
   getWebAuthnConfig,
@@ -43,31 +44,28 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Valid Passkey response and security challenge are required." }, { status: 400 });
     }
 
-    const ipRate = await checkWebAuthnRateLimit({
-      key: `wa_ip:${ip}`,
-      maxAttempts: WEBAUTHN_SHARED_IP_MAX_FAILURES_PER_15M,
-    });
-    if (!ipRate.allowed) {
+    const rateChecks = [
+      { key: `wa_ip:${ip}`, maxAttempts: WEBAUTHN_SHARED_IP_MAX_FAILURES_PER_15M },
+      ...(hintedEmail ? [{ key: `wa_acct:${hintedEmail}`, maxAttempts: WEBAUTHN_MAX_FAILURES_PER_15M }] : []),
+    ];
+
+    const [rateRes] = await Promise.all([
+      checkWebAuthnRateLimitsBatch(rateChecks),
+      initDb(),
+    ]);
+    if (!rateRes.allowed) {
+      const wait = Math.max(rateRes.waitSeconds || 60, 1);
+      const isAcct = Boolean(rateRes.blockedKey?.startsWith("wa_acct:"));
       return NextResponse.json(
-        { error: `Too many failed verification attempts from this network. Try again in ${ipRate.waitSeconds}s.` },
+        {
+          error: isAcct
+            ? `Too many failed Passkey attempts. Try again in ${wait}s.`
+            : `Too many failed verification attempts from this network. Try again in ${wait}s.`,
+        },
         { status: 429 }
       );
     }
 
-    if (hintedEmail) {
-      const acctRate = await checkWebAuthnRateLimit({
-        key: `wa_acct:${hintedEmail}`,
-        maxAttempts: WEBAUTHN_MAX_FAILURES_PER_15M,
-      });
-      if (!acctRate.allowed) {
-        return NextResponse.json(
-          { error: `Too many failed Passkey attempts. Try again in ${acctRate.waitSeconds}s.` },
-          { status: 429 }
-        );
-      }
-    }
-
-    await initDb();
     const cfg = getWebAuthnConfig(req);
     const bindingCookie = req.cookies.get("aven_wa_ctx")?.value || "";
     if (!bindingCookie) {
@@ -80,55 +78,63 @@ export async function POST(req: NextRequest) {
       userAgent: ua,
     });
 
-    // 1. Atomic single-use challenge consumption BEFORE cryptographic verification
-    const consumed = await consumeWebAuthnChallengeAtomically({
-      challengeToken,
-      purpose: "webauthn_auth",
-      contextHash,
-    });
+    const credentialId = String(assertion.id);
+
+    // 1. Atomic single-use challenge consumption BEFORE cryptographic verification + 2. Credential lookup in parallel
+    const [consumed, credRes] = await Promise.all([
+      consumeWebAuthnChallengeAtomically({
+        challengeToken,
+        purpose: "webauthn_auth",
+        contextHash,
+      }),
+      query(
+        `SELECT p.id AS pk_row_id, p.user_id, p.credential_id, p.public_key, p.counter, p.transports,
+                p.device_type, p.backed_up, p.revoked_at,
+                u.id, u.email, u.name, u.role, u.role_id, u.department_id,
+                u.permissions, u.status, u.approval_status, u.offboarded_at,
+                u.must_change_password, u.password_expires_at, u.passkey_first_enabled,
+                COALESCE(u.onboarding_required, false) AS onboarding_required,
+                COALESCE(u.onboarding_status, 'Legacy_Exempt') AS onboarding_status
+         FROM user_passkeys p
+         JOIN users u ON p.user_id = u.id
+         WHERE p.credential_id = $1
+         LIMIT 1`,
+        [credentialId]
+      ),
+    ]);
+
     if (consumed.ok === false) {
-      await recordWebAuthnVerifiedFailure({ key: `wa_ip:${ip}`, maxAttempts: WEBAUTHN_SHARED_IP_MAX_FAILURES_PER_15M, ip, isIpBucket: true });
-      if (hintedEmail) {
-        await recordWebAuthnVerifiedFailure({ key: `wa_acct:${hintedEmail}`, maxAttempts: WEBAUTHN_MAX_FAILURES_PER_15M, actorEmail: hintedEmail, ip });
-      }
+      await Promise.all([
+        recordWebAuthnVerifiedFailure({ key: `wa_ip:${ip}`, maxAttempts: WEBAUTHN_SHARED_IP_MAX_FAILURES_PER_15M, ip, isIpBucket: true }),
+        hintedEmail
+          ? recordWebAuthnVerifiedFailure({ key: `wa_acct:${hintedEmail}`, maxAttempts: WEBAUTHN_MAX_FAILURES_PER_15M, actorEmail: hintedEmail, ip })
+          : Promise.resolve(),
+      ]);
       return NextResponse.json({ error: consumed.reason }, { status: 401 });
     }
 
     const chal = consumed.challenge;
-    const credentialId = String(assertion.id);
-
-    // 2. Look up registered credential + owning user
-    const credRes = await query(
-      `SELECT p.id AS pk_row_id, p.user_id, p.credential_id, p.public_key, p.counter, p.transports,
-              p.device_type, p.backed_up, p.revoked_at,
-              u.id, u.email, u.name, u.role, u.role_id, u.department_id,
-              u.permissions, u.status, u.approval_status, u.offboarded_at,
-              u.must_change_password, u.password_expires_at, u.passkey_first_enabled,
-              COALESCE(u.onboarding_required, false) AS onboarding_required,
-              COALESCE(u.onboarding_status, 'Legacy_Exempt') AS onboarding_status
-       FROM user_passkeys p
-       JOIN users u ON p.user_id = u.id
-       WHERE p.credential_id = $1
-       LIMIT 1`,
-      [credentialId]
-    );
     const row = credRes?.rows[0];
     if (!row) {
-      await recordWebAuthnVerifiedFailure({ key: `wa_ip:${ip}`, maxAttempts: WEBAUTHN_SHARED_IP_MAX_FAILURES_PER_15M, ip, isIpBucket: true });
-      if (hintedEmail) {
-        await recordWebAuthnVerifiedFailure({ key: `wa_acct:${hintedEmail}`, maxAttempts: WEBAUTHN_MAX_FAILURES_PER_15M, actorEmail: hintedEmail, ip });
-      }
-      await logAudit(null, "PASSKEY_LOGIN_UNKNOWN_CREDENTIAL", { ip }, { module: "auth", outcome: "FAILURE" });
+      await Promise.all([
+        recordWebAuthnVerifiedFailure({ key: `wa_ip:${ip}`, maxAttempts: WEBAUTHN_SHARED_IP_MAX_FAILURES_PER_15M, ip, isIpBucket: true }),
+        hintedEmail
+          ? recordWebAuthnVerifiedFailure({ key: `wa_acct:${hintedEmail}`, maxAttempts: WEBAUTHN_MAX_FAILURES_PER_15M, actorEmail: hintedEmail, ip })
+          : Promise.resolve(),
+        logAudit(null, "PASSKEY_LOGIN_UNKNOWN_CREDENTIAL", { ip }, { module: "auth", outcome: "FAILURE" }),
+      ]);
       return NextResponse.json({ error: "Passkey verification failed." }, { status: 401 });
     }
 
     const acctEmail = String(row.email || "").toLowerCase();
-    const acctRate = await checkWebAuthnRateLimit({ key: `wa_acct:${acctEmail}`, maxAttempts: WEBAUTHN_MAX_FAILURES_PER_15M });
-    if (!acctRate.allowed) {
-      return NextResponse.json(
-        { error: `Too many failed Passkey attempts. Try again in ${acctRate.waitSeconds}s.` },
-        { status: 429 }
-      );
+    if (!hintedEmail || acctEmail !== hintedEmail) {
+      const acctRate = await checkWebAuthnRateLimit({ key: `wa_acct:${acctEmail}`, maxAttempts: WEBAUTHN_MAX_FAILURES_PER_15M });
+      if (!acctRate.allowed) {
+        return NextResponse.json(
+          { error: `Too many failed Passkey attempts. Try again in ${acctRate.waitSeconds}s.` },
+          { status: 429 }
+        );
+      }
     }
 
     // 3. Enforce challenge ownership when challenge was bound to a specific userId
@@ -199,34 +205,35 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Passkey security anomaly detected. Use another Passkey or contact Administrator." }, { status: 401 });
     }
 
-    // 5. Reset short-window rate limits + update counter/last_used_at
-    await resetWebAuthnShortWindow(`wa_acct:${acctEmail}`);
-    await query(
-      `UPDATE user_passkeys
-       SET counter = $1,
-           device_type = $2,
-           backed_up = $3,
-           last_used_at = NOW(),
-           verified_at = COALESCE(verified_at, NOW())
-       WHERE id = $4`,
-      [
-        newCounter,
-        deviceType,
-        Boolean(verification.authenticationInfo.credentialBackedUp),
-        row.pk_row_id,
-      ]
-    );
-
-    // 6. Existing Trusted Device Approval Policy
+    // 5-6. Reset short-window rate limits + update counter/last_used_at + check Trusted Device + last_login_at in parallel
     const canonicalRole = normalizeRole(row.role);
-    const devCheck = await evaluateTrustedDevice({
-      req,
-      userId: row.id,
-      userEmail: row.email,
-      role: canonicalRole,
-      ip,
-      ua,
-    });
+    const [, , devCheck] = await Promise.all([
+      resetWebAuthnShortWindow(`wa_acct:${acctEmail}`),
+      query(
+        `UPDATE user_passkeys
+         SET counter = $1,
+             device_type = $2,
+             backed_up = $3,
+             last_used_at = NOW(),
+             verified_at = COALESCE(verified_at, NOW())
+         WHERE id = $4`,
+        [
+          newCounter,
+          deviceType,
+          Boolean(verification.authenticationInfo.credentialBackedUp),
+          row.pk_row_id,
+        ]
+      ),
+      evaluateTrustedDevice({
+        req,
+        userId: row.id,
+        userEmail: row.email,
+        role: canonicalRole,
+        ip,
+        ua,
+      }),
+      query(`UPDATE users SET last_login_at = NOW(), updated_at = NOW() WHERE id = $1`, [row.id]).catch(() => {}),
+    ]);
     if (devCheck.allowed === false) {
       return devCheck.response;
     }
@@ -237,8 +244,6 @@ export async function POST(req: NextRequest) {
     const passkeyFirstActive = Boolean(row.passkey_first_enabled);
     // Explicit admin must_change_password flag is NEVER bypassed!
     const effectiveMustChangePassword = Boolean(row.must_change_password) || (pwExpired && !passkeyFirstActive);
-
-    await query(`UPDATE users SET last_login_at = NOW(), updated_at = NOW() WHERE id = $1`, [row.id]).catch(() => {});
 
     const onboardingRequired = Boolean(row.onboarding_required);
     const onboardingStatus = String(row.onboarding_status || "Legacy_Exempt");

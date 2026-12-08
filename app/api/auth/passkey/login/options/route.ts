@@ -4,11 +4,10 @@ import { query, initDb, isProduction } from "@/lib/db";
 import { checkOriginCsrf, extractTrustedIp } from "@/lib/auth";
 import {
   ENABLE_PASSKEY_AUTH,
-  checkWebAuthnRateLimit,
+  checkWebAuthnRateLimitsBatch,
   computeWebAuthnContextHash,
   generate256BitChallenge,
   generateAuthenticationOptions,
-  getActivePasskeysForUser,
   getWebAuthnConfig,
   issueWebAuthnChallenge,
   recordWebAuthnVerifiedFailure,
@@ -33,31 +32,42 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Please enter your work email address." }, { status: 400 });
     }
 
-    // Separate challenge-generation and failure rate limits (anti-abuse without shared office NAT false positives)
-    const [ipRate, chalIpRate] = await Promise.all([
-      checkWebAuthnRateLimit({ key: `wa_ip:${ip}`, maxAttempts: 30 }),
-      checkWebAuthnRateLimit({ key: `wa_chal_ip:${ip}`, maxAttempts: 45 }),
+    await initDb();
+
+    // Batch rate limits AND single joined lookup for non-discoverable user+passkeys in 1 RTT
+    const rateChecks = [
+      { key: `wa_ip:${ip}`, maxAttempts: 30 },
+      { key: `wa_chal_ip:${ip}`, maxAttempts: 45 },
+      ...(email ? [{ key: `wa_acct:${email}`, maxAttempts: 5 }] : []),
+    ];
+
+    const [rateRes, userPasskeyRes] = await Promise.all([
+      checkWebAuthnRateLimitsBatch(rateChecks),
+      !discoverable
+        ? query(
+            `SELECT u.id, u.email, u.status, u.approval_status, u.offboarded_at, u.passkey_first_enabled,
+                    p.credential_id, p.transports
+             FROM users u
+             LEFT JOIN user_passkeys p ON p.user_id = u.id AND p.revoked_at IS NULL
+             WHERE LOWER(u.email) = $1
+             ORDER BY p.is_primary DESC NULLS LAST, p.created_at ASC NULLS LAST`,
+            [email]
+          )
+        : Promise.resolve(null),
     ]);
-    if (!ipRate.allowed || !chalIpRate.allowed) {
-      const wait = Math.max(ipRate.waitSeconds || 0, chalIpRate.waitSeconds || 0, 60);
+
+    if (!rateRes.allowed) {
+      const wait = Math.max(rateRes.waitSeconds || 60, 1);
+      const isAcct = Boolean(rateRes.blockedKey?.startsWith("wa_acct:"));
       return NextResponse.json(
-        { error: `Too many authentication requests from this network. Please try again in ${wait}s.` },
+        {
+          error: isAcct
+            ? `Passkey authentication temporarily throttled for security. Please try again in ${wait}s.`
+            : `Too many authentication requests from this network. Please try again in ${wait}s.`,
+        },
         { status: 429 }
       );
     }
-
-    if (email) {
-      const acctRate = await checkWebAuthnRateLimit({ key: `wa_acct:${email}`, maxAttempts: 5 });
-      if (!acctRate.allowed) {
-        return NextResponse.json(
-          { error: `Passkey authentication temporarily throttled for security. Please try again in ${acctRate.waitSeconds}s.` },
-          { status: 429 }
-        );
-      }
-    }
-
-    await recordWebAuthnVerifiedFailure({ key: `wa_chal_ip:${ip}`, maxAttempts: 45, ip, isIpBucket: true });
-    await initDb();
 
     const cfg = getWebAuthnConfig(req);
     const bindingCookie = req.cookies.get("aven_wa_ctx")?.value || crypto.randomBytes(24).toString("hex");
@@ -70,16 +80,19 @@ export async function POST(req: NextRequest) {
 
     if (discoverable) {
       const chal = generate256BitChallenge();
-      const issued = await issueWebAuthnChallenge({
-        userId: null,
-        purpose: "webauthn_auth",
-        challengeB64url: chal.b64url,
-        rpID: cfg.rpID,
-        expectedOrigin: cfg.expectedOrigin,
-        contextHash,
-        ip,
-        metadata: { discoverable: true, email: email || null },
-      });
+      const [issued] = await Promise.all([
+        issueWebAuthnChallenge({
+          userId: null,
+          purpose: "webauthn_auth",
+          challengeB64url: chal.b64url,
+          rpID: cfg.rpID,
+          expectedOrigin: cfg.expectedOrigin,
+          contextHash,
+          ip,
+          metadata: { discoverable: true, email: email || null },
+        }),
+        recordWebAuthnVerifiedFailure({ key: `wa_chal_ip:${ip}`, maxAttempts: 45, ip, isIpBucket: true }),
+      ]);
       if ("rateLimited" in issued) {
         return NextResponse.json({ error: issued.error }, { status: 429 });
       }
@@ -101,14 +114,8 @@ export async function POST(req: NextRequest) {
       return res;
     }
 
-    const uRes = await query(
-      `SELECT id, email, status, approval_status, offboarded_at, passkey_first_enabled
-       FROM users
-       WHERE LOWER(email) = $1
-       LIMIT 1`,
-      [email]
-    );
-    const userRow = uRes?.rows[0];
+    const rows = userPasskeyRes?.rows || [];
+    const userRow = rows[0];
 
     // Uniform non-enumerating response for unknown, inactive, unapproved, or unenrolled users
     if (
@@ -120,22 +127,30 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ flow: "password_required" });
     }
 
-    const passkeys = await getActivePasskeysForUser(userRow.id);
+    const passkeys = rows
+      .filter((r: any) => r.credential_id)
+      .map((r: any) => ({
+        credential_id: String(r.credential_id),
+        transports: Array.isArray(r.transports) ? r.transports : [],
+      }));
     if (passkeys.length === 0) {
       return NextResponse.json({ flow: "password_required" });
     }
 
     const chal = generate256BitChallenge();
-    const issued = await issueWebAuthnChallenge({
-      userId: userRow.id,
-      purpose: "webauthn_auth",
-      challengeB64url: chal.b64url,
-      rpID: cfg.rpID,
-      expectedOrigin: cfg.expectedOrigin,
-      contextHash,
-      ip,
-      metadata: { email },
-    });
+    const [issued] = await Promise.all([
+      issueWebAuthnChallenge({
+        userId: userRow.id,
+        purpose: "webauthn_auth",
+        challengeB64url: chal.b64url,
+        rpID: cfg.rpID,
+        expectedOrigin: cfg.expectedOrigin,
+        contextHash,
+        ip,
+        metadata: { email },
+      }),
+      recordWebAuthnVerifiedFailure({ key: `wa_chal_ip:${ip}`, maxAttempts: 45, ip, isIpBucket: true }),
+    ]);
     if ("rateLimited" in issued) {
       return NextResponse.json({ error: issued.error }, { status: 429 });
     }

@@ -75,10 +75,10 @@ export async function evaluateTrustedDevice(params: {
         };
       }
       deviceId = dev.id;
-      await query(
+      void query(
         `UPDATE trusted_devices SET last_activity_at = CURRENT_TIMESTAMP, ip_approx = $1 WHERE id = $2`,
         [params.ip, dev.id]
-      );
+      ).catch(() => {});
       return { allowed: true, deviceId, setNewDeviceCookie: false, deviceToken };
     }
     deviceToken = "";

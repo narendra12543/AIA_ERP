@@ -57,7 +57,7 @@ export function rowToCompanyProfile(row: any): CompanyProfile {
     website: String(row.website ?? data.website ?? ""),
     gstin: String(row.gstin ?? data.gstin ?? ""),
     pan: String(row.pan ?? data.pan ?? ""),
-    logo_url: String(row.logo_url ?? data.logo_url ?? (row.id === "primary" ? "/assets/logo.png" : "")),
+    logo_url: String(row.logo_url || data.logo_url || (row.id === "primary" ? "/assets/logo.png" : "")),
     logo_public_id: String(row.logo_public_id ?? data.logo_public_id ?? ""),
     logo_version: Number(row.logo_version ?? data.logo_version ?? 1) || 1,
     logo_updated_at: row.logo_updated_at ? new Date(row.logo_updated_at).toISOString() : data.logo_updated_at || null,

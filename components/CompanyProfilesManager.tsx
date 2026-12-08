@@ -821,8 +821,21 @@ export default function CompanyProfilesManager({
           <div key={p.id} className={`${cardCls} rounded-xl p-4 flex flex-col justify-between gap-3`}>
             <div className="flex items-start gap-3">
               <div className="w-16 h-14 rounded-lg border border-[#27272A]/30 bg-white flex items-center justify-center p-1.5 shrink-0 overflow-hidden">
-                {p.logo_url ? (
-                  <img src={p.logo_url} alt={p.name} className="max-w-full max-h-full object-contain" />
+                {p.logo_url || p.id === "primary" ? (
+                  <img
+                    src={p.logo_url || "/assets/logo.png"}
+                    alt={p.name}
+                    className="w-full h-full object-contain block"
+                    onError={(e) => {
+                      const img = e.currentTarget;
+                      if (p.id === "primary" && !img.dataset.fallbackApplied) {
+                        img.dataset.fallbackApplied = "1";
+                        img.src = "/assets/logo.png";
+                      } else {
+                        img.style.display = "none";
+                      }
+                    }}
+                  />
                 ) : (
                   <Building2 className="w-5 h-5 text-zinc-400" />
                 )}

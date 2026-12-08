@@ -73,6 +73,60 @@ function defaultViewForRole(user: User | null): AppView {
   return "overview";
 }
 
+const EMPTY_PLACEHOLDER_QUOTE: Quotation = {
+  id: "",
+  quotation_no: "",
+  date: "",
+  client_name: "",
+  client_address: "",
+  client_contact: "",
+  client_email: "",
+  client_gstin: "",
+  client_header: "To, ",
+  subject: "",
+  product_type: "",
+  place_of_supply: "27-Maharashtra",
+  state: "27-Maharashtra",
+  terms: "",
+  items: [],
+  subtotal: 0,
+  tax_amount: 0,
+  cgst: 0,
+  sgst: 0,
+  igst: 0,
+  round_off: 0,
+  total: 0,
+  packaging_mode: "not_applicable",
+  packaging_percent: 0,
+  packaging_amount: 0,
+  packaging_hsn: "",
+  advance_mode: "fixed",
+  advance_percent: 0,
+  advance_received: 0,
+  balance_amount: 0,
+  amount_words: "",
+  status: "Draft",
+  is_maharashtra: true,
+  pi_number: "",
+  tax_invoice_number: "",
+  issuing_company_id: "primary",
+  design_image_path: "",
+  technical_specs: {},
+  spec_profile_id: "",
+};
+
+function getTabAuthHeaders(): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = sessionStorage.getItem("aven_tab_session");
+    if (raw) {
+      const tok = JSON.parse(raw)?.token;
+      if (tok) return { "x-tab-session": tok };
+    }
+  } catch {}
+  return {};
+}
+
 export default function Home() {
   const [currentView, setCurrentView] = useState<AppView>("quotation");
   const [staffTab, setStaffTab] = useState<StaffPortalTab>("dashboard");
@@ -98,12 +152,15 @@ export default function Home() {
   // Business state
   const [company, setCompany] = useState<CompanyInfo>(initialData.company);
   const [companyProfiles, setCompanyProfiles] = useState<CompanyProfile[]>([]);
-  const [quotations, setQuotations] = useState<Quotation[]>(initialData.quotations);
-  const [currentQuote, setCurrentQuote] = useState<Quotation>(initialData.quotations[0]);
+  const [quotations, setQuotations] = useState<Quotation[]>([]);
+  const [quotesLoading, setQuotesLoading] = useState<boolean>(true);
+  const [quotesError, setQuotesError] = useState<string>("");
+  const [currentQuote, setCurrentQuote] = useState<Quotation>(EMPTY_PLACEHOLDER_QUOTE);
   const quoteDirtyRef = useRef<boolean>(false);
   const currentQuoteRef = useRef<Quotation>(currentQuote);
   currentQuoteRef.current = currentQuote;
   const persistedQuoteIdsRef = useRef<Set<string>>(new Set());
+  const fullQuoteInFlightRef = useRef<Map<string, Promise<Quotation | null>>>(new Map());
   const quoteSaveSeqRef = useRef<number>(0);
   const [navHistory, setNavHistory] = useState<AppView[]>([]);
   const [quoteViewOnly, setQuoteViewOnly] = useState<boolean>(false);
@@ -247,6 +304,94 @@ export default function Home() {
   const specsLoadedRef = useRef<boolean>(false);
   const usersLoadedRef = useRef<boolean>(false);
 
+  const ensureFullQuote = useCallback(async (q: Quotation | null | undefined): Promise<Quotation | null> => {
+    if (!q?.id) return q || null;
+    if (!(q as any)._lightweight) return q;
+    if (!persistedQuoteIdsRef.current.has(q.id)) return q;
+
+    const existing = fullQuoteInFlightRef.current.get(q.id);
+    if (existing) return existing;
+
+    const p = (async (): Promise<Quotation | null> => {
+      try {
+        const res = await fetch(`/api/quotes?id=${encodeURIComponent(q.id)}`, {
+          cache: "no-store",
+          headers: getTabAuthHeaders(),
+        });
+        if (!res.ok) return q;
+        const full = await res.json();
+        if (!full?.id) return q;
+        const hydrated: Quotation = { ...full, _lightweight: false } as Quotation;
+        setQuotations((prev) =>
+          prev.map((item) => (item.id === hydrated.id ? hydrated : item))
+        );
+        if (
+          !quoteDirtyRef.current &&
+          (currentQuoteRef.current?.id === hydrated.id || currentQuoteRef.current?.id === q.id)
+        ) {
+          setCurrentQuote(hydrated);
+        }
+        return hydrated;
+      } catch {
+        return q;
+      } finally {
+        fullQuoteInFlightRef.current.delete(q.id);
+      }
+    })();
+
+    fullQuoteInFlightRef.current.set(q.id, p);
+    return p;
+  }, []);
+
+  const refreshQuotations = useCallback(async (explicitHeaders?: HeadersInit) => {
+    const headers = explicitHeaders || getTabAuthHeaders();
+    setQuotesLoading(true);
+    setQuotesError("");
+    quotesLoadedRef.current = true;
+    try {
+      const qRes = await fetch("/api/quotes", { cache: "no-store", headers });
+      if (qRes.ok) {
+        const qData = await qRes.json();
+        if (Array.isArray(qData)) {
+          persistedQuoteIdsRef.current = new Set(
+            qData.map((q: any) => String(q.id || "")).filter(Boolean)
+          );
+          setQuotations(qData);
+          if (!quoteDirtyRef.current) {
+            const cur = currentQuoteRef.current;
+            const matched = cur?.id
+              ? qData.find((q: Quotation) => q.id === cur.id || q.quotation_no === cur.quotation_no)
+              : null;
+            if (matched) {
+              if ((cur as any)._lightweight === false && (matched as any)._lightweight) {
+                setCurrentQuote({
+                  ...matched,
+                  design_image_path: cur.design_image_path,
+                  company_snapshot: cur.company_snapshot || matched.company_snapshot,
+                  _lightweight: false,
+                } as Quotation);
+              } else {
+                setCurrentQuote(matched);
+              }
+            } else if (qData.length > 0) {
+              setCurrentQuote(qData[0]);
+            }
+          }
+          void import("../components/QuotationSystem").catch(() => {});
+        }
+      } else if (qRes.status !== 403) {
+        quotesLoadedRef.current = false;
+        setQuotesError(`Could not load quotations (HTTP ${qRes.status}).`);
+      }
+    } catch (e) {
+      quotesLoadedRef.current = false;
+      setQuotesError("Could not reach server to load quotations.");
+      console.warn("Could not load quotes from API", e);
+    } finally {
+      setQuotesLoading(false);
+    }
+  }, []);
+
   // Helper to load persistent records from API with tab-scoped token (deduplicated & view-aware)
   async function loadPersistentData(token?: string, userObj?: User | null, targetView?: AppView) {
     if (loadPersistentInFlightRef.current) {
@@ -256,7 +401,7 @@ export default function Home() {
     const runLoad = async () => {
       recoverySchedulerRef.current?.setEnabled(true);
       void refreshRecoverySnapshots();
-      const headers: HeadersInit = token ? { "x-tab-session": token } : {};
+      const headers: HeadersInit = token ? { "x-tab-session": token } : getTabAuthHeaders();
       const targetUser = userObj ?? currentUser;
       const role = targetUser ? normalizeRole(targetUser.role) : "";
       const resolvedView = targetView || currentView;
@@ -285,46 +430,35 @@ export default function Home() {
           hasPermission(targetUser, "quotations.view_all")) &&
         viewNeedsVendors;
 
+      if (!allowQuotes) {
+        setQuotesLoading(false);
+      }
+
+      if (
+        !targetUser ||
+        hasPermission(targetUser, "quotations.view_all") ||
+        hasPermission(targetUser, "quotations.view_own")
+      ) {
+        void import("../components/QuotationSystem").catch(() => {});
+      }
+
       await Promise.allSettled([
-        ...(allowQuotes
-          ? [
-              (async () => {
-                try {
-                  quotesLoadedRef.current = true;
-                  const qRes = await fetch("/api/quotes", { headers });
-                  if (qRes.ok) {
-                    const qData = await qRes.json();
-                    if (Array.isArray(qData) && qData.length > 0) {
-                      persistedQuoteIdsRef.current = new Set(
-                        qData.map((q: any) => String(q.id || "")).filter(Boolean)
-                      );
-                      setQuotations(qData);
-                      setCurrentQuote(qData[0]);
-                    }
-                  }
-                } catch (e) {
-                  quotesLoadedRef.current = false;
-                  console.warn("Could not load quotes from API", e);
-                }
-              })(),
-            ]
-          : []),
+        ...(allowQuotes ? [refreshQuotations(headers)] : []),
         (async () => {
           try {
-            const [cRes, cpRes] = await Promise.all([
-              fetch("/api/company", { headers }),
-              fetch("/api/company?mode=list", { headers }),
-            ]);
-            if (cRes.ok) {
-              const cData = await cRes.json();
-              if (cData && cData.name) setCompany(cData);
-            }
+            const cpRes = await fetch("/api/company?mode=list", { headers });
             if (cpRes.ok) {
               const cpData = await cpRes.json();
               if (Array.isArray(cpData?.profiles)) {
                 setCompanyProfiles(cpData.profiles);
                 if (cpData.defaultCompany?.name) setCompany(cpData.defaultCompany);
+                return;
               }
+            }
+            const cRes = await fetch("/api/company", { headers });
+            if (cRes.ok) {
+              const cData = await cRes.json();
+              if (cData && cData.name) setCompany(cData);
             }
           } catch (e) {
             console.warn("Could not load company from API", e);
@@ -339,6 +473,8 @@ export default function Home() {
                   if (vRes.ok) {
                     const vData = await vRes.json();
                     if (Array.isArray(vData) && vData.length > 0) setVendors(vData);
+                  } else if (vRes.status !== 403) {
+                    vendorsLoadedRef.current = false;
                   }
                 } catch (e) {
                   vendorsLoadedRef.current = false;
@@ -360,12 +496,7 @@ export default function Home() {
   // Lazy-load heavy datasets (quotes, vendors, spec profiles, users) only when entering views that use them
   useEffect(() => {
     if (!currentUser || mustChangePassword || onboardingRequired) return;
-    let token = "";
-    try {
-      const raw = sessionStorage.getItem("aven_tab_session");
-      if (raw) token = JSON.parse(raw)?.token || "";
-    } catch {}
-    const headers: HeadersInit = token ? { "x-tab-session": token } : {};
+    const headers: HeadersInit = getTabAuthHeaders();
     const role = normalizeRole(currentUser.role);
 
     if (
@@ -373,19 +504,16 @@ export default function Home() {
       !quotesLoadedRef.current &&
       (hasPermission(currentUser, "quotations.view_all") || hasPermission(currentUser, "quotations.view_own"))
     ) {
-      quotesLoadedRef.current = true;
-      fetch("/api/quotes", { headers })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((qData) => {
-          if (Array.isArray(qData) && qData.length > 0) {
-            persistedQuoteIdsRef.current = new Set(qData.map((q: any) => String(q.id || "")).filter(Boolean));
-            setQuotations(qData);
-            setCurrentQuote(qData[0]);
-          }
-        })
-        .catch(() => {
-          quotesLoadedRef.current = false;
-        });
+      void refreshQuotations(headers);
+    }
+
+    if (
+      currentView === "quotation" &&
+      currentQuote?.id &&
+      (currentQuote as any)._lightweight &&
+      persistedQuoteIdsRef.current.has(currentQuote.id)
+    ) {
+      void ensureFullQuote(currentQuote);
     }
 
     if (
@@ -652,7 +780,7 @@ export default function Home() {
 
       const res = await fetch("/api/quotes", {
         method: isExisting ? "PUT" : "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getTabAuthHeaders() },
         body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => null);
@@ -702,7 +830,9 @@ export default function Home() {
           ...(serverQuote.tax_invoice_number !== undefined ? { tax_invoice_number: serverQuote.tax_invoice_number } : {}),
           ...(serverQuote.issuing_company_id !== undefined ? { issuing_company_id: serverQuote.issuing_company_id } : {}),
           ...(serverQuote.company_snapshot !== undefined ? { company_snapshot: serverQuote.company_snapshot } : {}),
+          ...(serverQuote.design_image_path !== undefined ? { design_image_path: serverQuote.design_image_path } : {}),
           ...(serverQuote.version !== undefined ? { version: Number(serverQuote.version) } : {}),
+          _lightweight: false,
         } as Quotation;
 
         setQuotations((prev) =>
@@ -728,7 +858,10 @@ export default function Home() {
       if (updated.length > 0) setCurrentQuote(updated[0]);
     }
     try {
-      await fetch(`/api/quotes?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+      await fetch(`/api/quotes?id=${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        headers: getTabAuthHeaders(),
+      });
     } catch (e) {
       console.warn("Failed to delete quote via API", e);
     }
@@ -736,20 +869,8 @@ export default function Home() {
 
   const refreshCompanyProfiles = useCallback(async () => {
     try {
-      const headers: Record<string, string> = {};
-      if (typeof window !== "undefined") {
-        try {
-          const raw = sessionStorage.getItem("aven_tab_session");
-          if (raw) {
-            const parsed = JSON.parse(raw);
-            if (parsed?.token) headers["x-tab-session"] = parsed.token;
-          }
-        } catch {}
-      }
-      const [cRes, cpRes] = await Promise.all([
-        fetch("/api/company", { cache: "no-store", headers }),
-        fetch("/api/company?mode=list", { cache: "no-store", headers }),
-      ]);
+      const headers = getTabAuthHeaders();
+      const cpRes = await fetch("/api/company?mode=list", { cache: "no-store", headers });
       if (cpRes.ok) {
         const cpData = await cpRes.json();
         if (Array.isArray(cpData?.profiles)) {
@@ -758,6 +879,7 @@ export default function Home() {
           return;
         }
       }
+      const cRes = await fetch("/api/company", { cache: "no-store", headers });
       if (cRes.ok) {
         const cData = await cRes.json();
         if (cData && cData.name) setCompany(cData);
@@ -896,13 +1018,14 @@ export default function Home() {
   }
 
   // Revised Quotation Workflow (Exact VBA CreateRevision macro)
-  function handleReviseQuotation() {
+  async function handleReviseQuotation() {
     if (!currentQuote) return;
-    const baseRev = createRevision(currentQuote);
+    const baseSource = (await ensureFullQuote(currentQuote)) || currentQuote;
+    const baseRev = createRevision(baseSource);
     const revisedQuote: Quotation = {
       ...baseRev,
-      issuing_company_id: currentQuote.issuing_company_id || company.id || "primary",
-      company_snapshot: currentQuote.company_snapshot || toCompanySnapshot(resolveEffectiveCompany(currentQuote, companyProfiles, company)),
+      issuing_company_id: baseSource.issuing_company_id || company.id || "primary",
+      company_snapshot: baseSource.company_snapshot || toCompanySnapshot(resolveEffectiveCompany(baseSource, companyProfiles, company)),
       tax_invoice_number: "",
       tax_invoice_date: "",
     };
@@ -920,7 +1043,12 @@ export default function Home() {
 
   // 1. Export Official 2-Page Quotation PDF (Page 1 Technical + Page 2 Commercial Offer)
   async function handleExportQuotation() {
-    const fileName = buildQuotationPdfName(currentQuote.quotation_no, currentQuote.date);
+    if ((currentQuoteRef.current as any)?._lightweight) {
+      await ensureFullQuote(currentQuoteRef.current);
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    const activeQuote = currentQuoteRef.current || currentQuote;
+    const fileName = buildQuotationPdfName(activeQuote.quotation_no, activeQuote.date);
     const p1 = document.getElementById("export_page1");
     const p2 = document.getElementById("export_table2");
     if (!p1 || !p2) {
@@ -945,7 +1073,12 @@ export default function Home() {
 
   // 2. Export Official 1-Page Proforma Invoice (PI) PDF
   async function handleExportProforma() {
-    const fileName = buildPIPdfName(currentQuote.pi_number, currentQuote.date);
+    if ((currentQuoteRef.current as any)?._lightweight) {
+      await ensureFullQuote(currentQuoteRef.current);
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    const activeQuote = currentQuoteRef.current || currentQuote;
+    const fileName = buildPIPdfName(activeQuote.pi_number, activeQuote.date);
     const pi = document.getElementById("export_pi");
     if (!pi) {
       console.error("PI element not found in DOM");
@@ -969,8 +1102,13 @@ export default function Home() {
 
   // 3. Export Official 1-Page Tax Invoice (TI) PDF
   async function handleExportTaxInvoice() {
+    if ((currentQuoteRef.current as any)?._lightweight) {
+      await ensureFullQuote(currentQuoteRef.current);
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    const activeQuote = currentQuoteRef.current || currentQuote;
     // Statutory GST Validation Requirement
-    const clientGstin = (currentQuote.client_gstin || "").trim();
+    const clientGstin = (activeQuote.client_gstin || "").trim();
     if (!clientGstin) {
       alert(
         "⚠️ Tax Invoice Generation Blocked: Client GSTIN is missing.\n\nA valid 15-digit GSTIN is mandatory by statutory law to issue an official Tax Invoice.\nPlease update the Client GSTIN in the quotation details before generating this Tax Invoice."
@@ -986,7 +1124,7 @@ export default function Home() {
       return;
     }
 
-    const fileName = buildTIPdfName(currentQuote.tax_invoice_number, currentQuote.date);
+    const fileName = buildTIPdfName(activeQuote.tax_invoice_number, activeQuote.date);
     const ti = document.getElementById("export_ti");
     if (!ti) {
       console.error("TI element not found in DOM");
@@ -1295,22 +1433,21 @@ export default function Home() {
         tasks.push(
           (async () => {
             try {
-              const [cRes, cpRes] = await Promise.all([
-                fetch("/api/company", { cache: "no-store", signal, headers }),
-                fetch("/api/company?mode=list", { cache: "no-store", signal, headers }),
-              ]);
-              if (cRes.ok) {
-                const cData = await cRes.json();
-                if (cData && cData.name) setCompany(cData);
-              } else {
-                failed.push("company");
-              }
+              const cpRes = await fetch("/api/company?mode=list", { cache: "no-store", signal, headers });
               if (cpRes.ok) {
                 const cpData = await cpRes.json();
                 if (Array.isArray(cpData?.profiles)) {
                   setCompanyProfiles(cpData.profiles);
                   if (cpData.defaultCompany?.name) setCompany(cpData.defaultCompany);
+                  return;
                 }
+              }
+              const cRes = await fetch("/api/company", { cache: "no-store", signal, headers });
+              if (cRes.ok) {
+                const cData = await cRes.json();
+                if (cData && cData.name) setCompany(cData);
+              } else {
+                failed.push("company");
               }
             } catch (e) {
               if ((e as Error)?.name === "AbortError") throw e;
@@ -1327,14 +1464,29 @@ export default function Home() {
               const qRes = await fetch("/api/quotes", { cache: "no-store", signal, headers });
               if (qRes.ok) {
                 const qData = await qRes.json();
-                if (Array.isArray(qData) && qData.length > 0) {
+                if (Array.isArray(qData)) {
+                  persistedQuoteIdsRef.current = new Set(
+                    qData.map((q: any) => String(q.id || "")).filter(Boolean)
+                  );
+                  setQuotesError("");
                   setQuotations(qData);
                   if (!quoteDirtyRef.current) {
                     const cur = currentQuoteRef.current;
                     const matched = qData.find(
                       (q: Quotation) => q.id === cur.id || q.quotation_no === cur.quotation_no
                     );
-                    if (matched) setCurrentQuote(matched);
+                    if (matched) {
+                      if ((cur as any)._lightweight === false && (matched as any)._lightweight) {
+                        setCurrentQuote({
+                          ...matched,
+                          design_image_path: cur.design_image_path,
+                          company_snapshot: cur.company_snapshot || matched.company_snapshot,
+                          _lightweight: false,
+                        } as Quotation);
+                      } else {
+                        setCurrentQuote(matched);
+                      }
+                    }
                   }
                 }
               } else if (qRes.status !== 403) {
@@ -1550,16 +1702,18 @@ export default function Home() {
   const effectiveQuoteCompany = resolveEffectiveCompany(currentQuote, companyProfiles, company);
   const effectivePoCompany = resolveEffectiveCompany(workspacePoData, companyProfiles, company);
 
-  function openMailForQuotation(
+  async function openMailForQuotation(
     q: Quotation,
     docKind: "quotation" | "pi" | "ti" | "po" = "quotation"
   ) {
     setCurrentQuote(q);
-    const docComp = resolveEffectiveCompany(q, companyProfiles, company);
+    const hydrated = (await ensureFullQuote(q)) || q;
+    setCurrentQuote(hydrated);
+    const docComp = resolveEffectiveCompany(hydrated, companyProfiles, company);
     const subjectMap = {
-      quotation: `Quotation ${q.quotation_no} for ${q.product_type || "Industrial Automation"} - ${docComp.name}`,
-      pi: `Proforma Invoice ${q.pi_number || q.quotation_no} - ${docComp.name}`,
-      ti: `Tax Invoice ${q.tax_invoice_number || q.quotation_no} - ${docComp.name}`,
+      quotation: `Quotation ${hydrated.quotation_no} for ${hydrated.product_type || "Industrial Automation"} - ${docComp.name}`,
+      pi: `Proforma Invoice ${hydrated.pi_number || hydrated.quotation_no} - ${docComp.name}`,
+      ti: `Tax Invoice ${hydrated.tax_invoice_number || hydrated.quotation_no} - ${docComp.name}`,
       po: `Purchase Order ${workspacePoData.po_number || "PO-2026-011"} - ${effectivePoCompany.name}`,
     };
     const docTypeMap = {
@@ -1569,10 +1723,10 @@ export default function Home() {
       po: "Purchase Order" as const,
     };
     setMailSeed({
-      to: docKind === "po" ? vendors[0]?.email || "" : q.client_email || "",
+      to: docKind === "po" ? vendors[0]?.email || "" : hydrated.client_email || "",
       subject: subjectMap[docKind],
-      bodyHtml: `<p>Dear ${docKind === "po" ? "Sir/Madam" : q.client_contact || "Sir/Madam"},</p><p>Please find attached our <strong>${docTypeMap[docKind]}</strong> (Ref: <strong>${q.quotation_no}</strong>) for your review.</p>`,
-      quotation: q,
+      bodyHtml: `<p>Dear ${docKind === "po" ? "Sir/Madam" : hydrated.client_contact || "Sir/Madam"},</p><p>Please find attached our <strong>${docTypeMap[docKind]}</strong> (Ref: <strong>${hydrated.quotation_no}</strong>) for your review.</p>`,
+      quotation: hydrated,
       documentType: docTypeMap[docKind],
       autoAttachDoc: docKind,
     });
@@ -1943,10 +2097,28 @@ export default function Home() {
             </div>
           )}
 
+          {quotesError && (effectiveView === "overview" || effectiveView === "quotation") && (
+            <div className="mx-3 sm:mx-6 mt-3 px-4 py-2.5 rounded-[8px] bg-rose-500/10 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-[12px] leading-[18px] flex flex-col sm:flex-row sm:items-center justify-between gap-2 no-print">
+              <span>
+                <strong className="font-semibold">Quotation Load Error:</strong> {quotesError}
+              </span>
+              <button
+                type="button"
+                onClick={() => void refreshQuotations()}
+                className="px-3 py-1 rounded-[6px] bg-rose-600 text-white font-medium text-[12px] cursor-pointer self-start sm:self-auto"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
           {effectiveView === "overview" ? (
             <div className="w-full min-w-0 max-w-full flex-1">
               <Overview
                 quotations={quotations}
+                quotesLoading={quotesLoading}
+                quotesError={quotesError}
+                onRetryQuotes={() => void refreshQuotations()}
                 theme={theme}
                 vendors={vendors}
                 currentUser={currentUser}
@@ -1956,6 +2128,7 @@ export default function Home() {
                 onOpenQuotation={(q) => {
                   setCurrentQuote(q);
                   setCurrentView("quotation");
+                  void ensureFullQuote(q);
                 }}
                 onNewQuotation={() => {
                   handleNewQuotation();
@@ -1964,8 +2137,9 @@ export default function Home() {
                 onOpenVendorModal={() => setIsVendorModalOpen(true)}
                 onNavigateFinance={canViewFinance ? () => setCurrentView("finance") : undefined}
                 onOpenPurchaseOrders={canViewPurchaseOrders ? () => setCurrentView("purchase_orders") : undefined}
-                onPrintQuotation={(q) => {
-                  setCurrentQuote(q);
+                onPrintQuotation={async (q) => {
+                  const full = (await ensureFullQuote(q)) || q;
+                  setCurrentQuote(full);
                   setTimeout(() => handleExportQuotation(), 100);
                 }}
                 onDeleteQuotation={(q) => handleDeleteQuotation(q.id)}
@@ -2090,6 +2264,8 @@ export default function Home() {
                 onClearOAuthFeedback={() => setMailOauthFeedback(null)}
               />
             </div>
+          ) : quotesLoading && !currentQuote?.id ? (
+            <WorkspaceFallback />
           ) : (
             <div className="w-full min-w-0 max-w-full flex-1 flex flex-col">
               {currentQuote?.id && (
@@ -2110,14 +2286,18 @@ export default function Home() {
                       return;
                     }
                     try {
-                      const res = await fetch(`/api/quotes?id=${encodeURIComponent(currentQuote.id)}`);
+                      const res = await fetch(`/api/quotes?id=${encodeURIComponent(currentQuote.id)}`, {
+                        cache: "no-store",
+                        headers: getTabAuthHeaders(),
+                      });
                       if (res.ok) {
                         const latest = await res.json();
                         if (latest?.id) {
+                          const hydrated = { ...latest, _lightweight: false } as Quotation;
                           quoteDirtyRef.current = false;
                           setQuoteConflict(null);
-                          setQuotations((prev) => prev.map((q) => (q.id === latest.id ? latest : q)));
-                          setCurrentQuote(latest);
+                          setQuotations((prev) => prev.map((q) => (q.id === hydrated.id ? hydrated : q)));
+                          setCurrentQuote(hydrated);
                         }
                       }
                     } catch {}

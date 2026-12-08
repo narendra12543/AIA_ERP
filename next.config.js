@@ -42,7 +42,7 @@ const nextConfig = {
               "default-src 'self'",
               "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
               "style-src 'self' 'unsafe-inline'",
-              "img-src 'self' data: blob: https://res.cloudinary.com https://aven360.avenautomation.in",
+              "img-src 'self' data: blob: https://res.cloudinary.com https://*.cloudinary.com https://aven360.avenautomation.in",
               "font-src 'self' data:",
               "connect-src 'self' https://api.cloudinary.com https://generativelanguage.googleapis.com https://api.languagetool.org",
               "frame-src 'self' blob:",

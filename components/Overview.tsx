@@ -39,6 +39,9 @@ import { listAvailableFYs, matchesReportingFY, formatFYLabel } from "../lib/fina
 
 interface OverviewProps {
   quotations: Quotation[];
+  quotesLoading?: boolean;
+  quotesError?: string;
+  onRetryQuotes?: () => void;
   theme?: "dark" | "light";
   vendors?: Vendor[];
   currentUser?: User | null;
@@ -58,6 +61,9 @@ interface OverviewProps {
 
 export default function Overview({
   quotations,
+  quotesLoading = false,
+  quotesError = "",
+  onRetryQuotes,
   theme = "dark",
   vendors = [],
   currentUser,
@@ -109,6 +115,19 @@ export default function Overview({
   const [financeLoading, setFinanceLoading] = useState(true);
   const [financeLoadedFY, setFinanceLoadedFY] = useState<string | null>(null);
   const [financeError, setFinanceError] = useState<string | null>(null);
+  const [financeReloadNonce, setFinanceReloadNonce] = useState(0);
+
+  const getTabHeaders = (): Record<string, string> => {
+    if (typeof window === "undefined") return {};
+    try {
+      const raw = sessionStorage.getItem("aven_tab_session");
+      if (raw) {
+        const tok = JSON.parse(raw)?.token;
+        if (tok) return { "x-tab-session": tok };
+      }
+    } catch {}
+    return {};
+  };
 
   useEffect(() => {
     const controller = new AbortController();
@@ -119,10 +138,14 @@ export default function Overview({
         const res = await fetch(`/api/finance/dashboard?fy=${encodeURIComponent(selectedFY)}`, {
           cache: "no-store",
           signal: controller.signal,
+          headers: getTabHeaders(),
         });
         if (controller.signal.aborted) return;
         if (!res.ok) {
-          if (res.status !== 403) setFinanceError("Could not load financial summary.");
+          if (res.status !== 403) {
+            setFinanceError(`Could not load financial summary (HTTP ${res.status}).`);
+          }
+          setFinanceLoadedFY(selectedFY);
           return;
         }
         const json = await res.json();
@@ -133,6 +156,7 @@ export default function Overview({
       } catch (err: any) {
         if (err?.name !== "AbortError") {
           setFinanceError("Network error loading financial summary.");
+          setFinanceLoadedFY(selectedFY);
         }
       } finally {
         if (!controller.signal.aborted) {
@@ -144,12 +168,13 @@ export default function Overview({
     return () => {
       controller.abort();
     };
-  }, [selectedFY]);
+  }, [selectedFY, financeReloadNonce]);
 
   useRegisterModuleRefresh("overview", async ({ signal }) => {
     const res = await fetch(`/api/finance/dashboard?fy=${encodeURIComponent(selectedFY)}`, {
       cache: "no-store",
       signal,
+      headers: getTabHeaders(),
     });
     if (res.ok) {
       const json = await res.json();
@@ -431,8 +456,22 @@ export default function Overview({
         <MetricCard
           grouped
           label="Total Quotation Value"
-          value={formatINR(metrics.totalQuotationValue)}
-          helper={`${metrics.totalCount} Quotations • Incl. GST`}
+          value={
+            quotesLoading && quotations.length === 0 ? (
+              <div className="h-6 w-24 rounded bg-zinc-500/20 animate-pulse" />
+            ) : quotesError && quotations.length === 0 ? (
+              <span className="text-[12px] font-medium text-rose-500">Data unavailable</span>
+            ) : (
+              formatINR(metrics.totalQuotationValue)
+            )
+          }
+          helper={
+            quotesLoading && quotations.length === 0
+              ? "Loading quotations..."
+              : quotesError && quotations.length === 0
+              ? quotesError
+              : `${metrics.totalCount} Quotations • Incl. GST`
+          }
           icon={<FileText className="w-3.5 h-3.5" />}
         />
 
@@ -606,12 +645,41 @@ export default function Overview({
                 <span>Action Required</span>
               </h2>
               <span className={`text-[10px] px-2 py-0.5 rounded-full border font-medium ${subCardBg} ${textMuted}`}>
-                {actionItems.length} Pending
+                {financeLoading && financeLoadedFY !== selectedFY
+                  ? "Loading..."
+                  : financeError
+                  ? "Unavailable"
+                  : `${actionItems.length} Pending`}
               </span>
             </div>
 
             <div className="space-y-2.5">
-              {actionItems.length === 0 ? (
+              {financeLoading && financeLoadedFY !== selectedFY ? (
+                <div data-testid="action-required-loading" className="text-center py-8 space-y-2">
+                  <div className="w-5 h-5 border-2 border-zinc-400 border-t-transparent rounded-full animate-spin mx-auto" />
+                  <p className={`text-xs font-medium ${textHeader}`}>Loading reconciliation checks...</p>
+                  <p className={`text-[10px] ${textMuted}`}>Fetching receivables, PO approvals, and GSTIN status</p>
+                </div>
+              ) : financeError ? (
+                <div data-testid="action-required-error" className="text-center py-6 space-y-2">
+                  <AlertCircle className="w-6 h-6 text-rose-500 mx-auto opacity-85" />
+                  <p className={`text-xs font-medium ${textHeader}`}>Unable to verify account reconciliation</p>
+                  <p className={`text-[10px] ${textMuted}`}>{financeError}</p>
+                  <button
+                    type="button"
+                    onClick={() => setFinanceReloadNonce((n) => n + 1)}
+                    className={`mt-1 px-3 py-1 rounded-md border text-[11px] font-medium cursor-pointer ${subCardBg} ${rowHover} ${textHeader}`}
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : financeData?.tableMissing ? (
+                <div className="text-center py-6 space-y-1.5">
+                  <AlertCircle className={`w-5 h-5 mx-auto ${textMuted}`} />
+                  <p className={`text-xs font-medium ${textHeader}`}>Financial ledger not initialized</p>
+                  <p className={`text-[10px] ${textMuted}`}>Reconciliation status is unavailable until ledger tables exist.</p>
+                </div>
+              ) : actionItems.length === 0 ? (
                 <div className="text-center py-8">
                   <CheckCircle2 className="w-6 h-6 text-emerald-500 mx-auto mb-1.5 opacity-80" />
                   <p className={`text-xs font-medium ${textHeader}`}>All accounts reconciled</p>

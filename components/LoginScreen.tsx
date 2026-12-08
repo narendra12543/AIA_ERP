@@ -478,34 +478,34 @@ export default function LoginScreen({
   const alertBoxCls = "bg-[#191919] border-[#A8A8A8]/60 text-[#FFFFFF]";
 
   return (
-    <div className="min-h-[100dvh] w-full flex flex-col justify-between bg-[#050505] text-[#FFFFFF] font-sans relative overflow-x-hidden pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+    <div className="min-h-[100dvh] w-full flex flex-col justify-between bg-[#050505] text-[#FFFFFF] font-sans relative overflow-x-hidden pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:pt-3 lg:pb-2">
       {/* Monochrome obsidian base glow + flowing silver wave backdrop */}
       <PlatinumWavesBackdrop />
 
       {/* Main Responsive Stage: Left Hero + Right Graphite Card on Desktop, Stacked Single Column on Mobile */}
-      <main className="relative z-10 flex-1 w-full max-w-[1260px] mx-auto px-4 sm:px-8 lg:px-12 py-4 sm:py-6 lg:py-8 flex flex-col lg:grid lg:grid-cols-12 lg:items-center lg:gap-10 justify-center">
+      <main className="relative z-10 flex-1 w-full max-w-[1260px] mx-auto px-4 sm:px-8 lg:px-12 py-3 sm:py-5 lg:py-3 flex flex-col lg:grid lg:grid-cols-12 lg:items-center lg:gap-8 xl:gap-10 justify-center">
         {/* LEFT BRAND & SHIELD HERO (Desktop Left / Mobile Top) */}
         <section className="lg:col-span-6 xl:col-span-7 flex flex-col items-start lg:pr-4 w-full max-w-[440px] lg:max-w-[580px] mx-auto lg:mx-0">
           {/* Brand Row */}
           <div className="flex items-center gap-2.5 sm:gap-3">
-            <AvenMonogram className="w-7 h-7 sm:w-9 sm:h-9 shrink-0" />
+            <AvenMonogram className="w-7 h-7 sm:w-8 sm:h-8 lg:w-9 lg:h-9 shrink-0" />
             <div className="flex items-baseline tracking-tight leading-none select-none">
-              <span className="text-[22px] sm:text-[28px] lg:text-[31px] font-bold text-[#FFFFFF]">
+              <span className="text-[22px] sm:text-[26px] lg:text-[30px] font-bold text-[#FFFFFF]">
                 AVEN360
               </span>
-              <span className="text-[22px] sm:text-[28px] lg:text-[31px] font-light text-[#E5E5E5] ml-1.5">
+              <span className="text-[22px] sm:text-[26px] lg:text-[30px] font-light text-[#E5E5E5] ml-1.5">
                 ERP
               </span>
             </div>
           </div>
 
           {/* Enterprise Title */}
-          <h1 className="mt-2.5 sm:mt-4 lg:mt-6 text-[22px] sm:text-[32px] lg:text-[42px] leading-[1.12] font-semibold tracking-tight text-[#FFFFFF]">
+          <h1 className="mt-2 sm:mt-3.5 lg:mt-4 text-[22px] sm:text-[30px] lg:text-[clamp(1.75rem,3vw,2.5rem)] leading-[1.1] font-semibold tracking-tight text-[#FFFFFF]">
             Enterprise
             <br />
             Management System
           </h1>
-          <div className="mt-2.5 sm:mt-3.5 w-10 sm:w-14 h-[2.5px] sm:h-[3px] rounded-full bg-gradient-to-r from-[#FFFFFF] via-[#E5E5E5] to-[#A8A8A8]" />
+          <div className="mt-2 sm:mt-3 w-10 sm:w-14 h-[2.5px] sm:h-[3px] rounded-full bg-gradient-to-r from-[#FFFFFF] via-[#E5E5E5] to-[#A8A8A8]" />
 
           {/* Mobile Compact Shield + Pedestal sitting cleanly above upper card rim */}
           <div className="lg:hidden w-full flex justify-center -mb-2 sm:-mb-3 mt-1.5 z-0">
@@ -513,14 +513,14 @@ export default function LoginScreen({
           </div>
 
           {/* Desktop Centerpiece Metallic Shield & Pedestal */}
-          <div className="hidden lg:flex w-full justify-center xl:justify-start xl:pl-14 mt-4">
-            <PlatinumShieldPedestal className="w-[310px] xl:w-[360px] h-auto" />
+          <div className="hidden lg:flex w-full justify-center xl:justify-start xl:pl-14 mt-2 xl:mt-3">
+            <PlatinumShieldPedestal className="w-[clamp(220px,36dvh,340px)] h-auto" />
           </div>
         </section>
 
         {/* RIGHT GRAPHITE GLASS LOGIN CARD */}
         <section className="lg:col-span-6 xl:col-span-5 w-full flex justify-center lg:justify-end z-10">
-          <div className={`w-full max-w-[390px] sm:max-w-[420px] p-5 sm:p-8 ${cardSurfaceCls}`}>
+          <div className={`w-full max-w-[390px] sm:max-w-[420px] p-5 sm:p-6 xl:p-7 ${cardSurfaceCls}`}>
             {/* Top metallic edge highlight shimmer */}
             <div
               aria-hidden="true"
@@ -532,7 +532,7 @@ export default function LoginScreen({
             />
 
             {/* Card Brand Wordmark */}
-            <div className="relative flex flex-col items-center text-center mb-5 sm:mb-6">
+            <div className="relative flex flex-col items-center text-center mb-4 sm:mb-5">
               <AvenMonogram className="w-7 h-7 sm:w-8 sm:h-8 mb-1.5" />
               <span className="text-[20px] sm:text-[23px] font-bold tracking-[0.03em] text-[#FFFFFF] leading-none select-none">
                 AVEN360
@@ -1021,7 +1021,7 @@ export default function LoginScreen({
       </main>
 
       {/* Bottom enterprise signature with subtle monochrome horizontal rules */}
-      <footer className="relative z-10 w-full max-w-[1260px] mx-auto px-4 sm:px-8 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex items-center justify-center gap-4">
+      <footer className="relative z-10 w-full max-w-[1260px] mx-auto px-4 sm:px-8 pt-1 pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:pb-1 flex items-center justify-center gap-4">
         <span
           aria-hidden="true"
           className="hidden sm:block h-px flex-1 max-w-[180px] lg:max-w-[230px] bg-gradient-to-r from-transparent via-[#A8A8A8]/70 to-[#FFFFFF]/85"

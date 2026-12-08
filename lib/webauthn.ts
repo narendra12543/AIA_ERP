@@ -117,6 +117,44 @@ export function generate256BitChallenge(): { raw: Uint8Array<ArrayBuffer>; b64ur
   };
 }
 
+export async function checkWebAuthnRateLimitsBatch(
+  checks: Array<{ key: string; maxAttempts: number; windowMs?: number }>
+): Promise<{ allowed: boolean; blockedKey?: string; waitSeconds?: number }> {
+  const keys = Array.from(new Set(checks.map((c) => c.key).filter(Boolean)));
+  if (keys.length === 0) return { allowed: true };
+  const now = Date.now();
+  try {
+    const res = await query(
+      `SELECT key, attempts, locked_until, window_started_at, failures_24h, day_started_at
+       FROM login_attempts
+       WHERE key = ANY($1::text[])`,
+      [keys]
+    );
+    if (!res || res.rows.length === 0) return { allowed: true };
+    const byKey = new Map<string, any>(res.rows.map((r: any) => [String(r.key), r]));
+    let maxWait = 0;
+    let blockedKey: string | undefined;
+    for (const c of checks) {
+      const row = byKey.get(c.key);
+      if (!row) continue;
+      const lockedUntil = Number(row.locked_until || 0);
+      if (lockedUntil > now) {
+        const wait = Math.ceil((lockedUntil - now) / 1000);
+        if (wait > maxWait) {
+          maxWait = wait;
+          blockedKey = c.key;
+        }
+      }
+    }
+    if (maxWait > 0) {
+      return { allowed: false, blockedKey, waitSeconds: maxWait };
+    }
+    return { allowed: true };
+  } catch {
+    return { allowed: true };
+  }
+}
+
 export async function checkWebAuthnRateLimit(params: {
   key: string;
   maxAttempts: number;
@@ -259,37 +297,29 @@ export async function issueWebAuthnChallenge(params: {
   ip: string;
   metadata?: Record<string, unknown>;
 }): Promise<{ id: string; challengeToken: string } | { rateLimited: true; error: string }> {
-  // Prune stale expired WebAuthn challenges opportunistically
-  await query(
-    `DELETE FROM auth_challenges WHERE purpose LIKE 'webauthn%' AND expires_at < NOW() - INTERVAL '5 minutes'`
-  ).catch(() => {});
-
-  // Bounded concurrent pending challenges per user or IP
-  const pendingRes = await query(
-    params.userId
-      ? `SELECT COUNT(*)::int AS cnt FROM auth_challenges
-         WHERE purpose LIKE 'webauthn%' AND consumed = false AND expires_at > NOW() AND user_id = $1`
-      : `SELECT COUNT(*)::int AS cnt FROM auth_challenges
-         WHERE purpose LIKE 'webauthn%' AND consumed = false AND expires_at > NOW() AND ip_approx = $1`,
-    [params.userId || params.ip]
-  ).catch(() => ({ rows: [{ cnt: 0 }] }));
-
-  const pendingCnt = Number(pendingRes?.rows[0]?.cnt || 0);
-  if (pendingCnt >= WEBAUTHN_MAX_PENDING_CHALLENGES) {
-    // Allow clean replacement ONLY if challenges are bounded cleanly, or reject burst flooding
-    return {
-      rateLimited: true,
-      error: "Too many active security prompts. Please wait a moment and try again.",
-    };
-  }
-
   const id = "wchal_" + crypto.randomBytes(12).toString("hex");
   const challengeToken = crypto.randomBytes(32).toString("hex");
   const expiresAt = new Date(Date.now() + WEBAUTHN_CHALLENGE_TTL_MS).toISOString();
+  const scopeFilter = params.userId ? "user_id = $12" : "ip_approx = $12";
 
-  await query(
-    `INSERT INTO auth_challenges (id, user_id, purpose, challenge_token_hash, challenge_b64url, rp_id, expected_origin, context_hash, ip_approx, metadata, expires_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11)`,
+  const cteRes = await query(
+    `WITH pruned AS (
+       DELETE FROM auth_challenges
+       WHERE purpose LIKE 'webauthn%' AND expires_at < NOW() - INTERVAL '5 minutes'
+     ),
+     cnt AS (
+       SELECT COUNT(*)::int AS pending_cnt
+       FROM auth_challenges
+       WHERE purpose LIKE 'webauthn%' AND consumed = false AND expires_at > NOW() AND ${scopeFilter}
+     ),
+     ins AS (
+       INSERT INTO auth_challenges (id, user_id, purpose, challenge_token_hash, challenge_b64url, rp_id, expected_origin, context_hash, ip_approx, metadata, expires_at)
+       SELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text, $8::text, $9::text, $10::jsonb, $11::timestamptz
+       FROM cnt
+       WHERE cnt.pending_cnt < $13::int
+       RETURNING id
+     )
+     SELECT (SELECT pending_cnt FROM cnt) AS pending_cnt, (SELECT id FROM ins) AS inserted_id`,
     [
       id,
       params.userId,
@@ -302,8 +332,18 @@ export async function issueWebAuthnChallenge(params: {
       params.ip,
       JSON.stringify(params.metadata || {}),
       expiresAt,
+      params.userId || params.ip,
+      WEBAUTHN_MAX_PENDING_CHALLENGES,
     ]
   );
+
+  const insertedId = cteRes?.rows[0]?.inserted_id;
+  if (!insertedId) {
+    return {
+      rateLimited: true,
+      error: "Too many active security prompts. Please wait a moment and try again.",
+    };
+  }
 
   return { id, challengeToken };
 }

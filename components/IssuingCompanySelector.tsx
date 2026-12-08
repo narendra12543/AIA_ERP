@@ -38,13 +38,22 @@ export default function IssuingCompanySelector({
       }`}
     >
       <div className="flex items-center gap-3 min-w-0">
-        <div className="w-10 h-8 rounded-md bg-white border border-[#D4D4D8] flex items-center justify-center p-0.5 shrink-0 overflow-hidden">
-          {effectiveCompany.logo_url ? (
+        <div className="w-11 h-8 rounded-md bg-white border border-[#D4D4D8] flex items-center justify-center p-0.5 shrink-0 overflow-hidden">
+          {effectiveCompany.logo_url || effectiveCompany.id === "primary" ? (
             <img
-              key={effectiveCompany.logo_url}
-              src={effectiveCompany.logo_url}
+              key={effectiveCompany.logo_url || "/assets/logo.png"}
+              src={effectiveCompany.logo_url || "/assets/logo.png"}
               alt={effectiveCompany.name}
-              className="max-w-full max-h-full object-contain"
+              className="w-full h-full object-contain block"
+              onError={(e) => {
+                const img = e.currentTarget;
+                if (effectiveCompany.id === "primary" && !img.dataset.fallbackApplied) {
+                  img.dataset.fallbackApplied = "1";
+                  img.src = "/assets/logo.png";
+                } else {
+                  img.style.display = "none";
+                }
+              }}
             />
           ) : (
             <Building2 className="w-4 h-4 text-zinc-400" />
