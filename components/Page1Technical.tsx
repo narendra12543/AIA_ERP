@@ -142,14 +142,16 @@ export default function Page1Technical({
 
           {/* Right: Logo, Quotation No & Date */}
           <div style={{ textAlign: "right", display: "flex", flexDirection: "column", alignItems: "flex-end", paddingRight: "4px" }}>
-            <img
-              src="/assets/logo.png"
-              alt="AVEN Logo"
-              style={{ height: "62px", objectFit: "contain", marginBottom: "8px" }}
-              onError={(e) => {
-                (e.target as HTMLElement).style.display = "none";
-              }}
-            />
+            {(!company.id || company.id === "primary" || company.logo_url) && (
+              <img
+                src={company.logo_url || "/assets/logo.png"}
+                alt={company.name ? `${company.name} Logo` : "AVEN Logo"}
+                style={{ height: "62px", objectFit: "contain", marginBottom: "8px" }}
+                onError={(e) => {
+                  (e.target as HTMLElement).style.display = "none";
+                }}
+              />
+            )}
             <p style={{ fontSize: "10px", fontWeight: 800, color: "#000000", margin: "0 0 3px 0", lineHeight: 1.3 }}>
               Quotation No: <span style={{ fontFamily: "monospace", fontWeight: 800 }}>{quote.quotation_no}</span>
             </p>

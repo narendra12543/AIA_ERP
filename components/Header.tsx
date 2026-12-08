@@ -24,6 +24,7 @@ interface HeaderProps {
   sessionSecondsLeft?: number;
   onOpenUserModal?: () => void;
   onOpenChangePassword?: () => void;
+  onOpenPersonalSecurity?: () => void;
   onToggleMobileMenu?: () => void;
   onLogout?: () => void;
   onRefreshSystem?: () => void;
@@ -43,6 +44,7 @@ export default function Header({
   sessionSecondsLeft,
   onOpenUserModal,
   onOpenChangePassword,
+  onOpenPersonalSecurity,
   onToggleMobileMenu,
   onLogout,
   onRefreshSystem,
@@ -227,24 +229,25 @@ export default function Header({
             <TooltipContent>System Alerts Active</TooltipContent>
           </Tooltip> */}
 
-          {/* Voluntary Password Change */}
-          {onOpenChangePassword && (
+          {/* Personal Security & Passkeys (All Authenticated Roles) */}
+          {(onOpenPersonalSecurity || onOpenChangePassword) && (
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
                   type="button"
-                  onClick={onOpenChangePassword}
-                  className={`hidden sm:inline-flex p-2 rounded-[6px] border transition-colors duration-150 cursor-pointer ${
+                  data-testid="header-personal-security-btn"
+                  onClick={onOpenPersonalSecurity || onOpenChangePassword}
+                  className={`inline-flex items-center justify-center p-2 rounded-[6px] border transition-colors duration-150 cursor-pointer shrink-0 ${
                     isDark
                       ? "bg-[#101010] border-[#363636] text-[#B5B5B5] hover:text-[#FFFFFF] hover:bg-[#181818]"
                       : "bg-[#FFFFFF] border-[#DADADA] text-[#525252] hover:text-[#080808] hover:bg-[#F5F5F5]"
                   }`}
-                  aria-label="Change Password"
+                  aria-label="Personal Security & Passkeys"
                 >
                   <KeyRound className="w-3.5 h-3.5" />
                 </button>
               </TooltipTrigger>
-              <TooltipContent>Change Password</TooltipContent>
+              <TooltipContent>Personal Security &amp; Passkeys</TooltipContent>
             </Tooltip>
           )}
 

@@ -50,6 +50,43 @@ function parseDeviceSummary(ua: string) {
   return { browser, os, deviceName: `${browser} on ${os}` };
 }
 
+async function startMfaEnrollmentChallenge(userId: string) {
+  await initDb();
+  const uRes = await query(`SELECT id, email, mfa_enabled FROM users WHERE id = $1`, [userId]);
+  const row = uRes?.rows[0];
+  if (!row) {
+    return NextResponse.json({ error: "User record not found." }, { status: 404 });
+  }
+  if (row.mfa_enabled) {
+    return NextResponse.json({ mfaEnabled: true, message: "MFA is already active on this account." });
+  }
+
+  const secret = generateTotpSecret();
+  const otpAuthUri = buildOtpAuthUri(row.email, "AVEN Master ERP", secret);
+  const qrDataUrl = await QRCode.toDataURL(otpAuthUri, { width: 220, margin: 1 });
+  const challengeToken = crypto.randomBytes(24).toString("hex");
+  const challengeId = "chal_" + crypto.randomBytes(8).toString("hex");
+
+  await query(
+    `INSERT INTO auth_challenges (id, user_id, purpose, challenge_token_hash, temp_secret_enc, expires_at)
+     VALUES ($1, $2, 'mfa_enroll', $3, $4, $5)`,
+    [
+      challengeId,
+      row.id,
+      hashToken(challengeToken),
+      encryptSecret(secret),
+      new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+    ]
+  );
+
+  return NextResponse.json({
+    mfaEnabled: false,
+    challengeToken,
+    qrDataUrl,
+    manualKey: secret,
+  });
+}
+
 // GET /api/auth/mfa — Generate QR & temp secret for authenticated user's MFA enrollment
 export async function GET(req: NextRequest) {
   const auth = await authenticateRequest(req);
@@ -58,53 +95,28 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    await initDb();
-    const uRes = await query(`SELECT id, email, mfa_enabled FROM users WHERE id = $1`, [auth.user.userId]);
-    const row = uRes?.rows[0];
-    if (!row) {
-      return NextResponse.json({ error: "User record not found." }, { status: 404 });
-    }
-    if (row.mfa_enabled) {
-      return NextResponse.json({ mfaEnabled: true, message: "MFA is already active on this account." });
-    }
-
-    const secret = generateTotpSecret();
-    const otpAuthUri = buildOtpAuthUri(row.email, "AVEN Master ERP", secret);
-    const qrDataUrl = await QRCode.toDataURL(otpAuthUri, { width: 220, margin: 1 });
-    const challengeToken = crypto.randomBytes(24).toString("hex");
-    const challengeId = "chal_" + crypto.randomBytes(8).toString("hex");
-
-    await query(
-      `INSERT INTO auth_challenges (id, user_id, purpose, challenge_token_hash, temp_secret_enc, expires_at)
-       VALUES ($1, $2, 'mfa_enroll', $3, $4, $5)`,
-      [
-        challengeId,
-        row.id,
-        hashToken(challengeToken),
-        encryptSecret(secret),
-        new Date(Date.now() + 10 * 60 * 1000).toISOString(),
-      ]
-    );
-
-    return NextResponse.json({
-      mfaEnabled: false,
-      challengeToken,
-      qrDataUrl,
-      manualKey: secret,
-    });
+    return await startMfaEnrollmentChallenge(auth.user.userId);
   } catch (err: any) {
     console.error("MFA setup error:", err);
     return NextResponse.json({ error: "Failed to initialize MFA enrollment." }, { status: 500 });
   }
 }
 
-// POST /api/auth/mfa — enroll_confirm | verify_login | reset_mfa
+// POST /api/auth/mfa — enroll_start | enroll_confirm | verify_login | reset_mfa
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const action = String(body.action || "");
     const ip = extractTrustedIp(req);
     const ua = req.headers.get("user-agent") || "";
+
+    if (action === "enroll_start") {
+      const auth = await authenticateRequest(req);
+      if ("error" in auth) {
+        return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
+      }
+      return await startMfaEnrollmentChallenge(auth.user.userId);
+    }
 
     if (action === "enroll_confirm") {
       const auth = await authenticateRequest(req);
@@ -152,6 +164,11 @@ export async function POST(req: NextRequest) {
       await query(
         `UPDATE users SET mfa_enabled = true, mfa_secret_enc = $1, mfa_recovery_hashes = $2, mfa_enrolled_at = CURRENT_TIMESTAMP, mfa_last_used_step = $3 WHERE id = $4`,
         [encryptSecret(secret), JSON.stringify(recoveryHashes), check.matchedStep || null, auth.user.userId]
+      );
+      // Mark only the caller's current session as MFA-verified since they just proved currentPassword + live TOTP
+      await query(
+        `UPDATE sessions SET mfa_verified = true WHERE id = $1 AND user_id = $2`,
+        [auth.user.id, auth.user.userId]
       );
       await query(`UPDATE auth_challenges SET consumed = true WHERE id = $1`, [chal.id]);
 

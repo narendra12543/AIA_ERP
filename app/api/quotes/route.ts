@@ -2,13 +2,19 @@ import { NextRequest, NextResponse } from "next/server";
 import { Quotation } from "../../../lib/types";
 import { query, initDb, isDbConfigured } from "../../../lib/db";
 import { authenticateRequest } from "../../../lib/auth";
-import { getRecordScopeForModule, hasPermission } from "../../../lib/permissions";
+import { getRecordScopeForModule, hasPermission, normalizeRole } from "../../../lib/permissions";
 import { getFYFromDate } from "../../../lib/financial-year";
 import {
   ConcurrencyConflictError,
   allocateAtomicQuotationNo,
   withTransaction,
 } from "../../../lib/db-integrity";
+import {
+  allocateCompanyDocumentNumber,
+  assertAndRegisterTaxInvoice,
+  companyProfilesTableExists,
+  resolveDocumentIssuingSnapshot,
+} from "../../../lib/company-profiles-server";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -173,51 +179,162 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, count: body.length });
     }
 
+    const hasCompanyProfiles = await companyProfilesTableExists();
+    const isAdmin = normalizeRole(auth.user.role) === "Admin";
+
     const savedQuote = await withTransaction(async (client) => {
       const fyCode = body.date ? getFYFromDate(body.date) : undefined;
       let finalQuoteNo = body.quotation_no ? String(body.quotation_no).trim() : "";
+      let finalPiNo = body.pi_number ? String(body.pi_number).trim() : "";
+      let finalTiNo = body.tax_invoice_number ? String(body.tax_invoice_number).trim() : "";
 
-      if (body.auto_number === true || !finalQuoteNo) {
-        finalQuoteNo = await allocateAtomicQuotationNo(client, fyCode);
-      } else {
-        const dup = await client.query(
-          `SELECT id FROM quotes WHERE quotation_no = $1 LIMIT 1`,
-          [finalQuoteNo]
-        );
-        if (dup.rows.length > 0) {
-          if (body.manual_number === true || finalQuoteNo.includes("-R")) {
-            throw new ConcurrencyConflictError(
-              `Quotation number ${finalQuoteNo} already exists.`,
-              1,
-              { quotation_no: finalQuoteNo }
-            );
+      let issuingCompanyId = body.issuing_company_id ? String(body.issuing_company_id).trim() : "primary";
+      let companySnapshot = body.company_snapshot || null;
+
+      if (hasCompanyProfiles) {
+        const resolved = await resolveDocumentIssuingSnapshot({
+          requestedCompanyId: body.issuing_company_id || null,
+          userRole: auth.user.role,
+          isAdmin,
+          runner: client,
+        });
+        issuingCompanyId = resolved.issuing_company_id;
+        companySnapshot = resolved.company_snapshot;
+
+        if (body.auto_number === true || !finalQuoteNo) {
+          const allocQ = await allocateCompanyDocumentNumber(client, {
+            companyId: issuingCompanyId,
+            docType: "quotation",
+            dateStr: body.date,
+          });
+          finalQuoteNo = allocQ.number;
+        } else {
+          const dup = await client.query(
+            `SELECT id FROM quotes WHERE quotation_no = $1 LIMIT 1`,
+            [finalQuoteNo]
+          );
+          if (dup.rows.length > 0) {
+            if (body.manual_number === true || finalQuoteNo.includes("-R")) {
+              throw new ConcurrencyConflictError(
+                `Quotation number ${finalQuoteNo} already exists.`,
+                1,
+                { quotation_no: finalQuoteNo }
+              );
+            }
+            const allocQ = await allocateCompanyDocumentNumber(client, {
+              companyId: issuingCompanyId,
+              docType: "quotation",
+              dateStr: body.date,
+            });
+            finalQuoteNo = allocQ.number;
           }
+        }
+
+        if (body.auto_pi_number === true) {
+          const allocPi = await allocateCompanyDocumentNumber(client, {
+            companyId: issuingCompanyId,
+            docType: "pi",
+            dateStr: body.pi_date || body.date,
+          });
+          finalPiNo = allocPi.number;
+        }
+
+        if (body.auto_ti_number === true) {
+          const allocTi = await allocateCompanyDocumentNumber(client, {
+            companyId: issuingCompanyId,
+            docType: "tax_invoice",
+            dateStr: body.tax_invoice_date || body.date,
+          });
+          finalTiNo = allocTi.number;
+        }
+
+        const newQuoteId = body.id || `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+        if (finalTiNo) {
+          finalTiNo = await assertAndRegisterTaxInvoice(client, {
+            quoteId: newQuoteId,
+            gstin: companySnapshot?.gstin,
+            dateStr: body.tax_invoice_date || body.date,
+            invoiceNo: finalTiNo,
+            companyId: issuingCompanyId,
+          });
+        }
+        (body as any)._resolvedQuoteId = newQuoteId;
+      } else {
+        if (body.auto_number === true || !finalQuoteNo) {
           finalQuoteNo = await allocateAtomicQuotationNo(client, fyCode);
+        } else {
+          const dup = await client.query(
+            `SELECT id FROM quotes WHERE quotation_no = $1 LIMIT 1`,
+            [finalQuoteNo]
+          );
+          if (dup.rows.length > 0) {
+            if (body.manual_number === true || finalQuoteNo.includes("-R")) {
+              throw new ConcurrencyConflictError(
+                `Quotation number ${finalQuoteNo} already exists.`,
+                1,
+                { quotation_no: finalQuoteNo }
+              );
+            }
+            finalQuoteNo = await allocateAtomicQuotationNo(client, fyCode);
+          }
         }
       }
 
       const newQuote: Quotation & { version?: number } = {
         ...body,
-        id: body.id || `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        id: (body as any)._resolvedQuoteId || body.id || `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         quotation_no: finalQuoteNo,
+        pi_number: finalPiNo || body.pi_number || "",
+        tax_invoice_number: finalTiNo || body.tax_invoice_number || "",
+        issuing_company_id: issuingCompanyId,
+        company_snapshot: companySnapshot,
         version: 1,
       };
+      delete (newQuote as any)._resolvedQuoteId;
+      delete (newQuote as any).auto_number;
+      delete (newQuote as any).auto_pi_number;
+      delete (newQuote as any).auto_ti_number;
+      delete (newQuote as any).manual_number;
+      delete (newQuote as any).confirm_company_switch;
 
-      await client.query(
-        `INSERT INTO quotes (id, quotation_no, date, client_name, total, data, version, created_by_user_id, assigned_user_id, department_id)
-         VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8, $9)`,
-        [
-          newQuote.id,
-          newQuote.quotation_no,
-          newQuote.date,
-          newQuote.client_name,
-          Number(newQuote.total) || 0,
-          JSON.stringify(newQuote),
-          auth.user.userId,
-          body.assigned_user_id ? String(body.assigned_user_id) : auth.user.userId,
-          auth.user.departmentId || null,
-        ]
-      );
+      if (hasCompanyProfiles) {
+        await client.query(
+          `INSERT INTO quotes (id, quotation_no, date, client_name, pi_number, tax_invoice_number, total, data, version, created_by_user_id, assigned_user_id, department_id, issuing_company_id, company_snapshot)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10, $11, $12, $13)`,
+          [
+            newQuote.id,
+            newQuote.quotation_no,
+            newQuote.date,
+            newQuote.client_name,
+            newQuote.pi_number || "",
+            newQuote.tax_invoice_number || "",
+            Number(newQuote.total) || 0,
+            JSON.stringify(newQuote),
+            auth.user.userId,
+            body.assigned_user_id ? String(body.assigned_user_id) : auth.user.userId,
+            auth.user.departmentId || null,
+            issuingCompanyId,
+            companySnapshot ? JSON.stringify(companySnapshot) : null,
+          ]
+        );
+      } else {
+        await client.query(
+          `INSERT INTO quotes (id, quotation_no, date, client_name, total, data, version, created_by_user_id, assigned_user_id, department_id)
+           VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8, $9)`,
+          [
+            newQuote.id,
+            newQuote.quotation_no,
+            newQuote.date,
+            newQuote.client_name,
+            Number(newQuote.total) || 0,
+            JSON.stringify(newQuote),
+            auth.user.userId,
+            body.assigned_user_id ? String(body.assigned_user_id) : auth.user.userId,
+            auth.user.departmentId || null,
+          ]
+        );
+      }
       return newQuote;
     });
 
@@ -230,7 +347,14 @@ export async function POST(req: NextRequest) {
         { status: 409 }
       );
     }
-    return NextResponse.json({ success: false, error: err.message }, { status: 400 });
+    const msg = String(err?.message || "Failed to create quotation.");
+    if (msg.startsWith("Forbidden:")) {
+      return NextResponse.json({ success: false, error: msg, code: "FORBIDDEN" }, { status: 403 });
+    }
+    if (msg.startsWith("CONFLICT:")) {
+      return NextResponse.json({ success: false, error: msg.slice(9), code: "TAX_INVOICE_CONFLICT" }, { status: 409 });
+    }
+    return NextResponse.json({ success: false, error: msg }, { status: 400 });
   }
 }
 
@@ -256,13 +380,22 @@ export async function PUT(req: NextRequest) {
     }
 
     await initDb();
+    const hasCompanyProfiles = await companyProfilesTableExists();
+    const isAdmin = normalizeRole(auth.user.role) === "Admin";
+
     const updatedQuote = await withTransaction(async (client) => {
       const existingRes = await client.query(
-        `SELECT id, COALESCE(version, 1) AS version, data
-         FROM quotes
-         WHERE id = $1 OR quotation_no = $1
-         LIMIT 1
-         FOR UPDATE`,
+        hasCompanyProfiles
+          ? `SELECT id, COALESCE(version, 1) AS version, data, issuing_company_id, company_snapshot, tax_invoice_number
+             FROM quotes
+             WHERE id = $1 OR quotation_no = $1
+             LIMIT 1
+             FOR UPDATE`
+          : `SELECT id, COALESCE(version, 1) AS version, data
+             FROM quotes
+             WHERE id = $1 OR quotation_no = $1
+             LIMIT 1
+             FOR UPDATE`,
         [id]
       );
 
@@ -276,22 +409,162 @@ export async function PUT(req: NextRequest) {
             { ...(row.data || {}), version: currentVer }
           );
         }
+
+        let issuingCompanyId = body.issuing_company_id ?? row.issuing_company_id ?? row.data?.issuing_company_id ?? "primary";
+        let companySnapshot = row.company_snapshot ?? row.data?.company_snapshot ?? null;
+        let finalPiNo = body.pi_number !== undefined ? String(body.pi_number || "").trim() : String(row.data?.pi_number || "");
+        let finalTiNo =
+          body.tax_invoice_number !== undefined
+            ? String(body.tax_invoice_number || "").trim()
+            : String(row.data?.tax_invoice_number || row.tax_invoice_number || "");
+
+        if (hasCompanyProfiles) {
+          const prevCompanyId = row.issuing_company_id || row.data?.issuing_company_id || "primary";
+          const switchingCompany = Boolean(
+            body.issuing_company_id && body.issuing_company_id !== prevCompanyId
+          );
+          const isFinalized =
+            Boolean(row.tax_invoice_number || row.data?.tax_invoice_number) ||
+            String(row.data?.status || "") === "Accepted";
+          if (switchingCompany && isFinalized && !body.confirm_company_switch) {
+            throw new ConcurrencyConflictError(
+              `Cannot switch Issuing Company on finalized or Tax-Invoiced quotation ${row.data?.quotation_no || id}. Create a duplicate or new quotation instead.`,
+              currentVer,
+              { ...(row.data || {}), version: currentVer }
+            );
+          }
+
+          const resolved = await resolveDocumentIssuingSnapshot({
+            requestedCompanyId: body.issuing_company_id || prevCompanyId,
+            existingDoc: {
+              issuing_company_id: prevCompanyId,
+              company_snapshot: companySnapshot,
+            },
+            preserveExistingSnapshot: !switchingCompany && Boolean(companySnapshot),
+            userRole: auth.user.role,
+            isAdmin,
+            runner: client,
+          });
+          issuingCompanyId = resolved.issuing_company_id;
+          companySnapshot = resolved.company_snapshot;
+
+          if (body.auto_pi_number === true) {
+            const allocPi = await allocateCompanyDocumentNumber(client, {
+              companyId: issuingCompanyId,
+              docType: "pi",
+              dateStr: body.pi_date || body.date,
+            });
+            finalPiNo = allocPi.number;
+          }
+
+          if (body.auto_ti_number === true) {
+            const allocTi = await allocateCompanyDocumentNumber(client, {
+              companyId: issuingCompanyId,
+              docType: "tax_invoice",
+              dateStr: body.tax_invoice_date || body.date,
+            });
+            finalTiNo = allocTi.number;
+          }
+
+          if (finalTiNo) {
+            finalTiNo = await assertAndRegisterTaxInvoice(client, {
+              quoteId: row.id,
+              gstin: companySnapshot?.gstin,
+              dateStr: body.tax_invoice_date || body.date,
+              invoiceNo: finalTiNo,
+              companyId: issuingCompanyId,
+            });
+          }
+        }
+
         const nextVer = currentVer + 1;
-        const nextQuote = { ...body, id: row.id, version: nextVer };
-        await client.query(
-          `UPDATE quotes
-           SET quotation_no = $1, date = $2, client_name = $3, total = $4, data = $5, version = $6, updated_at = CURRENT_TIMESTAMP
-           WHERE id = $7`,
-          [nextQuote.quotation_no, nextQuote.date, nextQuote.client_name, Number(nextQuote.total) || 0, JSON.stringify(nextQuote), nextVer, row.id]
-        );
+        const nextQuote = {
+          ...body,
+          id: row.id,
+          pi_number: finalPiNo,
+          tax_invoice_number: finalTiNo,
+          issuing_company_id: issuingCompanyId,
+          company_snapshot: companySnapshot,
+          version: nextVer,
+        };
+        delete nextQuote.auto_number;
+        delete nextQuote.auto_pi_number;
+        delete nextQuote.auto_ti_number;
+        delete nextQuote.manual_number;
+        delete nextQuote.confirm_company_switch;
+
+        if (hasCompanyProfiles) {
+          await client.query(
+            `UPDATE quotes
+             SET quotation_no = $1, date = $2, client_name = $3, pi_number = $4, tax_invoice_number = $5, total = $6, data = $7, version = $8, issuing_company_id = $9, company_snapshot = $10, updated_at = CURRENT_TIMESTAMP
+             WHERE id = $11`,
+            [
+              nextQuote.quotation_no,
+              nextQuote.date,
+              nextQuote.client_name,
+              finalPiNo,
+              finalTiNo,
+              Number(nextQuote.total) || 0,
+              JSON.stringify(nextQuote),
+              nextVer,
+              issuingCompanyId,
+              companySnapshot ? JSON.stringify(companySnapshot) : null,
+              row.id,
+            ]
+          );
+        } else {
+          await client.query(
+            `UPDATE quotes
+             SET quotation_no = $1, date = $2, client_name = $3, total = $4, data = $5, version = $6, updated_at = CURRENT_TIMESTAMP
+             WHERE id = $7`,
+            [nextQuote.quotation_no, nextQuote.date, nextQuote.client_name, Number(nextQuote.total) || 0, JSON.stringify(nextQuote), nextVer, row.id]
+          );
+        }
         return nextQuote;
       } else {
-        const nextQuote = { ...body, id: id || `q_${Date.now()}`, version: 1 };
-        await client.query(
-          `INSERT INTO quotes (id, quotation_no, date, client_name, total, data, version)
-           VALUES ($1, $2, $3, $4, $5, $6, 1)`,
-          [nextQuote.id, nextQuote.quotation_no, nextQuote.date, nextQuote.client_name, Number(nextQuote.total) || 0, JSON.stringify(nextQuote)]
-        );
+        let issuingCompanyId = body.issuing_company_id || "primary";
+        let companySnapshot = body.company_snapshot || null;
+        if (hasCompanyProfiles) {
+          const resolved = await resolveDocumentIssuingSnapshot({
+            requestedCompanyId: body.issuing_company_id || null,
+            userRole: auth.user.role,
+            isAdmin,
+            runner: client,
+          });
+          issuingCompanyId = resolved.issuing_company_id;
+          companySnapshot = resolved.company_snapshot;
+        }
+        const nextQuote = {
+          ...body,
+          id: id || `q_${Date.now()}`,
+          issuing_company_id: issuingCompanyId,
+          company_snapshot: companySnapshot,
+          version: 1,
+        };
+        if (hasCompanyProfiles) {
+          await client.query(
+            `INSERT INTO quotes (id, quotation_no, date, client_name, pi_number, tax_invoice_number, total, data, version, issuing_company_id, company_snapshot)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10)`,
+            [
+              nextQuote.id,
+              nextQuote.quotation_no,
+              nextQuote.date,
+              nextQuote.client_name,
+              nextQuote.pi_number || "",
+              nextQuote.tax_invoice_number || "",
+              Number(nextQuote.total) || 0,
+              JSON.stringify(nextQuote),
+              issuingCompanyId,
+              companySnapshot ? JSON.stringify(companySnapshot) : null,
+            ]
+          );
+        } else {
+          await client.query(
+            `INSERT INTO quotes (id, quotation_no, date, client_name, total, data, version)
+             VALUES ($1, $2, $3, $4, $5, $6, 1)`,
+            [nextQuote.id, nextQuote.quotation_no, nextQuote.date, nextQuote.client_name, Number(nextQuote.total) || 0, JSON.stringify(nextQuote)]
+          );
+        }
         return nextQuote;
       }
     });
@@ -305,7 +578,14 @@ export async function PUT(req: NextRequest) {
         { status: 409 }
       );
     }
-    return NextResponse.json({ success: false, error: err.message }, { status: 400 });
+    const msg = String(err?.message || "Failed to create quotation.");
+    if (msg.startsWith("Forbidden:")) {
+      return NextResponse.json({ success: false, error: msg, code: "FORBIDDEN" }, { status: 403 });
+    }
+    if (msg.startsWith("CONFLICT:")) {
+      return NextResponse.json({ success: false, error: msg.slice(9), code: "TAX_INVOICE_CONFLICT" }, { status: 409 });
+    }
+    return NextResponse.json({ success: false, error: msg }, { status: 400 });
   }
 }
 

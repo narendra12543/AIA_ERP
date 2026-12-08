@@ -3,6 +3,14 @@ import { query, initDb, isProduction } from "@/lib/db";
 import { authenticateRequest, logAudit } from "@/lib/auth";
 import { hasPermission, normalizeRole } from "@/lib/permissions";
 import { nextPONumber } from "@/lib/vba-engine";
+import { withTransaction } from "@/lib/db-integrity";
+import {
+  allocateCompanyDocumentNumber,
+  companyProfilesTableExists,
+  getCompanyProfileByIdServer,
+  resolveDocumentIssuingSnapshot,
+} from "@/lib/company-profiles-server";
+import { formatCompanyNumberPrefixes } from "@/lib/company-profiles";
 
 export const dynamic = "force-dynamic";
 
@@ -86,9 +94,26 @@ export async function GET(req: NextRequest) {
       );
     }
     const items = rows.map((r: any) => r.data);
+    const companyIdParam = req.nextUrl.searchParams.get("companyId");
+    let computedNextPo = nextPONumber((res?.rows || []).map((r: any) => r.data));
+    if (companyIdParam && (await companyProfilesTableExists())) {
+      const comp = await getCompanyProfileByIdServer(companyIdParam);
+      if (comp) {
+        const pref = formatCompanyNumberPrefixes(comp).poPrefix;
+        let maxN = 0;
+        for (const r of res?.rows || []) {
+          const pn = String(r.po_number || r.data?.po_number || "");
+          if (pn.startsWith(pref)) {
+            const n = parseInt(pn.slice(pref.length), 10);
+            if (!isNaN(n) && n > maxN) maxN = n;
+          }
+        }
+        computedNextPo = `${pref}${String(maxN + 1).padStart(3, "0")}`;
+      }
+    }
     return NextResponse.json({
       items,
-      nextPoNumber: nextPONumber((res?.rows || []).map((r: any) => r.data)),
+      nextPoNumber: computedNextPo,
       tableMissing: false,
     });
   } catch (err: any) {
@@ -117,16 +142,69 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
+    const hasCompanyProfiles = await companyProfilesTableExists();
     const existingRes = await query(`SELECT id, po_number, created_by, data FROM purchase_orders`, []);
     const existingRows = existingRes?.rows || [];
 
-    let poNo = String(body.po_number || "").trim();
-    if (!poNo) {
-      poNo = nextPONumber(existingRows);
-    }
-
     const id = String(body.id || "").trim() || `po_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const existingRecord = existingRows.find((r: any) => r.id === id);
+    const prevData = existingRecord?.data || null;
+
+    const canonRole = normalizeRole(auth.user.role);
+    const isAdmin = canonRole === "Admin";
+
+    let issuingCompanyId = body.issuing_company_id ?? prevData?.issuing_company_id ?? "primary";
+    let companySnapshot = prevData?.company_snapshot ?? body.company_snapshot ?? null;
+    let poNo = String(body.po_number || "").trim();
+
+    if (hasCompanyProfiles) {
+      const prevCompanyId = prevData?.issuing_company_id || "primary";
+      const switchingCompany = Boolean(
+        existingRecord && body.issuing_company_id && body.issuing_company_id !== prevCompanyId
+      );
+      if (
+        switchingCompany &&
+        String(prevData?.approval_status || "") === "Approved" &&
+        !body.confirm_company_switch
+      ) {
+        return NextResponse.json(
+          {
+            error: `Cannot switch Issuing Company on Approved Purchase Order "${prevData?.po_number || id}". Create a new PO instead.`,
+            code: "APPROVED_PO_COMPANY_LOCKED",
+          },
+          { status: 409 }
+        );
+      }
+
+      const resolved = await withTransaction(async (client) => {
+        const snap = await resolveDocumentIssuingSnapshot({
+          requestedCompanyId: body.issuing_company_id || prevCompanyId,
+          existingDoc: {
+            issuing_company_id: prevCompanyId,
+            company_snapshot: prevData?.company_snapshot || null,
+          },
+          preserveExistingSnapshot: !switchingCompany && Boolean(prevData?.company_snapshot),
+          userRole: auth.user.role,
+          isAdmin,
+          runner: client,
+        });
+        let allocNo = poNo;
+        if (body.auto_number === true || !allocNo) {
+          const alloc = await allocateCompanyDocumentNumber(client, {
+            companyId: snap.issuing_company_id,
+            docType: "po",
+            dateStr: body.po_date,
+          });
+          allocNo = alloc.number;
+        }
+        return { snap, allocNo };
+      });
+      issuingCompanyId = resolved.snap.issuing_company_id;
+      companySnapshot = resolved.snap.company_snapshot;
+      poNo = resolved.allocNo;
+    } else if (!poNo) {
+      poNo = nextPONumber(existingRows);
+    }
 
     // Prevent duplicate PO numbers across different IDs
     const conflict = existingRows.find(
@@ -142,8 +220,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const canonRole = normalizeRole(auth.user.role);
-    const isAdmin = canonRole === "Admin";
     const submitForApproval = Boolean(body.submitForApproval);
     if (submitForApproval && !isAdmin && !hasPermission(auth.user, "purchase_order.submit")) {
       return NextResponse.json(
@@ -152,7 +228,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const prevData = existingRecord?.data || null;
     if (
       !isAdmin &&
       existingRecord &&
@@ -205,6 +280,8 @@ export async function POST(req: NextRequest) {
       ...body,
       id,
       po_number: poNo,
+      issuing_company_id: issuingCompanyId,
+      company_snapshot: companySnapshot,
       created_by: existingRecord?.created_by || prevData?.created_by || auth.user.email,
       approval_status: approvalStatus,
       submitted_by: submittedBy,
@@ -216,13 +293,16 @@ export async function POST(req: NextRequest) {
       current_version: currentVersion,
       updated_at: nowIso,
     };
+    delete (poRecord as any).auto_number;
+    delete (poRecord as any).confirm_company_switch;
 
     await query(
       `INSERT INTO purchase_orders (
          id, po_number, po_date, vendor_id, vendor_name, linked_quotation_no, total, status, data,
-         created_by, updated_by, approval_status, submitted_by, submitted_at, approved_by, approved_at, approved_version, current_version
+         created_by, updated_by, approval_status, submitted_by, submitted_at, approved_by, approved_at, approved_version, current_version,
+         issuing_company_id, company_snapshot
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
        ON CONFLICT (id) DO UPDATE SET
          po_number = EXCLUDED.po_number,
          po_date = EXCLUDED.po_date,
@@ -240,6 +320,8 @@ export async function POST(req: NextRequest) {
          approved_at = EXCLUDED.approved_at,
          approved_version = EXCLUDED.approved_version,
          current_version = EXCLUDED.current_version,
+         issuing_company_id = COALESCE(EXCLUDED.issuing_company_id, purchase_orders.issuing_company_id),
+         company_snapshot = COALESCE(EXCLUDED.company_snapshot, purchase_orders.company_snapshot),
          updated_at = CURRENT_TIMESTAMP`,
       [
         id,
@@ -260,6 +342,8 @@ export async function POST(req: NextRequest) {
         approvedAt,
         approvedVersion,
         currentVersion,
+        issuingCompanyId,
+        companySnapshot ? JSON.stringify(companySnapshot) : null,
       ]
     ).catch(async () => {
       await query(
@@ -315,8 +399,15 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ success: true, item: poRecord });
   } catch (err: any) {
     console.error("Failed to save purchase order:", err);
+    const msg = String(err?.message || "Failed to save purchase order.");
+    if (msg.startsWith("Forbidden:")) {
+      return NextResponse.json({ error: msg, code: "FORBIDDEN" }, { status: 403 });
+    }
+    if (msg.includes("inactive") || msg.includes("not found") || msg.includes("required")) {
+      return NextResponse.json({ error: msg }, { status: 400 });
+    }
     return NextResponse.json(
-      { error: isProduction ? "Failed to save purchase order." : err?.message || "Failed to save purchase order." },
+      { error: isProduction ? "Failed to save purchase order." : msg },
       { status: 500 }
     );
   }

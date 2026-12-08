@@ -24,6 +24,7 @@ import { normalizeRecipientInput } from "../lib/email-sanitizer";
 import SecurityCenterSection from "./SecurityCenterSection";
 import AdminMailAccountsSection from "./AdminMailAccountsSection";
 import AdminRolesAndOrgSection from "./AdminRolesAndOrgSection";
+import CompanyProfilesManager from "./CompanyProfilesManager";
 import { PageHeader } from "./ui/page-header";
 import { AVEN_SURFACES } from "../lib/design-system";
 
@@ -31,6 +32,7 @@ interface AdminSettingsViewProps {
   theme: "dark" | "light";
   currentUser: User;
   company: CompanyInfo;
+  onCompanyProfilesChanged?: () => void;
   onOpenUserManagement: () => void;
   onOpenAuditLogs: () => void;
   oauthFeedback?: { status: string; message: string } | null;
@@ -58,6 +60,7 @@ export default function AdminSettingsView({
   theme,
   currentUser,
   company,
+  onCompanyProfilesChanged,
   onOpenUserManagement,
   onOpenAuditLogs,
   oauthFeedback,
@@ -588,19 +591,12 @@ export default function AdminSettingsView({
         </div>
       )}
 
-      {/* 4. COMPANY PROFILE SUMMARY */}
+      {/* 4. COMPANY PROFILES MANAGER */}
       {activeSection === "company" && (
-        <div className={`${cardCls} rounded-xl p-5 space-y-2 text-xs`}>
-          <h3 className="text-sm font-semibold mb-2">Active Company Profile</h3>
-          <div><strong>Name:</strong> {company.name}</div>
-          <div><strong>GSTIN:</strong> {company.gstin}</div>
-          <div><strong>Email:</strong> {company.email}</div>
-          <div><strong>Phone:</strong> {company.phone}</div>
-          <div><strong>Address:</strong> {company.address}</div>
-          <p className="opacity-70 pt-2">
-            To update company letterhead, bank details, or GSTIN, edit directly inside aQuote → Dashboard → Company Settings.
-          </p>
-        </div>
+        <CompanyProfilesManager
+          theme={theme}
+          onProfilesChanged={onCompanyProfilesChanged}
+        />
       )}
 
       {/* 5. SECURITY & ACCESS */}

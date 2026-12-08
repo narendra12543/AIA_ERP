@@ -312,11 +312,19 @@ export async function getValidMailboxAccessToken(mailboxId: string): Promise<{
         refresh_token: refreshToken,
       });
 
-      const tokRes = await fetch(`${accountsBaseUrl}/oauth/v2/token`, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: form.toString(),
-      });
+      const refreshCtrl = new AbortController();
+      const refreshTimer = setTimeout(() => refreshCtrl.abort(), 8000);
+      let tokRes: Response;
+      try {
+        tokRes = await fetch(`${accountsBaseUrl}/oauth/v2/token`, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: form.toString(),
+          signal: refreshCtrl.signal,
+        });
+      } finally {
+        clearTimeout(refreshTimer);
+      }
       const tokData = await tokRes.json().catch(() => ({}));
       if (!tokRes.ok || tokData.error || !tokData.access_token) {
         const errCode = String(tokData.error || "");
@@ -368,12 +376,12 @@ export async function zohoFetch(
   const ctx = await getValidMailboxAccessToken(mailboxId);
   const url = `${ctx.mailBaseUrl}/api/accounts/${encodeURIComponent(ctx.accountId)}${pathSuffix}`;
 
-  const maxAttempts = method === "GET" ? 3 : 1; // Never blindly retry POST/PUT/DELETE sends
+  const maxAttempts = method === "GET" ? 2 : 1; // Never blindly retry POST/PUT/DELETE sends; cap GET retries to avoid long UI stalls
   let lastErr: any;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
+    const timer = setTimeout(() => controller.abort(), 8000);
     try {
       const headers: Record<string, string> = {
         Authorization: `Zoho-oauthtoken ${ctx.accessToken}`,

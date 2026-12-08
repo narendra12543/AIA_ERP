@@ -9,27 +9,27 @@
     },
     {
       "path": "components/Page1Technical.tsx",
-      "sha256": "0D1C989DF19522618DED38C796626EF6E09EF1ECC99079E36A95C40B62172B72",
+      "sha256": "A03FD3CECF737456A687C3FD1592F6D751DCC43ADDDA4FDC61F54716AFD4617F",
       "module": "Quotation Technical Page 1"
     },
     {
       "path": "components/CommercialOffer.tsx",
-      "sha256": "150811B6059DC85C69C3EF470CB96CF572EA95A71EEAC1C193450F0719377979",
+      "sha256": "DD273C5AF4383FB140D7DC5E6650E47B01E78409E77D2C2F46D0751EC239F3C3",
       "module": "Commercial Offer Page 2"
     },
     {
       "path": "components/ProformaInvoice.tsx",
-      "sha256": "EBB56CB495C3438B04D5673D1BFB4F3A02DB8C470432542BDFFD03A4DA20781A",
+      "sha256": "043032A80CAEE4F2B0E52C36E66025C3AD02E65DBB0FA21E5290D4E0FAF1FEE4",
       "module": "Proforma Invoice Template"
     },
     {
       "path": "components/TaxInvoice.tsx",
-      "sha256": "EBBCD65E2ABD697192EC442BD55F547C679BF3874A698C408812ADAAF0FB253C",
+      "sha256": "4E40F3CBEAA1967BA7D8982DDC2A2D26866D5A0111A54B6710080BA539900D9D",
       "module": "Tax Invoice Template"
     },
     {
       "path": "components/PurchaseOrder.tsx",
-      "sha256": "8388FC6ABE00C25D464E729026678829A5E461188867EAEC6122F33FAD78B379",
+      "sha256": "F70DD6CC9185253B5C7250FB8E120F2CD00B68E50E638D5315FAE0C264124C39",
       "module": "Purchase Order Template"
     },
     {

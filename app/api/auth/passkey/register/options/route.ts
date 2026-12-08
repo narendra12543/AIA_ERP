@@ -44,8 +44,11 @@ export async function POST(req: NextRequest) {
     ]);
 
     const uRes = await query(
-      `SELECT id, email, name, role, permissions, password, mfa_enabled, mfa_secret_enc, mfa_last_used_step
-       FROM users WHERE id = $1 LIMIT 1`,
+      `SELECT u.id, u.email, u.name, u.role, u.permissions, u.password, u.mfa_enabled, u.mfa_secret_enc, u.mfa_last_used_step,
+              r.slug AS role_slug, r.permissions AS role_permissions
+       FROM users u
+       LEFT JOIN roles r ON r.id = u.role_id
+       WHERE u.id = $1 LIMIT 1`,
       [session.userId]
     );
     const userRow = uRes?.rows[0];
@@ -105,8 +108,12 @@ export async function POST(req: NextRequest) {
 
     const privileged = isPrivilegedAccount({
       role: userRow.role,
-      roleSlug: session.roleSlug,
-      permissions: userRow.permissions,
+      roleSlug: userRow.role_slug || session.roleSlug,
+      permissions:
+        Array.isArray(userRow.permissions) && userRow.permissions.length > 0
+          ? userRow.permissions
+          : session.permissions,
+      rolePermissions: userRow.role_permissions,
     });
 
     const options = await generateRegistrationOptions({

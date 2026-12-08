@@ -3,7 +3,7 @@ import { query, initDb } from "@/lib/db";
 import { authenticateRequest, logAudit } from "@/lib/auth";
 import { hasPermission, normalizeRole } from "@/lib/permissions";
 import { decryptSecret } from "@/lib/crypto";
-import { getAuthorizedMailboxes } from "@/lib/mail-auth";
+import { getAuthorizedMailboxes, inspectUserMailboxes } from "@/lib/mail-auth";
 import { isPreviewLiveMailBlocked } from "@/lib/app-origin";
 import {
   discoverZohoAccounts,
@@ -24,6 +24,8 @@ export async function GET(req: NextRequest) {
   try {
     const isAdmin =
       normalizeRole(auth.user.role) === "Admin" || hasPermission(auth.user, "mail.manage_accounts");
+    const includeMeta = req.nextUrl.searchParams.get("includeMeta") === "1";
+    const inspectUserId = String(req.nextUrl.searchParams.get("inspectUserId") || "").trim();
 
     let zohoConfig: { configured: boolean; redirectUri: string; accountsBase: string; mailBase: string } | null = null;
     if (isAdmin) {
@@ -36,7 +38,7 @@ export async function GET(req: NextRequest) {
       };
     }
 
-    const [mailboxes, permRes] = await Promise.all([
+    const [mailboxes, permRes, rolesRes, auditRes] = await Promise.all([
       getAuthorizedMailboxes(auth.user),
       isAdmin
         ? query(
@@ -49,12 +51,69 @@ export async function GET(req: NextRequest) {
             []
           ).catch(() => ({ rows: [] }))
         : Promise.resolve({ rows: [] }),
+      isAdmin && includeMeta
+        ? query(
+            `SELECT id, name, slug, is_system, is_active FROM roles WHERE COALESCE(is_active, true) = true ORDER BY is_system DESC, name ASC`,
+            []
+          ).catch(() => ({ rows: [] }))
+        : Promise.resolve({ rows: [] }),
+      isAdmin && includeMeta
+        ? query(
+            `SELECT id, user_id, actor_name, action, record_ref, outcome, details, created_at
+             FROM audit_logs
+             WHERE module = 'mail'
+               AND action IN (
+                 'MAILBOX_PERMISSION_ASSIGNED',
+                 'MAILBOX_PERMISSION_REVOKED',
+                 'MAILBOX_PERMISSION_RESTRICTED',
+                 'MAILBOX_SAVED',
+                 'MAILBOX_DISCONNECTED'
+               )
+             ORDER BY created_at DESC
+             LIMIT 40`,
+            []
+          ).catch(() => ({ rows: [] }))
+        : Promise.resolve({ rows: [] }),
     ]);
+
+    let effectiveInspection: any[] | null = null;
+    if (isAdmin && inspectUserId) {
+      const uRes = await query(
+        `SELECT u.id, u.email, u.name, u.role, u.role_id, u.permissions,
+                r.slug AS role_slug, r.permissions AS role_permissions
+         FROM users u
+         LEFT JOIN roles r ON u.role_id = r.id
+         WHERE u.id = $1 OR LOWER(u.email) = LOWER($1)
+         LIMIT 1`,
+        [inspectUserId]
+      ).catch(() => null);
+      const uRow = uRes?.rows[0];
+      if (uRow) {
+        const mergedPerms = Array.from(
+          new Set([
+            ...(Array.isArray(uRow.role_permissions) ? uRow.role_permissions : []),
+            ...(Array.isArray(uRow.permissions) ? uRow.permissions : []),
+          ])
+        );
+        effectiveInspection = await inspectUserMailboxes({
+          id: uRow.id,
+          userId: uRow.id,
+          email: uRow.email,
+          role: uRow.role,
+          roleSlug: uRow.role_slug || uRow.role,
+          roleId: uRow.role_id,
+          permissions: mergedPerms,
+        });
+      }
+    }
 
     return NextResponse.json({
       mailboxes,
       isAdmin,
       permissions: permRes?.rows || [],
+      roles: rolesRes?.rows || [],
+      auditLogs: auditRes?.rows || [],
+      effectiveInspection,
       zohoConfig,
     });
   } catch (err: any) {
@@ -208,6 +267,7 @@ export async function PUT(req: NextRequest) {
       return NextResponse.json({ success: true });
     }
 
+    const isRestrict = body.restrict === true || body.can_read === false;
     const permId = `mbxp_${mailboxId}_${subjectType}_${subjectValue.toLowerCase().replace(/[^a-z0-9]/g, "_")}`;
     await query(
       `INSERT INTO mail_account_permissions (
@@ -232,23 +292,29 @@ export async function PUT(req: NextRequest) {
         mailboxId,
         subjectType,
         subjectValue,
-        body.can_read !== false,
-        body.can_compose !== false,
-        body.can_send !== false,
-        body.can_reply_forward !== false,
-        body.can_download_attachments !== false,
-        Boolean(body.can_manage_folders),
-        body.can_archive !== false,
-        Boolean(body.can_trash),
-        Boolean(body.can_manage_labels),
+        !isRestrict,
+        isRestrict ? false : body.can_compose !== false,
+        isRestrict ? false : body.can_send !== false,
+        isRestrict ? false : body.can_reply_forward !== false,
+        isRestrict ? false : body.can_download_attachments !== false,
+        isRestrict ? false : Boolean(body.can_manage_folders),
+        isRestrict ? false : body.can_archive !== false,
+        isRestrict ? false : Boolean(body.can_trash),
+        isRestrict ? false : Boolean(body.can_manage_labels),
         auth.user.email,
       ]
     );
 
     await logAudit(
       auth.user.userId,
-      "MAILBOX_PERMISSION_ASSIGNED",
-      { mailboxId, subjectType, subjectValue },
+      isRestrict ? "MAILBOX_PERMISSION_RESTRICTED" : "MAILBOX_PERMISSION_ASSIGNED",
+      {
+        mailboxId,
+        subjectType,
+        subjectValue,
+        can_read: !isRestrict,
+        can_send: isRestrict ? false : body.can_send !== false,
+      },
       { actorName: auth.user.name, module: "mail", recordRef: mailboxId, outcome: "SUCCESS" }
     );
 

@@ -9,7 +9,8 @@ import {
   saveIdempotencyResult,
   withTransaction,
 } from "@/lib/db-integrity";
-import { redactOrderConfidentialFields } from "@/lib/permissions";
+import { redactOrderConfidentialFields, normalizeRole } from "@/lib/permissions";
+import { companyProfilesTableExists, resolveDocumentIssuingSnapshot } from "@/lib/company-profiles-server";
 import {
   CostingValidationError,
   computeOrderItemCosting,
@@ -295,47 +296,125 @@ export async function POST(req: NextRequest) {
       const orderNo = `${fyCode}-AIA-ORD_${String(seqRes.rows[0]?.n || Date.now()).padStart(6, "0")}`;
       const id = `ford_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
-      await client.query(
-        `INSERT INTO finance_orders (
-          id, order_no, client_id, client_name, quotation_no, quotation_snapshot,
-          customer_po_no, customer_po_date, order_date, fy_code, project_name, project_description,
-          basic_value, gst_rate, gst_amount, total_order_value, pi_number, pi_date, pi_amount,
-          tax_invoice_number, tax_invoice_date, tax_invoice_amount, invoice_status, payment_terms,
-          payment_due_date, order_status, remarks, source_type, created_by
-        ) VALUES (
-          $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,'erp',$28
-        )`,
-        [
-          id,
-          orderNo,
-          clientId,
-          clientName,
-          quotationNo,
-          body.quotation_snapshot ? JSON.stringify(body.quotation_snapshot) : null,
-          customerPoNo,
-          body.customer_po_date || null,
-          orderDate,
-          fyCode,
-          projectName,
-          body.project_description || null,
-          basicValue,
-          gstRate,
-          gstAmount,
-          totalOrderValue,
-          piNumber,
-          body.pi_date || null,
-          Number(body.pi_amount) || 0,
-          taxInvoiceNumber,
-          body.tax_invoice_date || null,
-          Number(body.tax_invoice_amount) || 0,
-          invoiceStatus,
-          paymentTerms,
-          body.payment_due_date || null,
-          orderStatus,
-          body.remarks || null,
-          String(auth.user.email || "").slice(0, 150),
-        ]
-      );
+      const hasCompanyProfiles = await companyProfilesTableExists(client);
+      let issuingCompanyId = body.issuing_company_id ? String(body.issuing_company_id) : "primary";
+      let companySnapshot = body.quotation_snapshot?.company_snapshot || body.company_snapshot || null;
+
+      if (hasCompanyProfiles) {
+        let linkedQuoteSnap: any = null;
+        if (quotationNo) {
+          const qSnapRes = await client.query(
+            `SELECT issuing_company_id, company_snapshot FROM quotes WHERE quotation_no = $1 LIMIT 1`,
+            [quotationNo]
+          );
+          if (qSnapRes.rows[0]) {
+            linkedQuoteSnap = qSnapRes.rows[0];
+          }
+        }
+        const resolved = await resolveDocumentIssuingSnapshot({
+          requestedCompanyId: body.issuing_company_id || linkedQuoteSnap?.issuing_company_id || null,
+          existingDoc: linkedQuoteSnap
+            ? {
+                issuing_company_id: linkedQuoteSnap.issuing_company_id,
+                company_snapshot: linkedQuoteSnap.company_snapshot,
+              }
+            : null,
+          preserveExistingSnapshot: Boolean(linkedQuoteSnap?.company_snapshot),
+          userRole: auth.user.role,
+          isAdmin: normalizeRole(auth.user.role) === "Admin",
+          runner: client,
+        });
+        issuingCompanyId = resolved.issuing_company_id;
+        companySnapshot = resolved.company_snapshot;
+      }
+
+      if (hasCompanyProfiles) {
+        await client.query(
+          `INSERT INTO finance_orders (
+            id, order_no, client_id, client_name, quotation_no, quotation_snapshot,
+            customer_po_no, customer_po_date, order_date, fy_code, project_name, project_description,
+            basic_value, gst_rate, gst_amount, total_order_value, pi_number, pi_date, pi_amount,
+            tax_invoice_number, tax_invoice_date, tax_invoice_amount, invoice_status, payment_terms,
+            payment_due_date, order_status, remarks, source_type, created_by, issuing_company_id, company_snapshot
+          ) VALUES (
+            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,'erp',$28,$29,$30
+          )`,
+          [
+            id,
+            orderNo,
+            clientId,
+            clientName,
+            quotationNo,
+            body.quotation_snapshot ? JSON.stringify(body.quotation_snapshot) : null,
+            customerPoNo,
+            body.customer_po_date || null,
+            orderDate,
+            fyCode,
+            projectName,
+            body.project_description || null,
+            basicValue,
+            gstRate,
+            gstAmount,
+            totalOrderValue,
+            piNumber,
+            body.pi_date || null,
+            Number(body.pi_amount) || 0,
+            taxInvoiceNumber,
+            body.tax_invoice_date || null,
+            Number(body.tax_invoice_amount) || 0,
+            invoiceStatus,
+            paymentTerms,
+            body.payment_due_date || null,
+            orderStatus,
+            body.remarks || null,
+            String(auth.user.email || "").slice(0, 150),
+            issuingCompanyId,
+            companySnapshot ? JSON.stringify(companySnapshot) : null,
+          ]
+        );
+      } else {
+        await client.query(
+          `INSERT INTO finance_orders (
+            id, order_no, client_id, client_name, quotation_no, quotation_snapshot,
+            customer_po_no, customer_po_date, order_date, fy_code, project_name, project_description,
+            basic_value, gst_rate, gst_amount, total_order_value, pi_number, pi_date, pi_amount,
+            tax_invoice_number, tax_invoice_date, tax_invoice_amount, invoice_status, payment_terms,
+            payment_due_date, order_status, remarks, source_type, created_by
+          ) VALUES (
+            $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,'erp',$28
+          )`,
+          [
+            id,
+            orderNo,
+            clientId,
+            clientName,
+            quotationNo,
+            body.quotation_snapshot ? JSON.stringify(body.quotation_snapshot) : null,
+            customerPoNo,
+            body.customer_po_date || null,
+            orderDate,
+            fyCode,
+            projectName,
+            body.project_description || null,
+            basicValue,
+            gstRate,
+            gstAmount,
+            totalOrderValue,
+            piNumber,
+            body.pi_date || null,
+            Number(body.pi_amount) || 0,
+            taxInvoiceNumber,
+            body.tax_invoice_date || null,
+            Number(body.tax_invoice_amount) || 0,
+            invoiceStatus,
+            paymentTerms,
+            body.payment_due_date || null,
+            orderStatus,
+            body.remarks || null,
+            String(auth.user.email || "").slice(0, 150),
+          ]
+        );
+      }
 
       for (let idx = 0; idx < computedItems.length; idx++) {
         const it = computedItems[idx];

@@ -253,7 +253,7 @@ export default function PurchaseOrderComponent({ po, company }: PurchaseOrderPro
             {renderInstructions(po.instructions)}
           </div>
           <div style={{ width: "185px", padding: "6px 10px", display: "flex", flexDirection: "column", justifyContent: "space-between", alignItems: "center", textAlign: "center" }}>
-            <div style={{ fontWeight: 900, fontSize: "9px" }}>AVEN INDUSTRIAL AUTOMATION</div>
+            <div style={{ fontWeight: 900, fontSize: "9px" }}>{company.legal_name || company.name || "AVEN INDUSTRIAL AUTOMATION"}</div>
             <div style={{ height: "46px" }}></div>
             <div style={{ fontWeight: "bold", fontSize: "8.5px" }}>Authorized Signatory</div>
           </div>

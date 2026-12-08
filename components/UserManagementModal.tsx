@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   X,
   UserPlus,
@@ -15,6 +15,10 @@ import {
   Sliders,
   UserCheck,
   UserX,
+  Mail,
+  Ban,
+  History,
+  Eye,
 } from "lucide-react";
 import { User } from "../lib/types";
 import {
@@ -53,9 +57,109 @@ export default function UserManagementModal({
   const [selectedPerms, setSelectedPerms] = useState<Set<PermissionKey>>(new Set());
   const [resetTargetUser, setResetTargetUser] = useState<User | null>(null);
   const [tempPassword, setTempPassword] = useState("");
+  const [mfaResetTarget, setMfaResetTarget] = useState<User | null>(null);
+  const [mfaResetAdminPassword, setMfaResetAdminPassword] = useState("");
   const [actionError, setActionError] = useState("");
   const [actionSuccess, setActionSuccess] = useState("");
   const [busy, setBusy] = useState(false);
+
+  // Compact Admin Mailbox Access Management state
+  const [modalTab, setModalTab] = useState<"users" | "mailboxes">("users");
+  const [mailboxes, setMailboxes] = useState<any[]>([]);
+  const [mailboxPerms, setMailboxPerms] = useState<any[]>([]);
+  const [mailboxRoles, setMailboxRoles] = useState<any[]>([]);
+  const [mailboxAuditLogs, setMailboxAuditLogs] = useState<any[]>([]);
+  const [mailboxLoading, setMailboxLoading] = useState(false);
+  const [mbxAssignId, setMbxAssignId] = useState("");
+  const [mbxSubjectType, setMbxSubjectType] = useState<"role" | "user">("role");
+  const [mbxSubjectValue, setMbxSubjectValue] = useState("Sales");
+  const [mbxGrantMode, setMbxGrantMode] = useState<"allow" | "restrict">("allow");
+  const [inspectUserId, setInspectUserId] = useState<string>("");
+  const [inspectRows, setInspectRows] = useState<any[] | null>(null);
+  const [inspectLoading, setInspectLoading] = useState(false);
+
+  async function loadMailboxMeta(selectedInspectId?: string) {
+    setMailboxLoading(true);
+    try {
+      const qInspect = selectedInspectId !== undefined ? selectedInspectId : inspectUserId;
+      const qs = new URLSearchParams({ includeMeta: "1" });
+      if (qInspect) qs.set("inspectUserId", qInspect);
+      const res = await fetch(`/api/mail/accounts?${qs.toString()}`, {
+        cache: "no-store",
+        credentials: "same-origin",
+        headers: getAuthHeaders(),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const list = Array.isArray(json.mailboxes) ? json.mailboxes : [];
+        setMailboxes(list);
+        setMailboxPerms(Array.isArray(json.permissions) ? json.permissions : []);
+        setMailboxRoles(Array.isArray(json.roles) ? json.roles : []);
+        setMailboxAuditLogs(Array.isArray(json.auditLogs) ? json.auditLogs : []);
+        if (Array.isArray(json.effectiveInspection)) {
+          setInspectRows(json.effectiveInspection);
+        }
+        if (!mbxAssignId && list[0]?.id) setMbxAssignId(list[0].id);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setMailboxLoading(false);
+    }
+  }
+
+  async function inspectUser(uid: string) {
+    setInspectUserId(uid);
+    if (!uid) {
+      setInspectRows(null);
+      return;
+    }
+    setInspectLoading(true);
+    try {
+      const res = await fetch(`/api/mail/accounts?inspectUserId=${encodeURIComponent(uid)}`, {
+        cache: "no-store",
+        credentials: "same-origin",
+        headers: getAuthHeaders(),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(json.effectiveInspection)) {
+        setInspectRows(json.effectiveInspection);
+      }
+    } finally {
+      setInspectLoading(false);
+    }
+  }
+
+  async function updateMailboxRule(payload: Record<string, any>, successMsg: string) {
+    setActionError("");
+    setActionSuccess("");
+    setBusy(true);
+    try {
+      const res = await fetch("/api/mail/accounts", {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setActionError(json.error || "Failed to update mailbox permission.");
+      } else {
+        setActionSuccess(successMsg);
+        await loadMailboxMeta(inspectUserId);
+      }
+    } catch {
+      setActionError("Network error while updating mailbox access.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (isOpen && modalTab === "mailboxes") {
+      void loadMailboxMeta();
+    }
+  }, [isOpen, modalTab]);
 
   if (!isOpen) return null;
 
@@ -144,7 +248,9 @@ export default function UserManagementModal({
     setPassword(chars.join(""));
   }
 
-  async function handleResetMfa(u: User) {
+  async function handleResetMfa(e: React.FormEvent) {
+    e.preventDefault();
+    if (!mfaResetTarget || !mfaResetAdminPassword) return;
     setActionError("");
     setActionSuccess("");
     setBusy(true);
@@ -153,13 +259,19 @@ export default function UserManagementModal({
         method: "POST",
         credentials: "same-origin",
         headers: getAuthHeaders(),
-        body: JSON.stringify({ action: "reset_mfa", userId: u.id }),
+        body: JSON.stringify({
+          action: "reset_mfa",
+          targetUserId: mfaResetTarget.id,
+          adminPassword: mfaResetAdminPassword,
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setActionError(data.error || "Failed to reset MFA.");
       } else {
-        setActionSuccess(`MFA reset and sessions revoked for ${u.name}.`);
+        setActionSuccess(`MFA reset and sessions revoked for ${mfaResetTarget.name}.`);
+        setMfaResetTarget(null);
+        setMfaResetAdminPassword("");
         onRefreshUsers();
       }
     } catch {
@@ -279,6 +391,39 @@ export default function UserManagementModal({
           </button>
         </div>
 
+        {/* Section Tabs */}
+        <div className="flex items-center gap-2 border-b border-[#27272A] pb-3 mb-3 shrink-0">
+          <button
+            type="button"
+            onClick={() => setModalTab("users")}
+            data-testid="usermgmt-tab-users"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition ${
+              modalTab === "users"
+                ? "bg-[#FFFFFF] text-[#080808]"
+                : "bg-[#181818] text-[#B5B5B5] hover:text-[#FFFFFF] border border-[#363636]"
+            }`}
+          >
+            <Shield className="w-3.5 h-3.5" />
+            <span>Users &amp; RBAC ({users.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setModalTab("mailboxes");
+              void loadMailboxMeta();
+            }}
+            data-testid="usermgmt-tab-mailboxes"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition ${
+              modalTab === "mailboxes"
+                ? "bg-[#FFFFFF] text-[#080808]"
+                : "bg-[#181818] text-[#B5B5B5] hover:text-[#FFFFFF] border border-[#363636]"
+            }`}
+          >
+            <Mail className="w-3.5 h-3.5" />
+            <span>Mailbox Access</span>
+          </button>
+        </div>
+
         {actionError && (
           <div className="mb-3 px-3 py-2 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs">
             {actionError}
@@ -290,6 +435,346 @@ export default function UserManagementModal({
           </div>
         )}
 
+        {modalTab === "mailboxes" ? (
+          <div className="flex-1 overflow-y-auto space-y-4 pr-1" data-testid="usermgmt-mailbox-access-panel">
+            {/* Connected Mailboxes Overview */}
+            <div className="p-3 rounded-lg bg-zinc-900/70 border border-zinc-800 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-white flex items-center gap-1.5">
+                  <Mail className="w-3.5 h-3.5 text-zinc-400" />
+                  <span>Connected &amp; Configured Mailboxes ({mailboxes.length})</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void loadMailboxMeta()}
+                  disabled={mailboxLoading}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-zinc-700 bg-zinc-950 text-[11px] text-zinc-300 hover:text-white cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${mailboxLoading ? "animate-spin" : ""}`} /> Refresh
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {mailboxes.map((m) => (
+                  <div key={m.id} className="p-2.5 rounded-lg border border-zinc-800 bg-black/50 text-xs space-y-1">
+                    <div className="font-semibold text-white truncate">{m.email_address}</div>
+                    <div className="flex items-center gap-1.5 text-[10px]">
+                      <span
+                        className={`px-1.5 py-0.5 rounded border ${
+                          m.connection_status === "Connected"
+                            ? "bg-emerald-500/10 text-emerald-400 border-emerald-500/30"
+                            : "bg-zinc-800 text-zinc-400 border-zinc-700"
+                        }`}
+                      >
+                        {m.connection_status}
+                      </span>
+                      {!m.is_enabled && (
+                        <span className="px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-400 border border-rose-500/30">
+                          Disabled
+                        </span>
+                      )}
+                      {m.is_default && (
+                        <span className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 border border-zinc-700">
+                          Default
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Assign Mailbox to Role or Individual User */}
+            <div className="p-3 rounded-lg bg-zinc-900/70 border border-zinc-800 space-y-2.5">
+              <div className="text-xs font-semibold text-white">Assign or Restrict Mailbox Access</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 text-xs">
+                <select
+                  value={mbxAssignId}
+                  onChange={(e) => setMbxAssignId(e.target.value)}
+                  className="bg-black border border-zinc-700 rounded px-2.5 py-1.5 text-white"
+                  aria-label="Select Mailbox to Assign"
+                >
+                  {mailboxes.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.email_address}
+                    </option>
+                  ))}
+                </select>
+
+                <select
+                  value={mbxSubjectType}
+                  onChange={(e) => {
+                    const nextType = e.target.value === "user" ? "user" : "role";
+                    setMbxSubjectType(nextType);
+                    setMbxSubjectValue(
+                      nextType === "role" ? "Sales" : users.find((u) => normalizeRole(u.role) !== "Admin")?.email || ""
+                    );
+                    if (nextType === "role") setMbxGrantMode("allow");
+                  }}
+                  className="bg-black border border-zinc-700 rounded px-2.5 py-1.5 text-white"
+                  aria-label="Target Type"
+                >
+                  <option value="role">Role / Custom Role</option>
+                  <option value="user">Individual User</option>
+                </select>
+
+                {mbxSubjectType === "role" ? (
+                  <select
+                    value={mbxSubjectValue}
+                    onChange={(e) => setMbxSubjectValue(e.target.value)}
+                    className="bg-black border border-zinc-700 rounded px-2.5 py-1.5 text-white"
+                    aria-label="Target Role"
+                  >
+                    {["Sales", "Purchase", "Accounts", "Store", "Staff"].map((r) => (
+                      <option key={r} value={r}>
+                        {r}
+                      </option>
+                    ))}
+                    {mailboxRoles
+                      .filter((r) => !["admin", "sales", "purchase", "accounts", "store", "staff"].includes(String(r.slug || "").toLowerCase()))
+                      .map((r) => (
+                        <option key={r.id} value={r.slug}>
+                          {r.name} (Custom)
+                        </option>
+                      ))}
+                  </select>
+                ) : (
+                  <select
+                    value={mbxSubjectValue}
+                    onChange={(e) => setMbxSubjectValue(e.target.value)}
+                    className="bg-black border border-zinc-700 rounded px-2.5 py-1.5 text-white"
+                    aria-label="Target User"
+                  >
+                    <option value="">Select user…</option>
+                    {users.map((u) => (
+                      <option key={u.id} value={u.email}>
+                        {u.name} ({u.email})
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <select
+                  value={mbxGrantMode}
+                  onChange={(e) => setMbxGrantMode(e.target.value === "restrict" ? "restrict" : "allow")}
+                  className="bg-black border border-zinc-700 rounded px-2.5 py-1.5 text-white"
+                  aria-label="Access Rule Mode"
+                >
+                  <option value="allow">Allow Mailbox Access</option>
+                  {mbxSubjectType === "user" && (
+                    <option value="restrict">Restrict User (Override Role)</option>
+                  )}
+                </select>
+
+                <button
+                  type="button"
+                  disabled={busy || !mbxAssignId || !mbxSubjectValue}
+                  onClick={() =>
+                    void updateMailboxRule(
+                      {
+                        mailbox_id: mbxAssignId,
+                        subject_type: mbxSubjectType,
+                        subject_value: mbxSubjectValue,
+                        restrict: mbxGrantMode === "restrict",
+                      },
+                      mbxGrantMode === "restrict"
+                        ? `Restricted ${mbxSubjectValue} from ${mbxAssignId}.`
+                        : `Assigned ${mbxAssignId} to ${mbxSubjectType} ${mbxSubjectValue}.`
+                    )
+                  }
+                  className="px-3 py-1.5 rounded bg-white text-black font-semibold hover:bg-zinc-200 disabled:opacity-50 cursor-pointer"
+                >
+                  Save Rule
+                </button>
+              </div>
+              <p className="text-[11px] text-zinc-400">
+                User-specific allow or restrict overrides take precedence over inherited role permissions. Assigning multiple mailboxes grants access to each selected account.
+              </p>
+
+              {/* Active Explicit Rules */}
+              <div className="space-y-1.5 max-h-40 overflow-y-auto pt-1">
+                {mailboxPerms.length === 0 ? (
+                  <div className="text-[11px] text-zinc-500">No explicit mailbox permission assignments configured.</div>
+                ) : (
+                  mailboxPerms.map((p) => {
+                    const mbx = mailboxes.find((m) => m.id === p.mailbox_id);
+                    const isDeny = p.can_read === false;
+                    return (
+                      <div
+                        key={p.id}
+                        className="px-2.5 py-1.5 rounded border border-zinc-800 bg-black/40 text-[11px] flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0 truncate">
+                          <span className="font-semibold text-white">{mbx?.email_address || p.mailbox_id}</span>
+                          <span className="text-zinc-500 mx-1.5">&rarr;</span>
+                          <span className="uppercase text-[10px] text-zinc-400 mr-1">{p.subject_type}:</span>
+                          <span className="font-medium text-zinc-200">{p.subject_value}</span>
+                          {isDeny ? (
+                            <span className="ml-2 px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[9px]">
+                              Restricted (Deny)
+                            </span>
+                          ) : (
+                            <span className="ml-2 px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/30 text-[9px]">
+                              Allowed
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void updateMailboxRule(
+                              {
+                                mailbox_id: p.mailbox_id,
+                                subject_type: p.subject_type,
+                                subject_value: p.subject_value,
+                                revoke: true,
+                              },
+                              `Removed ${p.subject_type} rule (${p.subject_value}) for ${mbx?.email_address || p.mailbox_id}.`
+                            )
+                          }
+                          className="text-rose-400 hover:underline shrink-0 cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            {/* Effective Per-User Mailbox Permissions Inspector */}
+            <div className="p-3 rounded-lg bg-zinc-900/70 border border-zinc-800 space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-white flex items-center gap-1.5">
+                  <Eye className="w-3.5 h-3.5 text-zinc-400" />
+                  <span>Inspect User Effective Mailbox Permissions</span>
+                </span>
+                <select
+                  value={inspectUserId}
+                  onChange={(e) => void inspectUser(e.target.value)}
+                  aria-label="Inspect User Mailboxes"
+                  className="bg-black border border-zinc-700 rounded px-2.5 py-1.5 text-xs text-white"
+                >
+                  <option value="">Select user to inspect…</option>
+                  {users.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name} — {u.role} ({u.email})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {inspectLoading && <div className="text-[11px] text-zinc-400">Calculating effective permissions…</div>}
+              {!inspectLoading && inspectUserId && inspectRows && (
+                <div className="space-y-1.5">
+                  {inspectRows.map((row) => {
+                    const targetU = users.find((u) => u.id === inspectUserId);
+                    return (
+                      <div
+                        key={row.mailboxId}
+                        className="px-2.5 py-2 rounded border border-zinc-800 bg-black/50 text-[11px] flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-semibold text-white">{row.emailAddress}</span>
+                            <span
+                              className={`text-[10px] px-1.5 py-0.5 rounded border ${
+                                row.authorized
+                                  ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/30"
+                                  : "bg-zinc-800 text-zinc-400 border-zinc-700"
+                              }`}
+                            >
+                              {row.authorized ? "Authorized" : "Denied / Unassigned"}
+                            </span>
+                            <span className="text-[10px] text-zinc-400">Source: {row.accessSource}</span>
+                          </div>
+                        </div>
+                        {targetU && normalizeRole(targetU.role) !== "Admin" && (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {!row.authorized && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void updateMailboxRule(
+                                    { mailbox_id: row.mailboxId, subject_type: "user", subject_value: targetU.email },
+                                    `Granted ${row.emailAddress} to ${targetU.email}.`
+                                  )
+                                }
+                                className="px-2 py-1 rounded bg-white text-black text-[10px] font-semibold hover:bg-zinc-200 cursor-pointer"
+                              >
+                                Grant
+                              </button>
+                            )}
+                            {row.authorized && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void updateMailboxRule(
+                                    { mailbox_id: row.mailboxId, subject_type: "user", subject_value: targetU.email, restrict: true },
+                                    `Restricted ${targetU.email} from ${row.emailAddress}.`
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-rose-500/30 bg-rose-500/10 text-rose-300 text-[10px] cursor-pointer"
+                              >
+                                <Ban className="w-3 h-3" /> Restrict
+                              </button>
+                            )}
+                            {row.userOverride && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void updateMailboxRule(
+                                    {
+                                      mailbox_id: row.mailboxId,
+                                      subject_type: "user",
+                                      subject_value: row.userOverride.subject_value,
+                                      revoke: true,
+                                    },
+                                    `Cleared user override on ${row.emailAddress} for ${targetU.email}.`
+                                  )
+                                }
+                                className="px-2 py-1 rounded border border-zinc-700 text-zinc-300 hover:text-white text-[10px] cursor-pointer"
+                              >
+                                Clear Override
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Mailbox Permission Audit History */}
+            <div className="p-3 rounded-lg bg-zinc-900/70 border border-zinc-800 space-y-2">
+              <div className="text-xs font-semibold text-white flex items-center gap-1.5">
+                <History className="w-3.5 h-3.5 text-zinc-400" />
+                <span>Mailbox Permission Audit History ({mailboxAuditLogs.length})</span>
+              </div>
+              <div className="space-y-1 max-h-40 overflow-y-auto text-[11px]">
+                {mailboxAuditLogs.length === 0 ? (
+                  <div className="text-zinc-500">No mailbox permission changes logged yet.</div>
+                ) : (
+                  mailboxAuditLogs.map((log) => (
+                    <div key={log.id} className="px-2.5 py-1.5 rounded border border-zinc-800/80 bg-black/40 flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="font-mono text-[10px] text-zinc-200 mr-1.5">{log.action}</span>
+                        <span className="text-zinc-400">
+                          {log.record_ref} &bull; {log.actor_name || log.user_id}
+                          {log.details?.subjectValue ? ` (${log.details.subjectType}: ${log.details.subjectValue})` : ""}
+                        </span>
+                      </div>
+                      <span className="text-[10px] text-zinc-500 shrink-0">
+                        {log.created_at ? new Date(log.created_at).toLocaleString() : ""}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        ) : (
         <div className="flex-1 overflow-y-auto space-y-4 pr-1">
           <div className="flex justify-between items-center">
             <span className="text-xs font-semibold text-zinc-300">System Accounts ({users.length})</span>
@@ -536,6 +1021,42 @@ export default function UserManagementModal({
             </div>
           )}
 
+          {/* Confirm Admin Password to Reset User MFA */}
+          {mfaResetTarget && (
+            <form onSubmit={handleResetMfa} className="p-3 rounded-lg border border-zinc-700 bg-zinc-900/70 space-y-2">
+              <div className="text-xs font-semibold text-zinc-100">
+                Confirm Admin Password to Reset 2FA for {mfaResetTarget.name} ({mfaResetTarget.email})
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="password"
+                  value={mfaResetAdminPassword}
+                  onChange={(e) => setMfaResetAdminPassword(e.target.value)}
+                  placeholder="Your Admin Password"
+                  className="bg-black border border-zinc-700 rounded px-2.5 py-1.5 text-xs text-white flex-1 min-w-[180px]"
+                  required
+                />
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-3 py-1.5 rounded text-xs font-semibold bg-white text-black hover:bg-zinc-200 cursor-pointer"
+                >
+                  {busy ? "Resetting..." : "Confirm MFA Reset"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMfaResetTarget(null);
+                    setMfaResetAdminPassword("");
+                  }}
+                  className="px-2.5 py-1.5 rounded border border-zinc-700 text-xs text-zinc-300 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+
           {/* Users List */}
           <div className="space-y-2.5">
             {users.map((u) => {
@@ -619,15 +1140,30 @@ export default function UserManagementModal({
                       </select>
 
                       {canonRole !== "Admin" && (
-                        <button
-                          type="button"
-                          onClick={() => openPermEditor(u)}
-                          className="flex items-center gap-1 px-2 py-1 rounded bg-indigo-500/10 border border-indigo-500/30 text-indigo-300 hover:bg-indigo-500/20 text-[10px] font-semibold cursor-pointer"
-                          title="Configure Staff Permissions"
-                        >
-                          <Sliders className="w-3 h-3" />
-                          <span>Permissions</span>
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openPermEditor(u)}
+                            className="flex items-center gap-1 px-2 py-1 rounded bg-indigo-500/10 border border-indigo-500/30 text-indigo-300 hover:bg-indigo-500/20 text-[10px] font-semibold cursor-pointer"
+                            title="Configure Staff Permissions"
+                          >
+                            <Sliders className="w-3 h-3" />
+                            <span>Permissions</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setModalTab("mailboxes");
+                              void loadMailboxMeta(u.id);
+                              void inspectUser(u.id);
+                            }}
+                            className="flex items-center gap-1 px-2 py-1 rounded bg-zinc-800 border border-zinc-700 text-zinc-200 hover:text-white text-[10px] font-semibold cursor-pointer"
+                            title="Inspect & Assign Mailboxes"
+                          >
+                            <Mail className="w-3 h-3" />
+                            <span>Mailboxes</span>
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>
@@ -736,7 +1272,12 @@ export default function UserManagementModal({
                       {u.mfa_enabled && (
                         <button
                           type="button"
-                          onClick={() => handleResetMfa(u)}
+                          onClick={() => {
+                            setMfaResetTarget(u);
+                            setMfaResetAdminPassword("");
+                            setActionError("");
+                            setActionSuccess("");
+                          }}
                           className="flex items-center gap-1 px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[#52525B] dark:text-[#A1A1AA] cursor-pointer"
                           title="Reset User MFA & Revoke Sessions"
                         >
@@ -777,6 +1318,7 @@ export default function UserManagementModal({
             })}
           </div>
         </div>
+        )}
       </div>
     </div>
   );

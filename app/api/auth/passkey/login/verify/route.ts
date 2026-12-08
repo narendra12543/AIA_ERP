@@ -277,11 +277,13 @@ export async function POST(req: NextRequest) {
       user: safeUser,
       mustChangePassword: effectiveMustChangePassword,
       authMethod: "passkey",
+      passkeyExpiryExempt: passkeyFirstActive,
       session: {
         expiresAt: session.expiresAt.toISOString(),
         token: session.token,
         mustChangePassword: effectiveMustChangePassword,
         passwordExpiresAt,
+        passkeyExpiryExempt: passkeyFirstActive,
       },
     });
 

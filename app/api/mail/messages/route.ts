@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import zlib from "zlib";
 import { query, initDb } from "@/lib/db";
 import { authenticateRequest, logAudit } from "@/lib/auth";
@@ -13,6 +13,8 @@ import { parseEmailList, sanitizeEmailHtml, stripHtmlToText } from "@/lib/email-
 import { decodeEmailMetadataText, normalizeSender, parseEmailParticipants } from "@/lib/email-metadata";
 
 export const dynamic = "force-dynamic";
+
+const inFlightMsgListSync = new Map<string, Promise<any[]>>();
 
 const SAFE_IMAGE_MIME_BY_EXT: Record<string, string> = {
   png: "image/png",
@@ -142,6 +144,9 @@ function normalizeAttachmentsPayload(attachData: any): Array<{
   const combined: any[] = [];
   if (Array.isArray(attachData?.attachments)) {
     for (const a of attachData.attachments) combined.push({ ...a, _fromInlineList: false });
+  }
+  if (Array.isArray(attachData?.inline)) {
+    for (const a of attachData.inline) combined.push({ ...a, _fromInlineList: true });
   }
   if (Array.isArray(attachData?.inlineAttachments)) {
     for (const a of attachData.inlineAttachments) combined.push({ ...a, _fromInlineList: true });
@@ -369,34 +374,66 @@ export async function GET(req: NextRequest) {
         });
       }
 
-      const fileNameParam = sp.get("name") ? `&fileName=${encodeURIComponent(String(sp.get("name")))}` : "";
-      const cidVariants = Array.from(new Set([inlineContentId, `<${inlineContentId}>`]));
       let bin: { buffer: Buffer; contentType: string } | null = null;
       let lastErr: any = null;
+      let resolvedAttachmentId = attachmentId;
 
-      for (const cidVal of cidVariants) {
+      // 1. Zoho India Mail serves inline attachment binaries reliably via /attachments/{attachmentId}
+      if (resolvedAttachmentId) {
         try {
           bin = await zohoFetch(
             mailboxId,
-            `/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/inline?contentId=${encodeURIComponent(cidVal)}${fileNameParam}`,
+            `/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(resolvedAttachmentId)}`,
             { isBinary: true }
           );
-          if (bin?.buffer?.length) break;
         } catch (err) {
           lastErr = err;
         }
       }
 
-      // Some providers return CID image via /attachments/{attachmentId} rather than /inline
-      if ((!bin || !bin.buffer?.length) && attachmentId) {
+      // 2. If caller omitted attachmentId, look it up via /attachmentinfo?includeInline=true
+      if ((!bin || !bin.buffer?.length) && !resolvedAttachmentId) {
         try {
-          bin = await zohoFetch(
+          const infoRes = await zohoFetch(
             mailboxId,
-            `/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`,
-            { isBinary: true }
+            `/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/attachmentinfo?includeInline=true`
           );
+          const normList = normalizeAttachmentsPayload(infoRes.data);
+          const normTarget = inlineContentId.toLowerCase();
+          const shortTarget = normTarget.split("@")[0];
+          const rawNameLower = String(sp.get("name") || "").trim().toLowerCase();
+          const foundAtt =
+            normList.find((x) => x.contentId && x.contentId.toLowerCase() === normTarget) ||
+            normList.find((x) => x.contentId && x.contentId.toLowerCase().split("@")[0] === shortTarget) ||
+            (rawNameLower ? normList.find((x) => x.attachmentName.toLowerCase() === rawNameLower) : undefined);
+          if (foundAtt?.attachmentId) {
+            resolvedAttachmentId = foundAtt.attachmentId;
+            bin = await zohoFetch(
+              mailboxId,
+              `/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(resolvedAttachmentId)}`,
+              { isBinary: true }
+            );
+          }
         } catch (err) {
           lastErr = err;
+        }
+      }
+
+      // 3. Fallback to /inline?contentId=... for providers supporting direct CID lookup
+      if (!bin || !bin.buffer?.length) {
+        const fileNameParam = sp.get("name") ? `&fileName=${encodeURIComponent(String(sp.get("name")))}` : "";
+        const cidVariants = Array.from(new Set([inlineContentId, `<${inlineContentId}>`]));
+        for (const cidVal of cidVariants) {
+          try {
+            bin = await zohoFetch(
+              mailboxId,
+              `/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/inline?contentId=${encodeURIComponent(cidVal)}${fileNameParam}`,
+              { isBinary: true }
+            );
+            if (bin?.buffer?.length) break;
+          } catch (err) {
+            lastErr = err;
+          }
         }
       }
 
@@ -633,17 +670,20 @@ export async function GET(req: NextRequest) {
         }
         if (zohoUrl) {
           try {
-            const u = new URL(zohoUrl, "https://mail.zoho.in");
+            const u = new URL(zohoUrl.replace(/&amp;/gi, "&"), "https://mail.zoho.in");
             const zCid = normalizeEmailCid(u.searchParams.get("contentId") || u.searchParams.get("cid") || "");
             const zAttId = String(u.searchParams.get("attachmentId") || u.searchParams.get("attachId") || "").trim();
-            const zName = String(u.searchParams.get("fileName") || u.searchParams.get("name") || "").trim();
-            if (zCid) {
-              const match = cidLookup.get(zCid.toLowerCase()) || cidLookup.get(zCid.toLowerCase().split("@")[0]);
+            const zName = String(u.searchParams.get("fileName") || u.searchParams.get("name") || u.searchParams.get("f") || "").trim();
+            if (zCid || zAttId) {
+              const cidKey = zCid.toLowerCase();
+              const match =
+                (cidKey ? cidLookup.get(cidKey) || cidLookup.get(cidKey.split("@")[0]) : undefined) ||
+                (zName ? cidLookup.get(zName.toLowerCase()) : undefined);
               return buildInlineProxyUrl({
                 mailboxId,
                 folderId: resolvedFolderId,
                 messageId: resolvedMessageId,
-                cid: match?.contentId || zCid,
+                cid: match?.contentId || zCid || zAttId,
                 attachmentId: match?.attachmentId || zAttId || undefined,
                 name: match?.attachmentName || zName || undefined,
               });
@@ -680,81 +720,178 @@ export async function GET(req: NextRequest) {
       }, { headers: { "Cache-Control": "private, no-store" } });
     }
 
-    // 3. Message list / search
+    // 3. Message list / search (supports ?cached=1 instant read + non-blocking bulk after() cache upsert + graceful cache fallback)
+    const cachedOnly = sp.get("cached") === "1";
+
+    async function readCachedMessages() {
+      if (!folderId && !search) return [];
+      const params: any[] = [mailboxId];
+      let where = `WHERE mailbox_id = $1`;
+      if (folderId && !search) {
+        params.push(folderId);
+        where += ` AND folder_id = $${params.length}`;
+      }
+      if (search) {
+        params.push(`%${search}%`);
+        const p = `$${params.length}`;
+        where += ` AND (subject ILIKE ${p} OR from_address ILIKE ${p} OR from_name ILIKE ${p} OR summary ILIKE ${p})`;
+      }
+      params.push(limit, start);
+      const qRes = await query(
+        `SELECT message_id AS "messageId", folder_id AS "folderId", thread_id AS "threadId",
+                subject, from_address AS "fromAddress", from_name AS "fromName", to_addresses AS "toAddress",
+                summary, received_time AS "receivedTime", is_read AS "isRead",
+                has_attachment AS "hasAttachment", is_starred AS "isStarred"
+         FROM mail_messages_cache
+         ${where}
+         ORDER BY received_time DESC
+         LIMIT $${params.length - 1} OFFSET $${params.length}`,
+        params
+      ).catch(() => ({ rows: [] }));
+      return (qRes?.rows || []).map((r: any) => ({
+        ...r,
+        receivedTime: Number(r.receivedTime || 0),
+        labels: [],
+      }));
+    }
+
+    if (cachedOnly) {
+      const cachedRows = await readCachedMessages();
+      return NextResponse.json(
+        {
+          mailboxId,
+          folderId,
+          messages: cachedRows,
+          fromCache: true,
+          connectionStatus: gate.mailbox.connection_status,
+        },
+        { headers: { "Cache-Control": "private, no-store" } }
+      );
+    }
+
     if (gate.mailbox.connection_status !== "Connected" && !isZohoMockEnabled()) {
-      return NextResponse.json({
-        mailboxId,
-        connectionStatus: gate.mailbox.connection_status,
-        messages: [],
-        notConnected: true,
-      }, { headers: { "Cache-Control": "private, no-store" } });
+      const cachedRows = await readCachedMessages();
+      return NextResponse.json(
+        {
+          mailboxId,
+          folderId,
+          connectionStatus: gate.mailbox.connection_status,
+          messages: cachedRows,
+          fromCache: cachedRows.length > 0,
+          notConnected: true,
+        },
+        { headers: { "Cache-Control": "private, no-store" } }
+      );
     }
 
     let messages: any[] = [];
-    if (isZohoMockEnabled()) {
-      const all = mockMessagesForMailbox(mailboxId, gate.mailbox.email_address, folderId || `${mailboxId}_inbox`);
-      messages = search
-        ? all.filter((m) => `${m.subject} ${m.fromAddress} ${m.summary}`.toLowerCase().includes(search.toLowerCase()))
-        : all;
-    } else {
-      const endpoint = search
-        ? `/messages/search?searchKey=${encodeURIComponent(search)}&start=${start}&limit=${limit}`
-        : `/messages/view?folderId=${encodeURIComponent(folderId)}&start=${start}&limit=${limit}`;
-      const zRes = await zohoFetch(mailboxId, endpoint);
-      const raw = Array.isArray(zRes.data) ? zRes.data : [];
-      messages = raw.map((m: any) => {
-        const senderNorm = normalizeSender(m.sender || m.fromName, m.fromAddress);
-        return {
-          messageId: String(m.messageId),
-          folderId: String(m.folderId || folderId),
-          threadId: m.threadId ? String(m.threadId) : undefined,
-          subject: decodeEmailMetadataText(m.subject) || "(No Subject)",
-          fromAddress: senderNorm.email || decodeEmailMetadataText(m.fromAddress),
-          fromName: senderNorm.name,
-          toAddress: parseEmailParticipants(m.toAddress).map((p) => p.display).join(", "),
-          summary: decodeEmailMetadataText(m.summary),
-          receivedTime: Number(m.receivedTime || 0),
-          isRead: String(m.status || "") === "1",
-          hasAttachment: String(m.hasAttachment || "0") === "1" || Boolean(m.hasAttachment === true),
-          isStarred: String(m.flagid || "") !== "" && String(m.flagid || "0") !== "0",
-          labels: Array.isArray(m.tags) ? m.tags : [],
-        };
-      });
+    try {
+      if (isZohoMockEnabled()) {
+        const all = mockMessagesForMailbox(mailboxId, gate.mailbox.email_address, folderId || `${mailboxId}_inbox`);
+        messages = search
+          ? all.filter((m) => `${m.subject} ${m.fromAddress} ${m.summary}`.toLowerCase().includes(search.toLowerCase()))
+          : all;
+      } else {
+        const endpoint = search
+          ? `/messages/search?searchKey=${encodeURIComponent(search)}&start=${start}&limit=${limit}`
+          : `/messages/view?folderId=${encodeURIComponent(folderId)}&start=${start}&limit=${limit}`;
+        const listDedupeKey = `${mailboxId}:${folderId}:${start}:${limit}:${search}`;
+        let pending = inFlightMsgListSync.get(listDedupeKey);
+        if (!pending) {
+          pending = (async () => {
+            const zRes = await zohoFetch(mailboxId, endpoint);
+            const raw = Array.isArray(zRes.data) ? zRes.data : [];
+            return raw.map((m: any) => {
+              const senderNorm = normalizeSender(m.sender || m.fromName, m.fromAddress);
+              return {
+                messageId: String(m.messageId),
+                folderId: String(m.folderId || folderId),
+                threadId: m.threadId ? String(m.threadId) : undefined,
+                subject: decodeEmailMetadataText(m.subject) || "(No Subject)",
+                fromAddress: senderNorm.email || decodeEmailMetadataText(m.fromAddress),
+                fromName: senderNorm.name,
+                toAddress: parseEmailParticipants(m.toAddress).map((p) => p.display).join(", "),
+                summary: decodeEmailMetadataText(m.summary),
+                receivedTime: Number(m.receivedTime || 0),
+                isRead: String(m.status || "") === "1",
+                hasAttachment: String(m.hasAttachment || "0") === "1" || Boolean(m.hasAttachment === true),
+                isStarred: String(m.flagid || "") !== "" && String(m.flagid || "0") !== "0",
+                labels: Array.isArray(m.tags) ? m.tags : [],
+              };
+            });
+          })().finally(() => {
+            inFlightMsgListSync.delete(listDedupeKey);
+          });
+          inFlightMsgListSync.set(listDedupeKey, pending);
+        }
+        messages = await pending;
+      }
+    } catch (syncErr: any) {
+      // Preserve cached emails during temporary upstream failures
+      const fallbackRows = await readCachedMessages();
+      if (fallbackRows.length > 0) {
+        return NextResponse.json(
+          {
+            mailboxId,
+            folderId,
+            messages: fallbackRows,
+            fromCache: true,
+            stale: true,
+            syncError: syncErr?.message || "Temporary Zoho sync delay.",
+            connectionStatus: gate.mailbox.connection_status,
+          },
+          { headers: { "Cache-Control": "private, no-store" } }
+        );
+      }
+      throw syncErr;
     }
 
-    // Update lightweight metadata cache (no bodies)
-    for (const m of messages.slice(0, 30)) {
-      await query(
+    // Non-blocking single bulk upsert of lightweight metadata cache (no bodies) via after()
+    const slice = messages.slice(0, 30);
+    const persistListCache = () => {
+      if (slice.length === 0) return Promise.resolve();
+      const ids = slice.map((m) => `${mailboxId}_${m.folderId}_${m.messageId}`);
+      const mbxs = slice.map(() => mailboxId);
+      const fids = slice.map((m) => m.folderId);
+      const mids = slice.map((m) => m.messageId);
+      const tids = slice.map((m) => m.threadId || null);
+      const subjs = slice.map((m) => m.subject);
+      const fromAddrs = slice.map((m) => m.fromAddress);
+      const fromNames = slice.map((m) => m.fromName);
+      const toAddrs = slice.map((m) => m.toAddress);
+      const sums = slice.map((m) => m.summary);
+      const times = slice.map((m) => Number(m.receivedTime || 0));
+      const reads = slice.map((m) => Boolean(m.isRead));
+      const atts = slice.map((m) => Boolean(m.hasAttachment));
+      const stars = slice.map((m) => Boolean(m.isStarred));
+      return query(
         `INSERT INTO mail_messages_cache (id, mailbox_id, folder_id, message_id, thread_id, subject, from_address, from_name, to_addresses, summary, received_time, is_read, has_attachment, is_starred, cached_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NOW())
+         SELECT u.id, u.mailbox_id, u.folder_id, u.message_id, u.thread_id, u.subject, u.from_address, u.from_name, u.to_addresses, u.summary, u.received_time, u.is_read, u.has_attachment, u.is_starred, NOW()
+         FROM UNNEST(
+           $1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
+           $6::text[], $7::text[], $8::text[], $9::text[], $10::text[],
+           $11::bigint[], $12::boolean[], $13::boolean[], $14::boolean[]
+         ) AS u(id, mailbox_id, folder_id, message_id, thread_id, subject, from_address, from_name, to_addresses, summary, received_time, is_read, has_attachment, is_starred)
          ON CONFLICT (mailbox_id, folder_id, message_id) DO UPDATE SET
            subject = EXCLUDED.subject,
            is_read = EXCLUDED.is_read,
            is_starred = EXCLUDED.is_starred,
+           has_attachment = EXCLUDED.has_attachment,
            cached_at = NOW()`,
-        [
-          `${mailboxId}_${m.folderId}_${m.messageId}`,
-          mailboxId,
-          m.folderId,
-          m.messageId,
-          m.threadId || null,
-          m.subject,
-          m.fromAddress,
-          m.fromName,
-          m.toAddress,
-          m.summary,
-          m.receivedTime,
-          m.isRead,
-          m.hasAttachment,
-          m.isStarred,
-        ]
+        [ids, mbxs, fids, mids, tids, subjs, fromAddrs, fromNames, toAddrs, sums, times, reads, atts, stars]
       ).catch(() => {});
+    };
+    try {
+      after(persistListCache);
+    } catch {
+      void persistListCache();
     }
 
     return NextResponse.json({
       mailboxId,
       folderId,
       messages,
+      fromCache: false,
       connectionStatus: gate.mailbox.connection_status,
     }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (err: any) {
@@ -786,6 +923,24 @@ export async function POST(req: NextRequest) {
     }
     if (!isDraft && !gate.mailbox.capabilities.send) {
       return NextResponse.json({ error: "Forbidden: Sending disabled for your account on this mailbox." }, { status: 403 });
+    }
+
+    // Reject client-supplied From-address manipulation / impersonation attempts
+    const suppliedFromRaw = String(body.from || body.fromAddress || body.from_email || "").trim();
+    if (suppliedFromRaw) {
+      const normalizedFromMatch = suppliedFromRaw.match(/<([^>]+)>/)?.[1] || suppliedFromRaw;
+      if (normalizedFromMatch.trim().toLowerCase() !== String(gate.mailbox.email_address || "").trim().toLowerCase()) {
+        await logAudit(
+          auth.user.userId,
+          "MAIL_SPOOF_ATTEMPT_BLOCKED",
+          { mailboxId, authorizedFrom: gate.mailbox.email_address, suppliedFrom: normalizedFromMatch },
+          { actorName: auth.user.name, module: "mail", recordRef: mailboxId, outcome: "DENIED" }
+        );
+        return NextResponse.json(
+          { error: "Forbidden: Unauthorized From address. You may only send from your authorized mailbox." },
+          { status: 403 }
+        );
+      }
     }
 
     const toList = parseEmailList(body.to);

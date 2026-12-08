@@ -55,6 +55,8 @@ function getTabHeaders(): Record<string, string> {
 interface ZohoMailboxWorkspaceProps {
   theme: "dark" | "light";
   isAdmin: boolean;
+  canManageAccounts?: boolean;
+  accountsLoaded?: boolean;
   mailboxes: any[];
   activeMailbox: any | null;
   folders: any[];
@@ -94,6 +96,8 @@ const MemoizedEmailBody = React.memo(
 export default function ZohoMailboxWorkspace({
   theme,
   isAdmin,
+  canManageAccounts = false,
+  accountsLoaded = true,
   mailboxes,
   activeMailbox,
   folders,
@@ -117,6 +121,8 @@ export default function ZohoMailboxWorkspace({
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [page, setPage] = useState(0);
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<"idle" | "syncing" | "stale">("idle");
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [loadingBody, setLoadingBody] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [detailsExpanded, setDetailsExpanded] = useState(false);
@@ -146,13 +152,17 @@ export default function ZohoMailboxWorkspace({
     outgoing: [],
   });
 
-  // Mailbox-scoped cache & AbortController for race-free switching
+  // Mailbox-scoped caches, request sequence & AbortController for race-free switching
   const messageCacheRef = useRef<Map<string, any[]>>(new Map());
+  const bodyCacheRef = useRef<Map<string, any>>(new Map());
+  const inFlightListRef = useRef<Map<string, { ctrl: AbortController; promise: Promise<void> }>>(new Map());
+  const listReqSeqRef = useRef<number>(0);
   const sysRefresh = useSystemRefresh();
   useEffect(() => {
     if (!sysRefresh) return;
     return sysRefresh.registerCacheInvalidator("mail_messages", () => {
       messageCacheRef.current.clear();
+      bodyCacheRef.current.clear();
     });
   }, [sysRefresh]);
   const listAbortRef = useRef<AbortController | null>(null);
@@ -168,60 +178,151 @@ export default function ZohoMailboxWorkspace({
     return () => clearTimeout(t);
   }, [searchQuery]);
 
-  // Reset selected message & selections when switching mailbox or folder
+  // Reset selected message, list rows & selections immediately when switching mailbox or folder
   useEffect(() => {
+    setMessages([]);
     setActiveMessage(null);
     setSelectedIds(new Set());
     setErrorMsg(null);
+    setSyncNotice(null);
     setPage(0);
     savedScrollTopRef.current = 0;
   }, [activeMailbox?.id, activeFolderId]);
 
-  const loadMessages = useCallback(async () => {
-    if (!activeMailbox?.id || !activeFolderId) return;
-    listAbortRef.current?.abort();
-    const ctrl = new AbortController();
-    listAbortRef.current = ctrl;
+  useEffect(() => {
+    if (mailboxes.length === 0) {
+      messageCacheRef.current.clear();
+      bodyCacheRef.current.clear();
+      setMessages([]);
+      setActiveMessage(null);
+    }
+  }, [mailboxes.length]);
 
+  const loadMessages = useCallback(async (forceSync = false) => {
+    if (!activeMailbox?.id || !activeFolderId) return;
     const targetMailboxId = activeMailbox.id;
     const targetFolderId = activeFolderId;
     const cacheKey = `${targetMailboxId}:${targetFolderId}:${page}:${debouncedSearch}`;
-    const cached = messageCacheRef.current.get(cacheKey);
-    if (cached) setMessages(cached);
 
-    setLoadingMessages(true);
-    setErrorMsg(null);
-    try {
-      const qs = new URLSearchParams({
-        mailboxId: targetMailboxId,
-        folderId: targetFolderId,
-        start: String(page * 25),
-        limit: "25",
-        ...(debouncedSearch ? { search: debouncedSearch } : {}),
-      });
-      const res = await fetch(`/api/mail/messages?${qs.toString()}`, {
-        signal: ctrl.signal,
-        cache: "no-store",
-        headers: getTabHeaders(),
-      });
-      const json = await res.json();
-      if (ctrl.signal.aborted) return;
-      if (!res.ok) {
-        setErrorMsg(json.error || "Failed to load messages.");
-        return;
-      }
-      const list = Array.isArray(json.messages) ? json.messages : [];
-      messageCacheRef.current.set(cacheKey, list);
-      setMessages(list);
-    } catch (err: any) {
-      if (err?.name !== "AbortError") setErrorMsg("Failed to fetch messages.");
-    } finally {
-      if (!ctrl.signal.aborted) setLoadingMessages(false);
+    const existingInFlight = !forceSync ? inFlightListRef.current.get(cacheKey) : undefined;
+    if (existingInFlight && !existingInFlight.ctrl.signal.aborted) {
+      return existingInFlight.promise;
     }
+
+    listAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    listAbortRef.current = ctrl;
+    const reqSeq = ++listReqSeqRef.current;
+
+    const memCached = messageCacheRef.current.get(cacheKey);
+    if (memCached) {
+      setMessages(memCached);
+      setLoadingMessages(false);
+    } else {
+      setMessages([]);
+      setLoadingMessages(true);
+    }
+    setErrorMsg(null);
+    setSyncNotice(null);
+    setSyncStatus("syncing");
+
+    const baseQs = {
+      mailboxId: targetMailboxId,
+      folderId: targetFolderId,
+      start: String(page * 25),
+      limit: "25",
+      ...(debouncedSearch ? { search: debouncedSearch } : {}),
+    };
+
+    const runPromise = (async () => {
+      let liveCompleted = false;
+      let showedCache = Boolean(memCached && memCached.length > 0);
+      try {
+        const cacheTask =
+          !memCached && page === 0 && !debouncedSearch
+            ? fetch(`/api/mail/messages?${new URLSearchParams({ ...baseQs, cached: "1" }).toString()}`, {
+                signal: ctrl.signal,
+                cache: "no-store",
+                headers: getTabHeaders(),
+              })
+                .then((r) => (r.ok ? r.json().catch(() => null) : null))
+                .then((cJson) => {
+                  if (ctrl.signal.aborted || liveCompleted || listReqSeqRef.current !== reqSeq) return;
+                  const cList = Array.isArray(cJson?.messages) ? cJson.messages : [];
+                  if (cList.length > 0) {
+                    showedCache = true;
+                    messageCacheRef.current.set(cacheKey, cList);
+                    setMessages(cList);
+                    setLoadingMessages(false);
+                  }
+                })
+                .catch(() => {})
+            : Promise.resolve();
+
+        const liveTask = fetch(`/api/mail/messages?${new URLSearchParams(baseQs).toString()}`, {
+          signal: ctrl.signal,
+          cache: "no-store",
+          headers: getTabHeaders(),
+        })
+          .then(async (res) => {
+            const json = await res.json().catch(() => ({}));
+            return { ok: res.ok, json };
+          })
+          .then(({ ok, json }) => {
+            liveCompleted = true;
+            if (ctrl.signal.aborted || listReqSeqRef.current !== reqSeq) return;
+            if (!ok) {
+              if (showedCache) {
+                setSyncStatus("stale");
+                setSyncNotice(json?.error || "Showing cached emails (live Zoho sync delayed).");
+              } else {
+                setErrorMsg(json?.error || "Failed to load messages.");
+                setSyncStatus("idle");
+              }
+              return;
+            }
+            const list = Array.isArray(json.messages) ? json.messages : [];
+            messageCacheRef.current.set(cacheKey, list);
+            setMessages(list);
+            if (json?.stale) {
+              setSyncStatus("stale");
+              setSyncNotice(json.syncError || "Showing cached emails (Zoho upstream delayed).");
+            } else {
+              setSyncStatus("idle");
+              setSyncNotice(null);
+            }
+          });
+
+        await Promise.allSettled([cacheTask, liveTask]);
+      } catch (err: any) {
+        if (err?.name !== "AbortError") {
+          if (showedCache) {
+            setSyncStatus("stale");
+            setSyncNotice("Showing cached emails (network error refreshing live mailbox).");
+          } else {
+            setErrorMsg("Failed to fetch messages.");
+            setSyncStatus("idle");
+          }
+        }
+      } finally {
+        if (inFlightListRef.current.get(cacheKey)?.ctrl === ctrl) {
+          inFlightListRef.current.delete(cacheKey);
+        }
+        if (!ctrl.signal.aborted && listReqSeqRef.current === reqSeq) {
+          setLoadingMessages(false);
+        }
+      }
+    })();
+
+    inFlightListRef.current.set(cacheKey, { ctrl, promise: runPromise });
+    return runPromise;
   }, [activeMailbox?.id, activeFolderId, page, debouncedSearch]);
 
+  const lastHandledRefreshRef = useRef<number>(refreshNonce);
   useEffect(() => {
-    loadMessages();
+    const isManualRefresh = refreshNonce !== lastHandledRefreshRef.current;
+    lastHandledRefreshRef.current = refreshNonce;
+    void loadMessages(isManualRefresh);
     return () => listAbortRef.current?.abort();
   }, [loadMessages, refreshNonce]);
 
@@ -238,16 +339,26 @@ export default function ZohoMailboxWorkspace({
     const ctrl = new AbortController();
     bodyAbortRef.current = ctrl;
 
+    const targetFolder = String(msg.folderId || activeFolderId);
+    const bodyKey = `${activeMailbox.id}:${targetFolder}:${msg.messageId}:${remoteImgs ? "1" : "0"}`;
+    const cachedDetail = bodyCacheRef.current.get(bodyKey);
+
     setDetailsExpanded(false);
-    setLoadingBody(true);
     setAllowRemoteImages(remoteImgs);
+    if (cachedDetail) {
+      setActiveMessage(cachedDetail);
+      setLoadingBody(false);
+      return;
+    }
+
+    setLoadingBody(true);
     setActiveMessage((prev: any) =>
       prev?.messageId === msg.messageId ? prev : { ...msg, htmlContent: "" }
     );
     try {
       const qs = new URLSearchParams({
         mailboxId: activeMailbox.id,
-        folderId: msg.folderId || activeFolderId,
+        folderId: targetFolder,
         messageId: String(msg.messageId),
         allowRemoteImages: remoteImgs ? "1" : "0",
       });
@@ -262,7 +373,10 @@ export default function ZohoMailboxWorkspace({
         setErrorMsg(json.error || "Failed to load email content.");
         return;
       }
-      setActiveMessage(json.message);
+      if (json.message) {
+        bodyCacheRef.current.set(bodyKey, json.message);
+        setActiveMessage(json.message);
+      }
       if (!msg.isRead) {
         setMessages((prev) =>
           prev.map((m) => (m.messageId === msg.messageId ? { ...m, isRead: true } : m))
@@ -617,14 +731,36 @@ export default function ZohoMailboxWorkspace({
   const mutedCls = isDark ? "text-[#B5B5B5]" : "text-[#525252]";
   const dividerCls = isDark ? "divide-[#363636]/70" : "divide-[#DADADA]";
 
-  if (mailboxes.length === 0) {
+  if (!accountsLoaded && mailboxes.length === 0) {
     return (
       <div className={`p-8 rounded-lg border text-center space-y-2 ${cardCls}`}>
+        <Loader2 className={`w-6 h-6 mx-auto animate-spin ${mutedCls}`} />
+        <p className={`text-xs ${mutedCls}`}>Loading authorized mailboxes...</p>
+      </div>
+    );
+  }
+
+  if (mailboxes.length === 0) {
+    return (
+      <div data-testid="amail-no-mailbox-state" className={`p-8 rounded-lg border text-center space-y-3 ${cardCls}`}>
         <Mail className="w-8 h-8 mx-auto text-zinc-500" />
-        <h3 className="text-sm font-semibold">No Mailbox Assigned</h3>
+        <h3 className="text-sm font-semibold">
+          {isAdmin ? "No Mailbox Configured" : "No Mailbox Assigned"}
+        </h3>
         <p className={`text-xs max-w-md mx-auto ${mutedCls}`}>
-          Your account currently has no assigned company mailboxes. Contact your Administrator to grant mailbox access.
+          {isAdmin
+            ? "Add or connect a Zoho Mail account in aAdmin to synchronize folders, messages, and drafts."
+            : "No mailbox has been assigned to your account. Please contact your administrator."}
         </p>
+        {canManageAccounts && onOpenAdminSettings && (
+          <button
+            type="button"
+            onClick={onOpenAdminSettings}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] border border-[#D4D4D8] dark:border-[#38383D] text-xs font-semibold cursor-pointer"
+          >
+            Open Mail Accounts Settings
+          </button>
+        )}
       </div>
     );
   }
@@ -685,11 +821,11 @@ export default function ZohoMailboxWorkspace({
           <Link2 className="w-8 h-8 mx-auto text-[#52525B] dark:text-[#A1A1AA]" />
           <h3 className="text-sm font-semibold">{activeMailbox.email_address} is {activeMailbox.connection_status}</h3>
           <p className={`text-xs max-w-md mx-auto ${mutedCls}`}>
-            {isAdmin
+            {canManageAccounts
               ? "Connect this Zoho Mail account via OAuth 2.0 in aAdmin to synchronize folders, messages, and drafts."
               : "This mailbox is not connected to Zoho yet. Ask your Administrator to authorize the connection."}
           </p>
-          {isAdmin && onOpenAdminSettings && (
+          {canManageAccounts && onOpenAdminSettings && (
             <button
               type="button"
               onClick={onOpenAdminSettings}
@@ -732,7 +868,23 @@ export default function ZohoMailboxWorkspace({
                 <span className={`text-[11px] shrink-0 ${mutedCls}`}>
                   {selectedIds.size > 0 ? `(${selectedIds.size} sel)` : `(${messages.length})`}
                 </span>
+                {syncStatus === "syncing" && (
+                  <span data-testid="mail-sync-indicator" className={`inline-flex items-center gap-1 text-[10px] ${mutedCls}`}>
+                    <Loader2 className="w-3 h-3 animate-spin" /> Syncing
+                  </span>
+                )}
               </div>
+              {syncStatus === "stale" && (
+                <button
+                  type="button"
+                  data-testid="mail-stale-retry-btn"
+                  onClick={() => void loadMessages(true)}
+                  className="text-[10px] font-semibold px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300 cursor-pointer shrink-0"
+                  title={syncNotice || "Showing cached emails; click to retry live Zoho sync"}
+                >
+                  Cached · Retry
+                </button>
+              )}
               {selectedIds.size > 0 && (
                 <div className="flex items-center gap-1 shrink-0">
                   <button type="button" onClick={() => runOperation("markRead", Array.from(selectedIds))} className="p-1 rounded hover:bg-zinc-800/50 cursor-pointer" title="Mark Read"><MailOpen className="w-3.5 h-3.5" /></button>
@@ -1174,10 +1326,15 @@ export default function ZohoMailboxWorkspace({
                 {/* Attachments at Bottom of Reading Panel (Preview + Download) */}
                 {(() => {
                   const allAtts = Array.isArray(activeMessage.attachments) ? activeMessage.attachments : [];
+                  const htmlStr = String(activeMessage.htmlContent || "");
                   const displayAtts = allAtts.filter((att: any) => {
                     if (!att.isInline) return true;
                     const cid = normalizeCidClient(att.contentId);
-                    return !(cid && String(activeMessage.htmlContent || "").includes(encodeURIComponent(cid)));
+                    const idStr = String(att.attachmentId || "").trim();
+                    const renderedInBody =
+                      (cid && htmlStr.includes(encodeURIComponent(cid))) ||
+                      (idStr && htmlStr.includes(encodeURIComponent(idStr)));
+                    return !renderedInBody;
                   });
                   if (displayAtts.length === 0) return null;
                   return (
@@ -1394,10 +1551,10 @@ export default function ZohoMailboxWorkspace({
                     className="max-w-full max-h-full object-contain transition-transform duration-150"
                   />
                 </div>
-              ) : attachmentPreview.kind === "pdf" && (attachmentPreview.iframeUrl || attachmentPreview.blobUrl) ? (
+              ) : attachmentPreview.kind === "pdf" && (attachmentPreview.blobUrl || attachmentPreview.iframeUrl) ? (
                 <iframe
                   title={attachmentPreview.filename}
-                  src={attachmentPreview.iframeUrl || attachmentPreview.blobUrl || undefined}
+                  src={attachmentPreview.blobUrl || attachmentPreview.iframeUrl || undefined}
                   className="w-full flex-1 min-h-[65dvh] rounded border border-[#E4E4E7] dark:border-[#303036] bg-white"
                 />
               ) : attachmentPreview.kind === "spreadsheet" ? (

@@ -1,11 +1,13 @@
 "use client";
 
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import dynamic from "next/dynamic";
 import { AlertTriangle } from "lucide-react";
 import Sidebar, { AppView } from "../components/Sidebar";
 import Header from "../components/Header";
 import RecordPresenceBanner from "../components/RecordPresenceBanner";
+import IssuingCompanySelector from "../components/IssuingCompanySelector";
+import { resolveEffectiveCompany, toCompanySnapshot } from "../lib/company-profiles";
 import type { MailComposeSeed } from "../components/MailCenter";
 import type { StaffPortalTab } from "../components/StaffPortalView";
 import { FinancialYearProvider } from "../contexts/FinancialYearContext";
@@ -39,8 +41,9 @@ const AdminSettingsView = dynamic(() => import("../components/AdminSettingsView"
 const UserManagementModal = dynamic(() => import("../components/UserManagementModal"), { ssr: false });
 const VendorManagementModal = dynamic(() => import("../components/VendorManagementModal"), { ssr: false });
 const PasswordChangeModal = dynamic(() => import("../components/PasswordChangeModal"), { ssr: false });
+const PersonalSecurityModal = dynamic(() => import("../components/PersonalSecurityModal"), { ssr: false });
 const AuditLogsModal = dynamic(() => import("../components/AuditLogsModal"), { ssr: false });
-import { CompanyInfo, PurchaseOrder as POType, Quotation, SpecProfile, User, Vendor } from "../lib/types";
+import { CompanyInfo, CompanyProfile, PurchaseOrder as POType, Quotation, SpecProfile, User, Vendor } from "../lib/types";
 import { hasPermission, normalizeRole } from "../lib/permissions";
 import { initialData } from "../lib/mock-data";
 import { initialVendors } from "../lib/sample-data";
@@ -81,7 +84,9 @@ export default function Home() {
   const [sessionExpiresAt, setSessionExpiresAt] = useState<number | null>(null);
   const [mustChangePassword, setMustChangePassword] = useState<boolean>(false);
   const [passwordExpiresAt, setPasswordExpiresAt] = useState<string | null>(null);
+  const [isPasskeyExpiryExempt, setIsPasskeyExpiryExempt] = useState<boolean>(false);
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState<boolean>(false);
+  const [isPersonalSecurityOpen, setIsPersonalSecurityOpen] = useState<boolean>(false);
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
   const [isAuditLogsOpen, setIsAuditLogsOpen] = useState(false);
   const [users, setUsers] = useState<User[]>(initialData.users);
@@ -90,6 +95,7 @@ export default function Home() {
 
   // Business state
   const [company, setCompany] = useState<CompanyInfo>(initialData.company);
+  const [companyProfiles, setCompanyProfiles] = useState<CompanyProfile[]>([]);
   const [quotations, setQuotations] = useState<Quotation[]>(initialData.quotations);
   const [currentQuote, setCurrentQuote] = useState<Quotation>(initialData.quotations[0]);
   const quoteDirtyRef = useRef<boolean>(false);
@@ -303,10 +309,20 @@ export default function Home() {
           : []),
         (async () => {
           try {
-            const cRes = await fetch("/api/company", { headers });
+            const [cRes, cpRes] = await Promise.all([
+              fetch("/api/company", { headers }),
+              fetch("/api/company?mode=list", { headers }),
+            ]);
             if (cRes.ok) {
               const cData = await cRes.json();
               if (cData && cData.name) setCompany(cData);
+            }
+            if (cpRes.ok) {
+              const cpData = await cpRes.json();
+              if (Array.isArray(cpData?.profiles)) {
+                setCompanyProfiles(cpData.profiles);
+                if (cpData.defaultCompany?.name) setCompany(cpData.defaultCompany);
+              }
             }
           } catch (e) {
             console.warn("Could not load company from API", e);
@@ -459,6 +475,7 @@ export default function Home() {
                   setCurrentUser(data.user);
                   setMustChangePassword(Boolean(data.mustChangePassword));
                   setPasswordExpiresAt(data.passwordExpiresAt || data.user.password_expires_at || null);
+                  setIsPasskeyExpiryExempt(Boolean(data.passkeyExpiryExempt));
                   const serverExpiresMs = new Date(data.expiresAt).getTime();
                   setSessionExpiresAt(serverExpiresMs);
                   const left = Math.max(0, Math.floor((serverExpiresMs - Date.now()) / 1000));
@@ -677,6 +694,10 @@ export default function Home() {
           ...quote,
           ...(resolvedId ? { id: resolvedId } : {}),
           ...(serverQuote.quotation_no ? { quotation_no: serverQuote.quotation_no } : {}),
+          ...(serverQuote.pi_number !== undefined ? { pi_number: serverQuote.pi_number } : {}),
+          ...(serverQuote.tax_invoice_number !== undefined ? { tax_invoice_number: serverQuote.tax_invoice_number } : {}),
+          ...(serverQuote.issuing_company_id !== undefined ? { issuing_company_id: serverQuote.issuing_company_id } : {}),
+          ...(serverQuote.company_snapshot !== undefined ? { company_snapshot: serverQuote.company_snapshot } : {}),
           ...(serverQuote.version !== undefined ? { version: Number(serverQuote.version) } : {}),
         } as Quotation;
 
@@ -709,6 +730,37 @@ export default function Home() {
     }
   }
 
+  const refreshCompanyProfiles = useCallback(async () => {
+    try {
+      const headers: Record<string, string> = {};
+      if (typeof window !== "undefined") {
+        try {
+          const raw = sessionStorage.getItem("aven_tab_session");
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed?.token) headers["x-tab-session"] = parsed.token;
+          }
+        } catch {}
+      }
+      const [cRes, cpRes] = await Promise.all([
+        fetch("/api/company", { cache: "no-store", headers }),
+        fetch("/api/company?mode=list", { cache: "no-store", headers }),
+      ]);
+      if (cpRes.ok) {
+        const cpData = await cpRes.json();
+        if (Array.isArray(cpData?.profiles)) {
+          setCompanyProfiles(cpData.profiles);
+          if (cpData.defaultCompany?.name) setCompany(cpData.defaultCompany);
+          return;
+        }
+      }
+      if (cRes.ok) {
+        const cData = await cRes.json();
+        if (cData && cData.name) setCompany(cData);
+      }
+    } catch {}
+  }, []);
+
   // Centralized Company Profile Update
   async function handleUpdateCompany(newCompany: CompanyInfo) {
     setCompany(newCompany);
@@ -718,22 +770,32 @@ export default function Home() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(newCompany),
       });
+      await refreshCompanyProfiles();
     } catch (e) {
       console.warn("Failed to persist company via API", e);
     }
   }
 
-  // New Fresh Quotation (Next sequential serial number in current IST FY)
+  // New Fresh Quotation (Next sequential serial number in current IST FY & Default Issuing Company)
   function handleNewQuotation() {
     const activeFy = getCurrentFY();
+    const defaultCo =
+      companyProfiles.find((p) => p.is_default && p.is_active !== false) ||
+      companyProfiles[0] ||
+      company;
+    const defaultCoId = (defaultCo as any).id || "primary";
+    const defaultSnap = toCompanySnapshot(defaultCo);
+
     const nextNo = nextFYQuotationNo(quotations, activeFy);
     const nextPI = nextFYPINumber(quotations, activeFy);
     const nextTI = nextFYTaxInvoiceNumber(quotations, activeFy);
+    const newId = "q_" + Date.now();
+    const todayStr = new Date().toISOString().slice(0, 10);
 
     const newQ: Quotation = {
-      id: "q_" + Date.now(),
+      id: newId,
       quotation_no: nextNo,
-      date: new Date().toISOString().slice(0, 10),
+      date: todayStr,
       client_name: "",
       client_address: "",
       client_contact: "",
@@ -778,6 +840,8 @@ export default function Home() {
       is_maharashtra: true,
       pi_number: nextPI,
       tax_invoice_number: nextTI,
+      issuing_company_id: defaultCoId,
+      company_snapshot: defaultSnap,
       design_image_path: "",
       technical_specs: {},
       spec_profile_id: "",
@@ -785,12 +849,59 @@ export default function Home() {
     setQuotations([newQ, ...quotations]);
     setCurrentQuote(newQ);
     quoteDirtyRef.current = false;
+
+    // Preview authoritative company-scoped next numbers without consuming counters
+    void (async () => {
+      try {
+        let token = "";
+        try {
+          const raw = sessionStorage.getItem("aven_tab_session");
+          if (raw) token = JSON.parse(raw)?.token || "";
+        } catch {}
+        const res = await fetch(
+          `/api/company/next-number?companyId=${encodeURIComponent(defaultCoId)}&date=${encodeURIComponent(todayStr)}`,
+          { headers: token ? { "x-tab-session": token } : {} }
+        );
+        if (res.ok) {
+          const preview = await res.json();
+          setCurrentQuote((prev) =>
+            prev.id === newId
+              ? {
+                  ...prev,
+                  quotation_no: preview.quotation_no || prev.quotation_no,
+                  pi_number: preview.pi_number || prev.pi_number,
+                  tax_invoice_number: preview.tax_invoice_number || prev.tax_invoice_number,
+                }
+              : prev
+          );
+          setQuotations((prevList) =>
+            prevList.map((item) =>
+              item.id === newId
+                ? {
+                    ...item,
+                    quotation_no: preview.quotation_no || item.quotation_no,
+                    pi_number: preview.pi_number || item.pi_number,
+                    tax_invoice_number: preview.tax_invoice_number || item.tax_invoice_number,
+                  }
+                : item
+            )
+          );
+        }
+      } catch {}
+    })();
   }
 
   // Revised Quotation Workflow (Exact VBA CreateRevision macro)
   function handleReviseQuotation() {
     if (!currentQuote) return;
-    const revisedQuote = createRevision(currentQuote);
+    const baseRev = createRevision(currentQuote);
+    const revisedQuote: Quotation = {
+      ...baseRev,
+      issuing_company_id: currentQuote.issuing_company_id || company.id || "primary",
+      company_snapshot: currentQuote.company_snapshot || toCompanySnapshot(resolveEffectiveCompany(currentQuote, companyProfiles, company)),
+      tax_invoice_number: "",
+      tax_invoice_date: "",
+    };
     setQuotations([revisedQuote, ...quotations]);
     setCurrentQuote(revisedQuote);
     quoteDirtyRef.current = false;
@@ -1013,6 +1124,7 @@ export default function Home() {
       token?: string;
       mustChangePassword?: boolean;
       passwordExpiresAt?: string | null;
+      passkeyExpiryExempt?: boolean;
     }
   ) {
     setCurrentUser(user);
@@ -1021,6 +1133,7 @@ export default function Home() {
     const forcedChange = Boolean(sessionInfo?.mustChangePassword || user.must_change_password);
     setMustChangePassword(forcedChange);
     setPasswordExpiresAt(sessionInfo?.passwordExpiresAt || user.password_expires_at || null);
+    setIsPasskeyExpiryExempt(Boolean(sessionInfo?.passkeyExpiryExempt));
     const token = sessionInfo?.token || "";
     let expiresMs: number;
     if (sessionInfo?.expiresAt) {
@@ -1065,7 +1178,9 @@ export default function Home() {
     setSessionExpiresAt(null);
     setMustChangePassword(false);
     setPasswordExpiresAt(null);
+    setIsPasskeyExpiryExempt(false);
     setIsChangePasswordOpen(false);
+    setIsPersonalSecurityOpen(false);
     if (typeof window !== "undefined") {
       sessionStorage.removeItem("aven_tab_session");
       localStorage.removeItem("aven_current_user");
@@ -1172,12 +1287,22 @@ export default function Home() {
         tasks.push(
           (async () => {
             try {
-              const cRes = await fetch("/api/company", { cache: "no-store", signal, headers });
+              const [cRes, cpRes] = await Promise.all([
+                fetch("/api/company", { cache: "no-store", signal, headers }),
+                fetch("/api/company?mode=list", { cache: "no-store", signal, headers }),
+              ]);
               if (cRes.ok) {
                 const cData = await cRes.json();
                 if (cData && cData.name) setCompany(cData);
               } else {
                 failed.push("company");
+              }
+              if (cpRes.ok) {
+                const cpData = await cpRes.json();
+                if (Array.isArray(cpData?.profiles)) {
+                  setCompanyProfiles(cpData.profiles);
+                  if (cpData.defaultCompany?.name) setCompany(cpData.defaultCompany);
+                }
               }
             } catch (e) {
               if ((e as Error)?.name === "AbortError") throw e;
@@ -1281,9 +1406,9 @@ export default function Home() {
   // Neutral authorization verification screen (No protected data exposed before authentication)
   if (isAuthChecking) {
     return (
-      <div className="min-h-screen bg-black flex flex-col items-center justify-center text-white">
-        <div className="w-8 h-8 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin mb-4" />
-        <p className="text-zinc-400 text-xs font-medium tracking-wide">Verifying authorization...</p>
+      <div className="min-h-[100dvh] bg-[#050505] flex flex-col items-center justify-center text-[#FFFFFF]">
+        <div className="w-8 h-8 border-2 border-[#E5E5E5] border-t-transparent rounded-full animate-spin mb-4" />
+        <p className="text-[#A8A8A8] text-xs font-medium tracking-wide">Verifying authorization...</p>
       </div>
     );
   }
@@ -1296,8 +1421,6 @@ export default function Home() {
           handleLogin(u, s);
         }}
         availableUsers={users}
-        theme={theme}
-        onToggleTheme={() => handleToggleTheme(theme === "dark" ? "light" : "dark")}
         sessionMessage={sessionExpiredMsg}
       />
     );
@@ -1339,7 +1462,10 @@ export default function Home() {
     ? Math.ceil((new Date(passwordExpiresAt).getTime() - Date.now()) / (1000 * 60 * 60 * 24))
     : null;
   const showPasswordExpiryBanner =
-    daysUntilPasswordExpiry !== null && daysUntilPasswordExpiry <= 5 && daysUntilPasswordExpiry >= 0;
+    !isPasskeyExpiryExempt &&
+    daysUntilPasswordExpiry !== null &&
+    daysUntilPasswordExpiry <= 5 &&
+    daysUntilPasswordExpiry >= 0;
 
   const canExportPdf = hasPermission(currentUser, "quotations.export");
   const canSendEmail = hasPermission(currentUser, "mail.send");
@@ -1379,16 +1505,20 @@ export default function Home() {
       ? defaultViewForRole(currentUser)
       : currentView;
 
+  const effectiveQuoteCompany = resolveEffectiveCompany(currentQuote, companyProfiles, company);
+  const effectivePoCompany = resolveEffectiveCompany(workspacePoData, companyProfiles, company);
+
   function openMailForQuotation(
     q: Quotation,
     docKind: "quotation" | "pi" | "ti" | "po" = "quotation"
   ) {
     setCurrentQuote(q);
+    const docComp = resolveEffectiveCompany(q, companyProfiles, company);
     const subjectMap = {
-      quotation: `Quotation ${q.quotation_no} for ${q.product_type || "Industrial Automation"} - ${company.name}`,
-      pi: `Proforma Invoice ${q.pi_number || q.quotation_no} - ${company.name}`,
-      ti: `Tax Invoice ${q.tax_invoice_number || q.quotation_no} - ${company.name}`,
-      po: `Purchase Order PO-2026-011 - ${company.name}`,
+      quotation: `Quotation ${q.quotation_no} for ${q.product_type || "Industrial Automation"} - ${docComp.name}`,
+      pi: `Proforma Invoice ${q.pi_number || q.quotation_no} - ${docComp.name}`,
+      ti: `Tax Invoice ${q.tax_invoice_number || q.quotation_no} - ${docComp.name}`,
+      po: `Purchase Order ${workspacePoData.po_number || "PO-2026-011"} - ${effectivePoCompany.name}`,
     };
     const docTypeMap = {
       quotation: "Quotation" as const,
@@ -1536,6 +1666,7 @@ export default function Home() {
               setIsUserModalOpen(true);
             }}
             onOpenChangePassword={() => setIsChangePasswordOpen(true)}
+            onOpenPersonalSecurity={() => setIsPersonalSecurityOpen(true)}
             onToggleMobileMenu={() => setMobileMenuOpen((prev) => !prev)}
             onLogout={handleLogout}
           />
@@ -1808,7 +1939,8 @@ export default function Home() {
             <div className="w-full min-w-0 max-w-full flex-1">
               <PurchaseOrdersWorkspace
                 theme={theme}
-                company={company}
+                company={effectivePoCompany}
+                companyProfiles={companyProfiles}
                 vendors={vendors}
                 allQuotations={quotations}
                 currentQuote={currentQuote}
@@ -1832,10 +1964,11 @@ export default function Home() {
                   setTimeout(() => handleExportPurchaseOrder(po), 80);
                 }}
                 onEmailPo={(po) => {
+                  const poComp = resolveEffectiveCompany(po, companyProfiles, company);
                   setWorkspacePoData(po);
                   setMailSeed({
                     to: po.vendor_email || "",
-                    subject: `Purchase Order ${po.po_number} - ${company.name}`,
+                    subject: `Purchase Order ${po.po_number} - ${poComp.name}`,
                     bodyHtml: `<p>Dear ${po.vendor_name || "Vendor"},</p><p>Please find attached Purchase Order <strong>${po.po_number}</strong>.</p>`,
                     documentType: "Purchase Order",
                     autoAttachDoc: "po",
@@ -1880,7 +2013,7 @@ export default function Home() {
               <MailCenter
                 theme={theme}
                 currentUser={currentUser}
-                company={company}
+                company={mailSeed?.autoAttachDoc === "po" ? effectivePoCompany : effectiveQuoteCompany}
                 quotations={quotations}
                 currentQuote={currentQuote}
                 vendors={vendors}
@@ -1902,6 +2035,7 @@ export default function Home() {
                 theme={theme}
                 currentUser={currentUser}
                 company={company}
+                onCompanyProfilesChanged={refreshCompanyProfiles}
                 recoveredAdminPayload={recoveredAdminPayload}
                 onClearRecoveredAdmin={handleClearRecoveredAdmin}
                 onAdminRecoveryChange={handleAdminRecoveryChange}
@@ -1948,10 +2082,65 @@ export default function Home() {
                   }}
                 />
               )}
+              {companyProfiles.length > 0 && (
+                <IssuingCompanySelector
+                  theme={theme}
+                  profiles={companyProfiles}
+                  selectedCompanyId={currentQuote.issuing_company_id}
+                  effectiveCompany={effectiveQuoteCompany}
+                  isLocked={
+                    persistedQuoteIdsRef.current.has(currentQuote.id) &&
+                    (currentQuote.status === "Accepted" || Boolean(currentQuote.tax_invoice_number))
+                  }
+                  lockReason="This quotation is finalized / Tax-Invoiced; company snapshot is locked."
+                  label="Issuing Company Profile (Quotation / PI / Tax Invoice)"
+                  onSelect={async (profile) => {
+                    const snap = toCompanySnapshot(profile);
+                    const updatedQuote: Quotation = {
+                      ...currentQuote,
+                      issuing_company_id: profile.id,
+                      company_snapshot: snap,
+                    };
+                    quoteDirtyRef.current = true;
+                    setCurrentQuote(updatedQuote);
+                    setQuotations((prev) =>
+                      prev.map((q) => (q.id === currentQuote.id ? updatedQuote : q))
+                    );
+
+                    // For unsaved drafts, refresh document number previews matching the chosen company's series
+                    if (!persistedQuoteIdsRef.current.has(currentQuote.id)) {
+                      try {
+                        let token = "";
+                        try {
+                          const raw = sessionStorage.getItem("aven_tab_session");
+                          if (raw) token = JSON.parse(raw)?.token || "";
+                        } catch {}
+                        const res = await fetch(
+                          `/api/company/next-number?companyId=${encodeURIComponent(profile.id)}&date=${encodeURIComponent(currentQuote.date || "")}`,
+                          { headers: token ? { "x-tab-session": token } : {} }
+                        );
+                        if (res.ok) {
+                          const preview = await res.json();
+                          const numberedQuote: Quotation = {
+                            ...updatedQuote,
+                            quotation_no: preview.quotation_no || updatedQuote.quotation_no,
+                            pi_number: preview.pi_number || updatedQuote.pi_number,
+                            tax_invoice_number: preview.tax_invoice_number || updatedQuote.tax_invoice_number,
+                          };
+                          setCurrentQuote(numberedQuote);
+                          setQuotations((prev) =>
+                            prev.map((q) => (q.id === currentQuote.id ? numberedQuote : q))
+                          );
+                        }
+                      } catch {}
+                    }
+                  }}
+                />
+              )}
               <div className={`aquote-workspace-shell ${quoteViewOnly ? "pointer-events-none opacity-85 select-text" : ""}`}>
                 <QuotationSystem
                   currentQuote={currentQuote}
-                  company={company}
+                  company={effectiveQuoteCompany}
                   allQuotations={quotations}
                   specProfiles={specProfiles}
                   theme={theme}
@@ -2012,6 +2201,20 @@ export default function Home() {
             theme={theme}
           />
 
+          {/* Personal Security & Passkeys Modal (All Authenticated Roles) */}
+          <PersonalSecurityModal
+            isOpen={isPersonalSecurityOpen}
+            onClose={() => setIsPersonalSecurityOpen(false)}
+            theme={theme}
+            userName={currentUser.name}
+            userEmail={currentUser.email}
+            userRole={currentUser.role}
+            onOpenChangePassword={() => {
+              setIsPersonalSecurityOpen(false);
+              setIsChangePasswordOpen(true);
+            }}
+          />
+
           {/* Voluntary Change Password Modal */}
           <PasswordChangeModal
             isOpen={isChangePasswordOpen}
@@ -2060,20 +2263,20 @@ export default function Home() {
       <div id="dedicated_print_root" aria-hidden="true">
         {/* 1. Official 2-Page Quotation */}
         <div id="export_page1">
-          <Page1Technical quote={currentQuote} company={company} specProfiles={specProfiles} />
+          <Page1Technical quote={currentQuote} company={effectiveQuoteCompany} specProfiles={specProfiles} />
         </div>
         <div id="export_table2">
-          <CommercialOffer quote={currentQuote} company={company} />
+          <CommercialOffer quote={currentQuote} company={effectiveQuoteCompany} />
         </div>
 
         {/* 2. Official 1-Page Proforma Invoice */}
         <div id="export_pi">
-          <ProformaInvoice quote={currentQuote} company={company} />
+          <ProformaInvoice quote={currentQuote} company={effectiveQuoteCompany} />
         </div>
 
         {/* 3. Official 1-Page Tax Invoice */}
         <div id="export_ti">
-          <TaxInvoice quote={currentQuote} company={company} />
+          <TaxInvoice quote={currentQuote} company={effectiveQuoteCompany} />
         </div>
 
         {/* 4. Official 1-Page Purchase Order */}
@@ -2096,7 +2299,7 @@ export default function Home() {
                     terms: currentQuote.terms,
                   }
             }
-            company={company}
+            company={effectivePoCompany}
           />
         </div>
       </div>

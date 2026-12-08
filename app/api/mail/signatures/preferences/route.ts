@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { query, initDb } from "@/lib/db";
 import { authenticateRequest } from "@/lib/auth";
+import { authorizeMailboxAction } from "@/lib/mail-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -10,6 +11,12 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }
   const mailboxId = String(req.nextUrl.searchParams.get("mailboxId") || "all").trim();
+  if (mailboxId && mailboxId !== "all") {
+    const gate = await authorizeMailboxAction(auth.user, mailboxId, "read");
+    if (gate.authorized === false) {
+      return NextResponse.json({ error: gate.error }, { status: gate.status });
+    }
+  }
 
   try {
     await initDb();
@@ -54,6 +61,12 @@ export async function POST(req: NextRequest) {
     await initDb();
     const body = await req.json();
     const mailboxId = String(body.mailbox_id || "all").trim();
+    if (mailboxId && mailboxId !== "all") {
+      const gate = await authorizeMailboxAction(auth.user, mailboxId, "read");
+      if (gate.authorized === false) {
+        return NextResponse.json({ error: gate.error }, { status: gate.status });
+      }
+    }
     const id = `sigpref_${auth.user.userId}_${mailboxId}`;
 
     await query(

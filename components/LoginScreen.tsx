@@ -1,10 +1,11 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { startAuthentication } from "@simplewebauthn/browser";
 import { User } from "../lib/types";
 import {
   Lock,
+  Mail,
   Eye,
   EyeOff,
   AlertCircle,
@@ -14,18 +15,28 @@ import {
   ShieldCheck,
   HelpCircle,
   ArrowLeft,
+  ArrowRight,
   CheckCircle2,
-  Sun,
-  Moon,
   ChevronDown,
   ChevronUp,
   UserCheck,
 } from "lucide-react";
+import {
+  AvenMonogram,
+  PlatinumShieldPedestal,
+  PlatinumWavesBackdrop,
+} from "./PlatinumShieldHero";
 
 interface LoginScreenProps {
   onLogin: (
     user: User,
-    session?: { expiresAt: string; token?: string; mustChangePassword?: boolean; authMethod?: string }
+    session?: {
+      expiresAt: string;
+      token?: string;
+      mustChangePassword?: boolean;
+      authMethod?: string;
+      passkeyExpiryExempt?: boolean;
+    }
   ) => void;
   availableUsers: User[];
   theme?: "dark" | "light";
@@ -37,11 +48,8 @@ type AuthViewMode = "primary" | "password" | "mfa_totp" | "recovery_verify" | "a
 
 export default function LoginScreen({
   onLogin,
-  theme = "light",
-  onToggleTheme,
   sessionMessage,
 }: LoginScreenProps) {
-  const isDark = theme === "dark";
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -51,11 +59,34 @@ export default function LoginScreen({
   const [loading, setLoading] = useState(false);
   const [authStatusText, setAuthStatusText] = useState("Authenticating… Please wait");
 
+  const LOGIN_ATTEMPTS_STORAGE_KEY = "aven_login_ui_attempts_v1";
+
   // Error / progressive 3-interaction recovery reveal
   const [error, setError] = useState("");
   const [infoNotice, setInfoNotice] = useState("");
   const [uiFailureCount, setUiFailureCount] = useState(0);
   const [recoveryExpanded, setRecoveryExpanded] = useState(false);
+
+  useEffect(() => {
+    try {
+      const saved = Number(sessionStorage.getItem(LOGIN_ATTEMPTS_STORAGE_KEY) || "0");
+      if (Number.isFinite(saved) && saved > 0) {
+        setUiFailureCount(Math.floor(saved));
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+  }, []);
+
+  function resetUiAttempts() {
+    setUiFailureCount(0);
+    setRecoveryExpanded(false);
+    try {
+      sessionStorage.removeItem(LOGIN_ATTEMPTS_STORAGE_KEY);
+    } catch {
+      // Ignore storage access errors
+    }
+  }
 
   // MFA step state
   const [mfaChallengeToken, setMfaChallengeToken] = useState("");
@@ -69,11 +100,24 @@ export default function LoginScreen({
   const [adminRecoveryReason, setAdminRecoveryReason] = useState("");
 
   function recordUiUnsuccessfulInteraction(baseMsg: string, kind: "canceled" | "unsupported" | "network" | "rejected") {
+    // Browser cancellations and transient network failures must not count as authentication failures
+    if (kind === "canceled" || kind === "network") {
+      setError(baseMsg);
+      return;
+    }
+
     const next = uiFailureCount + 1;
     setUiFailureCount(next);
+    try {
+      sessionStorage.setItem(LOGIN_ATTEMPTS_STORAGE_KEY, String(next));
+    } catch {
+      // Ignore storage access errors
+    }
 
     if (next >= 3) {
-      setRecoveryExpanded(true);
+      // Do not auto-expand recovery panel when revealing "Need help signing in?" at threshold 3
+      setError(`${baseMsg} Recovery options are now available below.`);
+      return;
     }
 
     if (next === 1) {
@@ -81,18 +125,11 @@ export default function LoginScreen({
       return;
     }
 
-    if (next === 2) {
-      const hint =
-        kind === "canceled"
-          ? " Confirm your device biometric, PIN, or security key prompt to continue."
-          : kind === "unsupported"
-            ? " This browser or device cannot access a local Passkey. Try another device or sign in with Password + MFA."
-            : " Verify your Work Email and authenticator/passkey, or prepare a backup option.";
-      setError(`${baseMsg}${hint}`);
-      return;
-    }
-
-    setError(`${baseMsg} Recovery options are now available below.`);
+    const hint =
+      kind === "unsupported"
+        ? " This browser or device cannot access a local Passkey. Verify your Work Email or use another enrolled method."
+        : " Please check your Work Email and authentication credentials and try again.";
+    setError(`${baseMsg}${hint}`);
   }
 
   function clearFeedback() {
@@ -159,7 +196,7 @@ export default function LoginScreen({
         setLoading(false);
         recordUiUnsuccessfulInteraction(
           optData?.error || "Unable to initiate sign in. Please try again.",
-          optRes.status === 429 ? "rejected" : "network"
+          optRes.status >= 500 ? "network" : "rejected"
         );
         return;
       }
@@ -211,11 +248,11 @@ export default function LoginScreen({
         }
 
         setLoading(false);
-        setUiFailureCount(0);
-        setRecoveryExpanded(false);
+        resetUiAttempts();
         onLogin(verifyData.user, {
           ...(verifyData.session || {}),
           authMethod: verifyData.authMethod || "passkey",
+          passkeyExpiryExempt: Boolean(verifyData.passkeyExpiryExempt ?? verifyData.session?.passkeyExpiryExempt),
         });
         return;
       }
@@ -275,8 +312,7 @@ export default function LoginScreen({
       }
 
       setLoading(false);
-      setUiFailureCount(0);
-      setRecoveryExpanded(false);
+      resetUiAttempts();
       onLogin(data.user, {
         ...(data.session || {}),
         authMethod: "password",
@@ -327,8 +363,7 @@ export default function LoginScreen({
       }
 
       setLoading(false);
-      setUiFailureCount(0);
-      setRecoveryExpanded(false);
+      resetUiAttempts();
       onLogin(data.user, {
         ...(data.session || {}),
         authMethod: "password",
@@ -378,8 +413,7 @@ export default function LoginScreen({
       }
 
       setLoading(false);
-      setUiFailureCount(0);
-      setRecoveryExpanded(false);
+      resetUiAttempts();
       onLogin(data.user, {
         ...(data.session || {}),
         authMethod: data.authMethod || "recovery",
@@ -430,162 +464,169 @@ export default function LoginScreen({
     }
   }
 
-  // Signature Monochrome Tokens (Light default + Dark)
-  const canvasCls = isDark
-    ? "bg-[#080808] text-[#FFFFFF]"
-    : "bg-[#FFFFFF] text-[#080808]";
-  const cardCls = isDark
-    ? "bg-[#101010] border-[#363636] text-[#FFFFFF] shadow-[0_24px_60px_-15px_rgba(0,0,0,0.85)]"
-    : "bg-[#FFFFFF] border-[#DADADA] text-[#080808] shadow-[0_20px_50px_-20px_rgba(8,8,8,0.12)]";
-  const mutedCls = isDark ? "text-[#B5B5B5]" : "text-[#525252]";
-  const inputCls = isDark
-    ? "bg-[#080808] border-[#363636] text-[#FFFFFF] placeholder-[#737373] focus:border-[#FFFFFF] focus:ring-1 focus:ring-[#FFFFFF]/20"
-    : "bg-[#FFFFFF] border-[#DADADA] text-[#080808] placeholder-[#737373] focus:border-[#080808] focus:ring-1 focus:ring-[#080808]/15";
-  const primaryBtnCls = isDark
-    ? "bg-[#FFFFFF] text-[#080808] hover:bg-[#E5E5E5] active:bg-[#D4D4D4]"
-    : "bg-[#080808] text-[#FFFFFF] hover:bg-[#1C1C1C] active:bg-[#262626]";
-  const secondaryBtnCls = isDark
-    ? "bg-[#181818] border-[#363636] text-[#FFFFFF] hover:bg-[#222222]"
-    : "bg-[#FAFAFA] border-[#DADADA] text-[#080808] hover:bg-[#F0F0F0]";
-  const dividerCls = isDark ? "border-[#2A2A2A]" : "border-[#E5E5E5]";
+  // Fixed AVEN360 Signature Platinum Monochrome tokens (strictly isolated to Login Screen)
+  const cardSurfaceCls =
+    "relative rounded-2xl border border-[#A8A8A8]/35 text-[#FFFFFF] bg-[linear-gradient(155deg,rgba(26,26,26,0.88)_0%,rgba(14,14,14,0.92)_58%,rgba(8,8,8,0.96)_100%)] backdrop-blur-[10px] shadow-[0_24px_60px_rgba(0,0,0,0.88),inset_0_1px_0_rgba(255,255,255,0.2)]";
+  const mutedCls = "text-[#A8A8A8]";
+  const inputCls =
+    "bg-[#181818]/90 border-[#525252]/75 text-[#FFFFFF] placeholder-[#8C8C8C] focus:border-[#FFFFFF] focus:ring-2 focus:ring-[#FFFFFF]/20";
+  const primaryBtnCls =
+    "bg-gradient-to-b from-[#FFFFFF] via-[#E5E5E5] to-[#B8B8B8] text-[#080808] font-semibold border border-[#FFFFFF]/80 shadow-[0_6px_22px_rgba(255,255,255,0.12),inset_0_1px_0_#FFFFFF] hover:from-[#FFFFFF] hover:via-[#F2F2F2] hover:to-[#CCCCCC] active:scale-[0.995]";
+  const secondaryBtnCls =
+    "bg-[#181818]/90 border-[#383838] text-[#E5E5E5] hover:bg-[#242424] hover:border-[#A8A8A8]/60 hover:text-[#FFFFFF]";
+  const noticeBoxCls = "bg-[#141414]/95 border-[#3A3A3A] text-[#E5E5E5]";
+  const alertBoxCls = "bg-[#191919] border-[#A8A8A8]/60 text-[#FFFFFF]";
 
   return (
-    <div className={`min-h-[100dvh] w-full flex flex-col justify-between font-sans relative overflow-x-hidden ${canvasCls}`}>
-      {/* Subtle monochrome top bar with optional theme switcher */}
-      <div className="w-full flex items-center justify-end px-4 sm:px-6 pt-4 sm:pt-5">
-        {onToggleTheme && (
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            aria-label={isDark ? "Switch to Light Mode" : "Switch to Dark Mode"}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer min-h-[36px] ${secondaryBtnCls}`}
-          >
-            {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-            <span>{isDark ? "Light" : "Dark"}</span>
-          </button>
-        )}
-      </div>
+    <div className="min-h-[100dvh] w-full flex flex-col justify-between bg-[#050505] text-[#FFFFFF] font-sans relative overflow-x-hidden pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+      {/* Monochrome obsidian base glow + flowing silver wave backdrop */}
+      <PlatinumWavesBackdrop />
 
-      {/* Centered Authentication Card */}
-      <main className="flex-1 flex items-center justify-center px-4 sm:px-6 py-6">
-        <div className={`w-full max-w-[400px] rounded-xl border p-6 sm:p-8 transition-colors ${cardCls}`}>
-          {/* AVEN360 Wordmark & Enterprise Subtitle */}
-          <div className="flex flex-col items-center text-center mb-7">
-            <svg
-              width="148"
-              height="32"
-              viewBox="0 0 148 32"
-              fill="none"
-              xmlns="http://www.w3.org/2000/svg"
-              aria-label="AVEN360"
-              className="mb-1.5 select-none"
-            >
-              <text
-                x="74"
-                y="24"
-                textAnchor="middle"
-                fill="currentColor"
-                fontFamily="var(--font-geist-sans), Inter, system-ui, sans-serif"
-                fontSize="26"
-                fontWeight="700"
-                letterSpacing="-0.03em"
-              >
+      {/* Main Responsive Stage: Left Hero + Right Graphite Card on Desktop, Stacked Single Column on Mobile */}
+      <main className="relative z-10 flex-1 w-full max-w-[1260px] mx-auto px-4 sm:px-8 lg:px-12 py-4 sm:py-6 lg:py-8 flex flex-col lg:grid lg:grid-cols-12 lg:items-center lg:gap-10 justify-center">
+        {/* LEFT BRAND & SHIELD HERO (Desktop Left / Mobile Top) */}
+        <section className="lg:col-span-6 xl:col-span-7 flex flex-col items-start lg:pr-4 w-full max-w-[440px] lg:max-w-[580px] mx-auto lg:mx-0">
+          {/* Brand Row */}
+          <div className="flex items-center gap-2.5 sm:gap-3">
+            <AvenMonogram className="w-7 h-7 sm:w-9 sm:h-9 shrink-0" />
+            <div className="flex items-baseline tracking-tight leading-none select-none">
+              <span className="text-[22px] sm:text-[28px] lg:text-[31px] font-bold text-[#FFFFFF]">
                 AVEN360
-              </text>
-            </svg>
-            <p className={`text-[13px] font-normal tracking-tight ${mutedCls}`}>
-              Enterprise Management System
-            </p>
+              </span>
+              <span className="text-[22px] sm:text-[28px] lg:text-[31px] font-light text-[#E5E5E5] ml-1.5">
+                ERP
+              </span>
+            </div>
           </div>
 
-          {/* Secure Access Header */}
-          <div className={`flex items-center justify-center gap-2 pb-4 mb-5 border-b ${dividerCls}`}>
-            <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span className="text-[14px] font-medium tracking-tight">Secure Access</span>
+          {/* Enterprise Title */}
+          <h1 className="mt-2.5 sm:mt-4 lg:mt-6 text-[22px] sm:text-[32px] lg:text-[42px] leading-[1.12] font-semibold tracking-tight text-[#FFFFFF]">
+            Enterprise
+            <br />
+            Management System
+          </h1>
+          <div className="mt-2.5 sm:mt-3.5 w-10 sm:w-14 h-[2.5px] sm:h-[3px] rounded-full bg-gradient-to-r from-[#FFFFFF] via-[#E5E5E5] to-[#A8A8A8]" />
+
+          {/* Mobile Compact Shield + Pedestal sitting cleanly above upper card rim */}
+          <div className="lg:hidden w-full flex justify-center -mb-2 sm:-mb-3 mt-1.5 z-0">
+            <PlatinumShieldPedestal className="w-[155px] sm:w-[200px] h-auto" />
           </div>
 
-          {/* Session Timeout / Expiry Notification */}
-          {sessionMessage && !error && !infoNotice && (
-            <div
-              role="status"
-              className={`mb-4 p-3 rounded-lg border text-xs flex items-start gap-2.5 ${
-                isDark
-                  ? "bg-[#161616] border-[#363636] text-[#E5E5E5]"
-                  : "bg-[#F7F7F7] border-[#DADADA] text-[#262626]"
-              }`}
-            >
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{sessionMessage}</span>
-            </div>
-          )}
+          {/* Desktop Centerpiece Metallic Shield & Pedestal */}
+          <div className="hidden lg:flex w-full justify-center xl:justify-start xl:pl-14 mt-4">
+            <PlatinumShieldPedestal className="w-[310px] xl:w-[360px] h-auto" />
+          </div>
+        </section>
 
-          {/* Error Notification */}
-          {error && (
+        {/* RIGHT GRAPHITE GLASS LOGIN CARD */}
+        <section className="lg:col-span-6 xl:col-span-5 w-full flex justify-center lg:justify-end z-10">
+          <div className={`w-full max-w-[390px] sm:max-w-[420px] p-5 sm:p-8 ${cardSurfaceCls}`}>
+            {/* Top metallic edge highlight shimmer */}
             <div
-              role="alert"
-              className={`mb-4 p-3 rounded-lg border text-xs flex items-start gap-2.5 ${
-                isDark
-                  ? "bg-[#1A1212] border-[#523030] text-[#FCA5A5]"
-                  : "bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]"
-              }`}
-            >
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{error}</span>
-            </div>
-          )}
-
-          {/* Success / Info Notification */}
-          {infoNotice && (
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-px left-1/2 -translate-x-1/2 w-[56%] h-[2px] bg-gradient-to-r from-transparent via-[#FFFFFF] to-transparent opacity-90"
+            />
             <div
-              role="status"
-              className={`mb-4 p-3 rounded-lg border text-xs flex items-start gap-2.5 ${
-                isDark
-                  ? "bg-[#111A14] border-[#284231] text-[#A7F3D0]"
-                  : "bg-[#F0FDF4] border-[#BBF7D0] text-[#166534]"
-              }`}
-            >
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{infoNotice}</span>
-            </div>
-          )}
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-6 left-1/2 -translate-x-1/2 w-36 h-12 rounded-full bg-[#FFFFFF]/12 blur-xl"
+            />
 
-          {/* VIEW 1: PRIMARY SIGN IN (Approved Reference Screen) */}
-          {mode === "primary" && (
-            <form noValidate onSubmit={(e) => handlePrimarySignIn(e)} className="space-y-4">
-              <div>
-                <label htmlFor="aven-work-email" className="block text-xs font-medium mb-1.5">
-                  Work Email
-                </label>
-                <input
-                  id="aven-work-email"
-                  name="email"
-                  type="email"
-                  autoComplete="username webauthn"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="name@avenautomation.in"
-                  disabled={loading}
-                  required
-                  className={`w-full rounded-lg px-3.5 py-2.5 text-sm border outline-none transition-colors min-h-[44px] ${inputCls}`}
-                />
+            {/* Card Brand Wordmark */}
+            <div className="relative flex flex-col items-center text-center mb-5 sm:mb-6">
+              <AvenMonogram className="w-7 h-7 sm:w-8 sm:h-8 mb-1.5" />
+              <span className="text-[20px] sm:text-[23px] font-bold tracking-[0.03em] text-[#FFFFFF] leading-none select-none">
+                AVEN360
+              </span>
+
+              {/* Secure Access Subtitle & Short Platinum Bar */}
+              <div className="mt-2.5 flex items-center justify-center gap-1.5 text-[#E5E5E5]">
+                <Lock className="w-3.5 h-3.5 text-[#A8A8A8] shrink-0" aria-hidden="true" />
+                <span className="text-[13px] font-medium tracking-tight">Secure Access</span>
               </div>
+              <div className="mt-2.5 w-9 h-[2.5px] rounded-full bg-gradient-to-r from-[#A8A8A8] via-[#FFFFFF] to-[#A8A8A8]" />
+            </div>
 
-              <button
-                type="submit"
-                disabled={loading}
-                className={`w-full rounded-lg px-4 py-2.5 text-sm font-medium transition-colors flex items-center justify-center gap-2 min-h-[44px] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${primaryBtnCls}`}
+            {/* Session Timeout / Expiry Notification */}
+            {sessionMessage && !error && !infoNotice && (
+              <div
+                role="status"
+                className={`mb-4 p-3 rounded-[10px] border text-xs flex items-start gap-2.5 ${noticeBoxCls}`}
               >
-                {loading ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>{authStatusText}</span>
-                  </>
-                ) : (
-                  <span>Secure Sign In</span>
-                )}
-              </button>
-            </form>
-          )}
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#E5E5E5]" />
+                <span>{sessionMessage}</span>
+              </div>
+            )}
+
+            {/* Error Notification (Strictly Monochrome High Contrast) */}
+            {error && (
+              <div
+                role="alert"
+                className={`mb-4 p-3 rounded-[10px] border text-xs flex items-start gap-2.5 ${alertBoxCls}`}
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#FFFFFF]" />
+                <span>{error}</span>
+              </div>
+            )}
+
+            {/* Success / Info Notification */}
+            {infoNotice && (
+              <div
+                role="status"
+                className={`mb-4 p-3 rounded-[10px] border text-xs flex items-start gap-2.5 ${noticeBoxCls}`}
+              >
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#FFFFFF]" />
+                <span>{infoNotice}</span>
+              </div>
+            )}
+
+            {/* VIEW 1: PRIMARY SIGN IN */}
+            {mode === "primary" && (
+              <form noValidate onSubmit={(e) => handlePrimarySignIn(e)} className="space-y-4">
+                <div>
+                  <label htmlFor="aven-work-email" className="block text-xs font-medium text-[#E5E5E5] mb-1.5">
+                    Work Email
+                  </label>
+                  <div className="relative">
+                    <Mail
+                      className="w-4 h-4 text-[#A8A8A8] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                      aria-hidden="true"
+                    />
+                    <input
+                      id="aven-work-email"
+                      name="email"
+                      type="email"
+                      inputMode="email"
+                      autoComplete="username webauthn"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="name@avenautomation.in"
+                      disabled={loading}
+                      required
+                      className={`w-full rounded-[10px] pl-10 pr-3.5 py-2.5 text-[16px] sm:text-sm border outline-none transition-colors min-h-[46px] ${inputCls}`}
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className={`w-full rounded-[12px] px-4 py-2.5 text-[15px] transition-all flex items-center justify-center gap-2.5 min-h-[48px] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FFFFFF] ${primaryBtnCls}`}
+                >
+                  {loading ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>{authStatusText}</span>
+                    </>
+                  ) : (
+                    <>
+                      <ShieldCheck className="w-[18px] h-[18px] shrink-0" aria-hidden="true" />
+                      <span>Secure Sign In</span>
+                      <ArrowRight className="w-[17px] h-[17px] shrink-0" aria-hidden="true" />
+                    </>
+                  )}
+                </button>
+              </form>
+            )}
 
           {/* VIEW 2: PASSWORD STEP (for non-passkey-first accounts or Password + MFA option) */}
           {mode === "password" && (
@@ -620,13 +661,13 @@ export default function LoginScreen({
                     autoFocus
                     disabled={loading}
                     required
-                    className={`w-full rounded-lg pl-3.5 pr-10 py-2.5 text-sm border outline-none transition-colors min-h-[44px] ${inputCls}`}
+                    className={`w-full rounded-[10px] pl-3.5 pr-10 py-2.5 text-[16px] sm:text-sm border outline-none transition-colors min-h-[46px] ${inputCls}`}
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((v) => !v)}
                     aria-label={showPassword ? "Hide password" : "Show password"}
-                    className={`absolute right-2.5 top-1/2 -translate-y-1/2 p-1 cursor-pointer ${mutedCls}`}
+                    className={`absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 cursor-pointer ${mutedCls} hover:text-[#FFFFFF]`}
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
@@ -636,7 +677,7 @@ export default function LoginScreen({
               <button
                 type="submit"
                 disabled={loading}
-                className={`w-full rounded-lg px-4 py-2.5 text-sm font-medium transition-colors flex items-center justify-center gap-2 min-h-[44px] cursor-pointer disabled:opacity-60 ${primaryBtnCls}`}
+                className={`w-full rounded-[12px] px-4 py-2.5 text-sm transition-all flex items-center justify-center gap-2 min-h-[48px] cursor-pointer disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FFFFFF] ${primaryBtnCls}`}
               >
                 {loading ? (
                   <>
@@ -691,7 +732,7 @@ export default function LoginScreen({
                   autoFocus
                   disabled={loading}
                   required
-                  className={`w-full rounded-lg px-3.5 py-2.5 text-sm font-mono tracking-wider border outline-none transition-colors min-h-[44px] ${inputCls}`}
+                  className={`w-full rounded-[10px] px-3.5 py-2.5 text-[16px] sm:text-sm font-mono tracking-wider border outline-none transition-colors min-h-[46px] ${inputCls}`}
                 />
               </div>
 
@@ -700,7 +741,7 @@ export default function LoginScreen({
                   type="checkbox"
                   checked={trustDevice}
                   onChange={(e) => setTrustDevice(e.target.checked)}
-                  className="rounded border-[#DADADA] accent-[#080808]"
+                  className="rounded border-[#525252] accent-[#FFFFFF]"
                 />
                 <span className={mutedCls}>Remember this device for 90 days</span>
               </label>
@@ -708,7 +749,7 @@ export default function LoginScreen({
               <button
                 type="submit"
                 disabled={loading}
-                className={`w-full rounded-lg px-4 py-2.5 text-sm font-medium transition-colors flex items-center justify-center gap-2 min-h-[44px] cursor-pointer disabled:opacity-60 ${primaryBtnCls}`}
+                className={`w-full rounded-[12px] px-4 py-2.5 text-sm transition-all flex items-center justify-center gap-2 min-h-[48px] cursor-pointer disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FFFFFF] ${primaryBtnCls}`}
               >
                 {loading ? (
                   <>
@@ -765,12 +806,12 @@ export default function LoginScreen({
                   placeholder="name@avenautomation.in"
                   disabled={loading}
                   required
-                  className={`w-full rounded-lg px-3.5 py-2.5 text-sm border outline-none min-h-[44px] ${inputCls}`}
+                  className={`w-full rounded-[10px] px-3.5 py-2.5 text-[16px] sm:text-sm border outline-none min-h-[46px] ${inputCls}`}
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-medium mb-1">Password</label>
+                <label className="block text-xs font-medium text-[#E5E5E5] mb-1">Password</label>
                 <input
                   type="password"
                   value={recoveryPassword}
@@ -778,12 +819,12 @@ export default function LoginScreen({
                   placeholder="Current password"
                   disabled={loading}
                   required
-                  className={`w-full rounded-lg px-3.5 py-2.5 text-sm border outline-none min-h-[44px] ${inputCls}`}
+                  className={`w-full rounded-[10px] px-3.5 py-2.5 text-[16px] sm:text-sm border outline-none min-h-[46px] ${inputCls}`}
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-medium mb-1">Authenticator or Recovery Code</label>
+                <label className="block text-xs font-medium text-[#E5E5E5] mb-1">Authenticator or Recovery Code</label>
                 <input
                   type="text"
                   value={recoveryCodeInput}
@@ -791,14 +832,14 @@ export default function LoginScreen({
                   placeholder="6-digit code or 8-char recovery code"
                   disabled={loading}
                   required
-                  className={`w-full rounded-lg px-3.5 py-2.5 text-sm font-mono border outline-none min-h-[44px] ${inputCls}`}
+                  className={`w-full rounded-[10px] px-3.5 py-2.5 text-[16px] sm:text-sm font-mono border outline-none min-h-[46px] ${inputCls}`}
                 />
               </div>
 
               <button
                 type="submit"
                 disabled={loading}
-                className={`w-full rounded-lg px-4 py-2.5 text-sm font-medium transition-colors flex items-center justify-center gap-2 min-h-[44px] cursor-pointer disabled:opacity-60 ${primaryBtnCls}`}
+                className={`w-full rounded-[12px] px-4 py-2.5 text-sm transition-all flex items-center justify-center gap-2 min-h-[48px] cursor-pointer disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FFFFFF] ${primaryBtnCls}`}
               >
                 {loading ? (
                   <>
@@ -843,12 +884,12 @@ export default function LoginScreen({
                   placeholder="name@avenautomation.in"
                   disabled={loading}
                   required
-                  className={`w-full rounded-lg px-3.5 py-2.5 text-sm border outline-none min-h-[44px] ${inputCls}`}
+                  className={`w-full rounded-[10px] px-3.5 py-2.5 text-[16px] sm:text-sm border outline-none min-h-[46px] ${inputCls}`}
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-medium mb-1">Reason (Optional)</label>
+                <label className="block text-xs font-medium text-[#E5E5E5] mb-1">Reason (Optional)</label>
                 <input
                   type="text"
                   value={adminRecoveryReason}
@@ -856,14 +897,14 @@ export default function LoginScreen({
                   placeholder="Replaced phone / lost security key"
                   disabled={loading}
                   maxLength={200}
-                  className={`w-full rounded-lg px-3.5 py-2.5 text-sm border outline-none min-h-[44px] ${inputCls}`}
+                  className={`w-full rounded-[10px] px-3.5 py-2.5 text-[16px] sm:text-sm border outline-none min-h-[46px] ${inputCls}`}
                 />
               </div>
 
               <button
                 type="submit"
                 disabled={loading}
-                className={`w-full rounded-lg px-4 py-2.5 text-sm font-medium transition-colors flex items-center justify-center gap-2 min-h-[44px] cursor-pointer disabled:opacity-60 ${primaryBtnCls}`}
+                className={`w-full rounded-[12px] px-4 py-2.5 text-sm transition-all flex items-center justify-center gap-2 min-h-[48px] cursor-pointer disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FFFFFF] ${primaryBtnCls}`}
               >
                 {loading ? (
                   <>
@@ -889,13 +930,14 @@ export default function LoginScreen({
             </form>
           )}
 
-          {/* Footer Link & Progressive Recovery Options */}
-          {mode === "primary" && (
-            <div className="mt-5 pt-4 border-t border-dashed border-[#DADADA] dark:border-[#2A2A2A]">
+          {/* Footer Link & Progressive Recovery Options (strictly revealed after 3 unsuccessful attempts) */}
+          {(mode === "primary" || mode === "password" || mode === "mfa_totp") && uiFailureCount >= 3 && (
+            <div className="mt-5 pt-4 border-t border-dashed border-[#363636]">
               <button
                 type="button"
+                data-testid="need-help-signing-in-btn"
                 onClick={() => setRecoveryExpanded((v) => !v)}
-                className={`w-full flex items-center justify-center gap-1.5 text-xs font-medium py-1.5 transition-colors cursor-pointer ${mutedCls} hover:text-current`}
+                className={`w-full flex items-center justify-center gap-1.5 text-xs font-medium py-1.5 transition-colors cursor-pointer ${mutedCls} hover:text-[#FFFFFF]`}
               >
                 <HelpCircle className="w-3.5 h-3.5" />
                 <span>Need help signing in?</span>
@@ -908,7 +950,7 @@ export default function LoginScreen({
                     type="button"
                     disabled={loading}
                     onClick={() => handlePrimarySignIn(undefined, { discoverable: true })}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg border text-xs font-medium text-left transition-colors min-h-[42px] cursor-pointer ${secondaryBtnCls}`}
+                    className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-[10px] border text-xs font-medium text-left transition-colors min-h-[44px] cursor-pointer ${secondaryBtnCls}`}
                   >
                     <Smartphone className="w-4 h-4 shrink-0" />
                     <span>Use Passkey on another device</span>
@@ -918,7 +960,7 @@ export default function LoginScreen({
                     type="button"
                     disabled={loading}
                     onClick={() => handlePrimarySignIn(undefined, { isBackupAttempt: true })}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg border text-xs font-medium text-left transition-colors min-h-[42px] cursor-pointer ${secondaryBtnCls}`}
+                    className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-[10px] border text-xs font-medium text-left transition-colors min-h-[44px] cursor-pointer ${secondaryBtnCls}`}
                   >
                     <KeyRound className="w-4 h-4 shrink-0" />
                     <span>Use Backup Passkey</span>
@@ -937,7 +979,7 @@ export default function LoginScreen({
                       setPassword("");
                       setMode("password");
                     }}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg border text-xs font-medium text-left transition-colors min-h-[42px] cursor-pointer ${secondaryBtnCls}`}
+                    className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-[10px] border text-xs font-medium text-left transition-colors min-h-[44px] cursor-pointer ${secondaryBtnCls}`}
                   >
                     <Lock className="w-4 h-4 shrink-0" />
                     <span>Sign in with Password + MFA</span>
@@ -952,7 +994,7 @@ export default function LoginScreen({
                       setRecoveryCodeInput("");
                       setMode("recovery_verify");
                     }}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg border text-xs font-medium text-left transition-colors min-h-[42px] cursor-pointer ${secondaryBtnCls}`}
+                    className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-[10px] border text-xs font-medium text-left transition-colors min-h-[44px] cursor-pointer ${secondaryBtnCls}`}
                   >
                     <ShieldCheck className="w-4 h-4 shrink-0" />
                     <span>Use a Recovery Code</span>
@@ -965,7 +1007,7 @@ export default function LoginScreen({
                       clearFeedback();
                       setMode("admin_recovery");
                     }}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg border text-xs font-medium text-left transition-colors min-h-[42px] cursor-pointer ${secondaryBtnCls}`}
+                    className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-[10px] border text-xs font-medium text-left transition-colors min-h-[44px] cursor-pointer ${secondaryBtnCls}`}
                   >
                     <UserCheck className="w-4 h-4 shrink-0" />
                     <span>Request Admin Recovery</span>
@@ -974,12 +1016,23 @@ export default function LoginScreen({
               )}
             </div>
           )}
-        </div>
+          </div>
+        </section>
       </main>
 
-      {/* Subtle enterprise footer */}
-      <footer className={`w-full text-center px-4 pb-5 text-[11px] ${mutedCls}`}>
-        AVEN360 · Aven Industrial Automation
+      {/* Bottom enterprise signature with subtle monochrome horizontal rules */}
+      <footer className="relative z-10 w-full max-w-[1260px] mx-auto px-4 sm:px-8 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex items-center justify-center gap-4">
+        <span
+          aria-hidden="true"
+          className="hidden sm:block h-px flex-1 max-w-[180px] lg:max-w-[230px] bg-gradient-to-r from-transparent via-[#A8A8A8]/70 to-[#FFFFFF]/85"
+        />
+        <span className="text-[11px] sm:text-xs font-normal tracking-wide text-[#E5E5E5] whitespace-nowrap">
+          AVEN360 – Aven Industrial Automation
+        </span>
+        <span
+          aria-hidden="true"
+          className="hidden sm:block h-px flex-1 max-w-[180px] lg:max-w-[230px] bg-gradient-to-l from-transparent via-[#A8A8A8]/70 to-[#FFFFFF]/85"
+        />
       </footer>
     </div>
   );

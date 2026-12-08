@@ -99,14 +99,16 @@ export default function TaxInvoice({ quote, company }: TaxInvoiceProps) {
             }}
           >
             <div style={{ width: "80px", flexShrink: 0, alignSelf: "flex-start", display: "flex", alignItems: "flex-start", justifyContent: "flex-start" }}>
-              <img
-                src="/assets/logo.png"
-                alt="AVEN Logo"
-                style={{ width: "80px", height: "auto", maxHeight: "75px", objectFit: "contain", display: "block" }}
-                onError={(e) => {
-                  (e.target as HTMLElement).style.display = "none";
-                }}
-              />
+              {(!company.id || company.id === "primary" || company.logo_url) && (
+                <img
+                  src={company.logo_url || "/assets/logo.png"}
+                  alt={company.name ? `${company.name} Logo` : "AVEN Logo"}
+                  style={{ width: "80px", height: "auto", maxHeight: "75px", objectFit: "contain", display: "block" }}
+                  onError={(e) => {
+                    (e.target as HTMLElement).style.display = "none";
+                  }}
+                />
+              )}
             </div>
             <div
               style={{
@@ -597,7 +599,7 @@ export default function TaxInvoice({ quote, company }: TaxInvoiceProps) {
           
           </div>
           <div style={{ width: "185px", padding: "6px 10px", display: "flex", flexDirection: "column", justifyContent: "space-between", alignItems: "center", textAlign: "center" }}>
-            <div style={{ fontWeight: 900, fontSize: "9px" }}>AVEN INDUSTRIAL AUTOMATION</div>
+            <div style={{ fontWeight: 900, fontSize: "9px" }}>{company.legal_name || company.name || "AVEN INDUSTRIAL AUTOMATION"}</div>
             <div style={{ height: "46px" }}></div>
             <div style={{ fontWeight: "bold", fontSize: "8.5px" }}>Authorized Signatory</div>
           </div>

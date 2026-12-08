@@ -28,6 +28,7 @@ import {
   FileText,
   Clock,
   RefreshCw,
+  Loader2,
   Bold,
   Italic,
   Underline as UnderlineIcon,
@@ -150,7 +151,7 @@ import {
   User,
   Vendor,
 } from "../lib/types";
-import { hasPermission } from "../lib/permissions";
+import { hasPermission, normalizeRole } from "../lib/permissions";
 import { exportElementsToPdfBase64 } from "../lib/pdf-export";
 import {
   buildPOPdfName,
@@ -273,7 +274,10 @@ export default function MailCenter({
   const canManageTemplates = hasPermission(currentUser, "mail.templates");
   const canManageSignatures = hasPermission(currentUser, "mail.signatures") || canSend;
   const canUseAi = hasPermission(currentUser, "mail.compose");
-  const canEditSettings = hasPermission(currentUser, "mail.settings");
+  const isAdminUser =
+    normalizeRole(currentUser.role) === "Admin" ||
+    String((currentUser as any).roleSlug || "").trim().toLowerCase() === "admin";
+  const canManageMailAccounts = isAdminUser || hasPermission(currentUser, "mail.manage_accounts");
 
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
@@ -439,64 +443,125 @@ export default function MailCenter({
 
   // Multi-account Zoho Mailbox & Folder state
   const [mailboxes, setMailboxes] = useState<any[]>([]);
+  const [accountsLoaded, setAccountsLoaded] = useState(false);
   const [activeMailbox, setActiveMailbox] = useState<any | null>(null);
   const activeMailboxIdRef = useRef<string | null>(null);
   activeMailboxIdRef.current = activeMailbox?.id || null;
   const [folders, setFolders] = useState<any[]>([]);
   const [activeFolderId, setActiveFolderId] = useState<string>("");
   const [loadingFolders, setLoadingFolders] = useState(false);
+  const [folderSyncStatus, setFolderSyncStatus] = useState<"idle" | "syncing" | "stale">("idle");
   const folderCacheRef = useRef<Map<string, any[]>>(new Map());
   const folderAbortRef = useRef<AbortController | null>(null);
-  const folderInFlightRef = useRef<{ mailboxId: string; promise: Promise<void> } | null>(null);
+  const folderInFlightRef = useRef<{ mailboxId: string; force: boolean; ctrl: AbortController; promise: Promise<void> } | null>(null);
+  const folderReqSeqRef = useRef<number>(0);
+  const lastFolderMailboxRef = useRef<string | null>(null);
 
   const loadFolders = useCallback(async (mailboxId: string, forceRefresh = false) => {
-    if (!forceRefresh && folderInFlightRef.current?.mailboxId === mailboxId) {
+    if (
+      folderInFlightRef.current &&
+      folderInFlightRef.current.mailboxId === mailboxId &&
+      !folderInFlightRef.current.ctrl.signal.aborted &&
+      (!forceRefresh || folderInFlightRef.current.force)
+    ) {
       return folderInFlightRef.current.promise;
     }
-    const cached = !forceRefresh ? folderCacheRef.current.get(mailboxId) : undefined;
-    if (cached) {
-      setFolders(cached);
-      const inbox =
-        cached.find((f) => String(f.folderType || f.folderName).toLowerCase() === "inbox") || cached[0];
-      if (inbox) setActiveFolderId(inbox.folderId);
-      return;
+
+    const isSameMailbox = lastFolderMailboxRef.current === mailboxId;
+    lastFolderMailboxRef.current = mailboxId;
+
+    const cachedMem = folderCacheRef.current.get(mailboxId);
+    const applyFolderList = (list: any[]) => {
+      if (list.length === 0) return;
+      folderCacheRef.current.set(mailboxId, list);
+      setFolders(list);
+      setActiveFolderId((prev) => {
+        if (prev && list.some((f: any) => f.folderId === prev)) return prev;
+        const inbox =
+          list.find((f: any) => String(f.folderType || f.folderName).toLowerCase() === "inbox") || list[0];
+        return inbox ? inbox.folderId : "";
+      });
+    };
+
+    if (cachedMem && cachedMem.length > 0) {
+      applyFolderList(cachedMem);
+      if (!forceRefresh) return;
+    } else if (!isSameMailbox) {
+      setFolders([]);
+      setActiveFolderId("");
     }
 
     folderAbortRef.current?.abort();
     const ctrl = new AbortController();
     folderAbortRef.current = ctrl;
+    const reqSeq = ++folderReqSeqRef.current;
 
-    setFolders([]);
-    setActiveFolderId("");
-    setLoadingFolders(true);
+    if (!cachedMem || cachedMem.length === 0) {
+      setLoadingFolders(true);
+    }
+    setFolderSyncStatus("syncing");
+
     const runPromise = (async () => {
+      let liveSettled = false;
       try {
-        const res = await fetch(`/api/mail/folders?mailboxId=${encodeURIComponent(mailboxId)}`, {
+        const cachePromise =
+          !cachedMem?.length
+            ? fetch(`/api/mail/folders?mailboxId=${encodeURIComponent(mailboxId)}&cached=1`, {
+                signal: ctrl.signal,
+                cache: "no-store",
+                headers: getAuthHeaders(),
+              })
+                .then((r) => (r.ok ? r.json().catch(() => null) : null))
+                .then((j) => {
+                  if (ctrl.signal.aborted || liveSettled || folderReqSeqRef.current !== reqSeq) return;
+                  const cList = Array.isArray(j?.folders) ? j.folders : [];
+                  if (cList.length > 0) {
+                    applyFolderList(cList);
+                    setLoadingFolders(false);
+                  }
+                })
+                .catch(() => {})
+            : Promise.resolve();
+
+        const livePromise = fetch(`/api/mail/folders?mailboxId=${encodeURIComponent(mailboxId)}`, {
           signal: ctrl.signal,
           cache: "no-store",
           headers: getAuthHeaders(),
-        });
-        const json = await res.json().catch(() => ({}));
-        if (ctrl.signal.aborted) return;
-        if (!res.ok) return;
-        const list = Array.isArray(json.folders) ? json.folders : [];
-        folderCacheRef.current.set(mailboxId, list);
-        setFolders(list);
-        const inbox =
-          list.find((f: any) => String(f.folderType || f.folderName).toLowerCase() === "inbox") || list[0];
-        if (inbox) setActiveFolderId(inbox.folderId);
+        })
+          .then(async (res) => {
+            const json = await res.json().catch(() => ({}));
+            return { ok: res.ok, json };
+          })
+          .then(({ ok, json }) => {
+            liveSettled = true;
+            if (ctrl.signal.aborted || folderReqSeqRef.current !== reqSeq) return;
+            if (!ok) {
+              setFolderSyncStatus("stale");
+              return;
+            }
+            const list = Array.isArray(json.folders) ? json.folders : [];
+            if (list.length > 0) {
+              applyFolderList(list);
+            }
+            setFolderSyncStatus(json?.stale ? "stale" : "idle");
+          });
+
+        await Promise.allSettled([cachePromise, livePromise]);
       } catch (err: any) {
         if (err?.name !== "AbortError") {
+          setFolderSyncStatus("stale");
           console.warn("Folder load error:", err);
         }
       } finally {
-        if (folderInFlightRef.current?.mailboxId === mailboxId) {
+        if (folderInFlightRef.current?.ctrl === ctrl) {
           folderInFlightRef.current = null;
         }
-        if (!ctrl.signal.aborted) setLoadingFolders(false);
+        if (!ctrl.signal.aborted && folderReqSeqRef.current === reqSeq) {
+          setLoadingFolders(false);
+        }
       }
     })();
-    folderInFlightRef.current = { mailboxId, promise: runPromise };
+    folderInFlightRef.current = { mailboxId, force: forceRefresh, ctrl, promise: runPromise };
     return runPromise;
   }, []);
 
@@ -971,23 +1036,37 @@ export default function MailCenter({
             accData.mailboxes.find((m: any) => m.id === activeMailboxIdRef.current) ||
             resolvedDefault;
           setActiveMailbox(picked);
-          if (picked?.id) {
-            void loadFolders(picked.id);
+          if (accData.mailboxes.length === 0) {
+            setFolders([]);
+            setActiveFolderId("");
+            folderCacheRef.current.clear();
           }
+        } else {
+          setMailboxes([]);
+          setActiveMailbox(null);
+          setFolders([]);
+          setActiveFolderId("");
         }
+        setAccountsLoaded(true);
       })();
 
       await Promise.allSettled([mailTask, sigTask, accTask]);
     } catch (e) {
       console.warn("Could not load Mail Center data", e);
+      setAccountsLoaded(true);
     } finally {
       setLoading(false);
     }
   }
 
   useEffect(() => {
-    fetchMailData();
-  }, []);
+    folderCacheRef.current.clear();
+    setFolders([]);
+    setActiveFolderId("");
+    setActiveMailbox(null);
+    setAccountsLoaded(false);
+    void fetchMailData();
+  }, [currentUser?.id]);
 
   const sysRefresh = useSystemRefresh();
   useEffect(() => {
@@ -1805,7 +1884,7 @@ export default function MailCenter({
               </div>
             </button>
 
-            {/* Desktop single canonical Mailbox Dropdown */}
+            {/* Desktop Mailbox Control: dropdown for Admin or multi-mailbox users; static badge for single-mailbox non-Admin */}
             {mailboxes.length > 0 && (
               <div className="hidden lg:flex items-center gap-1.5 ml-1">
                 <span
@@ -1814,26 +1893,35 @@ export default function MailCenter({
                   }`}
                   title={activeMailbox?.connection_status || "Status"}
                 />
-                <select
-                  aria-label="Select Authorized Mailbox"
-                  value={activeMailbox?.id || ""}
-                  onChange={(e) => {
-                    if (composeTabs.some((t) => isComposeTabDirty(t)) && !window.confirm("Switch mailbox? Unsaved compose changes will remain.")) return;
-                    const found = mailboxes.find((m) => m.id === e.target.value);
-                    if (found) setActiveMailbox(found);
-                  }}
-                  className={`px-2.5 py-1 rounded-lg border text-xs font-semibold cursor-pointer ${inputCls}`}
-                >
-                  {mailboxes.map((m) => {
-                    const s = String(m.email_address || "").split("@")[0];
-                    const lbl = s.charAt(0).toUpperCase() + s.slice(1);
-                    return (
-                      <option key={m.id} value={m.id}>
-                        {lbl} — {m.email_address}
-                      </option>
-                    );
-                  })}
-                </select>
+                {isAdminUser || mailboxes.length > 1 ? (
+                  <select
+                    aria-label="Select Authorized Mailbox"
+                    value={activeMailbox?.id || ""}
+                    onChange={(e) => {
+                      if (composeTabs.some((t) => isComposeTabDirty(t)) && !window.confirm("Switch mailbox? Unsaved compose changes will remain.")) return;
+                      const found = mailboxes.find((m) => m.id === e.target.value);
+                      if (found) setActiveMailbox(found);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg border text-xs font-semibold cursor-pointer ${inputCls}`}
+                  >
+                    {mailboxes.map((m) => {
+                      const s = String(m.email_address || "").split("@")[0];
+                      const lbl = s.charAt(0).toUpperCase() + s.slice(1);
+                      return (
+                        <option key={m.id} value={m.id}>
+                          {lbl} — {m.email_address}
+                        </option>
+                      );
+                    })}
+                  </select>
+                ) : (
+                  <span
+                    data-testid="mail-single-mailbox-badge"
+                    className={`px-2.5 py-1 rounded-lg border text-xs font-semibold ${inputCls}`}
+                  >
+                    {shortMbxTitle} — {activeMailbox?.email_address}
+                  </span>
+                )}
               </div>
             )}
           </div>
@@ -1955,7 +2043,7 @@ export default function MailCenter({
             >
               <RotateCcw className="w-3.5 h-3.5" /> Reset Layout
             </button>
-            {canEditSettings && onOpenAdminSettings && (
+            {canManageMailAccounts && onOpenAdminSettings && (
               <button
                 type="button"
                 onClick={() => {
@@ -2120,35 +2208,37 @@ export default function MailCenter({
                     </div>
                   )}
 
-                  <select
-                    aria-label="Mobile Select Mailbox"
-                    value={activeMailbox?.id || ""}
-                    onChange={(e) => {
-                      if (composeTabs.some((t) => isComposeTabDirty(t)) && !window.confirm("Switch mailbox? Unsaved compose changes will remain.")) return;
-                      const found = mailboxes.find((m) => m.id === e.target.value);
-                      if (found) {
-                        setActiveMailbox(found);
-                        setClientMode(false);
-                        setActiveTab("inbox");
-                        setMobileDrawerOpen(false);
-                      }
-                    }}
-                    className={`w-full min-w-0 min-h-[42px] px-2.5 py-2 rounded-[8px] border text-[16px] md:text-[13px] font-normal ${
-                      isDark
-                        ? "bg-white/90 border-black/15 text-[#080808]"
-                        : "bg-[#141417]/90 border-white/20 text-[#FFFFFF]"
-                    }`}
-                  >
-                    {mailboxes.map((m) => {
-                      const s = String(m.email_address || "").split("@")[0];
-                      const lbl = s.charAt(0).toUpperCase() + s.slice(1);
-                      return (
-                        <option key={m.id} value={m.id}>
-                          {lbl} ({m.email_address})
-                        </option>
-                      );
-                    })}
-                  </select>
+                  {(isAdminUser || mailboxes.length > 1) && (
+                    <select
+                      aria-label="Mobile Select Mailbox"
+                      value={activeMailbox?.id || ""}
+                      onChange={(e) => {
+                        if (composeTabs.some((t) => isComposeTabDirty(t)) && !window.confirm("Switch mailbox? Unsaved compose changes will remain.")) return;
+                        const found = mailboxes.find((m) => m.id === e.target.value);
+                        if (found) {
+                          setActiveMailbox(found);
+                          setClientMode(false);
+                          setActiveTab("inbox");
+                          setMobileDrawerOpen(false);
+                        }
+                      }}
+                      className={`w-full min-w-0 min-h-[42px] px-2.5 py-2 rounded-[8px] border text-[16px] md:text-[13px] font-normal ${
+                        isDark
+                          ? "bg-white/90 border-black/15 text-[#080808]"
+                          : "bg-[#141417]/90 border-white/20 text-[#FFFFFF]"
+                      }`}
+                    >
+                      {mailboxes.map((m) => {
+                        const s = String(m.email_address || "").split("@")[0];
+                        const lbl = s.charAt(0).toUpperCase() + s.slice(1);
+                        return (
+                          <option key={m.id} value={m.id}>
+                            {lbl} ({m.email_address})
+                          </option>
+                        );
+                      })}
+                    </select>
+                  )}
                 </div>
               )}
 
@@ -2174,27 +2264,31 @@ export default function MailCenter({
                   Mail Folders
                 </div>
                 {loadingFolders && folders.length === 0 ? (
-                  <div className={`px-2 py-2 text-[12px] ${isDark ? "text-[#080808]/65" : "text-[#FFFFFF]/65"}`}>Loading folders...</div>
+                  <div className="space-y-1.5 px-1 py-1" data-testid="mail-folders-loading-mobile">
+                    <div className={`text-[11px] px-1 ${isDark ? "text-[#080808]/65" : "text-[#FFFFFF]/65"}`}>Syncing folders...</div>
+                    {[1, 2, 3, 4].map((n) => (
+                      <div key={n} className={`h-8 rounded-[8px] animate-pulse ${isDark ? "bg-black/[0.08]" : "bg-white/[0.10]"}`} />
+                    ))}
+                  </div>
                 ) : folders.length === 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setClientMode(false);
-                      setActiveTab("inbox");
-                      setMobileDrawerOpen(false);
-                    }}
-                    className={`w-full min-h-[40px] px-2.5 py-2 rounded-[8px] text-[13px] leading-[20px] font-medium flex items-center gap-2 cursor-pointer ${
-                      activeTab === "inbox"
-                        ? isDark
-                          ? "bg-[#080808] text-[#FFFFFF]"
-                          : "bg-[#FFFFFF] text-[#080808]"
-                        : isDark
-                        ? "text-[#080808]/80 hover:bg-black/[0.06]"
-                        : "text-[#FFFFFF]/80 hover:bg-white/[0.10]"
-                    }`}
-                  >
-                    <Inbox className="w-4 h-4" /> Inbox
-                  </button>
+                  <div className="px-2 py-2 space-y-1.5">
+                    <div className={`text-[12px] ${isDark ? "text-[#080808]/70" : "text-[#FFFFFF]/70"}`}>
+                      {mailboxes.length === 0
+                        ? "No mailbox assigned."
+                        : activeMailbox?.connection_status === "Connected"
+                        ? "Folders temporarily unavailable."
+                        : "Mailbox not connected."}
+                    </div>
+                    {activeMailbox?.id && activeMailbox?.connection_status === "Connected" && (
+                      <button
+                        type="button"
+                        onClick={() => loadFolders(activeMailbox.id, true)}
+                        className="text-[11px] font-semibold underline cursor-pointer"
+                      >
+                        Retry folder sync
+                      </button>
+                    )}
+                  </div>
                 ) : (
                   folders.map((f) => {
                     const Icon = getZohoFolderIcon(f);
@@ -2307,7 +2401,7 @@ export default function MailCenter({
                   <UserCheck className="w-4 h-4 shrink-0" />
                   <span className="truncate">Client Emails</span>
                 </button>
-                {canEditSettings && onOpenAdminSettings && (
+                {canManageMailAccounts && onOpenAdminSettings && (
                   <button
                     type="button"
                     onClick={() => {
@@ -2473,33 +2567,40 @@ export default function MailCenter({
           {/* Individual Zoho Provider Folders */}
           <div className="space-y-0.5 flex-1 overflow-y-auto min-h-0 overscroll-contain pr-0.5">
             {!mailSidebarCollapsed && (
-              <div className={`text-[10px] font-medium uppercase tracking-wider px-2 py-1 ${isDark ? "text-[#B5B5B5]" : "text-[#525252]"}`}>
-                Mail Folders
+              <div className={`text-[10px] font-medium uppercase tracking-wider px-2 py-1 flex items-center justify-between ${isDark ? "text-[#B5B5B5]" : "text-[#525252]"}`}>
+                <span>Mail Folders</span>
+                {folderSyncStatus === "syncing" && <Loader2 className="w-3 h-3 animate-spin opacity-70" />}
               </div>
             )}
-            {folders.length === 0 ? (
-              <button
-                type="button"
-                title="Inbox"
-                onClick={() => {
-                  setClientMode(false);
-                  setActiveTab("inbox");
-                }}
-                className={`w-full py-1.5 rounded-lg text-xs flex items-center gap-2 cursor-pointer ${
-                  mailSidebarCollapsed ? "justify-center px-0" : "px-2.5"
-                } ${
-                  activeTab === "inbox" && !clientMode
-                    ? isDark
-                      ? "bg-[#FFFFFF] text-[#080808] font-semibold"
-                      : "bg-[#080808] text-[#FFFFFF] font-semibold"
-                    : isDark
-                    ? "text-[#B5B5B5] hover:text-[#FFFFFF] hover:bg-[#181818]"
-                    : "text-[#525252] hover:text-[#080808] hover:bg-[#F5F5F5]"
-                }`}
-              >
-                <Inbox className="w-4 h-4 shrink-0" />
-                {!mailSidebarCollapsed && <span className="truncate">Inbox</span>}
-              </button>
+            {loadingFolders && folders.length === 0 ? (
+              <div className="space-y-1.5 px-1 py-1" data-testid="mail-folders-loading-desktop">
+                {[1, 2, 3, 4, 5].map((n) => (
+                  <div key={n} className={`h-7 rounded-lg animate-pulse ${isDark ? "bg-[#181818]" : "bg-[#F5F5F5]"}`} />
+                ))}
+              </div>
+            ) : folders.length === 0 ? (
+              <div className={`px-2 py-2 text-[11px] space-y-1.5 ${isDark ? "text-[#B5B5B5]" : "text-[#525252]"}`}>
+                {!mailSidebarCollapsed && (
+                  <>
+                    <div>
+                      {mailboxes.length === 0
+                        ? "No mailbox assigned"
+                        : activeMailbox?.connection_status === "Connected"
+                        ? "Folders unavailable"
+                        : "Connect mailbox"}
+                    </div>
+                    {activeMailbox?.id && activeMailbox?.connection_status === "Connected" && (
+                      <button
+                        type="button"
+                        onClick={() => loadFolders(activeMailbox.id, true)}
+                        className="underline font-semibold cursor-pointer"
+                      >
+                        Retry Sync
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
             ) : (
               folders.map((f) => {
                 const Icon = getZohoFolderIcon(f);
@@ -2617,7 +2718,7 @@ export default function MailCenter({
                 {!mailSidebarCollapsed && <span className="truncate">Client Emails</span>}
               </button>
 
-              {canEditSettings && onOpenAdminSettings && (
+              {canManageMailAccounts && onOpenAdminSettings && (
                 <button
                   type="button"
                   title="Manage Mail Accounts"
@@ -2895,7 +2996,16 @@ export default function MailCenter({
               {/* From */}
               <div className="flex items-center px-3 py-2 gap-3 text-xs">
                 <span className="w-14 shrink-0 font-semibold opacity-65">From</span>
-                {mailboxes.length > 0 ? (
+                {mailboxes.length === 0 ? (
+                  <span className="truncate font-medium text-[#52525B] dark:text-[#A1A1AA]">
+                    No mailbox has been assigned to your account. Please contact your administrator.
+                  </span>
+                ) : !isAdminUser && mailboxes.length === 1 ? (
+                  <span className="truncate font-medium">
+                    {activeTabMailbox?.display_name || mailboxes[0].display_name} &lt;
+                    {activeTabMailbox?.email_address || mailboxes[0].email_address}&gt;
+                  </span>
+                ) : (
                   <select
                     aria-label="Sending Mailbox"
                     value={activeTabMailbox?.id || ""}
@@ -2917,10 +3027,6 @@ export default function MailCenter({
                       </option>
                     ))}
                   </select>
-                ) : (
-                  <span className="truncate font-medium text-[#52525B] dark:text-[#A1A1AA]">
-                    No Zoho OAuth mailbox connected — ask Admin to connect one in aAdmin
-                  </span>
                 )}
               </div>
 
@@ -3541,7 +3647,9 @@ export default function MailCenter({
       {activeTab === "inbox" && (
         <ZohoMailboxWorkspace
           theme={theme}
-          isAdmin={(currentUser.role || "").toLowerCase() === "admin"}
+          isAdmin={isAdminUser}
+          canManageAccounts={canManageMailAccounts}
+          accountsLoaded={accountsLoaded}
           mailboxes={mailboxes}
           activeMailbox={activeMailbox}
           folders={folders}

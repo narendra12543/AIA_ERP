@@ -23,8 +23,11 @@ export async function GET(req: NextRequest) {
     const session = auth.user;
     const [uRes, pkRes] = await Promise.all([
       query(
-        `SELECT passkey_first_enabled, passkey_enrolled_at, mfa_enabled, mfa_recovery_hashes, role, permissions
-         FROM users WHERE id = $1 LIMIT 1`,
+        `SELECT u.passkey_first_enabled, u.passkey_enrolled_at, u.mfa_enabled, u.mfa_recovery_hashes,
+                u.role, u.permissions, r.slug AS role_slug, r.permissions AS role_permissions
+         FROM users u
+         LEFT JOIN roles r ON r.id = u.role_id
+         WHERE u.id = $1 LIMIT 1`,
         [session.userId]
       ),
       query(
@@ -45,8 +48,12 @@ export async function GET(req: NextRequest) {
     const recoveryHashes = Array.isArray(userRow?.mfa_recovery_hashes) ? userRow.mfa_recovery_hashes : [];
     const privileged = isPrivilegedAccount({
       role: userRow?.role || session.role,
-      roleSlug: session.roleSlug,
-      permissions: userRow?.permissions || session.permissions,
+      roleSlug: userRow?.role_slug || session.roleSlug,
+      permissions:
+        Array.isArray(userRow?.permissions) && userRow.permissions.length > 0
+          ? userRow.permissions
+          : session.permissions,
+      rolePermissions: userRow?.role_permissions,
     });
     const stepUpValid = await verifyStepUpAuthorization(session, [
       "passkey_enroll",
@@ -116,7 +123,11 @@ export async function POST(req: NextRequest) {
 
     if (action === "activate_passkey_first") {
       const [uRes, pkRes] = await Promise.all([
-        query(`SELECT role, permissions, mfa_enabled FROM users WHERE id = $1 LIMIT 1`, [session.userId]),
+        query(
+          `SELECT u.role, u.permissions, u.mfa_enabled, r.slug AS role_slug, r.permissions AS role_permissions
+           FROM users u LEFT JOIN roles r ON r.id = u.role_id WHERE u.id = $1 LIMIT 1`,
+          [session.userId]
+        ),
         query(
           `SELECT id, is_primary, is_backup, verified_at FROM user_passkeys WHERE user_id = $1 AND revoked_at IS NULL`,
           [session.userId]
@@ -126,8 +137,9 @@ export async function POST(req: NextRequest) {
       const active = pkRes?.rows || [];
       const privileged = isPrivilegedAccount({
         role: u?.role || session.role,
-        roleSlug: session.roleSlug,
-        permissions: u?.permissions || session.permissions,
+        roleSlug: u?.role_slug || session.roleSlug,
+        permissions: Array.isArray(u?.permissions) && u.permissions.length > 0 ? u.permissions : session.permissions,
+        rolePermissions: u?.role_permissions,
       });
 
       const primaryVerified = active.some((c: any) => c.is_primary && c.verified_at);
@@ -201,7 +213,8 @@ export async function DELETE(req: NextRequest) {
 
     const result = await withTransaction(async (client) => {
       const uRes = await client.query(
-        `SELECT id, role, permissions, passkey_first_enabled FROM users WHERE id = $1 FOR UPDATE`,
+        `SELECT u.id, u.role, u.permissions, u.passkey_first_enabled, r.slug AS role_slug, r.permissions AS role_permissions
+         FROM users u LEFT JOIN roles r ON r.id = u.role_id WHERE u.id = $1 FOR UPDATE OF u`,
         [session.userId]
       );
       const u = uRes.rows[0];
@@ -219,8 +232,9 @@ export async function DELETE(req: NextRequest) {
       );
       const privileged = isPrivilegedAccount({
         role: u?.role || session.role,
-        roleSlug: session.roleSlug,
-        permissions: u?.permissions || session.permissions,
+        roleSlug: u?.role_slug || session.roleSlug,
+        permissions: Array.isArray(u?.permissions) && u.permissions.length > 0 ? u.permissions : session.permissions,
+        rolePermissions: u?.role_permissions,
       });
 
       if ((u?.passkey_first_enabled || privileged) && remainingActiveVerified.length === 0 && target.verified_at) {

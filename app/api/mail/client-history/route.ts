@@ -45,7 +45,7 @@ export async function GET(req: NextRequest) {
       query(
         `SELECT id, mailbox_id, quotation_no, document_type, from_email, to_emails, subject, sent_at, status, 'outgoing' AS direction
          FROM email_history
-         WHERE (mailbox_id IS NULL OR mailbox_id = ANY($1::text[]))
+         WHERE ${normalizeRole(auth.user.role) === "Admin" ? "(mailbox_id IS NULL OR mailbox_id = ANY($1::text[]))" : "mailbox_id = ANY($1::text[])"}
            AND LOWER(to_emails) ~ $2
          ORDER BY sent_at DESC
          LIMIT 30`,

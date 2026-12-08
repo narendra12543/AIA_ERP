@@ -136,6 +136,7 @@ export interface SessionData {
   passwordExpiresAt?: string | null;
   authMethod?: SessionAuthMethod;
   passkeyCredentialId?: string | null;
+  passkeyExpiryExempt?: boolean;
   deviceId?: string | null;
   stepUpVerifiedAt?: string | null;
   stepUpPurpose?: string | null;
@@ -582,6 +583,7 @@ export async function verifySession(token: string): Promise<SessionData | null> 
         passwordExpiresAt: row.password_expires_at ? new Date(row.password_expires_at).toISOString() : null,
         authMethod: (row.sess_auth_method as SessionAuthMethod) || "password",
         passkeyCredentialId: row.passkey_credential_id || null,
+        passkeyExpiryExempt: passkeyExpiryExemption,
         deviceId: row.device_id || null,
         stepUpVerifiedAt: row.step_up_verified_at ? new Date(row.step_up_verified_at).toISOString() : null,
         stepUpPurpose: row.step_up_purpose || null,
@@ -640,6 +642,17 @@ export async function revokeAllUserSessions(userId: string): Promise<void> {
   }
   try {
     await query(`DELETE FROM sessions WHERE user_id = $1`, [userId]);
+  } catch {}
+}
+
+export async function revokeOtherUserSessions(userId: string, keepToken: string): Promise<void> {
+  for (const [tok, sess] of Array.from(activeSessions.entries())) {
+    if (sess.userId === userId && tok !== keepToken) {
+      activeSessions.delete(tok);
+    }
+  }
+  try {
+    await query(`DELETE FROM sessions WHERE user_id = $1 AND token <> $2`, [userId, keepToken]);
   } catch {}
 }
 

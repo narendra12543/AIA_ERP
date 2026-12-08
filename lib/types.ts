@@ -1,20 +1,54 @@
 export interface CompanyInfo {
+  id?: string;
+  profile_code?: string;
   name: string;
+  legal_name?: string;
   tagline: string;
   address: string;
+  city?: string;
+  pincode?: string;
+  country?: string;
   phone: string;
   email: string;
   website: string;
   gstin: string;
   pan: string;
   state: string;
+  state_code?: string;
+  logo_url?: string;
+  logo_public_id?: string;
+  logo_version?: number;
+  logo_updated_at?: string | null;
+  signature_url?: string;
+  stamp_url?: string;
   bank_name: string;
   account_name: string;
   account_no: string;
   ifsc: string;
   branch?: string;
+  upi_id?: string;
   terms_warranty: string;
+  quotation_prefix?: string;
+  pi_prefix?: string;
+  ti_prefix?: string;
+  po_prefix?: string;
+  ti_gstin_shared_series?: boolean;
+  is_default?: boolean;
+  is_active?: boolean;
+  allowed_roles?: string[];
+  snapshot_at?: string;
+  created_at?: string;
+  updated_at?: string;
 }
+
+export interface CompanyProfile extends CompanyInfo {
+  id: string;
+  profile_code: string;
+  is_default: boolean;
+  is_active: boolean;
+}
+
+export type CompanySnapshot = CompanyInfo;
 
 export interface QuotationItem {
   id?: string;
@@ -97,6 +131,8 @@ export interface Quotation {
   revision_index?: number;
   spec_profile_id?: string;
   revision_history?: Array<{ date: string; quote_no: string; note?: string }>;
+  issuing_company_id?: string | null;
+  company_snapshot?: CompanySnapshot | null;
   status?: "Draft" | "Sent" | "Accepted" | "Rejected";
 }
 
@@ -323,6 +359,8 @@ export interface PurchaseOrder {
   terms?: string;
   instructions?: string;
   internal_remarks?: string;
+  issuing_company_id?: string | null;
+  company_snapshot?: CompanySnapshot | null;
   status?: "Draft" | "Issued" | "Sent" | "Completed" | "Cancelled";
   client_name?: string;
   [key: string]: any;

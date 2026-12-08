@@ -47,11 +47,13 @@ interface PasskeyReadiness {
 interface PasskeyManagementCardProps {
   theme?: "dark" | "light";
   onStatusChange?: () => void;
+  refreshTrigger?: number;
 }
 
 export default function PasskeyManagementCard({
   theme = "light",
   onStatusChange,
+  refreshTrigger = 0,
 }: PasskeyManagementCardProps) {
   const isDark = theme === "dark";
 
@@ -102,7 +104,7 @@ export default function PasskeyManagementCard({
 
   useEffect(() => {
     void loadCredentials();
-  }, [loadCredentials]);
+  }, [loadCredentials, refreshTrigger]);
 
   const activeCredentials = credentials.filter((c) => !c.revoked_at);
   const hasAnyVerified = activeCredentials.some((c) => Boolean(c.verified_at));
@@ -264,7 +266,7 @@ export default function PasskeyManagementCard({
 
       if (res.status === 403 && data?.code === "STEP_UP_REQUIRED") {
         openStepUpGate("passkey_enroll", async () => {
-          await runActivatePasskeyFirst(activate);
+          await runActivatePasskeyFirst(activate, true);
         });
         return;
       }

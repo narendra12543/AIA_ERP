@@ -36,7 +36,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (mailboxId) {
-      const gate = await authorizeMailboxAction(auth.user, mailboxId, "read");
+      const gate = await authorizeMailboxAction(auth.user, mailboxId, "compose");
       if (gate.authorized === false) {
         return NextResponse.json({ error: gate.error }, { status: gate.status });
       }

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { startAuthentication } from "@simplewebauthn/browser";
 import { ShieldCheck, KeyRound, Lock, Loader2, X, AlertCircle } from "lucide-react";
 
@@ -33,6 +33,13 @@ export default function StepUpVerificationModal({
   const [totpCode, setTotpCode] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (open) {
+      setMethod(hasVerifiedPasskey ? "passkey" : "password");
+      setError("");
+    }
+  }, [open, hasVerifiedPasskey]);
 
   if (!open) return null;
 

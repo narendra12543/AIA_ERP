@@ -1,6 +1,6 @@
 import { query, initDb } from "./db";
 import { SessionData } from "./auth";
-import { hasPermission, normalizeRole } from "./permissions";
+import { isSystemRoleSlug, hasPermission, normalizeRole } from "./permissions";
 
 export type MailboxCapability =
   | "read"
@@ -26,6 +26,19 @@ export interface AuthorizedMailbox {
   capabilities: Record<MailboxCapability, boolean>;
 }
 
+export interface EffectiveMailboxInspection {
+  mailboxId: string;
+  emailAddress: string;
+  displayName: string;
+  connectionStatus: string;
+  isEnabled: boolean;
+  authorized: boolean;
+  accessSource: "admin" | "user_allow" | "user_deny" | "role" | "default_accounts" | "none";
+  capabilities: Record<MailboxCapability, boolean>;
+  roleRule: any | null;
+  userOverride: any | null;
+}
+
 const CAP_COL_MAP: Record<MailboxCapability, string> = {
   read: "can_read",
   compose: "can_compose",
@@ -38,10 +51,195 @@ const CAP_COL_MAP: Record<MailboxCapability, string> = {
   manage_labels: "can_manage_labels",
 };
 
+const EMPTY_CAPABILITIES: Record<MailboxCapability, boolean> = {
+  read: false,
+  compose: false,
+  send: false,
+  reply_forward: false,
+  download_attachments: false,
+  manage_folders: false,
+  archive: false,
+  trash: false,
+  manage_labels: false,
+};
+
+function isUserAdmin(user: { role?: string | null; roleSlug?: string | null }): boolean {
+  return (
+    normalizeRole(user.role) === "Admin" ||
+    String(user.roleSlug || "").trim().toLowerCase() === "admin"
+  );
+}
+
+function resolveRoleSubjectMatches(user: {
+  role?: string | null;
+  roleSlug?: string | null;
+  roleId?: string | null;
+}): string[] {
+  const canonRole = normalizeRole(user.role);
+  const rawSlug = String(user.roleSlug || "").trim();
+  const isCustomRole = Boolean(rawSlug && !isSystemRoleSlug(rawSlug));
+  const candidates = new Set<string>();
+  if (isCustomRole) {
+    // Custom roles must match their own role slug/ID and must NOT inherit standard Staff assignments
+    candidates.add(rawSlug.toLowerCase());
+  } else {
+    candidates.add(canonRole.toLowerCase());
+    if (rawSlug) candidates.add(rawSlug.toLowerCase());
+  }
+  if (user.roleId) candidates.add(String(user.roleId).trim().toLowerCase());
+  return Array.from(candidates).filter(Boolean);
+}
+
+export async function inspectUserMailboxes(targetUser: {
+  userId?: string;
+  id?: string;
+  email: string;
+  role?: string | null;
+  roleSlug?: string | null;
+  roleId?: string | null;
+  permissions?: string[];
+}): Promise<EffectiveMailboxInspection[]> {
+  await initDb();
+  const uid = String(targetUser.userId || targetUser.id || "").trim();
+  const email = String(targetUser.email || "").trim();
+  const admin = isUserAdmin(targetUser);
+  const canonRole = normalizeRole(targetUser.role);
+  const rawSlug = String(targetUser.roleSlug || "").trim();
+  const isCustomRole = Boolean(rawSlug && !isSystemRoleSlug(rawSlug));
+
+  const mbxRes = await query(
+    `SELECT id, email_address, display_name, mailbox_type, connection_status, is_enabled, is_default, last_sync_at, last_error
+     FROM mail_accounts
+     ORDER BY is_default DESC, email_address ASC`,
+    []
+  ).catch(() => ({ rows: [] }));
+  const mailboxes = mbxRes?.rows || [];
+
+  if (admin) {
+    return mailboxes.map((r: any) => ({
+      mailboxId: r.id,
+      emailAddress: r.email_address,
+      displayName: r.display_name,
+      connectionStatus: r.connection_status,
+      isEnabled: Boolean(r.is_enabled),
+      authorized: true,
+      accessSource: "admin" as const,
+      capabilities: {
+        read: true,
+        compose: true,
+        send: true,
+        reply_forward: true,
+        download_attachments: true,
+        manage_folders: true,
+        archive: true,
+        trash: true,
+        manage_labels: true,
+      },
+      roleRule: null,
+      userOverride: null,
+    }));
+  }
+
+  const roleMatches = resolveRoleSubjectMatches(targetUser);
+  const permRes = await query(
+    `SELECT mailbox_id, subject_type, subject_value,
+            can_read, can_compose, can_send, can_reply_forward, can_download_attachments,
+            can_manage_folders, can_archive, can_trash, can_manage_labels
+     FROM mail_account_permissions
+     WHERE (subject_type = 'role' AND LOWER(subject_value) = ANY($1::text[]))
+        OR (subject_type = 'user' AND (subject_value = $2 OR LOWER(subject_value) = LOWER($3)))`,
+    [roleMatches.length > 0 ? roleMatches : ["__none__"], uid, email]
+  ).catch(() => ({ rows: [] }));
+
+  const roleRuleByMbx = new Map<string, any>();
+  const userRuleByMbx = new Map<string, any>();
+  for (const p of permRes?.rows || []) {
+    if (p.subject_type === "user") {
+      const prev = userRuleByMbx.get(p.mailbox_id);
+      // If both email and userId rows exist and either restricts reading, strict deny wins
+      if (!prev || prev.can_read !== false) {
+        userRuleByMbx.set(p.mailbox_id, p);
+      }
+    } else if (p.subject_type === "role") {
+      const prev = roleRuleByMbx.get(p.mailbox_id);
+      if (!prev || String(p.subject_value).toLowerCase() === rawSlug.toLowerCase()) {
+        roleRuleByMbx.set(p.mailbox_id, p);
+      }
+    }
+  }
+
+  const canSendPerm = hasPermission(
+    { role: canonRole, roleSlug: rawSlug || undefined, permissions: targetUser.permissions || [] },
+    "mail.send"
+  );
+
+  return mailboxes.map((r: any) => {
+    const roleRule = roleRuleByMbx.get(r.id) || null;
+    const userOverride = userRuleByMbx.get(r.id) || null;
+
+    let effectiveRow: any = userOverride || roleRule || null;
+    let accessSource: EffectiveMailboxInspection["accessSource"] = "none";
+
+    if (userOverride) {
+      accessSource = userOverride.can_read ? "user_allow" : "user_deny";
+    } else if (roleRule) {
+      accessSource = roleRule.can_read ? "role" : "none";
+    } else if (
+      !isCustomRole &&
+      canonRole === "Accounts" &&
+      String(r.email_address || "").trim().toLowerCase() === "accounts@avenautomation.in" &&
+      r.is_enabled &&
+      r.connection_status === "Connected"
+    ) {
+      // Accounts role maps by default to accounts@avenautomation.in ONLY when connected and not restricted
+      effectiveRow = {
+        can_read: true,
+        can_compose: true,
+        can_send: true,
+        can_reply_forward: true,
+        can_download_attachments: true,
+        can_manage_folders: false,
+        can_archive: true,
+        can_trash: false,
+        can_manage_labels: false,
+      };
+      accessSource = "default_accounts";
+    }
+
+    const capabilities: Record<MailboxCapability, boolean> = effectiveRow
+      ? {
+          read: Boolean(effectiveRow.can_read),
+          compose: Boolean(effectiveRow.can_compose),
+          send: Boolean(effectiveRow.can_send) && canSendPerm,
+          reply_forward: Boolean(effectiveRow.can_reply_forward),
+          download_attachments: Boolean(effectiveRow.can_download_attachments),
+          manage_folders: Boolean(effectiveRow.can_manage_folders),
+          archive: Boolean(effectiveRow.can_archive),
+          trash: Boolean(effectiveRow.can_trash),
+          manage_labels: Boolean(effectiveRow.can_manage_labels),
+        }
+      : { ...EMPTY_CAPABILITIES };
+
+    const authorized = Boolean(r.is_enabled) && capabilities.read;
+
+    return {
+      mailboxId: r.id,
+      emailAddress: r.email_address,
+      displayName: r.display_name,
+      connectionStatus: r.connection_status,
+      isEnabled: Boolean(r.is_enabled),
+      authorized,
+      accessSource: r.is_enabled ? accessSource : "none",
+      capabilities: authorized ? capabilities : { ...EMPTY_CAPABILITIES },
+      roleRule,
+      userOverride,
+    };
+  });
+}
+
 export async function getAuthorizedMailboxes(user: SessionData): Promise<AuthorizedMailbox[]> {
   await initDb();
-  const isAdmin = normalizeRole(user.role) === "Admin";
-  const canonRole = normalizeRole(user.role);
+  const isAdmin = isUserAdmin(user);
 
   const mbxRes = await query(
     `SELECT id, email_address, display_name, mailbox_type, connection_status, is_enabled, is_default, last_sync_at, last_error
@@ -68,45 +266,22 @@ export async function getAuthorizedMailboxes(user: SessionData): Promise<Authori
     }));
   }
 
-  const permRes = await query(
-    `SELECT mailbox_id, subject_type, subject_value,
-            can_read, can_compose, can_send, can_reply_forward, can_download_attachments,
-            can_manage_folders, can_archive, can_trash, can_manage_labels
-     FROM mail_account_permissions
-     WHERE (subject_type = 'role' AND LOWER(subject_value) = LOWER($1))
-        OR (subject_type = 'user' AND (subject_value = $2 OR LOWER(subject_value) = LOWER($3)))`,
-    [canonRole, user.userId, user.email]
-  ).catch(() => ({ rows: [] }));
-
-  const permByMailbox = new Map<string, any>();
-  for (const p of permRes?.rows || []) {
-    const existing = permByMailbox.get(p.mailbox_id);
-    // User-specific assignment overrides role assignment if present
-    if (!existing || p.subject_type === "user") {
-      permByMailbox.set(p.mailbox_id, p);
-    }
-  }
+  const inspections = await inspectUserMailboxes({
+    userId: user.userId,
+    email: user.email,
+    role: user.role,
+    roleSlug: user.roleSlug,
+    roleId: user.roleId,
+    permissions: user.permissions,
+  });
+  const byId = new Map(inspections.map((x) => [x.mailboxId, x]));
 
   return rows
-    .filter((r: any) => r.is_enabled && permByMailbox.has(r.id))
-    .map((r: any) => {
-      const p = permByMailbox.get(r.id);
-      return {
-        ...r,
-        capabilities: {
-          read: Boolean(p.can_read),
-          compose: Boolean(p.can_compose),
-          send: Boolean(p.can_send) && hasPermission(user, "mail.send"),
-          reply_forward: Boolean(p.can_reply_forward),
-          download_attachments: Boolean(p.can_download_attachments),
-          manage_folders: Boolean(p.can_manage_folders),
-          archive: Boolean(p.can_archive),
-          trash: Boolean(p.can_trash),
-          manage_labels: Boolean(p.can_manage_labels),
-        },
-      };
-    })
-    .filter((m: AuthorizedMailbox) => m.capabilities.read);
+    .filter((r: any) => byId.get(r.id)?.authorized)
+    .map((r: any) => ({
+      ...r,
+      capabilities: byId.get(r.id)!.capabilities,
+    }));
 }
 
 export async function authorizeMailboxAction(
@@ -196,16 +371,17 @@ export function sanitizeIncomingEmailHtml(
       }
     );
 
-    // 3. Resolve Zoho-authenticated internal inline image URLs before remote-image blocking
+    // 3. Resolve Zoho-authenticated internal inline image URLs (e.g. /mail/ImageDisplay?mode=inline&cid=..., ViewAttachment, /inline) before remote-image blocking
     safe = safe.replace(
       /(<img\b[^>]*?\bsrc\s*=\s*)(["'])([^"']+)\2/gi,
       (full, prefix, q, srcUrl) => {
-        if (srcUrl.startsWith("/api/mail/messages?")) return full;
+        const decodedSrc = srcUrl.replace(/&amp;/gi, "&").trim();
+        if (decodedSrc.startsWith("/api/mail/messages?")) return full;
         const looksLikeZohoInline =
-          /^(?:https?:\/\/mail\.zoho\.[a-z.]+\/|\/?(?:api\/accounts\/|zm\/|mail\/))/i.test(srcUrl) &&
-          /(?:\/inline\b|ViewAttachment|contentId=|__inline__img__src)/i.test(srcUrl);
+          /^(?:https?:\/\/mail\.zoho\.[a-z.]+\/|\/?(?:api\/accounts\/|zm\/|mail\/))/i.test(decodedSrc) &&
+          /(?:\/inline\b|ImageDisplay|ViewAttachment|mode=inline|contentId=|(?:\?|&)cid=|__inline__img__src)/i.test(decodedSrc);
         if (!looksLikeZohoInline) return full;
-        const resolved = resolveInlineUrl({ zohoUrl: srcUrl });
+        const resolved = resolveInlineUrl({ zohoUrl: decodedSrc });
         return resolved ? `${prefix}${q}${resolved}${q}` : full;
       }
     );

@@ -3,6 +3,8 @@ import { query, initDb } from "@/lib/db";
 import { authenticateRequest, logAudit } from "@/lib/auth";
 import { hasPermission, normalizeRole } from "@/lib/permissions";
 import { inr } from "@/lib/vba-engine";
+import { isProfilePermittedForUser } from "@/lib/company-profiles";
+import { companyProfilesTableExists, getCompanyProfileByIdServer } from "@/lib/company-profiles-server";
 
 export const dynamic = "force-dynamic";
 
@@ -85,6 +87,34 @@ export async function POST(req: NextRequest) {
     if (!canExportDoc) {
       return NextResponse.json({ error: "Forbidden: Missing PDF export permission.", code: "FORBIDDEN" }, { status: 403 });
     }
+
+    // Verify Issuing Company access restriction for non-Admin PDF exports
+    const explicitCompanyId = String(body.issuingCompanyId || "").trim();
+    const qNoMatch = plainText.match(/Quotation\s+No:\s*([A-Z0-9\-_/]+)/i) ||
+      plainText.match(/Estimate\s+No\.?\s*([A-Z0-9\-_/]+)/i);
+    const invNoMatch = plainText.match(/Invoice\s+No\.?\s*([A-Z0-9\-_/]+)/i);
+    if (await companyProfilesTableExists()) {
+      let targetCompanyId = explicitCompanyId;
+      if (!targetCompanyId && (qNoMatch?.[1] || invNoMatch?.[1])) {
+        const lookup = qNoMatch?.[1] || invNoMatch?.[1] || "";
+        const qRow = await query(
+          `SELECT issuing_company_id FROM quotes WHERE quotation_no = $1 OR pi_number = $1 OR tax_invoice_number = $1 LIMIT 1`,
+          [lookup]
+        ).catch(() => null);
+        if (qRow?.rows[0]?.issuing_company_id) {
+          targetCompanyId = String(qRow.rows[0].issuing_company_id);
+        }
+      }
+      if (targetCompanyId) {
+        const comp = await getCompanyProfileByIdServer(targetCompanyId);
+        if (comp && !isProfilePermittedForUser(comp, auth.user.role)) {
+          return NextResponse.json(
+            { error: "Forbidden: Your role is not permitted to export documents for this issuing company.", code: "COMPANY_FORBIDDEN" },
+            { status: 403 }
+          );
+        }
+      }
+    }
     return NextResponse.json({ authorized: true });
   }
 
@@ -104,7 +134,7 @@ export async function POST(req: NextRequest) {
     }
 
     const poNoMatch = plainText.match(/PO\s+NUMBER\s+([A-Z0-9\-_/]+)/i);
-    const filePoMatch = fileName.match(/^(PO[-_][A-Z0-9\-]+)/i);
+    const filePoMatch = fileName.match(/^([A-Z0-9]+[-_]\d{4}[-_]\d+)/i);
     const lookupKey = explicitPoId || explicitPoNo || poNoMatch?.[1] || filePoMatch?.[1] || "";
 
     if (!lookupKey) {
@@ -137,6 +167,16 @@ export async function POST(req: NextRequest) {
     }
 
     const po = res.rows[0];
+    const poCompanyId = String(po.data?.issuing_company_id || "").trim();
+    if (poCompanyId && (await companyProfilesTableExists())) {
+      const comp = await getCompanyProfileByIdServer(poCompanyId);
+      if (comp && !isProfilePermittedForUser(comp, auth.user.role)) {
+        return NextResponse.json(
+          { error: "Forbidden: Your role is not permitted to export Purchase Orders for this issuing company.", code: "COMPANY_FORBIDDEN" },
+          { status: 403 }
+        );
+      }
+    }
     const approvalStatus = String(po.approval_status || po.data?.approval_status || "Draft");
     const approvedVersion = Number(po.approved_version ?? po.data?.approved_version ?? 0);
     const currentVersion = Number(po.current_version ?? po.data?.current_version ?? 1);

@@ -11,6 +11,7 @@ import {
 } from "@/lib/email-sanitizer";
 import { getEffectiveAiConfig, getEffectiveSmtpConfig } from "@/lib/settings-store";
 import { isPrivateOrBlockedSmtpHost, resolveAndValidateSmtpHost } from "@/lib/crypto";
+import { getAuthorizedMailboxes } from "@/lib/mail-auth";
 import { getEmailDraftsColumns } from "@/lib/mail-drafts";
 
 export const dynamic = "force-dynamic";
@@ -102,15 +103,22 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const [zoho, aiCfg, , draftCols, mailMeta] = await Promise.all([
+    const [zoho, aiCfg, , draftCols, mailMeta, authMailboxes] = await Promise.all([
       getEffectiveSmtpConfig(),
       getEffectiveAiConfig(),
       ensureDefaultTemplatesSeeded(),
       getEmailDraftsColumns(),
       getMailSchemaMeta(),
+      normalizeRole(auth.user.role) === "Admin" ? Promise.resolve(null) : getAuthorizedMailboxes(auth.user),
     ]);
 
     const isAdmin = normalizeRole(auth.user.role) === "Admin";
+    const allowedMailboxIds = Array.isArray(authMailboxes) ? authMailboxes.map((m) => m.id) : null;
+    const hasHistMailboxCol = await query(
+      `SELECT 1 FROM information_schema.columns WHERE table_name = 'email_history' AND column_name = 'mailbox_id' LIMIT 1`,
+      []
+    ).then((r) => Boolean(r?.rows?.length)).catch(() => true);
+
     const quoteExpr = draftCols.has("quotation_no")
       ? "quotation_no"
       : draftCols.has("quote_ref")
@@ -128,43 +136,62 @@ export async function GET(req: NextRequest) {
       ? "user_id AS updated_by"
       : "NULL::text AS updated_by";
 
-    const draftOwnerWhere = isAdmin
-      ? ""
-      : draftCols.has("user_id") && draftCols.has("updated_by")
-      ? "WHERE (user_id = $1 OR LOWER(user_id) = LOWER($2) OR LOWER(updated_by) = LOWER($2))"
-      : draftCols.has("user_id")
-      ? "WHERE (user_id = $1 OR LOWER(user_id) = LOWER($2))"
-      : draftCols.has("updated_by")
-      ? "WHERE LOWER(updated_by) = LOWER($2)"
-      : "";
-    const draftParams = !isAdmin && draftOwnerWhere ? [String(auth.user.id), auth.user.email] : [];
+    const draftOwnerConds: string[] = [];
+    const draftParams: any[] = [];
+    if (!isAdmin) {
+      if (draftCols.has("user_id") && draftCols.has("updated_by")) {
+        draftOwnerConds.push("(user_id = $1 OR LOWER(user_id) = LOWER($2) OR LOWER(updated_by) = LOWER($2))");
+        draftParams.push(String(auth.user.userId || auth.user.id), auth.user.email);
+      } else if (draftCols.has("user_id")) {
+        draftOwnerConds.push("(user_id = $1 OR LOWER(user_id) = LOWER($2))");
+        draftParams.push(String(auth.user.userId || auth.user.id), auth.user.email);
+      } else if (draftCols.has("updated_by")) {
+        draftOwnerConds.push("LOWER(updated_by) = LOWER($1)");
+        draftParams.push(auth.user.email);
+      }
+      if (draftCols.has("mailbox_id")) {
+        if (allowedMailboxIds && allowedMailboxIds.length > 0) {
+          draftParams.push(allowedMailboxIds);
+          draftOwnerConds.push(`(mailbox_id IS NULL OR mailbox_id = ANY($${draftParams.length}::text[]))`);
+        } else {
+          draftOwnerConds.push("mailbox_id IS NULL");
+        }
+      }
+    }
+    const draftOwnerWhere = draftOwnerConds.length > 0 ? `WHERE ${draftOwnerConds.join(" AND ")}` : "";
 
     const histQuoteExpr = mailMeta.hasHistoryQuoteNo ? "quotation_no" : "NULL::text AS quotation_no";
     const histDocTypeExpr = mailMeta.hasHistoryDocType ? "document_type" : "'General'::text AS document_type";
     const histBccExpr = mailMeta.hasHistoryBcc ? "bcc_emails" : "''::text AS bcc_emails";
+    const histMbxExpr = hasHistMailboxCol ? "mailbox_id" : "NULL::text AS mailbox_id";
     const draftBccExpr = draftCols.has("bcc_emails") ? "bcc_emails" : "''::text AS bcc_emails";
     const tplSubjExpr = mailMeta.hasTplSubjectTemplate ? "subject_template" : "subject AS subject_template";
     const tplDefaultExpr = mailMeta.hasTplIsDefault ? "is_default" : "true AS is_default";
     const tplOrderExpr = mailMeta.hasTplIsDefault ? "ORDER BY is_default DESC, name ASC" : "ORDER BY name ASC";
 
+    const historyPromise = !isAdmin && (!allowedMailboxIds || allowedMailboxIds.length === 0)
+      ? Promise.resolve({ rows: [] })
+      : query(
+          isAdmin
+            ? `SELECT id, ${histMbxExpr}, ${histQuoteExpr}, ${histDocTypeExpr}, from_email, to_emails, cc_emails, ${histBccExpr},
+                      subject, ''::text AS body_html, '[]'::jsonb AS attachments, status, error_message, provider_message_id,
+                      sent_by, sent_at
+               FROM email_history
+               ORDER BY sent_at DESC
+               LIMIT 100`
+            : `SELECT id, ${histMbxExpr}, ${histQuoteExpr}, ${histDocTypeExpr}, from_email, to_emails, cc_emails, ${histBccExpr},
+                      subject, ''::text AS body_html, '[]'::jsonb AS attachments, status, error_message, provider_message_id,
+                      sent_by, sent_at
+               FROM email_history
+               WHERE LOWER(sent_by) = LOWER($1)
+                 ${hasHistMailboxCol ? "AND mailbox_id = ANY($2::text[])" : ""}
+               ORDER BY sent_at DESC
+               LIMIT 100`,
+          isAdmin ? [] : hasHistMailboxCol ? [auth.user.email, allowedMailboxIds] : [auth.user.email]
+        ).catch(() => null);
+
     const [historyRes, draftsRes, templatesRes] = await Promise.all([
-      query(
-        isAdmin
-          ? `SELECT id, ${histQuoteExpr}, ${histDocTypeExpr}, from_email, to_emails, cc_emails, ${histBccExpr},
-                    subject, ''::text AS body_html, '[]'::jsonb AS attachments, status, error_message, provider_message_id,
-                    sent_by, sent_at
-             FROM email_history
-             ORDER BY sent_at DESC
-             LIMIT 100`
-          : `SELECT id, ${histQuoteExpr}, ${histDocTypeExpr}, from_email, to_emails, cc_emails, ${histBccExpr},
-                    subject, ''::text AS body_html, '[]'::jsonb AS attachments, status, error_message, provider_message_id,
-                    sent_by, sent_at
-             FROM email_history
-             WHERE LOWER(sent_by) = LOWER($1)
-             ORDER BY sent_at DESC
-             LIMIT 100`,
-        isAdmin ? [] : [auth.user.email]
-      ).catch(() => null),
+      historyPromise,
       query(
         `SELECT id, ${quoteExpr}, ${docTypeExpr}, ${mailboxExpr},
                 to_emails, cc_emails, ${draftBccExpr},

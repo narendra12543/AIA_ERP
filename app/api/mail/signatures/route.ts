@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { initDb, query } from "@/lib/db";
 import { authenticateRequest, logAudit } from "@/lib/auth";
 import { hasPermission, normalizeRole } from "@/lib/permissions";
+import { getAuthorizedMailboxes } from "@/lib/mail-auth";
 import { sanitizeEmailHtml } from "@/lib/email-sanitizer";
 import { getCanonicalAppOrigin } from "@/lib/app-origin";
 
@@ -69,9 +70,26 @@ export async function GET(req: NextRequest) {
       );
     });
 
+    const filterSigsForUser = (rawRows: any[], allowedIds: Set<string> | null) => {
+      if (!allowedIds) return rawRows;
+      return rawRows.filter((s) => {
+        if (s.user_email && String(s.user_email).toLowerCase() === auth.user.email.toLowerCase()) {
+          return true;
+        }
+        const assignedList = Array.isArray(s.assigned_mailbox_ids) ? s.assigned_mailbox_ids.map(String) : [];
+        const singleMbx = s.mailbox_id ? String(s.mailbox_id) : "";
+        if (!singleMbx && assignedList.length === 0) return true; // Company-wide fallback signature
+        return (singleMbx && allowedIds.has(singleMbx)) || assignedList.some((id: string) => allowedIds.has(id));
+      });
+    };
+
+    const allowedIds = isAdmin
+      ? null
+      : new Set((await getAuthorizedMailboxes(auth.user)).map((m) => m.id));
+
     if (!withMeta) {
       const res = await sigPromise;
-      return NextResponse.json(res?.rows || []);
+      return NextResponse.json(filterSigsForUser(res?.rows || [], allowedIds));
     }
 
     const [res, empRes] = await Promise.all([
@@ -89,7 +107,7 @@ export async function GET(req: NextRequest) {
     ]);
 
     return NextResponse.json({
-      signatures: res?.rows || [],
+      signatures: filterSigsForUser(res?.rows || [], allowedIds),
       employeeProfile: empRes?.rows[0] || { name: auth.user.name, email: auth.user.email, role: auth.user.role },
     });
   } catch (err: any) {

@@ -101,14 +101,16 @@ export default function CommercialOffer({ quote, company }: CommercialOfferProps
               borderRight: "1px solid #000000",
             }}
           >
-            <img
-              src="/assets/logo.png"
-              alt="AVEN Logo"
-              style={{ height: "56px", objectFit: "contain" }}
-              onError={(e) => {
-                (e.target as HTMLElement).style.display = "none";
-              }}
-            />
+            {(!company.id || company.id === "primary" || company.logo_url) && (
+              <img
+                src={company.logo_url || "/assets/logo.png"}
+                alt={company.name ? `${company.name} Logo` : "AVEN Logo"}
+                style={{ height: "56px", objectFit: "contain" }}
+                onError={(e) => {
+                  (e.target as HTMLElement).style.display = "none";
+                }}
+              />
+            )}
             <div style={{ fontSize: "8.5px", lineHeight: 1.3 }}>
               <div style={{ fontWeight: 900, fontSize: "11px", textTransform: "uppercase" }}>{company.name}</div>
               {formatLegalBranding(company.tagline) && (
@@ -475,7 +477,7 @@ export default function CommercialOffer({ quote, company }: CommercialOfferProps
             <div><strong>Branch:</strong> {company.branch || ""}</div>
           </div>
           <div style={{ width: "240px", padding: "8px 12px", display: "flex", flexDirection: "column", justifyContent: "space-between", alignItems: "center", textAlign: "center" }}>
-            <div style={{ fontWeight: 900, fontSize: "9.5px" }}>AVEN INDUSTRIAL AUTOMATION</div>
+            <div style={{ fontWeight: 900, fontSize: "9.5px" }}>{company.legal_name || company.name || "AVEN INDUSTRIAL AUTOMATION"}</div>
             <div style={{ height: "48px" }}></div>
             <div style={{ fontWeight: "bold", fontSize: "9px" }}>Authorized Signatory</div>
           </div>

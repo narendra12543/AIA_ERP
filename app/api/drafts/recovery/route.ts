@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { query, initDb, isDbConfigured } from "@/lib/db";
 import { authenticateRequest, checkOriginCsrf, logAudit, type SessionData } from "@/lib/auth";
 import { withTransaction } from "@/lib/db-integrity";
+import { getAuthorizedMailboxes } from "@/lib/mail-auth";
 import type { PermissionKey } from "@/lib/permissions";
 
 export const dynamic = "force-dynamic";
@@ -157,13 +158,33 @@ export async function GET(req: NextRequest) {
 
     const rows = res?.rows || [];
     const authorizedSnapshots: any[] = [];
+    const hasMailRow = rows.some((r: any) => String(r.module || "") === "mail");
+    const allowedMailboxIdSet =
+      hasMailRow && auth.user.role !== "Admin"
+        ? new Set((await getAuthorizedMailboxes(auth.user)).map((m) => m.id))
+        : null;
 
     for (const row of rows) {
       const mod = String(row.module || "");
       if (!isValidModule(mod) || !hasModuleRecoveryPermission(auth.user, mod)) {
         continue;
       }
-      const cleanPayload = stripSensitiveFields(row.payload);
+      let cleanPayload = stripSensitiveFields(row.payload);
+      if (mod === "mail" && allowedMailboxIdSet && cleanPayload && typeof cleanPayload === "object") {
+        const mailObj = cleanPayload as any;
+        if (Array.isArray(mailObj.tabs)) {
+          mailObj.tabs = mailObj.tabs.map((tab: any) => {
+            if (tab?.mailboxId && !allowedMailboxIdSet.has(String(tab.mailboxId))) {
+              return { ...tab, mailboxId: null };
+            }
+            return tab;
+          });
+        }
+        if (mailObj.activeMailboxId && !allowedMailboxIdSet.has(String(mailObj.activeMailboxId))) {
+          mailObj.activeMailboxId = null;
+        }
+        cleanPayload = mailObj;
+      }
       let conflict = false;
       let conflictReason: string | null = null;
 

@@ -22,7 +22,7 @@ import {
   Monitor,
   Clock,
 } from "lucide-react";
-import PasskeyManagementCard from "./PasskeyManagementCard";
+import PersonalSecurityPanel from "./PersonalSecurityPanel";
 import StepUpVerificationModal from "./StepUpVerificationModal";
 
 interface SecurityCenterSectionProps {
@@ -58,14 +58,10 @@ export default function SecurityCenterSection({
   // User Detail Drawer
   const [selectedUserId, setSelectedUserId] = useState<string | null>(null);
 
-  // Personal 2FA Enrollment State
-  const [enrollData, setEnrollData] = useState<{
-    qrDataUrl: string;
-    secret: string;
-    manualKey: string;
-  } | null>(null);
-  const [enrollCode, setEnrollCode] = useState("");
-  const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
+  // Admin TOTP Reset Confirmation State
+  const [resetMfaUserId, setResetMfaUserId] = useState<string | null>(null);
+  const [resetMfaAdminPassword, setResetMfaAdminPassword] = useState("");
+  const [resetMfaBusy, setResetMfaBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
   // Step-Up Verification Modal
@@ -138,55 +134,34 @@ export default function SecurityCenterSection({
     }
   }
 
-  async function handleStartMfaEnroll() {
-    setStatusMsg(null);
-    const res = await fetch("/api/auth/mfa", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "enroll_start" }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok) {
-      setEnrollData(data);
-    } else {
-      setStatusMsg({ type: "err", text: data.error || "Failed to start 2FA enrollment." });
-    }
-  }
-
-  async function handleConfirmMfaEnroll(e: React.FormEvent) {
+  async function handleAdminResetMfa(e: React.FormEvent) {
     e.preventDefault();
+    if (!resetMfaUserId || !resetMfaAdminPassword) return;
     setStatusMsg(null);
-    const res = await fetch("/api/auth/mfa", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "enroll_confirm", code: enrollCode }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok) {
-      setRecoveryCodes(data.recoveryCodes || []);
-      setEnrollData(null);
-      setEnrollCode("");
-      setMfaEnabled(true);
-      setStatusMsg({ type: "ok", text: "Two-Factor Authentication activated! Store your recovery codes offline." });
-      await loadData();
-    } else {
-      setStatusMsg({ type: "err", text: data.error || "Invalid authenticator code." });
-    }
-  }
-
-  async function handleAdminResetMfa(targetUserId: string) {
-    if (!window.confirm("Reset 2FA for this user? They must re-enroll MFA on their next password login.")) return;
-    const res = await fetch("/api/auth/mfa", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "admin_reset", targetUserId }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok) {
-      setStatusMsg({ type: "ok", text: "User 2FA reset and active sessions invalidated." });
-      await loadData();
-    } else {
-      setStatusMsg({ type: "err", text: data?.error || "Failed to reset MFA." });
+    setResetMfaBusy(true);
+    try {
+      const res = await fetch("/api/auth/mfa", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "reset_mfa",
+          targetUserId: resetMfaUserId,
+          adminPassword: resetMfaAdminPassword,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setResetMfaUserId(null);
+        setResetMfaAdminPassword("");
+        setStatusMsg({ type: "ok", text: "User 2FA reset and active sessions invalidated." });
+        await loadData();
+      } else {
+        setStatusMsg({ type: "err", text: data?.error || "Failed to reset MFA." });
+      }
+    } catch {
+      setStatusMsg({ type: "err", text: "Network error while resetting user MFA." });
+    } finally {
+      setResetMfaBusy(false);
     }
   }
 
@@ -771,88 +746,7 @@ export default function SecurityCenterSection({
 
       {/* TAB 4: MY PASSKEYS & PERSONAL 2FA */}
       {subTab === "my_security" && (
-        <div className="space-y-5">
-          <PasskeyManagementCard theme={theme} onStatusChange={loadData} />
-
-          <div className={`rounded-xl border p-5 space-y-3 ${cardBg}`}>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-semibold flex items-center gap-2">
-                  <Shield className="w-4 h-4" /> Personal Two-Factor Authenticator (TOTP Recovery Backup)
-                </h3>
-                <p className={`text-xs mt-0.5 ${mutedCls}`}>
-                  {mfaEnabled
-                    ? "TOTP Authenticator MFA is active as an additional verification factor and recovery safeguard."
-                    : "Enroll Google Authenticator / Authy / Microsoft Authenticator for account recovery backup."}
-                </p>
-              </div>
-              {!mfaEnabled && !enrollData && (
-                <button
-                  type="button"
-                  onClick={handleStartMfaEnroll}
-                  className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${primaryBtnCls}`}
-                >
-                  <KeyRound className="w-3.5 h-3.5" /> Enroll 2FA Authenticator
-                </button>
-              )}
-              {mfaEnabled && (
-                <span
-                  className={`px-2.5 py-1 rounded-full text-xs font-semibold flex items-center gap-1 ${
-                    isDark ? "bg-[#111A14] border border-[#284231] text-[#A7F3D0]" : "bg-[#F0FDF4] border border-[#BBF7D0] text-[#166534]"
-                  }`}
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" /> 2FA Protected
-                </span>
-              )}
-            </div>
-
-            {enrollData && (
-              <form onSubmit={handleConfirmMfaEnroll} className={`mt-2 p-4 rounded-lg border flex flex-col md:flex-row gap-4 items-center ${subCardBg}`}>
-                <img src={enrollData.qrDataUrl} alt="2FA QR Code" className="w-36 h-36 bg-white p-2 rounded-lg" />
-                <div className="space-y-2.5 flex-1">
-                  <div className="text-xs font-semibold">1. Scan QR Code in your Authenticator App</div>
-                  <div className={`text-[11px] font-mono break-all ${mutedCls}`}>Manual Key: {enrollData.manualKey}</div>
-                  <div className="flex flex-wrap gap-2">
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={enrollCode}
-                      onChange={(e) => setEnrollCode(e.target.value)}
-                      placeholder="Enter 6-digit code"
-                      className={`px-3 py-2 rounded-lg border text-sm font-mono w-44 outline-none ${inputCls}`}
-                      required
-                    />
-                    <button type="submit" className={`px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer ${primaryBtnCls}`}>
-                      Verify &amp; Enable
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setEnrollData(null)}
-                      className={`px-3 py-2 rounded-lg border text-xs cursor-pointer ${secondaryBtnCls}`}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </div>
-              </form>
-            )}
-
-            {recoveryCodes && (
-              <div className={`p-4 rounded-lg border space-y-2 ${subCardBg}`}>
-                <div className="text-xs font-semibold">
-                  Save Your Single-Use Recovery Codes Offline (Shown Once):
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-xs">
-                  {recoveryCodes.map((c) => (
-                    <div key={c} className={`px-2 py-1.5 rounded border text-center ${secondaryBtnCls}`}>
-                      {c}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
+        <PersonalSecurityPanel theme={theme} onStatusChange={loadData} />
       )}
 
       {/* INDIVIDUAL USER SECURITY DETAIL DRAWER / MODAL */}
@@ -1024,13 +918,50 @@ export default function SecurityCenterSection({
                 {selectedUser.mfa_enabled && (
                   <button
                     type="button"
-                    onClick={() => handleAdminResetMfa(selectedUser.id)}
+                    onClick={() => {
+                      setResetMfaUserId(selectedUser.id);
+                      setResetMfaAdminPassword("");
+                    }}
                     className={`px-2.5 py-1 rounded border text-[11px] cursor-pointer ${secondaryBtnCls}`}
                   >
                     Reset TOTP 2FA
                   </button>
                 )}
               </div>
+              {resetMfaUserId === selectedUser.id && (
+                <form onSubmit={handleAdminResetMfa} className={`p-3 rounded-lg border space-y-2 ${subCardBg}`}>
+                  <div className="text-xs font-semibold">
+                    Confirm Admin Password to Reset TOTP 2FA for {selectedUser.email}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      type="password"
+                      value={resetMfaAdminPassword}
+                      onChange={(e) => setResetMfaAdminPassword(e.target.value)}
+                      placeholder="Your Admin Password"
+                      className={`px-2.5 py-1.5 rounded border text-xs flex-1 min-w-[160px] outline-none ${inputCls}`}
+                      required
+                    />
+                    <button
+                      type="submit"
+                      disabled={resetMfaBusy}
+                      className={`px-3 py-1.5 rounded text-xs font-semibold cursor-pointer ${primaryBtnCls}`}
+                    >
+                      {resetMfaBusy ? "Resetting..." : "Confirm Reset"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResetMfaUserId(null);
+                        setResetMfaAdminPassword("");
+                      }}
+                      className={`px-2.5 py-1.5 rounded border text-xs cursor-pointer ${secondaryBtnCls}`}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              )}
               {selectedUserDevices.length === 0 ? (
                 <p className={`text-xs ${mutedCls}`}>No trusted/pending devices recorded.</p>
               ) : (

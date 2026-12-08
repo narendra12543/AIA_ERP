@@ -10,10 +10,12 @@ import {
   ShieldCheck,
   XCircle,
 } from "lucide-react";
-import { CompanyInfo, PurchaseOrder as POType, Quotation, User, Vendor } from "../lib/types";
+import { CompanyInfo, CompanyProfile, PurchaseOrder as POType, Quotation, User, Vendor } from "../lib/types";
 import { useRegisterModuleRefresh } from "../contexts/SystemRefreshContext";
 import { hasPermission, normalizeRole } from "../lib/permissions";
 import { inr } from "../lib/vba-engine";
+import { resolveEffectiveCompany, toCompanySnapshot } from "../lib/company-profiles";
+import IssuingCompanySelector from "./IssuingCompanySelector";
 import PurchaseOrderForm from "./PurchaseOrderForm";
 import { PageHeader } from "./ui/page-header";
 import { StatusBadge } from "./ui/status-badge";
@@ -22,6 +24,7 @@ import { AVEN_SURFACES } from "../lib/design-system";
 interface PurchaseOrdersWorkspaceProps {
   theme: "dark" | "light";
   company: CompanyInfo;
+  companyProfiles?: CompanyProfile[];
   vendors: Vendor[];
   allQuotations: Quotation[];
   currentQuote: Quotation;
@@ -36,6 +39,7 @@ interface PurchaseOrdersWorkspaceProps {
 export default function PurchaseOrdersWorkspace({
   theme,
   company,
+  companyProfiles = [],
   vendors,
   allQuotations,
   currentQuote,
@@ -323,11 +327,53 @@ export default function PurchaseOrdersWorkspace({
         </div>
       )}
 
+      {/* Issuing Company Profile Selector (Screen-only) */}
+      {companyProfiles.length > 0 && (
+        <div className="-mx-3 sm:-mx-6">
+          <IssuingCompanySelector
+            theme={theme}
+            profiles={companyProfiles}
+            selectedCompanyId={poData.issuing_company_id}
+            effectiveCompany={resolveEffectiveCompany(poData, companyProfiles, company)}
+            isLocked={Boolean(activeDbPo?.approval_status === "Approved")}
+            lockReason="Purchase Order is Admin-approved; issuing company snapshot is locked."
+            label="PO Issuing Company"
+            onSelect={async (profile) => {
+              const snap = toCompanySnapshot(profile);
+              setPoData((prev) => ({
+                ...prev,
+                issuing_company_id: profile.id,
+                company_snapshot: snap,
+              }));
+              if (!poData.id) {
+                try {
+                  let token = "";
+                  try {
+                    const raw = sessionStorage.getItem("aven_tab_session");
+                    if (raw) token = JSON.parse(raw)?.token || "";
+                  } catch {}
+                  const res = await fetch(
+                    `/api/company/next-number?companyId=${encodeURIComponent(profile.id)}&date=${encodeURIComponent(poData.po_date || "")}`,
+                    { headers: token ? { "x-tab-session": token } : {} }
+                  );
+                  if (res.ok) {
+                    const nextNums = await res.json();
+                    if (nextNums?.po_number) {
+                      setPoData((prev) => ({ ...prev, po_number: nextNums.po_number }));
+                    }
+                  }
+                } catch {}
+              }
+            }}
+          />
+        </div>
+      )}
+
       {/* Existing Protected Purchase Order Form & Preview (Unmodified) */}
       <div className="apurchase-form-shell">
       <PurchaseOrderForm
         theme={theme}
-        company={company}
+        company={resolveEffectiveCompany(poData, companyProfiles, company)}
         vendors={vendors}
         allQuotations={allQuotations}
         currentQuote={currentQuote}
