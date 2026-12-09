@@ -117,7 +117,7 @@ const COMMON_WEAK_PASSWORDS = new Set([
   "spareconn1234",
 ]);
 
-export type SessionAuthMethod = "password" | "password_mfa" | "passkey" | "recovery";
+export type SessionAuthMethod = "password" | "password_mfa" | "passkey" | "device_totp" | "recovery";
 
 export interface SessionData {
   id: string;
@@ -127,6 +127,7 @@ export interface SessionData {
   role: CanonicalRole;
   roleId?: string | null;
   roleSlug?: string | null;
+  workspaceLabel?: string | null;
   departmentId?: string | null;
   permissions: PermissionKey[];
   recordScopes?: RecordScopeMap;
@@ -438,6 +439,7 @@ export async function verifySession(token: string): Promise<SessionData | null> 
               u.permissions, u.record_scopes, u.confidential_fields, u.permission_version,
               u.must_change_password AS user_must_change, u.password_expires_at,
               r.slug AS role_slug, r.is_active AS role_active,
+              COALESCE(r.workspace_label, '') AS role_workspace_label,
               r.permissions AS role_permissions, r.record_scopes AS role_record_scopes,
               r.confidential_fields AS role_confidential_fields, r.permission_version AS role_perm_version,
               td.approval_status AS device_approval_status,
@@ -616,6 +618,7 @@ export async function verifySession(token: string): Promise<SessionData | null> 
         role: canonicalRole,
         roleId: row.role_id || null,
         roleSlug: row.role_slug || canonicalRole,
+        workspaceLabel: row.role_workspace_label || null,
         departmentId: row.department_id || null,
         permissions: effectivePermissions,
         recordScopes,

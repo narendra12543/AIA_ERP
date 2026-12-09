@@ -269,6 +269,12 @@ export async function POST(req: NextRequest) {
         deviceId,
         session.userId,
       ]);
+      await query(
+        `UPDATE user_device_credentials
+         SET revoked_at = CURRENT_TIMESTAMP, revoked_by = $2
+         WHERE trusted_device_id = $1 AND user_id = $3 AND revoked_at IS NULL`,
+        [deviceId, session.email, session.userId]
+      ).catch(() => {});
       await revokeDeviceSessions(deviceId);
       await logAudit(
         session.userId,

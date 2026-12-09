@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
+import { notify } from "../lib/notify";
 import {
   Shield,
   Plus,
@@ -21,6 +22,8 @@ interface RoleRecord {
   is_system: boolean;
   is_active: boolean;
   permissions: string[];
+  workspace_label?: string | null;
+  template_code?: string | null;
   record_scopes?: Record<string, string>;
   confidential_fields?: Record<string, boolean>;
   assigned_users_count?: number;
@@ -74,15 +77,36 @@ export default function AdminRolesAndOrgSection({
   const [roleLogs, setRoleLogs] = useState<any[]>([]);
   const [departments, setDepartments] = useState<DepartmentRecord[]>([]);
   const [designations, setDesignations] = useState<DesignationRecord[]>([]);
+  const [orgEmployees, setOrgEmployees] = useState<
+    Array<{
+      id: string;
+      name: string;
+      email: string;
+      role: string;
+      role_name?: string | null;
+      status: string;
+      department_id?: string | null;
+      designation_id?: string | null;
+      reporting_manager_id?: string | null;
+      department_name?: string | null;
+      designation_name?: string | null;
+      manager_name?: string | null;
+    }>
+  >([]);
   const [templates, setTemplates] = useState<Array<{ code: string; name: string; description: string }>>([]);
 
   const [roleSearch, setRoleSearch] = useState("");
+  const [roleTemplates, setRoleTemplates] = useState<Array<{ code: string; category: string; name: string; workspaceLabel: string; description: string; permissions: string[] }>>([]);
+  const [selectedTemplateCode, setSelectedTemplateCode] = useState("");
+  const [showTemplatesCatalog, setShowTemplatesCatalog] = useState(false);
   const [selectedRole, setSelectedRole] = useState<RoleRecord | null>(null);
   const [draftPerms, setDraftPerms] = useState<string[]>([]);
+  const [draftWorkspaceLabel, setDraftWorkspaceLabel] = useState("");
   const [draftScopes, setDraftScopes] = useState<Record<string, string>>({});
   const [draftConf, setDraftConf] = useState<Record<string, boolean>>({});
   const [stepUpPw, setStepUpPw] = useState("");
   const [newRoleName, setNewRoleName] = useState("");
+  const [newWorkspaceLabel, setNewWorkspaceLabel] = useState("");
   const [cloneSourceId, setCloneSourceId] = useState("");
 
   const [newDeptName, setNewDeptName] = useState("");
@@ -90,7 +114,11 @@ export default function AdminRolesAndOrgSection({
   const [newDesigName, setNewDesigName] = useState("");
   const [newDesigDeptId, setNewDesigDeptId] = useState("");
 
-  const [statusMsg, setStatusMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const setStatusMsg = (m: { type: "ok" | "err"; text: string } | null) => {
+    if (!m) return;
+    if (m.type === "ok") notify.success(m.text);
+    else notify.error(m.text);
+  };
   const [busy, setBusy] = useState(false);
 
   async function loadAll() {
@@ -102,6 +130,7 @@ export default function AdminRolesAndOrgSection({
           setRoles(data.roles || []);
           setPermGroups(data.permissionGroups || []);
           setRoleLogs(data.auditLogs || []);
+          setRoleTemplates(data.roleTemplates || []);
         }
       } else {
         const res = await fetch("/api/departments");
@@ -109,6 +138,7 @@ export default function AdminRolesAndOrgSection({
           const data = await res.json();
           setDepartments(data.departments || []);
           setDesignations(data.designations || []);
+          setOrgEmployees(data.employees || []);
           setTemplates(data.templates || []);
         }
       }
@@ -133,6 +163,7 @@ export default function AdminRolesAndOrgSection({
   function openRoleEditor(r: RoleRecord) {
     setSelectedRole(r);
     setDraftPerms(Array.isArray(r.permissions) ? r.permissions : []);
+    setDraftWorkspaceLabel(r.workspace_label || "");
     setDraftScopes(r.record_scopes || {});
     setDraftConf(r.confidential_fields || {});
     setStepUpPw("");
@@ -150,6 +181,8 @@ export default function AdminRolesAndOrgSection({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: newRoleName.trim(),
+          workspace_label: newWorkspaceLabel.trim() || undefined,
+          templateCode: selectedTemplateCode || undefined,
           cloneFromRoleId: cloneSourceId || undefined,
           stepUpPassword: stepUpPw || undefined,
         }),
@@ -160,6 +193,8 @@ export default function AdminRolesAndOrgSection({
         return;
       }
       setNewRoleName("");
+      setNewWorkspaceLabel("");
+      setSelectedTemplateCode("");
       setCloneSourceId("");
       setStepUpPw("");
       setStatusMsg({ type: "ok", text: `Custom role "${json.role?.name}" created.` });
@@ -179,6 +214,7 @@ export default function AdminRolesAndOrgSection({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           id: selectedRole.id,
+          workspace_label: selectedRole.is_system ? undefined : draftWorkspaceLabel.trim(),
           permissions: draftPerms,
           record_scopes: draftScopes,
           confidential_fields: draftConf,
@@ -290,18 +326,6 @@ export default function AdminRolesAndOrgSection({
           </div>
         </div>
 
-        {statusMsg && (
-          <div
-            className={`px-3 py-2 rounded-md border text-xs ${
-              statusMsg.type === "ok"
-                ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
-                : "bg-rose-500/10 border-rose-500/30 text-rose-400"
-            }`}
-          >
-            {statusMsg.text}
-          </div>
-        )}
-
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <form onSubmit={handleCreateDept} className={`p-3 rounded-md border space-y-2.5 ${subCls}`}>
             <p className="text-xs font-semibold">Add Department</p>
@@ -387,13 +411,14 @@ export default function AdminRolesAndOrgSection({
                 <tr>
                   <th className="text-left p-2 font-medium">Department</th>
                   <th className="text-left p-2 font-medium">Code</th>
+                  <th className="text-left p-2 font-medium">Dept Manager</th>
                   <th className="text-right p-2 font-medium">Staff</th>
                 </tr>
               </thead>
               <tbody>
                 {departments.length === 0 ? (
                   <tr>
-                    <td colSpan={3} className={`p-3 text-center ${mutedCls}`}>
+                    <td colSpan={4} className={`p-3 text-center ${mutedCls}`}>
                       No departments created yet.
                     </td>
                   </tr>
@@ -402,6 +427,35 @@ export default function AdminRolesAndOrgSection({
                     <tr key={d.id} className="border-t border-zinc-800/50">
                       <td className="p-2 font-medium">{d.name}</td>
                       <td className={`p-2 ${mutedCls}`}>{d.code}</td>
+                      <td className="p-2">
+                        <select
+                          aria-label={`Manager for ${d.name}`}
+                          value={d.manager_user_id || ""}
+                          onChange={async (e) => {
+                            const r = await fetch("/api/departments", {
+                              method: "PUT",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({
+                                type: "department",
+                                id: d.id,
+                                manager_user_id: e.target.value || null,
+                              }),
+                            });
+                            if (r.ok) {
+                              setStatusMsg({ type: "ok", text: `Updated manager for ${d.name}.` });
+                              await loadAll();
+                            } else {
+                              setStatusMsg({ type: "err", text: "Failed to update department manager." });
+                            }
+                          }}
+                          className={`h-7 px-1.5 rounded border text-[11px] max-w-[160px] ${inputCls}`}
+                        >
+                          <option value="">Unassigned</option>
+                          {orgEmployees.map((u) => (
+                            <option key={u.id} value={u.id}>{u.name}</option>
+                          ))}
+                        </select>
+                      </td>
                       <td className="p-2 text-right tabular-nums">{d.employee_count ?? 0}</td>
                     </tr>
                   ))
@@ -437,6 +491,148 @@ export default function AdminRolesAndOrgSection({
             </table>
           </div>
         </div>
+
+        {/* Reporting Hierarchy & Employee Org Assignments */}
+        <div className={`border rounded-md p-3 space-y-2.5 ${subCls}`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-xs font-semibold">Organizational Reporting Hierarchy &amp; Offboarding</h4>
+              <p className={`text-[11px] ${mutedCls}`}>
+                Assign departments, designations, and reporting managers (organizational structure never grants admin privileges).
+              </p>
+            </div>
+          </div>
+          <div className="overflow-x-auto border rounded-md border-zinc-800/60">
+            <table className="w-full text-xs">
+              <thead className={cardCls}>
+                <tr>
+                  <th className="text-left p-2 font-medium">Employee</th>
+                  <th className="text-left p-2 font-medium">Security Role</th>
+                  <th className="text-left p-2 font-medium">Department</th>
+                  <th className="text-left p-2 font-medium">Designation</th>
+                  <th className="text-left p-2 font-medium">Reports To</th>
+                  <th className="text-right p-2 font-medium">Lifecycle</th>
+                </tr>
+              </thead>
+              <tbody>
+                {orgEmployees.map((emp) => (
+                  <tr key={emp.id} className="border-t border-zinc-800/40">
+                    <td className="p-2">
+                      <div className="font-medium">{emp.name}</div>
+                      <div className={`text-[10px] ${mutedCls}`}>{emp.email}</div>
+                    </td>
+                    <td className={`p-2 ${mutedCls}`}>{emp.role_name || emp.role}</td>
+                    <td className="p-2">
+                      <select
+                        value={emp.department_id || ""}
+                        onChange={async (e) => {
+                          const res = await fetch("/api/users", {
+                            method: "PUT",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ id: emp.id, departmentId: e.target.value || null }),
+                          });
+                          const j = await res.json().catch(() => ({}));
+                          if (res.ok) {
+                            setStatusMsg({ type: "ok", text: `Department updated for ${emp.name}.` });
+                            await loadAll();
+                          } else {
+                            setStatusMsg({ type: "err", text: j.error || "Failed to update department." });
+                          }
+                        }}
+                        className={`h-7 px-1.5 rounded border text-[11px] max-w-[140px] ${inputCls}`}
+                      >
+                        <option value="">None</option>
+                        {departments.map((d) => (
+                          <option key={d.id} value={d.id}>{d.name}</option>
+                        ))}
+                      </select>
+                    </td>
+                    <td className="p-2">
+                      <select
+                        value={emp.designation_id || ""}
+                        onChange={async (e) => {
+                          const res = await fetch("/api/users", {
+                            method: "PUT",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ id: emp.id, designationId: e.target.value || null }),
+                          });
+                          const j = await res.json().catch(() => ({}));
+                          if (res.ok) {
+                            setStatusMsg({ type: "ok", text: `Designation updated for ${emp.name}.` });
+                            await loadAll();
+                          } else {
+                            setStatusMsg({ type: "err", text: j.error || "Failed to update designation." });
+                          }
+                        }}
+                        className={`h-7 px-1.5 rounded border text-[11px] max-w-[140px] ${inputCls}`}
+                      >
+                        <option value="">None</option>
+                        {designations.map((ds) => (
+                          <option key={ds.id} value={ds.id}>{ds.name}</option>
+                        ))}
+                      </select>
+                    </td>
+                    <td className="p-2">
+                      <select
+                        aria-label={`Reporting manager for ${emp.name}`}
+                        value={emp.reporting_manager_id || ""}
+                        onChange={async (e) => {
+                          const res = await fetch("/api/users", {
+                            method: "PUT",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ id: emp.id, reportingManagerId: e.target.value || null }),
+                          });
+                          const j = await res.json().catch(() => ({}));
+                          if (res.ok) {
+                            setStatusMsg({ type: "ok", text: `Reporting manager updated for ${emp.name}.` });
+                            await loadAll();
+                          } else {
+                            setStatusMsg({ type: "err", text: j.error || "Reporting update rejected." });
+                          }
+                        }}
+                        className={`h-7 px-1.5 rounded border text-[11px] max-w-[150px] ${inputCls}`}
+                      >
+                        <option value="">Top / No Manager</option>
+                        {orgEmployees
+                          .filter((cand) => cand.id !== emp.id)
+                          .map((cand) => (
+                            <option key={cand.id} value={cand.id}>{cand.name}</option>
+                          ))}
+                      </select>
+                    </td>
+                    <td className="p-2 text-right">
+                      {emp.role !== "Admin" && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (typeof window !== "undefined" && !window.confirm(`Offboard ${emp.name}? All active sessions, Passkeys, and trusted devices will be revoked.`)) {
+                              return;
+                            }
+                            const res = await fetch("/api/users", {
+                              method: "PUT",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ id: emp.id, offboard: true, offboardReason: "Offboarded from Org Hierarchy" }),
+                            });
+                            const j = await res.json().catch(() => ({}));
+                            if (res.ok) {
+                              setStatusMsg({ type: "ok", text: `${emp.name} offboarded and sessions revoked.` });
+                              await loadAll();
+                            } else {
+                              setStatusMsg({ type: "err", text: j.error || "Offboarding failed." });
+                            }
+                          }}
+                          className="h-7 px-2 rounded border border-rose-500/40 text-rose-400 hover:bg-rose-500/10 text-[11px] cursor-pointer"
+                        >
+                          Offboard
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
     );
   }
@@ -465,47 +661,116 @@ export default function AdminRolesAndOrgSection({
         </div>
       </div>
 
-      {statusMsg && (
-        <div
-          className={`px-3 py-2 rounded-md border text-xs ${
-            statusMsg.type === "ok"
-              ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
-              : "bg-rose-500/10 border-rose-500/30 text-rose-400"
-          }`}
-        >
-          {statusMsg.text}
+      {/* Create / Clone / Template Custom Role */}
+      <form onSubmit={handleCreateRole} className={`p-3 rounded-md border space-y-2 ${subCls}`}>
+        <div className="flex flex-col sm:flex-row gap-2">
+          <input
+            type="text"
+            value={newRoleName}
+            onChange={(e) => setNewRoleName(e.target.value)}
+            placeholder="New custom role name (e.g. Project Manager)"
+            className={`flex-1 h-8 px-2.5 rounded border text-xs ${inputCls}`}
+          />
+          <input
+            type="text"
+            value={newWorkspaceLabel}
+            onChange={(e) => setNewWorkspaceLabel(e.target.value)}
+            placeholder="Workspace label (e.g. aProjects)"
+            className={`w-full sm:w-44 h-8 px-2.5 rounded border text-xs ${inputCls}`}
+          />
+          <select
+            value={selectedTemplateCode ? `tpl:${selectedTemplateCode}` : cloneSourceId ? `role:${cloneSourceId}` : ""}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v.startsWith("tpl:")) {
+                const code = v.slice(4);
+                const tpl = roleTemplates.find((t) => t.code === code);
+                setSelectedTemplateCode(code);
+                setCloneSourceId("");
+                if (tpl) {
+                  if (!newRoleName.trim()) setNewRoleName(tpl.name);
+                  setNewWorkspaceLabel(tpl.workspaceLabel);
+                }
+              } else if (v.startsWith("role:")) {
+                setCloneSourceId(v.slice(5));
+                setSelectedTemplateCode("");
+              } else {
+                setCloneSourceId("");
+                setSelectedTemplateCode("");
+              }
+            }}
+            className={`h-8 px-2 rounded border text-xs ${inputCls}`}
+          >
+            <option value="">Start Least-Privilege (Empty)</option>
+            {roles.map((r) => (
+              <option key={r.id} value={`role:${r.id}`}>
+                Clone: {r.name}
+              </option>
+            ))}
+            {roleTemplates.length > 0 && (
+              <optgroup label="Industry Role Templates (Activate on Demand)">
+                {roleTemplates.map((t) => (
+                  <option key={t.code} value={`tpl:${t.code}`}>
+                    Template [{t.category}]: {t.name} ({t.workspaceLabel})
+                  </option>
+                ))}
+              </optgroup>
+            )}
+          </select>
+          <button
+            type="submit"
+            disabled={busy || !newRoleName.trim()}
+            className="h-8 px-3 rounded border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            {cloneSourceId ? <Copy className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+            <span>{selectedTemplateCode ? "Activate Template" : cloneSourceId ? "Clone Role" : "Create Role"}</span>
+          </button>
         </div>
-      )}
 
-      {/* Create / Clone Custom Role */}
-      <form onSubmit={handleCreateRole} className={`p-3 rounded-md border flex flex-col sm:flex-row gap-2 ${subCls}`}>
-        <input
-          type="text"
-          value={newRoleName}
-          onChange={(e) => setNewRoleName(e.target.value)}
-          placeholder="New custom role name (e.g. Regional Sales Lead)"
-          className={`flex-1 h-8 px-2.5 rounded border text-xs ${inputCls}`}
-        />
-        <select
-          value={cloneSourceId}
-          onChange={(e) => setCloneSourceId(e.target.value)}
-          className={`h-8 px-2 rounded border text-xs ${inputCls}`}
-        >
-          <option value="">Start Least-Privilege (Empty)</option>
-          {roles.map((r) => (
-            <option key={r.id} value={r.id}>
-              Clone: {r.name}
-            </option>
-          ))}
-        </select>
-        <button
-          type="submit"
-          disabled={busy || !newRoleName.trim()}
-          className="h-8 px-3 rounded border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-        >
-          {cloneSourceId ? <Copy className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-          <span>{cloneSourceId ? "Clone Role" : "Create Role"}</span>
-        </button>
+        {roleTemplates.length > 0 && (
+          <div className="flex items-center justify-between text-[11px]">
+            <span className={mutedCls}>
+              {roleTemplates.length} reusable industrial templates ready (not auto-activated until chosen).
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowTemplatesCatalog((v) => !v)}
+              className="underline font-medium cursor-pointer"
+            >
+              {showTemplatesCatalog ? "Hide Template Catalog" : "Browse Role Templates"}
+            </button>
+          </div>
+        )}
+
+        {showTemplatesCatalog && (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 pt-1 max-h-56 overflow-y-auto">
+            {roleTemplates.map((t) => (
+              <button
+                key={t.code}
+                type="button"
+                onClick={() => {
+                  setSelectedTemplateCode(t.code);
+                  setCloneSourceId("");
+                  setNewRoleName(t.name);
+                  setNewWorkspaceLabel(t.workspaceLabel);
+                }}
+                className={`text-left p-2 rounded border transition-colors cursor-pointer ${
+                  selectedTemplateCode === t.code ? "border-[#080808] dark:border-[#FFFFFF]" : ""
+                } ${cardCls}`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[11px] font-semibold truncate">{t.name}</span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10 font-mono">
+                    {t.workspaceLabel}
+                  </span>
+                </div>
+                <p className={`text-[10px] mt-0.5 line-clamp-2 ${mutedCls}`}>
+                  {t.category} · {t.permissions.length} perms
+                </p>
+              </button>
+            ))}
+          </div>
+        )}
       </form>
 
       {/* Roles Table */}
@@ -525,7 +790,10 @@ export default function AdminRolesAndOrgSection({
               <tr key={r.id} className="border-t border-zinc-800/50">
                 <td className="p-2">
                   <div className="font-semibold">{r.name}</div>
-                  <div className={`text-[11px] ${mutedCls}`}>{r.slug}</div>
+                  <div className={`text-[11px] ${mutedCls}`}>
+                    {r.slug}
+                    {r.workspace_label ? ` · ${r.workspace_label}` : ""}
+                  </div>
                 </td>
                 <td className="p-2">
                   <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${r.is_system ? "bg-[#EDEDF0] dark:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7]" : "bg-zinc-700/40 text-zinc-300"}`}>
@@ -579,7 +847,19 @@ export default function AdminRolesAndOrgSection({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+            {!selectedRole.is_system && (
+              <label className="text-[11px] space-y-1">
+                <span className={mutedCls}>WORKSPACE LABEL</span>
+                <input
+                  type="text"
+                  value={draftWorkspaceLabel}
+                  onChange={(e) => setDraftWorkspaceLabel(e.target.value)}
+                  placeholder="e.g. aProjects"
+                  className={`w-full h-8 px-2 rounded border text-xs ${inputCls}`}
+                />
+              </label>
+            )}
             {(["quotations", "purchase_orders", "finance"] as const).map((mod) => (
               <label key={mod} className="text-[11px] space-y-1">
                 <span className={mutedCls}>{mod.replace("_", " ").toUpperCase()} Scope</span>

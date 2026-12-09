@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useMemo, useState } from "react";
+import { notify } from "../lib/notify";
 import {
   Check,
   Code2,
@@ -94,7 +95,11 @@ export default function SignatureGeneratorPanel({
   const [showHtml, setShowHtml] = useState(false);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const setNotice = (n: { type: "ok" | "err"; text: string } | null) => {
+    if (!n) return;
+    if (n.type === "ok") notify.success(n.text);
+    else notify.error(n.text);
+  };
 
   const loadData = async () => {
     try {
@@ -320,12 +325,6 @@ export default function SignatureGeneratorPanel({
             <RotateCcw className="w-3 h-3" /> Reset Default
           </button>
         </div>
-
-        {notice && (
-          <div className={`px-3 py-2 rounded-lg border text-xs ${notice.type === "ok" ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400" : "bg-rose-500/10 border-rose-500/30 text-rose-400"}`}>
-            {notice.text}
-          </div>
-        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
           <div className="sm:col-span-2">

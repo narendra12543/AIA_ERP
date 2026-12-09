@@ -70,6 +70,25 @@ export type PermissionKey =
   | "mail.archive"
   | "mail.trash"
   | "mail.labels"
+  | "mail.campaigns_view"
+  | "mail.campaigns_manage"
+  | "mail.campaigns_approve"
+  | "mail.campaigns_send"
+  | "connect.view"
+  | "connect.message"
+  | "connect.channels_manage"
+  | "connect.announcements"
+  | "connect.manage"
+  | "calendar.view"
+  | "calendar.create"
+  | "calendar.manage"
+  | "calendar.google_admin"
+  | "reports.view"
+  | "reports.export"
+  | "reports.share"
+  | "reports.request"
+  | "reports.submit"
+  | "reports.confidential"
   | "users.manage"
   | "permissions.manage"
   | "audit_logs.view"
@@ -164,6 +183,35 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
       { key: "mail.archive", label: "Archive Emails", description: "Archive mailbox messages" },
       { key: "mail.trash", label: "Trash & Delete Emails", description: "Move emails to trash or permanently delete" },
       { key: "mail.labels", label: "Manage Mail Labels", description: "Apply and remove mailbox labels" },
+      { key: "mail.campaigns_view", label: "View aMail Campaigns", description: "View campaign overview, contacts, and delivery reports" },
+      { key: "mail.campaigns_manage", label: "Prepare aMail Campaigns", description: "Import contacts, build segments, and draft campaigns" },
+      { key: "mail.campaigns_approve", label: "Approve aMail Campaigns", description: "Approve or reject scheduled marketing campaigns" },
+      { key: "mail.campaigns_send", label: "Send aMail Campaigns", description: "Schedule, pause, resume, or trigger approved campaigns" },
+    ],
+  },
+  {
+    category: "aConnect & Calendar",
+    items: [
+      { key: "connect.view", label: "Access aConnect", description: "Access internal messaging, channels, and announcements" },
+      { key: "connect.message", label: "Send Messages & Files", description: "Post messages, replies, reactions, and authorized files in aConnect" },
+      { key: "connect.channels_manage", label: "Manage Channels & Groups", description: "Create and manage private groups and department channels" },
+      { key: "connect.announcements", label: "Post Announcements", description: "Publish company announcements in aConnect" },
+      { key: "connect.manage", label: "Administer aConnect", description: "Manage communication retention and workspace policies" },
+      { key: "calendar.view", label: "View aCalendar & Meetings", description: "View personal, department, and company meetings" },
+      { key: "calendar.create", label: "Schedule Meetings", description: "Create meetings, invite participants, and RSVP" },
+      { key: "calendar.manage", label: "Manage Team Meetings", description: "Reschedule or cancel department/company meetings" },
+      { key: "calendar.google_admin", label: "Manage Google Organizer", description: "Connect/disconnect organization Google Calendar & Meet integration" },
+    ],
+  },
+  {
+    category: "Management Reporting & Sharing",
+    items: [
+      { key: "reports.view", label: "View Management Reports", description: "Generate authorized management report previews" },
+      { key: "reports.export", label: "Export Report PDF/Excel", description: "Export authorized reports as PDF, Excel, or CSV" },
+      { key: "reports.share", label: "Share Reports Internally", description: "Share generated reports and records to aConnect" },
+      { key: "reports.request", label: "Request Employee Reports", description: "Assign and review management report requests" },
+      { key: "reports.submit", label: "Submit Assigned Reports", description: "Submit reports requested by managers" },
+      { key: "reports.confidential", label: "Confidential Report Fields", description: "Include sensitive profitability/cost fields in reports" },
     ],
   },
   {
@@ -224,6 +272,11 @@ export const DEFAULT_SALES_PERMISSIONS: PermissionKey[] = [
   "expenses.submit",
   "expenses.view_own",
   "expenses.create",
+  "connect.view",
+  "connect.message",
+  "calendar.view",
+  "calendar.create",
+  "reports.submit",
 ];
 
 export const DEFAULT_ACCOUNTS_PERMISSIONS: PermissionKey[] = [
@@ -245,6 +298,11 @@ export const DEFAULT_ACCOUNTS_PERMISSIONS: PermissionKey[] = [
   "mail.compose",
   "mail.send",
   "mail.sent_view",
+  "connect.view",
+  "connect.message",
+  "calendar.view",
+  "calendar.create",
+  "reports.submit",
 ];
 
 export const DEFAULT_PURCHASE_PERMISSIONS: PermissionKey[] = [
@@ -262,6 +320,11 @@ export const DEFAULT_PURCHASE_PERMISSIONS: PermissionKey[] = [
   "expenses.submit",
   "expenses.view_own",
   "expenses.create",
+  "connect.view",
+  "connect.message",
+  "calendar.view",
+  "calendar.create",
+  "reports.submit",
 ];
 
 export const DEFAULT_STORE_PERMISSIONS: PermissionKey[] = [
@@ -272,6 +335,11 @@ export const DEFAULT_STORE_PERMISSIONS: PermissionKey[] = [
   "expenses.submit",
   "expenses.view_own",
   "expenses.create",
+  "connect.view",
+  "connect.message",
+  "calendar.view",
+  "calendar.create",
+  "reports.submit",
 ];
 
 export const DEFAULT_STAFF_PERMISSIONS: PermissionKey[] = [
@@ -282,6 +350,11 @@ export const DEFAULT_STAFF_PERMISSIONS: PermissionKey[] = [
   "expenses.submit",
   "expenses.view_own",
   "expenses.create",
+  "connect.view",
+  "connect.message",
+  "calendar.view",
+  "calendar.create",
+  "reports.submit",
 ];
 
 export function normalizeRole(role?: string | null): CanonicalRole {
@@ -390,7 +463,7 @@ export function hasPermission(
   return resolveEffectivePermissions(user).has(perm);
 }
 
-export type AdminSectionId = "smtp" | "ai" | "infra" | "company" | "security" | "roles" | "org";
+export type AdminSectionId = "smtp" | "ai" | "infra" | "integrations" | "company" | "security" | "roles" | "org";
 
 export type NavigableAppView =
   | "overview"
@@ -399,6 +472,7 @@ export type NavigableAppView =
   | "finance"
   | "staff_portal"
   | "mail"
+  | "connect"
   | "settings"
   | "personal_settings";
 
@@ -406,11 +480,146 @@ type PermissionSubject =
   | (Pick<User, "role" | "permissions"> & {
       rolePermissions?: string[] | null;
       roleSlug?: string | null;
+      workspaceLabel?: string | null;
       must_change_password?: boolean;
       onboarding_required?: boolean;
     })
   | null
   | undefined;
+
+export const ROLE_WORKSPACE_LABELS: Record<string, string> = {
+  admin: "aAdmin",
+  sales: "aSales",
+  accounts: "aAccounts",
+  purchase: "aPurchase",
+  store: "aStore",
+  staff: "aStaff",
+  hr: "aHR",
+  production: "aProduction",
+  engineering: "aEngineering",
+  projects: "aProjects",
+  quality: "aQuality",
+  marketing: "aMarketing",
+  service: "aService",
+  logistics: "aLogistics",
+};
+
+const RESERVED_GLOBAL_WORKSPACE_LABELS = new Set([
+  "aadmin",
+  "adash",
+  "aquote",
+  "afinance",
+  "aexpense",
+  "amail",
+  "aconnect",
+  "asettings",
+  "ahelp",
+]);
+
+export function validateWorkspaceLabelInput(raw?: string | null): {
+  valid: boolean;
+  label: string | null;
+  error?: string;
+} {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return { valid: true, label: null };
+  if (trimmed.toLowerCase() === "aadmin") {
+    return { valid: false, label: null, error: "The workspace label 'aAdmin' is strictly reserved for the canonical Admin role." };
+  }
+  if (RESERVED_GLOBAL_WORKSPACE_LABELS.has(trimmed.toLowerCase())) {
+    return { valid: false, label: null, error: `Workspace label '${trimmed}' is reserved by a core module.` };
+  }
+  if (!/^a[A-Z][A-Za-z0-9]{1,22}$/.test(trimmed)) {
+    return {
+      valid: false,
+      label: null,
+      error: "Workspace label must start with 'a' followed by a capital letter and alphanumeric characters (e.g. aOperations).",
+    };
+  }
+  return { valid: true, label: trimmed };
+}
+
+export function isCanonicalAdminSubject(user: PermissionSubject): boolean {
+  if (!user) return false;
+  return (
+    normalizeRole(user.role) === "Admin" ||
+    String(user.roleSlug || "").trim().toLowerCase() === "admin"
+  );
+}
+
+/**
+ * Dynamically resolve the role-aware management workspace label.
+ * Security rule: NEVER returns "aAdmin" for non-Admin users.
+ */
+export function resolveRoleWorkspaceLabel(user: PermissionSubject): string {
+  if (!user) return "aStaff";
+  if (isCanonicalAdminSubject(user)) return "aAdmin";
+
+  const customChecked = validateWorkspaceLabelInput(user.workspaceLabel);
+  if (customChecked.valid && customChecked.label) {
+    return customChecked.label;
+  }
+
+  const slug = String(user.roleSlug || user.role || "")
+    .trim()
+    .toLowerCase();
+  if (slug && ROLE_WORKSPACE_LABELS[slug] && slug !== "admin") {
+    return ROLE_WORKSPACE_LABELS[slug];
+  }
+
+  const cleanTokens = slug
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  for (const [k, label] of Object.entries(ROLE_WORKSPACE_LABELS)) {
+    if (k !== "admin" && cleanTokens.includes(k)) {
+      return label;
+    }
+  }
+
+  if (cleanTokens.length > 0) {
+    const pascal = cleanTokens
+      .map((t) => t.charAt(0).toUpperCase() + t.slice(1))
+      .join("")
+      .slice(0, 20);
+    const candidate = `a${pascal}`;
+    if (candidate.toLowerCase() !== "aadmin") {
+      return candidate;
+    }
+  }
+
+  const canon = normalizeRole(user.role);
+  return canon === "Admin" ? "aStaff" : ROLE_WORKSPACE_LABELS[canon.toLowerCase()] || "aStaff";
+}
+
+export interface ManagementWorkspaceNavInfo {
+  canAccess: boolean;
+  label: string;
+  showSidebarEntry: boolean;
+  integratedIntoView: "purchase_orders" | "staff_portal" | null;
+}
+
+/**
+ * Prevent duplicate sidebar labels when a role's dynamic workspace label (e.g. "aPurchase")
+ * already matches an active module the user accesses in the sidebar.
+ */
+export function getManagementWorkspaceNav(user: PermissionSubject): ManagementWorkspaceNavInfo {
+  const canAccess = canAccessAdminWorkspace(user);
+  const label = resolveRoleWorkspaceLabel(user);
+  if (!canAccess) {
+    return { canAccess: false, label, showSidebarEntry: false, integratedIntoView: null };
+  }
+  if (!isCanonicalAdminSubject(user)) {
+    if (label === "aPurchase" && canAccessPurchaseOrders(user)) {
+      return { canAccess: true, label, showSidebarEntry: false, integratedIntoView: "purchase_orders" };
+    }
+    if (label === "aStore" && isStaffPortalOnlyUser(user)) {
+      return { canAccess: true, label, showSidebarEntry: false, integratedIntoView: "staff_portal" };
+    }
+  }
+  return { canAccess: true, label, showSidebarEntry: true, integratedIntoView: null };
+}
 
 export function getAuthorizedAdminSections(user: PermissionSubject): AdminSectionId[] {
   if (!user) return [];
@@ -421,6 +630,13 @@ export function getAuthorizedAdminSections(user: PermissionSubject): AdminSectio
   if (hasPermission(user, "security.manage")) {
     sections.push("ai");
     sections.push("infra");
+  }
+  if (
+    hasPermission(user, "security.manage") ||
+    hasPermission(user, "mail.manage_accounts") ||
+    hasPermission(user, "calendar.google_admin")
+  ) {
+    sections.push("integrations");
   }
   if (hasPermission(user, "company.manage")) {
     sections.push("company");
@@ -478,6 +694,42 @@ export function canAccessMail(user: PermissionSubject): boolean {
   return hasPermission(user, "mail.view") || hasPermission(user, "mail.send");
 }
 
+export function isCampaignPolicyEligibleRole(user: PermissionSubject): boolean {
+  if (!user) return false;
+  if (isCanonicalAdminSubject(user)) return true;
+  return normalizeRole(user.role) === "Sales";
+}
+
+export function canAccessCampaigns(user: PermissionSubject): boolean {
+  if (!isCampaignPolicyEligibleRole(user)) return false;
+  return (
+    hasPermission(user, "mail.campaigns_view") ||
+    hasPermission(user, "mail.campaigns_manage") ||
+    hasPermission(user, "mail.campaigns_approve") ||
+    hasPermission(user, "mail.campaigns_send")
+  );
+}
+
+export function canAccessConnect(user: PermissionSubject): boolean {
+  return (
+    hasPermission(user, "connect.view") ||
+    hasPermission(user, "connect.message") ||
+    hasPermission(user, "connect.channels_manage") ||
+    hasPermission(user, "connect.announcements") ||
+    hasPermission(user, "connect.manage") ||
+    hasPermission(user, "calendar.view")
+  );
+}
+
+export function canAccessCalendar(user: PermissionSubject): boolean {
+  return (
+    hasPermission(user, "calendar.view") ||
+    hasPermission(user, "calendar.create") ||
+    hasPermission(user, "calendar.manage") ||
+    hasPermission(user, "calendar.google_admin")
+  );
+}
+
 export function isStaffPortalOnlyUser(user: PermissionSubject): boolean {
   if (!user) return false;
   return (
@@ -511,6 +763,8 @@ export function canAccessErpView(user: PermissionSubject, view: NavigableAppView
       return canAccessOwnExpenses(user) || isStaffPortalOnlyUser(user);
     case "mail":
       return canAccessMail(user);
+    case "connect":
+      return canAccessConnect(user);
     case "settings":
       return canAccessAdminWorkspace(user);
     case "personal_settings":
@@ -529,6 +783,7 @@ export function getDefaultAuthorizedView(user: PermissionSubject): NavigableAppV
   if (canAccessAdminWorkspace(user)) return "settings";
   if (canAccessOwnExpenses(user) || isStaffPortalOnlyUser(user)) return "staff_portal";
   if (canAccessMail(user)) return "mail";
+  if (canAccessConnect(user)) return "connect";
   return "personal_settings";
 }
 
@@ -557,8 +812,18 @@ export function getAuthorizedModuleSummary(user: PermissionSubject): Array<{
   if (canAccessMail(user)) {
     mods.push({ view: "mail", label: "aMail", description: "Authorized company mailbox workspace" });
   }
+  if (canAccessConnect(user)) {
+    mods.push({ view: "connect", label: "aConnect", description: "Internal messaging, channels, calendar & report requests" });
+  }
   if (canAccessAdminWorkspace(user)) {
-    mods.push({ view: "settings", label: "aAdmin", description: "Authorized organizational administration sections" });
+    const mgmtNav = getManagementWorkspaceNav(user);
+    mods.push({
+      view: mgmtNav.integratedIntoView || "settings",
+      label: mgmtNav.label,
+      description: isCanonicalAdminSubject(user)
+        ? "Full organizational administration & security settings"
+        : "Authorized organizational management sections",
+    });
   }
   if (canAccessPersonalSettings(user)) {
     mods.push({ view: "personal_settings", label: "aSettings", description: "Personal profile, security & preferences" });

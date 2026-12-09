@@ -1,9 +1,10 @@
 "use client";
 
 import React from "react";
-import { ArrowLeft, Search, Moon, Sun, Bell, Menu, Clock, KeyRound, Users, LogOut, RefreshCw } from "lucide-react";
+import { ArrowLeft, Search, Moon, Sun, Menu, Clock, KeyRound, RefreshCw } from "lucide-react";
 import { User } from "../lib/types";
 import { useSystemRefresh } from "../contexts/SystemRefreshContext";
+import NotificationBell from "./NotificationBell";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/tooltip";
 import {
   DropdownMenu,
@@ -31,6 +32,7 @@ interface HeaderProps {
   isRefreshing?: boolean;
   canGoBack?: boolean;
   onBack?: () => void;
+  onNavigateView?: (view: string) => void;
 }
 
 export default function Header({
@@ -51,6 +53,7 @@ export default function Header({
   isRefreshing = false,
   canGoBack = false,
   onBack,
+  onNavigateView,
 }: HeaderProps) {
   const isDark = theme === "dark";
   const sysRefresh = useSystemRefresh();
@@ -133,7 +136,7 @@ export default function Header({
             )}
           </div>
 
-          <div className="min-w-0 flex flex-col justify-center">
+          <div className="min-w-0 hidden min-[375px]:flex flex-col justify-center">
             <span
               className={`block text-[15px] md:text-[16px] leading-[22px] font-semibold tracking-[-0.01em] truncate ${
                 isDark ? "text-[#FFFFFF]" : "text-[#080808]"
@@ -152,7 +155,7 @@ export default function Header({
         </div>
 
         {/* Right: Search, Sliding Theme Toggle, Notification, Password, Session, Profile Menu */}
-        <div className="flex items-center gap-1.5 sm:gap-2.5 lg:gap-3 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-2.5 lg:gap-3 shrink-0">
           {onSearchChange && (
             <div className="relative hidden md:block">
               <Search
@@ -212,22 +215,8 @@ export default function Header({
             </button>
           </div>
 
-          {/* Notification Bell */}
-          {/* <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                className={`relative p-2 rounded-lg transition-colors duration-150 hidden sm:inline-flex cursor-pointer ${
-                  isDark ? "text-zinc-400 hover:text-white hover:bg-zinc-900" : "text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100"
-                }`}
-                aria-label="Notifications"
-              >
-                <Bell className="w-4 h-4" />
-                <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-amber-500" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>System Alerts Active</TooltipContent>
-          </Tooltip> */}
+          {/* Central Notification Centre Bell */}
+          {currentUser && <NotificationBell theme={theme} onNavigateView={onNavigateView} />}
 
           {/* Personal Security & Passkeys (All Authenticated Roles) */}
           {(onOpenPersonalSecurity || onOpenChangePassword) && (
@@ -237,7 +226,7 @@ export default function Header({
                   type="button"
                   data-testid="header-personal-security-btn"
                   onClick={onOpenPersonalSecurity || onOpenChangePassword}
-                  className={`inline-flex items-center justify-center p-2 rounded-[6px] border transition-colors duration-150 cursor-pointer shrink-0 ${
+                  className={`inline-flex items-center justify-center p-1.5 sm:p-2 rounded-[6px] border transition-colors duration-150 cursor-pointer shrink-0 ${
                     isDark
                       ? "bg-[#101010] border-[#363636] text-[#B5B5B5] hover:text-[#FFFFFF] hover:bg-[#181818]"
                       : "bg-[#FFFFFF] border-[#DADADA] text-[#525252] hover:text-[#080808] hover:bg-[#F5F5F5]"

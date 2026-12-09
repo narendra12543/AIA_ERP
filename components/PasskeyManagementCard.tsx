@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
+import { notify } from "../lib/notify";
 import {
   KeyRound,
   ShieldCheck,
@@ -73,7 +74,11 @@ export default function PasskeyManagementCard({
 
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [banner, setBanner] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const setBanner = (b: { type: "ok" | "err"; text: string } | null) => {
+    if (!b) return;
+    if (b.type === "ok") notify.success(b.text);
+    else notify.error(b.text);
+  };
   const [newLabel, setNewLabel] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editLabelVal, setEditLabelVal] = useState("");
@@ -423,23 +428,6 @@ export default function PasskeyManagementCard({
           )}
         </div>
       </div>
-
-      {banner && (
-        <div
-          className={`p-3 rounded-lg border text-xs flex items-start gap-2 ${
-            banner.type === "ok"
-              ? isDark
-                ? "bg-[#111A14] border-[#284231] text-[#A7F3D0]"
-                : "bg-[#F0FDF4] border-[#BBF7D0] text-[#166534]"
-              : isDark
-                ? "bg-[#1A1212] border-[#523030] text-[#FCA5A5]"
-                : "bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]"
-          }`}
-        >
-          {banner.type === "ok" ? <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" /> : <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />}
-          <span>{banner.text}</span>
-        </div>
-      )}
 
       {/* Guided Onboarding Checklist */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">

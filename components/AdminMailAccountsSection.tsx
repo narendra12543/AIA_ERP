@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { notify } from "../lib/notify";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -46,7 +47,11 @@ export default function AdminMailAccountsSection({
   const [zohoConfig, setZohoConfig] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const setNotice = (n: { type: "ok" | "err"; text: string } | null) => {
+    if (!n) return;
+    if (n.type === "ok") notify.success(n.text);
+    else notify.error(n.text);
+  };
 
   // Add Mailbox form
   const [newEmail, setNewEmail] = useState("");
@@ -208,12 +213,6 @@ export default function AdminMailAccountsSection({
             Configure <code>ZOHO_CLIENT_ID</code>, <code>ZOHO_CLIENT_SECRET</code>, and{" "}
             <code className="break-all">ZOHO_REDIRECT_URI={zohoConfig.redirectUri}</code> in Vercel Environment Variables to connect live Zoho accounts.
           </p>
-        </div>
-      )}
-
-      {notice && (
-        <div className={`px-3 py-2 rounded-lg border text-xs ${notice.type === "ok" ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400" : "bg-rose-500/10 border-rose-500/30 text-rose-400"}`}>
-          {notice.text}
         </div>
       )}
 

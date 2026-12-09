@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { notify } from "../lib/notify";
 import {
   Building2,
   Plus,
@@ -105,7 +106,11 @@ export default function CompanyProfilesManager({
   const [form, setForm] = useState<Partial<CompanyProfile>>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
-  const [notice, setNotice] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const setNotice = (n: { type: "ok" | "err"; text: string } | null) => {
+    if (!n) return;
+    if (n.type === "ok") notify.success(n.text);
+    else notify.error(n.text);
+  };
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadProfiles = useCallback(async () => {
@@ -368,32 +373,6 @@ export default function CompanyProfilesManager({
             </button>
           </div>
         </div>
-
-        {notice && (
-          <div
-            className={`rounded-lg px-3.5 py-2.5 text-xs flex items-center justify-between gap-2 border ${
-              notice.type === "ok"
-                ? isDark
-                  ? "bg-emerald-950/30 border-emerald-800/60 text-emerald-300"
-                  : "bg-emerald-50 border-emerald-200 text-emerald-800"
-                : isDark
-                ? "bg-red-950/30 border-red-800/60 text-red-300"
-                : "bg-red-50 border-red-200 text-red-800"
-            }`}
-          >
-            <div className="flex items-center gap-2">
-              {notice.type === "ok" ? (
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-              ) : (
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-              )}
-              <span>{notice.text}</span>
-            </div>
-            <button type="button" onClick={() => setNotice(null)} className="opacity-70 hover:opacity-100 cursor-pointer">
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
 
         {/* Search & Status Filter */}
         <div className="flex flex-col sm:flex-row gap-2.5">

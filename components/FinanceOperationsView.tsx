@@ -1,6 +1,9 @@
 "use client";
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import dynamic from "next/dynamic";
+import { notify } from "../lib/notify";
+import { hasPermission } from "../lib/permissions";
 import {
   CostingValidationError,
   computeOrderItemCosting,
@@ -33,6 +36,7 @@ import {
   ChevronUp,
   UserPlus,
   X,
+  Share2,
 } from "lucide-react";
 import { Client, Quotation, User } from "../lib/types";
 import { useRegisterModuleRefresh } from "../contexts/SystemRefreshContext";
@@ -42,6 +46,8 @@ import { formatFYLabel, getCurrentBusinessDate, listAvailableFYs } from "../lib/
 import { PageHeader } from "./ui/page-header";
 import { MetricCard, MetricGroup } from "./ui/metric-card";
 import { formatINR } from "../lib/format";
+
+const ReportExportShareDialog = dynamic(() => import("./ReportExportShareDialog"), { ssr: false });
 
 export type FinanceTab =
   | "dashboard"
@@ -57,6 +63,8 @@ interface FinanceOperationsViewProps {
   currentUser: User | null;
   quotations: Quotation[];
   theme?: "dark" | "light";
+  enableReporting?: boolean;
+  onEmailReport?: (info: { title: string; reportRef: string; periodLabel: string }) => void;
   onOpenAddEmployee?: () => void;
   recoveredFinancePayload?: any;
   onFinanceRecoveryChange?: (payload: any | null) => void;
@@ -79,18 +87,30 @@ export default function FinanceOperationsView({
   currentUser,
   quotations,
   theme = "dark",
+  enableReporting = true,
+  onEmailReport,
   onOpenAddEmployee,
   recoveredFinancePayload,
   onFinanceRecoveryChange,
   onClearRecoveredFinance,
 }: FinanceOperationsViewProps) {
   const isDark = theme === "dark";
+  const [reportDialogOpen, setReportDialogOpen] = useState(false);
+  const canOpenFinanceReports =
+    Boolean(enableReporting) &&
+    (hasPermission(currentUser, "reports.view") ||
+      hasPermission(currentUser, "reports.export") ||
+      hasPermission(currentUser, "finance.reports"));
   const { selectedFY, setSelectedFY, currentFY, resetToCurrentFY } = useFinancialYear();
 
   const [activeTab, setActiveTab] = useState<FinanceTab>("dashboard");
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const setNotice = useCallback((n: { type: "ok" | "err"; text: string } | null) => {
+    if (!n) return;
+    if (n.type === "ok") notify.success(n.text);
+    else notify.error(n.text);
+  }, []);
   const reqSeqRef = useRef(0);
 
   // Data States
@@ -1220,6 +1240,17 @@ export default function FinanceOperationsView({
                 Reset FY
               </button>
             )}
+            {canOpenFinanceReports && (
+              <button
+                type="button"
+                data-testid="finance-report-export-btn"
+                onClick={() => setReportDialogOpen(true)}
+                className={`h-[44px] md:h-[36px] px-3 rounded-[6px] border text-[12px] font-medium flex items-center gap-1.5 cursor-pointer ${subCardBg} ${textHeader}`}
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Export &amp; Share</span>
+              </button>
+            )}
             <button
               onClick={loadFinanceData}
               className={`h-[44px] w-[44px] md:h-[36px] md:w-[36px] flex items-center justify-center rounded-[6px] border cursor-pointer ${subCardBg} ${textMuted}`}
@@ -1254,21 +1285,6 @@ export default function FinanceOperationsView({
           <span>{loadError}</span>
           <button onClick={loadFinanceData} className="underline cursor-pointer">
             Retry
-          </button>
-        </div>
-      )}
-
-      {notice && (
-        <div
-          className={`p-3 rounded-md border text-[13px] flex items-center justify-between ${
-            notice.type === "ok"
-              ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-500"
-              : "bg-rose-500/10 border-rose-500/30 text-rose-500"
-          }`}
-        >
-          <span>{notice.text}</span>
-          <button onClick={() => setNotice(null)} className="text-[12px] underline cursor-pointer">
-            Dismiss
           </button>
         </div>
       )}
@@ -2551,6 +2567,46 @@ export default function FinanceOperationsView({
             )}
           </div>
         </div>
+      )}
+
+      {reportDialogOpen && (
+        <ReportExportShareDialog
+          isOpen={reportDialogOpen}
+          onClose={() => setReportDialogOpen(false)}
+          theme={theme}
+          currentUser={currentUser}
+          module={
+            activeTab === "employees" &&
+            (hasPermission(currentUser, "employees.manage") || hasPermission(currentUser, "users.manage"))
+              ? "employees"
+              : "finance"
+          }
+          reportOptions={
+            activeTab === "employees" &&
+            (hasPermission(currentUser, "employees.manage") || hasPermission(currentUser, "users.manage"))
+              ? [{ value: "employee_directory", label: "Employee Directory & Department Structure" }]
+              : [
+                  { value: "financial_summary", label: "Financial Summary & Profitability Overview" },
+                  { value: "turnover_analysis", label: "Turnover & Monthly Revenue Analysis" },
+                  { value: "order_register", label: "Confirmed Order Register" },
+                  { value: "individual_order_statement", label: "Individual Order Statement" },
+                  { value: "receivables", label: "Customer Receivables & Outstanding" },
+                  { value: "payment_register", label: "Customer Payment Register" },
+                  { value: "account_balances", label: "Account Balances & Credit Summary" },
+                  { value: "account_statement", label: "Accounts & Cash Flow Statement" },
+                  { value: "direct_cost_analysis", label: "Order-Wise Direct Cost & Margin Analysis" },
+                  { value: "business_expenses", label: "Business Expenses & Margin Impact" },
+                  { value: "customer_ledger", label: "Customer Financial Ledger Summary" },
+                ]
+          }
+          defaultReportType={
+            activeTab === "employees" &&
+            (hasPermission(currentUser, "employees.manage") || hasPermission(currentUser, "users.manage"))
+              ? "employee_directory"
+              : "financial_summary"
+          }
+          onEmailReport={onEmailReport}
+        />
       )}
     </div>
   );

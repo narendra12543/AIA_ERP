@@ -31,6 +31,14 @@ import {
 import { AVEN_SURFACES } from "../lib/design-system";
 import { PageHeader } from "./ui/page-header";
 import PersonalSecurityPanel from "./PersonalSecurityPanel";
+import StepUpVerificationModal from "./StepUpVerificationModal";
+import { notify } from "../lib/notify";
+import {
+  bindLocalDeviceKey,
+  generateNonExtractableDeviceKey,
+  isWebCryptoDeviceKeySupported,
+  removeLocalDeviceKey,
+} from "../lib/client-device-key";
 
 export type PersonalSettingsSection =
   | "profile"
@@ -180,6 +188,56 @@ export default function PersonalSettingsWorkspace({
   const [personalData, setPersonalData] = useState<PersonalSettingsPayload | null>(null);
   const [loadingPersonal, setLoadingPersonal] = useState(true);
   const [personalError, setPersonalError] = useState("");
+  const [deviceCredInfo, setDeviceCredInfo] = useState<{
+    tableReady?: boolean;
+    eligible: boolean;
+    reason?: string | null;
+    currentDeviceApproved: boolean;
+    credentials: any[];
+  } | null>(null);
+  const [deviceCredBusy, setDeviceCredBusy] = useState(false);
+  const [deviceStepUpOpen, setDeviceStepUpOpen] = useState(false);
+
+  const loadDeviceCredentialStatus = useCallback(async () => {
+    try {
+      const res = await fetch("/api/auth/device-credential", { cache: "no-store", headers: getTabAuthHeaders() });
+      if (res.ok) {
+        setDeviceCredInfo(await res.json());
+      }
+    } catch {}
+  }, []);
+
+  async function enrollApprovedDeviceKey() {
+    setDeviceCredBusy(true);
+    try {
+      const { privateKey, publicKeySpkiB64 } = await generateNonExtractableDeviceKey();
+      const res = await fetch("/api/auth/device-credential", {
+        method: "POST",
+        headers: getTabAuthHeaders(),
+        body: JSON.stringify({
+          action: "enroll",
+          label: `${navigator.platform || "Browser"} Device Key`,
+          publicKeySpkiB64,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.status === 403 && json?.code === "STEP_UP_REQUIRED") {
+        setDeviceStepUpOpen(true);
+        return;
+      }
+      if (!res.ok || !json?.credential?.id) {
+        notify.error(json?.error || "Failed to register device credential.");
+        return;
+      }
+      await bindLocalDeviceKey(json.credential.id, privateKey);
+      notify.success("Browser device key enrolled on this approved device.");
+      await loadDeviceCredentialStatus();
+    } catch (err: any) {
+      notify.error(err?.message || "Failed to generate local device key.");
+    } finally {
+      setDeviceCredBusy(false);
+    }
+  }
 
   // Mailboxes (lazy-fetched ONLY when user opens Access & Permissions and holds mail.view)
   const [mailboxes, setMailboxes] = useState<any[]>([]);
@@ -195,7 +253,8 @@ export default function PersonalSettingsWorkspace({
     setMailboxes([]);
     setMailboxesError("");
     mailboxesFetchedForUserRef.current = null;
-  }, [currentUser.id]);
+    void loadDeviceCredentialStatus();
+  }, [currentUser.id, loadDeviceCredentialStatus]);
 
   const loadPersonalSettings = useCallback(
     async (signal?: AbortSignal) => {
@@ -476,6 +535,77 @@ export default function PersonalSettingsWorkspace({
                 onOpenChangePassword={onOpenChangePassword}
                 onStatusChange={onStatusChange}
               />
+
+              {/* Approved Browser Cryptographic Device Key (Eligible Non-Admin Passwordless TOTP Fallback) */}
+              {deviceCredInfo && (
+                <div className={`${cardBg} rounded-xl p-4 space-y-3 text-xs`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold flex items-center gap-2">
+                        <Laptop className="w-4 h-4" />
+                        <span>Approved Device Key (Passwordless TOTP Fallback)</span>
+                      </h3>
+                      <p className={`text-[11px] mt-0.5 ${mutedCls}`}>
+                        {deviceCredInfo.eligible
+                          ? "Binds a non-extractable ECDSA P-256 key in this browser to sign in with your Authenticator Code when a Passkey prompt is unavailable."
+                          : deviceCredInfo.reason || "Available only for eligible non-privileged accounts on Admin-approved devices."}
+                      </p>
+                    </div>
+                    {deviceCredInfo.eligible && deviceCredInfo.currentDeviceApproved && isWebCryptoDeviceKeySupported() && (
+                      <button
+                        type="button"
+                        disabled={deviceCredBusy}
+                        data-testid="enroll-device-cred-btn"
+                        onClick={() => void enrollApprovedDeviceKey()}
+                        className="h-[30px] px-3 rounded-[6px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        {deviceCredBusy ? "Binding..." : "Bind This Approved Device Key"}
+                      </button>
+                    )}
+                  </div>
+
+                  {deviceCredInfo.credentials.length > 0 && (
+                    <div className="space-y-1.5">
+                      {deviceCredInfo.credentials.map((c) => (
+                        <div key={c.id} className={`${subCardBg} rounded-lg px-3 py-2 flex items-center justify-between gap-2`}>
+                          <div className="min-w-0">
+                            <div className="font-medium truncate">{c.credential_label}</div>
+                            <div className={`text-[11px] truncate ${mutedCls}`}>
+                              {c.device_name || c.trusted_device_id} · Key #{String(c.key_fingerprint || "").slice(0, 12)}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={deviceCredBusy}
+                            onClick={async () => {
+                              setDeviceCredBusy(true);
+                              try {
+                                const res = await fetch("/api/auth/device-credential", {
+                                  method: "POST",
+                                  headers: getTabAuthHeaders(),
+                                  body: JSON.stringify({ action: "revoke", credentialId: c.id }),
+                                });
+                                if (res.ok) {
+                                  await removeLocalDeviceKey(c.id);
+                                  notify.success("Device key revoked.");
+                                  await loadDeviceCredentialStatus();
+                                } else {
+                                  notify.error("Failed to revoke device key.");
+                                }
+                              } finally {
+                                setDeviceCredBusy(false);
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded border border-[#DADADA] dark:border-[#363636] text-[11px] hover:bg-rose-500/10 hover:text-rose-500 cursor-pointer shrink-0"
+                          >
+                            Revoke
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -702,6 +832,22 @@ export default function PersonalSettingsWorkspace({
           )}
         </section>
       </div>
+
+      <StepUpVerificationModal
+        open={deviceStepUpOpen}
+        theme={theme}
+        purpose="sensitive_op"
+        title="Verify Identity to Bind Device Key"
+        description="Confirm your identity before binding a non-extractable ECDSA P-256 browser key to this Admin-approved device."
+        hasVerifiedPasskey={Boolean(personalData?.account?.passkeyFirstEnabled)}
+        mfaEnabled={Boolean(personalData?.account?.mfaEnabled)}
+        onCancel={() => setDeviceStepUpOpen(false)}
+        onVerified={async () => {
+          setDeviceStepUpOpen(false);
+          await loadPersonalSettings();
+          await enrollApprovedDeviceKey();
+        }}
+      />
     </div>
   );
 }

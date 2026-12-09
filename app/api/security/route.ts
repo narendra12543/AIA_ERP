@@ -269,6 +269,12 @@ export async function POST(req: NextRequest) {
         [nextStatus, auth.user.email, deviceId, action === "approve_device"]
       );
       if (action !== "approve_device" && dRes?.rows[0]?.user_id) {
+        await query(
+          `UPDATE user_device_credentials
+           SET revoked_at = CURRENT_TIMESTAMP, revoked_by = $2
+           WHERE trusted_device_id = $1 AND revoked_at IS NULL`,
+          [deviceId, auth.user.email]
+        ).catch(() => {});
         await revokeDeviceSessions(deviceId);
       }
 

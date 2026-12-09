@@ -8,6 +8,7 @@ import {
   logAudit,
 } from "@/lib/auth";
 import { applyDeviceCookie, evaluateTrustedDevice } from "@/lib/device-trust";
+import { getFeatureFlags } from "@/lib/feature-flags";
 import { normalizeRole, resolveEffectivePermissions } from "@/lib/permissions";
 import {
   ENABLE_PASSKEY_AUTH,
@@ -95,13 +96,31 @@ export async function POST(req: NextRequest) {
                 u.must_change_password, u.password_expires_at, u.passkey_first_enabled,
                 COALESCE(u.onboarding_required, false) AS onboarding_required,
                 COALESCE(u.onboarding_status, 'Legacy_Exempt') AS onboarding_status,
-                r.slug AS role_slug, r.permissions AS role_permissions
+                r.slug AS role_slug, r.permissions AS role_permissions,
+                COALESCE(r.workspace_label, '') AS role_workspace_label
          FROM user_passkeys p
          JOIN users u ON p.user_id = u.id
          LEFT JOIN roles r ON u.role_id = r.id
          WHERE p.credential_id = $1
          LIMIT 1`,
         [credentialId]
+      ).catch(() =>
+        query(
+          `SELECT p.id AS pk_row_id, p.user_id, p.credential_id, p.public_key, p.counter, p.transports,
+                  p.device_type, p.backed_up, p.revoked_at,
+                  u.id, u.email, u.name, u.role, u.role_id, u.department_id,
+                  u.permissions, u.status, u.approval_status, u.offboarded_at,
+                  u.must_change_password, u.password_expires_at, u.passkey_first_enabled,
+                  COALESCE(u.onboarding_required, false) AS onboarding_required,
+                  COALESCE(u.onboarding_status, 'Legacy_Exempt') AS onboarding_status,
+                  r.slug AS role_slug, r.permissions AS role_permissions
+           FROM user_passkeys p
+           JOIN users u ON p.user_id = u.id
+           LEFT JOIN roles r ON u.role_id = r.id
+           WHERE p.credential_id = $1
+           LIMIT 1`,
+          [credentialId]
+        )
       ),
     ]);
 
@@ -283,7 +302,15 @@ export async function POST(req: NextRequest) {
       email: row.email,
       name: row.name,
       role: session.role,
-      permissions: Array.from(resolveEffectivePermissions({ role: session.role, permissions: row.permissions })),
+      roleId: row.role_id || null,
+      roleSlug: row.role_slug || session.role,
+      workspaceLabel: row.role_workspace_label || null,
+      permissions: Array.from(resolveEffectivePermissions({
+        role: session.role,
+        roleSlug: row.role_slug,
+        permissions: row.permissions,
+        rolePermissions: Array.isArray(row.role_permissions) ? row.role_permissions : null,
+      })),
       status: row.status,
       must_change_password: effectiveMustChangePassword,
       onboarding_required: onboardingRequired,
@@ -294,6 +321,7 @@ export async function POST(req: NextRequest) {
     const res = NextResponse.json({
       success: true,
       user: safeUser,
+      featureFlags: getFeatureFlags(),
       mustChangePassword: effectiveMustChangePassword,
       onboardingRequired,
       onboardingStatus,

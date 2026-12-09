@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { toast } from "sonner";
+import dynamic from "next/dynamic";
+import { notify } from "../lib/notify";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Underline from "@tiptap/extension-underline";
@@ -80,6 +81,7 @@ import {
   Settings,
   ShieldAlert,
   FileEdit,
+  Megaphone,
 } from "lucide-react";
 import { useRegisterModuleRefresh, useSystemRefresh } from "../contexts/SystemRefreshContext";
 
@@ -151,8 +153,13 @@ import {
   User,
   Vendor,
 } from "../lib/types";
-import { hasPermission, normalizeRole } from "../lib/permissions";
+import { canAccessCampaigns, hasPermission, normalizeRole } from "../lib/permissions";
 import { exportElementsToPdfBase64 } from "../lib/pdf-export";
+
+const LazyMailCampaignsView = dynamic(() => import("./MailCampaignsView"), {
+  ssr: false,
+  loading: () => <div className="p-6 text-xs text-[#525252] dark:text-[#B5B5B5]">Loading aMail Campaigns...</div>,
+});
 import {
   buildPOPdfName,
   buildPIPdfName,
@@ -211,6 +218,7 @@ export interface MailComposeSeed {
   quotation?: Quotation;
   documentType?: "Quotation" | "Proforma Invoice" | "Tax Invoice" | "Purchase Order" | "General";
   autoAttachDoc?: "quotation" | "pi" | "ti" | "po";
+  attachments?: PendingAttachment[];
 }
 
 interface MailCenterProps {
@@ -226,6 +234,7 @@ interface MailCenterProps {
   recoveredMailPayload?: { tabs?: any[]; activeComposeTabId?: string | null; omittedAttachmentNames?: string[] } | null;
   onComposeRecoveryChange?: (payload: { tabs: any[]; activeComposeTabId: string | null } | null) => void;
   onClearRecoveredMail?: () => void;
+  enableCampaigns?: boolean;
 }
 
 interface PendingAttachment {
@@ -262,8 +271,10 @@ export default function MailCenter({
   recoveredMailPayload,
   onComposeRecoveryChange,
   onClearRecoveredMail,
+  enableCampaigns = false,
 }: MailCenterProps) {
   const isDark = theme === "dark";
+  const showCampaignsTab = enableCampaigns && canAccessCampaigns(currentUser);
   const { selectedFY } = useFinancialYear();
   const fyFilteredQuotations = useMemo(() => {
     if (selectedFY === "ALL") return quotations;
@@ -379,7 +390,7 @@ export default function MailCenter({
   const [composeMoreOpen, setComposeMoreOpen] = useState(false);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [activeTab, setActiveTab] = useState<
-    "compose" | "inbox" | "drafts" | "history" | "templates" | "signatures"
+    "compose" | "inbox" | "drafts" | "history" | "templates" | "signatures" | "campaigns"
   >("inbox");
   const [loading, setLoading] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
@@ -421,7 +432,11 @@ export default function MailCenter({
   const suppressEditorUpdateRef = useRef(false);
   const hadDirtyComposeRef = useRef(false);
   const [attachingStatus, setAttachingStatus] = useState("");
-  const [statusBanner, setStatusBanner] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const setStatusBanner = useCallback((b: { type: "success" | "error"; text: string } | null) => {
+    if (!b) return;
+    if (b.type === "success") notify.success(b.text);
+    else notify.error(b.text);
+  }, []);
   const [recipientSearch, setRecipientSearch] = useState("");
   const [showRecipientPicker, setShowRecipientPicker] = useState(false);
 
@@ -788,9 +803,7 @@ export default function MailCenter({
         }
       }
       if (composeTabs.length >= MAX_COMPOSE_TABS) {
-        toast.error(`Maximum ${MAX_COMPOSE_TABS} compose tabs allowed. Please send or close an open draft first.`, {
-          duration: 3000,
-        });
+        notify.error(`Maximum ${MAX_COMPOSE_TABS} compose tabs allowed. Please send or close an open draft first.`);
         return null;
       }
       const newTab = buildFreshTab(overrides);
@@ -832,7 +845,7 @@ export default function MailCenter({
       const target = composeTabs.find((t) => t.tabId === targetTabId);
       if (!target) return;
       if (!force && target.sending) {
-        toast.error("Cannot close a compose tab while its email is being sent.", { duration: 2500 });
+        notify.error("Cannot close a compose tab while its email is being sent.");
         return;
       }
       if (!force && isComposeTabDirty(target)) {
@@ -1097,6 +1110,7 @@ export default function MailCenter({
       subject: composeSeed.subject || "",
       bodyHtml: composeSeed.bodyHtml !== undefined ? composeSeed.bodyHtml : DEFAULT_COMPOSE_BODY,
       bodyDirty: false,
+      attachments: Array.isArray(composeSeed.attachments) ? composeSeed.attachments : [],
     });
     if (created && composeSeed.autoAttachDoc) {
       void attachErpDocument(composeSeed.autoAttachDoc, composeSeed.quotation || currentQuote, created.tabId);
@@ -1448,7 +1462,7 @@ export default function MailCenter({
       }
 
       setStatusBanner(null);
-      toast.success("Email sent successfully.", { duration: 2000 });
+      notify.success("Email sent successfully.");
       void fetchMailData();
       if (activeMailbox?.id) void loadFolders(activeMailbox.id, true);
       setRefreshNonce((n) => n + 1);
@@ -1550,7 +1564,7 @@ export default function MailCenter({
             ? prev.map((d) => (String(d.id) === savedId ? { ...d, ...savedDraftItem } : d))
             : [savedDraftItem, ...prev];
         });
-        toast.success("Draft saved successfully.", { duration: 2000 });
+        notify.success("Draft saved successfully.");
         void fetchMailData();
       } else {
         updateComposeTab(tid, { savingDraft: false });
@@ -1635,13 +1649,13 @@ export default function MailCenter({
           selectionFrom: selectedText ? from : undefined,
           selectionTo: selectedText ? to : undefined,
         });
-        toast.info("Draft changed while AI was running — review suggestion below.", { duration: 2500 });
+        notify.info("Draft changed while AI was running — review suggestion below.");
         return;
       }
 
       const improved = String(data.improvedText || "").trim();
       if (!improved || data.unchanged || improved === originalText.trim()) {
-        toast.info("No changes needed — your draft already looks good.", { duration: 2000 });
+        notify.info("No changes needed — your draft already looks good.");
         return;
       }
 
@@ -1667,7 +1681,7 @@ export default function MailCenter({
           : data.providerUsed === "languagetool"
           ? "LanguageTool"
           : "Local B2B Engine";
-      toast.success(`Email polished (${providerLabel}).`, { duration: 2000 });
+      notify.success(`Email polished (${providerLabel}).`);
     } catch (err: any) {
       if (err?.name !== "AbortError") {
         setStatusBanner({ type: "error", text: "AI Polish request failed. Original text preserved." });
@@ -1789,6 +1803,8 @@ export default function MailCenter({
       ? "ERP Sent History"
       : activeTab === "templates"
       ? "Templates"
+      : activeTab === "campaigns"
+      ? "aMail Campaigns"
       : "Signatures";
 
   const handleOpenBlankCompose = () => {
@@ -2353,6 +2369,7 @@ export default function MailCenter({
                     { id: "history", label: `ERP Sent History (${history.length})`, icon: Clock },
                     { id: "templates", label: `ERP Templates (${templates.length})`, icon: FileText },
                     { id: "signatures", label: `Signatures (${signatures.length})`, icon: PenTool },
+                    ...(showCampaignsTab ? [{ id: "campaigns" as const, label: "aMail Campaigns", icon: Megaphone }] : []),
                   ] as const
                 ).map((item) => {
                   const Icon = item.icon;
@@ -2421,35 +2438,6 @@ export default function MailCenter({
               </div>
             </div>
           </div>
-        </div>
-      )}
-
-      {statusBanner && (
-        <div
-          role="alert"
-          data-testid="mail-status-banner"
-          className={`px-3 py-2.5 rounded-lg text-xs flex items-center justify-between gap-2 border ${
-            statusBanner.type === "success"
-              ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400"
-              : "bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-400"
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            {statusBanner.type === "success" ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-            ) : (
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-            )}
-            <span className="min-w-0 break-words">{statusBanner.text}</span>
-          </div>
-          <button
-            type="button"
-            aria-label="Dismiss message"
-            onClick={() => setStatusBanner(null)}
-            className="p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 shrink-0 cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
         </div>
       )}
 
@@ -2664,6 +2652,7 @@ export default function MailCenter({
                   { id: "history", label: `ERP Sent History (${history.length})`, short: "ERP Sent History", icon: Clock },
                   { id: "templates", label: `ERP Templates (${templates.length})`, short: "Templates", icon: FileText },
                   { id: "signatures", label: `Signatures (${signatures.length})`, short: "Signatures", icon: PenTool },
+                  ...(showCampaignsTab ? [{ id: "campaigns" as const, label: "aMail Campaigns", short: "Campaigns", icon: Megaphone }] : []),
                 ] as const
               ).map((item) => {
                 const Icon = item.icon;
@@ -3931,6 +3920,26 @@ export default function MailCenter({
           mailboxes={mailboxes}
           activeMailboxId={activeMailbox?.id || ""}
           onSaved={fetchMailData}
+        />
+      )}
+
+      {activeTab === "campaigns" && showCampaignsTab && (
+        <LazyMailCampaignsView
+          theme={theme}
+          currentUser={currentUser}
+          onEmailReport={(info) => {
+            openNewComposeTab({
+              documentType: "General",
+              toChips: [],
+              ccChips: parseEmailList(zohoStatus?.defaultCc),
+              showCc: false,
+              subject: `${info.title} (${info.reportRef}) - ${info.periodLabel}`,
+              bodyHtml: `<p>Dear Team,</p><p>Please review the Campaign Performance Report <strong>${info.title}</strong> (Reference: <code>${info.reportRef}</code>) covering <strong>${info.periodLabel}</strong>.</p><p>Generated in AVEN360 ERP.</p>`,
+              bodyDirty: false,
+              attachments: info.pdfAttachment ? [info.pdfAttachment] : [],
+            });
+            setActiveTab("compose");
+          }}
         />
       )}
         </div>

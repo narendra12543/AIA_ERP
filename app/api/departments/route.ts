@@ -50,10 +50,25 @@ export async function GET(req: NextRequest) {
        ORDER BY ds.name ASC`,
       []
     );
+    const empRes = await query(
+      `SELECT u.id, u.name, u.email, u.role, u.status, u.department_id, u.designation_id, u.reporting_manager_id,
+              u.offboarded_at, r.name AS role_name, d.name AS department_name, ds.name AS designation_name,
+              mgr.name AS manager_name, mgr.email AS manager_email
+       FROM users u
+       LEFT JOIN roles r ON r.id = u.role_id
+       LEFT JOIN departments d ON d.id = u.department_id
+       LEFT JOIN designations ds ON ds.id = u.designation_id
+       LEFT JOIN users mgr ON mgr.id = u.reporting_manager_id
+       WHERE u.offboarded_at IS NULL
+       ORDER BY u.name ASC
+       LIMIT 250`,
+      []
+    ).catch(() => null);
 
     return NextResponse.json({
       departments: deptRes?.rows || [],
       designations: desigRes?.rows || [],
+      employees: empRes?.rows || [],
       templates: DEPARTMENT_TEMPLATES,
     });
   } catch (err: any) {

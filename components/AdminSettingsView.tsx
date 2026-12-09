@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import dynamic from "next/dynamic";
+import { notify } from "../lib/notify";
 import {
   Settings,
   Mail,
@@ -17,9 +19,16 @@ import {
   AlertTriangle,
   Building2,
   RefreshCw,
+  Share2,
 } from "lucide-react";
 import { CompanyInfo, User } from "../lib/types";
-import { getAuthorizedAdminSections, hasPermission, type AdminSectionId } from "../lib/permissions";
+import {
+  getAuthorizedAdminSections,
+  hasPermission,
+  isCanonicalAdminSubject,
+  resolveRoleWorkspaceLabel,
+  type AdminSectionId,
+} from "../lib/permissions";
 import { useRegisterModuleRefresh } from "../contexts/SystemRefreshContext";
 import { normalizeRecipientInput } from "../lib/email-sanitizer";
 import SecurityCenterSection from "./SecurityCenterSection";
@@ -29,10 +38,15 @@ import CompanyProfilesManager from "./CompanyProfilesManager";
 import { PageHeader } from "./ui/page-header";
 import { AVEN_SURFACES } from "../lib/design-system";
 
+const LazyIntegrationsSection = dynamic(() => import("./AdminIntegrationsSection"), { ssr: false });
+const LazyReportDialog = dynamic(() => import("./ReportExportShareDialog"), { ssr: false });
+
 interface AdminSettingsViewProps {
   theme: "dark" | "light";
   currentUser: User;
   company: CompanyInfo;
+  enableReporting?: boolean;
+  onEmailReport?: (info: { title: string; reportRef: string; periodLabel: string }) => void;
   onCompanyProfilesChanged?: () => void;
   onOpenUserManagement: () => void;
   onOpenAuditLogs: () => void;
@@ -61,6 +75,8 @@ export default function AdminSettingsView({
   theme,
   currentUser,
   company,
+  enableReporting = true,
+  onEmailReport,
   onCompanyProfilesChanged,
   onOpenUserManagement,
   onOpenAuditLogs,
@@ -71,6 +87,13 @@ export default function AdminSettingsView({
   onClearRecoveredAdmin,
 }: AdminSettingsViewProps) {
   const isDark = theme === "dark";
+  const [reportDialogOpen, setReportDialogOpen] = useState(false);
+  const canOpenAdminReports =
+    Boolean(enableReporting) &&
+    (hasPermission(currentUser, "audit_logs.view") || hasPermission(currentUser, "users.manage")) &&
+    (hasPermission(currentUser, "reports.view") ||
+      hasPermission(currentUser, "reports.export") ||
+      isCanonicalAdminSubject(currentUser));
   const authorizedSections = React.useMemo(
     () => getAuthorizedAdminSections(currentUser),
     [currentUser]
@@ -88,7 +111,11 @@ export default function AdminSettingsView({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [banner, setBanner] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const setBanner = (b: { type: "success" | "error"; text: string } | null) => {
+    if (!b) return;
+    if (b.type === "success") notify.success(b.text);
+    else notify.error(b.text);
+  };
   const [testRecipient, setTestRecipient] = useState("");
 
   const [smtp, setSmtp] = useState({
@@ -393,25 +420,43 @@ export default function AdminSettingsView({
     );
   }
 
+  const isAdminTitle = isCanonicalAdminSubject(currentUser);
+  const workspaceLabel = resolveRoleWorkspaceLabel(currentUser);
   return (
     <div className="p-3 sm:p-4 md:p-6 space-y-5 max-w-[1400px] mx-auto w-full min-w-0 overflow-x-hidden">
       {/* Header */}
       <div className={`${AVEN_SURFACES.card} p-3 sm:p-4`}>
         <PageHeader
-          title="aAdmin — Integration & Security Settings"
-          description={`Signed in as ${currentUser.email} · Encrypted server-side configuration`}
+          title={`${workspaceLabel} — ${isAdminTitle ? "Integration & Security Settings" : "Authorized Management Settings"}`}
+          description={`Signed in as ${currentUser.email} · Role-scoped server-authorized controls`}
           icon={<Settings className="w-4 h-4" />}
           actions={
-            canReadSettingsApi ? (
-              <button
-                onClick={loadSettings}
-                disabled={loading}
-                className={`h-[44px] md:h-[36px] px-3 rounded-[6px] border text-[13px] font-medium flex items-center gap-1.5 cursor-pointer ${
-                  isDark ? "border-[#363636] bg-[#181818] hover:bg-[#222222] text-[#FFFFFF]" : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
-                }`}
-              >
-                <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} /> Refresh
-              </button>
+            (canReadSettingsApi || canOpenAdminReports) ? (
+              <div className="flex items-center gap-2">
+                {canOpenAdminReports && (
+                  <button
+                    type="button"
+                    data-testid="admin-report-export-btn"
+                    onClick={() => setReportDialogOpen(true)}
+                    className={`h-[44px] md:h-[36px] px-3 rounded-[6px] border text-[12px] font-medium flex items-center gap-1.5 cursor-pointer ${
+                      isDark ? "border-[#363636] bg-[#181818] hover:bg-[#222222] text-[#FFFFFF]" : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
+                    }`}
+                  >
+                    <Share2 className="w-3.5 h-3.5" /> Export &amp; Share
+                  </button>
+                )}
+                {canReadSettingsApi && (
+                  <button
+                    onClick={loadSettings}
+                    disabled={loading}
+                    className={`h-[44px] md:h-[36px] px-3 rounded-[6px] border text-[13px] font-medium flex items-center gap-1.5 cursor-pointer ${
+                      isDark ? "border-[#363636] bg-[#181818] hover:bg-[#222222] text-[#FFFFFF]" : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
+                    }`}
+                  >
+                    <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} /> Refresh
+                  </button>
+                )}
+              </div>
             ) : undefined
           }
         />
@@ -424,6 +469,7 @@ export default function AdminSettingsView({
             { id: "smtp", label: "Mail Integration", icon: Mail },
             { id: "ai", label: "AI Assistant", icon: Sparkles },
             { id: "infra", label: "Database & Cloudinary", icon: Database },
+            { id: "integrations", label: "Integrations & Jobs", icon: Cloud },
             { id: "company", label: "Company Profile", icon: Building2 },
             { id: "security", label: "Security & Access", icon: ShieldCheck },
             { id: "roles", label: "Roles & Permissions", icon: Users },
@@ -451,23 +497,6 @@ export default function AdminSettingsView({
           );
         })}
       </div>
-
-      {banner && (
-        <div
-          className={`p-3 rounded-lg text-xs flex items-center gap-2 border ${
-            banner.type === "success"
-              ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
-              : "bg-rose-500/10 border-rose-500/30 text-rose-400"
-          }`}
-        >
-          {banner.type === "success" ? (
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-          ) : (
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-          )}
-          <span>{banner.text}</span>
-        </div>
-      )}
 
       {/* 1. ZOHO MAIL OAUTH ACCOUNTS & RBAC */}
       {activeSection === "smtp" && authorizedSections.includes("smtp") && (
@@ -691,12 +720,37 @@ export default function AdminSettingsView({
         </div>
       )}
 
+      {activeSection === "integrations" && authorizedSections.includes("integrations") && (
+        <LazyIntegrationsSection
+          theme={theme}
+          canManageSecurity={hasPermission(currentUser, "security.manage")}
+          canManageGoogle={hasPermission(currentUser, "calendar.google_admin") || hasPermission(currentUser, "security.manage")}
+          canManageMarketing={hasPermission(currentUser, "mail.manage_accounts") || hasPermission(currentUser, "security.manage")}
+        />
+      )}
+
       {activeSection === "roles" && authorizedSections.includes("roles") && (
         <AdminRolesAndOrgSection theme={theme} mode="roles" />
       )}
 
       {activeSection === "org" && authorizedSections.includes("org") && (
         <AdminRolesAndOrgSection theme={theme} mode="departments" />
+      )}
+
+      {reportDialogOpen && (
+        <LazyReportDialog
+          isOpen={reportDialogOpen}
+          onClose={() => setReportDialogOpen(false)}
+          theme={theme}
+          currentUser={currentUser}
+          module="admin"
+          reportOptions={[
+            { value: "access_audit_report", label: "Security & Role Access Governance Report" },
+            { value: "user_security_inventory", label: "User Security, MFA & Passkey Posture Report" },
+          ]}
+          defaultReportType="access_audit_report"
+          onEmailReport={onEmailReport}
+        />
       )}
     </div>
   );

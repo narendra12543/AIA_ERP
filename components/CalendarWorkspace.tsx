@@ -1,0 +1,874 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import dynamic from "next/dynamic";
+import { notify } from "../lib/notify";
+import {
+  Calendar as CalendarIcon,
+  Check,
+  Clock,
+  ExternalLink,
+  MapPin,
+  Plus,
+  RefreshCw,
+  Repeat,
+  Share2,
+  Users,
+  Video,
+  X,
+} from "lucide-react";
+import type { User } from "../lib/types";
+import { hasPermission } from "../lib/permissions";
+
+const LazyReportDialog = dynamic(() => import("./ReportExportShareDialog"), { ssr: false });
+
+interface FollowUpItem {
+  id: string;
+  task: string;
+  assigneeName: string;
+  dueDate: string;
+  done: boolean;
+}
+
+interface CalendarWorkspaceProps {
+  theme: "dark" | "light";
+  currentUser: User;
+  directoryUsers: Array<{ id: string; name: string; email: string; role: string }>;
+  onOpenConnectConv?: (convId: string) => void;
+  onEmailReport?: (info: { title: string; reportRef: string; periodLabel: string; pdfAttachment?: any }) => void;
+}
+
+export default function CalendarWorkspace({
+  theme,
+  currentUser,
+  directoryUsers,
+  onEmailReport,
+}: CalendarWorkspaceProps) {
+  const isDark = theme === "dark";
+  const cardCls = isDark ? "bg-[#101010] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]";
+  const subCls = isDark ? "bg-[#181818] border-[#363636]" : "bg-[#F5F5F5] border-[#DADADA]";
+  const inputCls = isDark ? "bg-[#080808] border-[#363636] text-[#FFFFFF] placeholder-[#B5B5B5]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808] placeholder-[#525252]";
+  const mutedCls = isDark ? "text-[#B5B5B5]" : "text-[#525252]";
+
+  const canCreate = hasPermission(currentUser, "calendar.create");
+  const canManageAll = hasPermission(currentUser, "calendar.manage");
+
+  const [viewMode, setViewMode] = useState<"agenda" | "day" | "week" | "month">("agenda");
+  const [scope, setScope] = useState<"personal" | "department" | "company">("personal");
+  const [anchorDate, setAnchorDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [meetings, setMeetings] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const setBanner = (b: { type: "ok" | "err"; text: string } | null) => {
+    if (!b) return;
+    if (b.type === "ok") notify.success(b.text);
+    else notify.error(b.text);
+  };
+  const [selectedMeeting, setSelectedMeeting] = useState<any | null>(null);
+
+  // Create form state
+  const [createOpen, setCreateOpen] = useState(false);
+  const [title, setTitle] = useState("");
+  const [meetingType, setMeetingType] = useState<"online" | "physical" | "hybrid">("online");
+  const [dateStr, setDateStr] = useState(() => new Date().toISOString().slice(0, 10));
+  const [startTime, setStartTime] = useState("10:00");
+  const [endTime, setEndTime] = useState("10:45");
+  const [location, setLocation] = useState("");
+  const [manualMeetLink, setManualMeetLink] = useState("");
+  const [agenda, setAgenda] = useState("");
+  const [recurrenceRule, setRecurrenceRule] = useState("");
+  const [inviteDepartmentId, setInviteDepartmentId] = useState("");
+  const [inviteGroupId, setInviteGroupId] = useState("");
+  const [reminderMinutes, setReminderMinutes] = useState<number[]>([15]);
+  const [inviteTargets, setInviteTargets] = useState<{ departments: any[]; groups: any[] }>({ departments: [], groups: [] });
+  const [selectedParticipantIds, setSelectedParticipantIds] = useState<string[]>([]);
+  const [externalEmails, setExternalEmails] = useState("");
+  const [conflicts, setConflicts] = useState<any[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  // Notes, Decisions & Structured Follow-Ups on selected meeting
+  const [notesDraft, setNotesDraft] = useState("");
+  const [decisionsDraft, setDecisionsDraft] = useState("");
+  const [followUpsDraft, setFollowUpsDraft] = useState<FollowUpItem[]>([]);
+  const [newFollowUpTask, setNewFollowUpTask] = useState("");
+  const [newFollowUpAssignee, setNewFollowUpAssignee] = useState("");
+  const [newFollowUpDue, setNewFollowUpDue] = useState("");
+  const [rescheduleOpen, setRescheduleOpen] = useState(false);
+  const [reschedDate, setReschedDate] = useState("");
+  const [reschedStart, setReschedStart] = useState("11:00");
+  const [reschedEnd, setReschedEnd] = useState("11:45");
+  const [reportDialogOpen, setReportDialogOpen] = useState(false);
+
+  const loadMeetings = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [mRes, tRes] = await Promise.all([
+        fetch(`/api/calendar?scope=${encodeURIComponent(scope)}`, { cache: "no-store" }),
+        fetch(`/api/calendar?mode=invite_targets`, { cache: "no-store" }),
+      ]);
+      if (mRes.ok) {
+        const json = await mRes.json();
+        setMeetings(Array.isArray(json.meetings) ? json.meetings : []);
+      }
+      if (tRes.ok) {
+        const tj = await tRes.json();
+        setInviteTargets({
+          departments: Array.isArray(tj.departments) ? tj.departments : [],
+          groups: Array.isArray(tj.groups) ? tj.groups : [],
+        });
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [scope]);
+
+  useEffect(() => {
+    void loadMeetings();
+  }, [loadMeetings]);
+
+  // Conflict check whenever date/time/participants change while creating
+  useEffect(() => {
+    if (!createOpen || selectedParticipantIds.length === 0 || !dateStr || !startTime || !endTime) {
+      setConflicts([]);
+      return;
+    }
+    const startIso = `${dateStr}T${startTime}:00+05:30`;
+    const endIso = `${dateStr}T${endTime}:00+05:30`;
+    const ctrl = new AbortController();
+    fetch(
+      `/api/calendar?mode=conflicts&startAt=${encodeURIComponent(startIso)}&endAt=${encodeURIComponent(endIso)}&userIds=${encodeURIComponent(selectedParticipantIds.join(","))}`,
+      { signal: ctrl.signal }
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (j?.conflicts) setConflicts(j.conflicts);
+      })
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [createOpen, selectedParticipantIds, dateStr, startTime, endTime]);
+
+  const filteredMeetings = useMemo(() => {
+    const expanded: any[] = [];
+    const base = new Date(`${anchorDate}T00:00:00`);
+    for (const m of meetings) {
+      expanded.push(m);
+      if (m.status === "scheduled" && (m.recurrence_rule === "WEEKLY" || m.recurrence_rule === "MONTHLY")) {
+        const origStart = new Date(m.start_at);
+        const origEnd = new Date(m.end_at);
+        const stepCount = m.recurrence_rule === "WEEKLY" ? 8 : 3;
+        for (let k = 1; k <= stepCount; k++) {
+          const ns = new Date(origStart);
+          const ne = new Date(origEnd);
+          if (m.recurrence_rule === "WEEKLY") {
+            ns.setDate(ns.getDate() + k * 7);
+            ne.setDate(ne.getDate() + k * 7);
+          } else {
+            ns.setMonth(ns.getMonth() + k);
+            ne.setMonth(ne.getMonth() + k);
+          }
+          expanded.push({
+            ...m,
+            id: `${m.id}__occ_${k}`,
+            parentMeetingId: m.id,
+            start_at: ns.toISOString(),
+            end_at: ne.toISOString(),
+            isRecurrenceOccurrence: true,
+          });
+        }
+      }
+    }
+
+    if (viewMode === "agenda") return expanded.filter((m) => !m.isRecurrenceOccurrence);
+    return expanded.filter((m) => {
+      const mDate = new Date(m.start_at);
+      if (viewMode === "day") {
+        return mDate.toISOString().slice(0, 10) === anchorDate;
+      }
+      if (viewMode === "week") {
+        const diffDays = (mDate.getTime() - base.getTime()) / 86400000;
+        return diffDays >= -1 && diffDays <= 7;
+      }
+      return mDate.getMonth() === base.getMonth() && mDate.getFullYear() === base.getFullYear();
+    });
+  }, [meetings, viewMode, anchorDate]);
+
+  async function handleCreateMeeting(e: React.FormEvent) {
+    e.preventDefault();
+    if (!title.trim()) return;
+    setBusy(true);
+    setBanner(null);
+    try {
+      const startAt = `${dateStr}T${startTime}:00+05:30`;
+      const endAt = `${dateStr}T${endTime}:00+05:30`;
+      const extList = externalEmails
+        .split(/[,;\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const res = await fetch("/api/calendar", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: title.trim(),
+          meetingType,
+          startAt,
+          endAt,
+          timezone: "Asia/Kolkata",
+          location: location.trim(),
+          manualMeetLink: manualMeetLink.trim(),
+          agenda: agenda.trim(),
+          recurrenceRule,
+          reminderMinutes,
+          inviteDepartmentId: inviteDepartmentId || undefined,
+          inviteGroupId: inviteGroupId || undefined,
+          participantIds: selectedParticipantIds,
+          externalInvites: extList,
+          idempotencyKey: `ui_${currentUser.id}_${dateStr}_${startTime}_${title.trim().slice(0, 24)}`,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setBanner({ type: "err", text: json.error || "Failed to schedule meeting." });
+        return;
+      }
+      setCreateOpen(false);
+      setTitle("");
+      setAgenda("");
+      setManualMeetLink("");
+      setLocation("");
+      setInviteDepartmentId("");
+      setInviteGroupId("");
+      setReminderMinutes([15]);
+      setSelectedParticipantIds([]);
+      setBanner({
+        type: "ok",
+        text:
+          json.sync?.status === "synced"
+            ? "Meeting scheduled and synchronized with Google Calendar."
+            : json.sync?.status === "sync_failed"
+            ? `Meeting scheduled locally (Google sync failed: ${json.sync?.error || "error"}; manual/location preserved).`
+            : "Meeting scheduled in Asia/Kolkata (IST).",
+      });
+      await loadMeetings();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRsvp(meetingId: string, rsvpStatus: "accepted" | "declined" | "tentative") {
+    const res = await fetch("/api/calendar", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "rsvp", meetingId, rsvpStatus }),
+    });
+    if (res.ok) {
+      await loadMeetings();
+    }
+  }
+
+  async function handleSaveNotes(meetingId: string) {
+    setBusy(true);
+    try {
+      const res = await fetch("/api/calendar", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "update_notes",
+          meetingId,
+          notesText: notesDraft,
+          decisionsText: decisionsDraft,
+          followUpActions: followUpsDraft,
+        }),
+      });
+      if (res.ok) {
+        setBanner({ type: "ok", text: "Meeting notes, decisions & follow-ups saved." });
+        await loadMeetings();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRescheduleMeeting(meetingId: string) {
+    if (!reschedDate || !reschedStart || !reschedEnd) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/calendar", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "reschedule",
+          meetingId,
+          startAt: `${reschedDate}T${reschedStart}:00+05:30`,
+          endAt: `${reschedDate}T${reschedEnd}:00+05:30`,
+        }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setRescheduleOpen(false);
+        setBanner({ type: "ok", text: "Meeting rescheduled and attendees notified." });
+        await loadMeetings();
+      } else {
+        setBanner({ type: "err", text: j.error || "Failed to reschedule meeting." });
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRetryGoogleSync(meetingId: string) {
+    setBusy(true);
+    try {
+      const res = await fetch("/api/calendar", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "retry_google_sync", meetingId }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (res.ok && j.success) {
+        setBanner({ type: "ok", text: "Synchronized with Google Calendar & Meet." });
+      } else {
+        setBanner({ type: "err", text: j.sync?.error || j.error || "Google Calendar sync still unavailable." });
+      }
+      await loadMeetings();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCancelMeeting(meetingId: string) {
+    setBusy(true);
+    try {
+      const res = await fetch("/api/calendar", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "cancel", meetingId }),
+      });
+      if (res.ok) {
+        setSelectedMeeting(null);
+        await loadMeetings();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-3 min-w-0">
+      {/* Toolbar */}
+      <div className={`border rounded-[6px] p-3 flex flex-wrap items-center justify-between gap-2 ${cardCls}`}>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(["agenda", "day", "week", "month"] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              onClick={() => setViewMode(m)}
+              className={`h-[30px] px-2.5 rounded-[5px] border text-[12px] font-medium capitalize cursor-pointer ${
+                viewMode === m
+                  ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] border-[#080808] dark:border-[#FFFFFF]"
+                  : `${subCls} ${mutedCls}`
+              }`}
+            >
+              {m}
+            </button>
+          ))}
+          <select
+            value={scope}
+            onChange={(e) => setScope(e.target.value as any)}
+            className={`h-[30px] px-2 rounded-[5px] border text-[12px] ${inputCls}`}
+          >
+            <option value="personal">Personal Calendar</option>
+            <option value="department">Department Calendar</option>
+            {canManageAll && <option value="company">Company Calendar</option>}
+          </select>
+          <input
+            type="date"
+            value={anchorDate}
+            onChange={(e) => setAnchorDate(e.target.value)}
+            className={`h-[30px] px-2 rounded-[5px] border text-[12px] ${inputCls}`}
+          />
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => void loadMeetings()}
+            className={`h-[30px] px-2.5 rounded-[5px] border text-[12px] inline-flex items-center gap-1 cursor-pointer ${subCls}`}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
+          </button>
+          {(hasPermission(currentUser, "reports.view") || hasPermission(currentUser, "reports.export")) && (
+            <button
+              type="button"
+              onClick={() => setReportDialogOpen(true)}
+              className={`h-[30px] px-2.5 rounded-[5px] border text-[12px] inline-flex items-center gap-1 cursor-pointer ${subCls}`}
+            >
+              <Share2 className="w-3.5 h-3.5" /> Export &amp; Share
+            </button>
+          )}
+          {canCreate && (
+            <button
+              type="button"
+              data-testid="calendar-new-meeting-btn"
+              onClick={() => setCreateOpen((v) => !v)}
+              className="h-[30px] px-3 rounded-[5px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" /> Schedule Meeting
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Schedule Form */}
+      {createOpen && (
+        <form onSubmit={handleCreateMeeting} className={`border rounded-[6px] p-3.5 space-y-3 ${cardCls}`}>
+          <div className="flex items-center justify-between">
+            <h4 className="text-[13px] font-semibold flex items-center gap-1.5">
+              <CalendarIcon className="w-4 h-4" /> New Meeting (IST · Asia/Kolkata)
+            </h4>
+            <button type="button" onClick={() => setCreateOpen(false)} className={`p-1 cursor-pointer ${mutedCls}`}>
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-[12px]">
+            <label className="sm:col-span-2 space-y-1">
+              <span className={`text-[11px] ${mutedCls}`}>Meeting Title *</span>
+              <input
+                type="text"
+                required
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="e.g. Weekly Operations & Dispatch Sync"
+                className={`w-full h-8 px-2.5 rounded-[5px] border text-[12px] ${inputCls}`}
+              />
+            </label>
+            <label className="space-y-1">
+              <span className={`text-[11px] ${mutedCls}`}>Format</span>
+              <select
+                value={meetingType}
+                onChange={(e) => setMeetingType(e.target.value as any)}
+                className={`w-full h-8 px-2 rounded-[5px] border text-[12px] ${inputCls}`}
+              >
+                <option value="online">Online (Google Meet / Link)</option>
+                <option value="physical">Physical Location</option>
+                <option value="hybrid">Hybrid (Room + Meet)</option>
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className={`text-[11px] ${mutedCls}`}>Recurrence</span>
+              <select
+                value={recurrenceRule}
+                onChange={(e) => setRecurrenceRule(e.target.value)}
+                className={`w-full h-8 px-2 rounded-[5px] border text-[12px] ${inputCls}`}
+              >
+                <option value="">One-time</option>
+                <option value="WEEKLY">Weekly</option>
+                <option value="MONTHLY">Monthly</option>
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className={`text-[11px] ${mutedCls}`}>Date</span>
+              <input type="date" value={dateStr} onChange={(e) => setDateStr(e.target.value)} className={`w-full h-8 px-2 rounded-[5px] border text-[12px] ${inputCls}`} />
+            </label>
+            <label className="space-y-1">
+              <span className={`text-[11px] ${mutedCls}`}>Start (IST)</span>
+              <input type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)} className={`w-full h-8 px-2 rounded-[5px] border text-[12px] ${inputCls}`} />
+            </label>
+            <label className="space-y-1">
+              <span className={`text-[11px] ${mutedCls}`}>End (IST)</span>
+              <input type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} className={`w-full h-8 px-2 rounded-[5px] border text-[12px] ${inputCls}`} />
+            </label>
+            <label className="space-y-1">
+              <span className={`text-[11px] ${mutedCls}`}>Location / Room</span>
+              <input type="text" value={location} onChange={(e) => setLocation(e.target.value)} placeholder="Conference Room / Client Site" className={`w-full h-8 px-2 rounded-[5px] border text-[12px] ${inputCls}`} />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[12px]">
+            <label className="space-y-1">
+              <span className={`text-[11px] ${mutedCls}`}>Manual Google Meet Link Fallback (Optional)</span>
+              <input type="url" value={manualMeetLink} onChange={(e) => setManualMeetLink(e.target.value)} placeholder="https://meet.google.com/..." className={`w-full h-8 px-2.5 rounded-[5px] border text-[12px] ${inputCls}`} />
+            </label>
+            <label className="space-y-1">
+              <span className={`text-[11px] ${mutedCls}`}>External Invitees (comma separated)</span>
+              <input type="text" value={externalEmails} onChange={(e) => setExternalEmails(e.target.value)} placeholder="client@example.com" className={`w-full h-8 px-2.5 rounded-[5px] border text-[12px] ${inputCls}`} />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[12px]">
+            <label className="space-y-1">
+              <span className={`text-[11px] ${mutedCls}`}>Invite Department</span>
+              <select
+                value={inviteDepartmentId}
+                onChange={(e) => setInviteDepartmentId(e.target.value)}
+                className={`w-full h-8 px-2 rounded-[5px] border text-[12px] ${inputCls}`}
+              >
+                <option value="">None</option>
+                {inviteTargets.departments.map((d) => (
+                  <option key={d.id} value={d.id}>{d.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className={`text-[11px] ${mutedCls}`}>Invite aConnect Group / Channel</span>
+              <select
+                value={inviteGroupId}
+                onChange={(e) => setInviteGroupId(e.target.value)}
+                className={`w-full h-8 px-2 rounded-[5px] border text-[12px] ${inputCls}`}
+              >
+                <option value="">None</option>
+                {inviteTargets.groups.map((g) => (
+                  <option key={g.id} value={g.id}>{g.name}</option>
+                ))}
+              </select>
+            </label>
+            <div className="space-y-1">
+              <span className={`text-[11px] block ${mutedCls}`}>Reminders (Before Start)</span>
+              <div className="flex flex-wrap gap-1.5 pt-0.5">
+                {[5, 15, 30, 60].map((mins) => {
+                  const active = reminderMinutes.includes(mins);
+                  return (
+                    <button
+                      key={mins}
+                      type="button"
+                      onClick={() =>
+                        setReminderMinutes((prev) =>
+                          prev.includes(mins) ? prev.filter((x) => x !== mins) : [...prev, mins]
+                        )
+                      }
+                      className={`h-7 px-2 rounded border text-[11px] cursor-pointer ${
+                        active ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808]" : subCls
+                      }`}
+                    >
+                      {mins}m
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <span className={`text-[11px] ${mutedCls}`}>Invite ERP Employees ({selectedParticipantIds.length} selected)</span>
+            <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto p-2 rounded border border-[#DADADA] dark:border-[#363636]">
+              {directoryUsers
+                .filter((u) => u.id !== currentUser.id)
+                .map((u) => {
+                  const sel = selectedParticipantIds.includes(u.id);
+                  return (
+                    <button
+                      key={u.id}
+                      type="button"
+                      onClick={() =>
+                        setSelectedParticipantIds((prev) =>
+                          prev.includes(u.id) ? prev.filter((x) => x !== u.id) : [...prev, u.id]
+                        )
+                      }
+                      className={`px-2 py-0.5 rounded border text-[11px] cursor-pointer ${
+                        sel
+                          ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808]"
+                          : `${subCls} ${mutedCls}`
+                      }`}
+                    >
+                      {u.name}
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
+
+          {conflicts.length > 0 && (
+            <div className="p-2 rounded border border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-500">
+              Scheduling Conflict Warning: {conflicts.map((c) => `${c.user_name} (${c.title})`).join(", ")}
+            </div>
+          )}
+
+          <label className="block space-y-1">
+            <span className={`text-[11px] ${mutedCls}`}>Agenda / Notes</span>
+            <textarea rows={2} value={agenda} onChange={(e) => setAgenda(e.target.value)} className={`w-full p-2 rounded-[5px] border text-[12px] ${inputCls}`} />
+          </label>
+
+          <div className="flex justify-end gap-2">
+            <button type="submit" disabled={busy || !title.trim()} className="h-[30px] px-3.5 rounded-[5px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium cursor-pointer disabled:opacity-50">
+              {busy ? "Scheduling..." : "Confirm & Notify"}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Meetings List */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+        <div className="lg:col-span-2 space-y-2">
+          {filteredMeetings.length === 0 ? (
+            <div className={`border rounded-[6px] p-6 text-center text-[12px] ${cardCls} ${mutedCls}`}>
+              No meetings found for this view and period.
+            </div>
+          ) : (
+            filteredMeetings.map((m) => {
+              const myPart = Array.isArray(m.participants)
+                ? m.participants.find((p: any) => p.userId === currentUser.id)
+                : null;
+              const startDisp = new Date(m.start_at).toLocaleString("en-IN", {
+                timeZone: "Asia/Kolkata",
+                day: "2-digit",
+                month: "short",
+                hour: "2-digit",
+                minute: "2-digit",
+              });
+              const meetHref = m.meet_link || m.manual_meet_link;
+              return (
+                <div
+                  key={m.id}
+                  onClick={() => {
+                    const realId = m.parentMeetingId || m.id;
+                    const baseMtg = meetings.find((x) => x.id === realId) || m;
+                    setSelectedMeeting(baseMtg);
+                    setNotesDraft(baseMtg.notes_text || "");
+                    setDecisionsDraft(baseMtg.decisions_text || "");
+                    setFollowUpsDraft(Array.isArray(baseMtg.follow_up_actions) ? baseMtg.follow_up_actions : []);
+                    setRescheduleOpen(false);
+                    setReschedDate(new Date(baseMtg.start_at).toISOString().slice(0, 10));
+                  }}
+                  className={`border rounded-[6px] p-3 space-y-2 cursor-pointer transition-colors ${
+                    selectedMeeting?.id === m.id ? "border-[#080808] dark:border-[#FFFFFF]" : ""
+                  } ${cardCls}`}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[13px] font-semibold truncate">{m.title}</span>
+                        {m.recurrence_rule && (
+                          <span className={`text-[10px] px-1.5 py-0.5 rounded border inline-flex items-center gap-0.5 ${subCls}`}>
+                            <Repeat className="w-2.5 h-2.5" /> {m.recurrence_rule}
+                          </span>
+                        )}
+                        <span className={`text-[10px] px-1.5 py-0.5 rounded border uppercase ${subCls}`}>
+                          {m.status}
+                        </span>
+                      </div>
+                      <div className={`text-[11px] mt-0.5 flex flex-wrap items-center gap-3 ${mutedCls}`}>
+                        <span className="inline-flex items-center gap-1"><Clock className="w-3 h-3" /> {startDisp} IST</span>
+                        <span className="inline-flex items-center gap-1"><Users className="w-3 h-3" /> {m.participants?.length || 1} attendees</span>
+                        {m.location && <span className="inline-flex items-center gap-1"><MapPin className="w-3 h-3" /> {m.location}</span>}
+                      </div>
+                    </div>
+                    {meetHref && m.status !== "cancelled" && (
+                      <a
+                        href={meetHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) => e.stopPropagation()}
+                        className="h-[28px] px-2.5 rounded-[5px] border border-[#D4D4D8] dark:border-[#38383D] text-[11px] font-medium inline-flex items-center gap-1 shrink-0"
+                      >
+                        <Video className="w-3 h-3" /> Join Meet <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+
+                  {myPart && m.organizer_user_id !== currentUser.id && m.status === "scheduled" && (
+                    <div className="flex items-center gap-1.5 pt-1" onClick={(e) => e.stopPropagation()}>
+                      <span className={`text-[11px] mr-1 ${mutedCls}`}>RSVP ({myPart.rsvpStatus}):</span>
+                      {(["accepted", "tentative", "declined"] as const).map((rv) => (
+                        <button
+                          key={rv}
+                          type="button"
+                          onClick={() => void handleRsvp(m.id, rv)}
+                          className={`h-[26px] px-2 rounded border text-[11px] capitalize cursor-pointer ${
+                            myPart.rsvpStatus === rv
+                              ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808]"
+                              : subCls
+                          }`}
+                        >
+                          {rv}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {/* Meeting Notes & Actions Panel */}
+        <div className={`border rounded-[6px] p-3.5 space-y-3 h-fit ${cardCls}`}>
+          {selectedMeeting ? (
+            <>
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-[13px] font-semibold truncate">{selectedMeeting.title}</h4>
+                <span className={`text-[10px] px-1.5 py-0.5 rounded border ${subCls}`}>
+                  {selectedMeeting.google_sync_status}
+                </span>
+              </div>
+              {selectedMeeting.agenda && (
+                <div className={`p-2 rounded border text-[11px] whitespace-pre-wrap ${subCls}`}>
+                  <strong>Agenda:</strong> {selectedMeeting.agenda}
+                </div>
+              )}
+              <div className="space-y-1.5">
+                <label className="block space-y-1">
+                  <span className={`text-[11px] ${mutedCls}`}>Meeting Notes</span>
+                  <textarea rows={3} value={notesDraft} onChange={(e) => setNotesDraft(e.target.value)} className={`w-full p-2 rounded border text-[12px] ${inputCls}`} />
+                </label>
+                <label className="block space-y-1">
+                  <span className={`text-[11px] ${mutedCls}`}>Decisions</span>
+                  <textarea rows={2} value={decisionsDraft} onChange={(e) => setDecisionsDraft(e.target.value)} className={`w-full p-2 rounded border text-[12px] ${inputCls}`} />
+                </label>
+
+                {/* Structured Assigned Follow-Up Actions */}
+                <div className={`p-2 rounded border space-y-2 ${subCls}`}>
+                  <span className={`text-[11px] font-semibold block ${mutedCls}`}>Assigned Follow-Up Actions ({followUpsDraft.length})</span>
+                  {followUpsDraft.map((fu) => (
+                    <div key={fu.id} className="flex items-center justify-between gap-2 text-[11px]">
+                      <label className="flex items-center gap-1.5 cursor-pointer min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={fu.done}
+                          onChange={() =>
+                            setFollowUpsDraft((prev) =>
+                              prev.map((x) => (x.id === fu.id ? { ...x, done: !x.done } : x))
+                            )
+                          }
+                        />
+                        <span className={fu.done ? "line-through opacity-60 truncate" : "truncate"}>{fu.task}</span>
+                      </label>
+                      <span className={`text-[10px] shrink-0 ${mutedCls}`}>
+                        {fu.assigneeName}{fu.dueDate ? ` · ${fu.dueDate}` : ""}
+                      </span>
+                    </div>
+                  ))}
+                  {(selectedMeeting.organizer_user_id === currentUser.id || canManageAll) && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 pt-1">
+                      <input
+                        type="text"
+                        value={newFollowUpTask}
+                        onChange={(e) => setNewFollowUpTask(e.target.value)}
+                        placeholder="Follow-up action..."
+                        className={`sm:col-span-3 h-7 px-2 rounded border text-[11px] ${inputCls}`}
+                      />
+                      <select
+                        value={newFollowUpAssignee}
+                        onChange={(e) => setNewFollowUpAssignee(e.target.value)}
+                        className={`h-7 px-1.5 rounded border text-[11px] ${inputCls}`}
+                      >
+                        <option value="">Assignee</option>
+                        {directoryUsers.map((u) => (
+                          <option key={u.id} value={u.name}>{u.name}</option>
+                        ))}
+                      </select>
+                      <input
+                        type="date"
+                        value={newFollowUpDue}
+                        onChange={(e) => setNewFollowUpDue(e.target.value)}
+                        className={`h-7 px-1.5 rounded border text-[11px] ${inputCls}`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!newFollowUpTask.trim()) return;
+                          setFollowUpsDraft((prev) => [
+                            ...prev,
+                            {
+                              id: `fu_${Date.now()}`,
+                              task: newFollowUpTask.trim(),
+                              assigneeName: newFollowUpAssignee || currentUser.name,
+                              dueDate: newFollowUpDue,
+                              done: false,
+                            },
+                          ]);
+                          setNewFollowUpTask("");
+                        }}
+                        className={`h-7 px-2 rounded border text-[11px] cursor-pointer ${cardCls}`}
+                      >
+                        + Add Action
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {(selectedMeeting.organizer_user_id === currentUser.id || canManageAll) && (
+                  <div className="space-y-2 pt-1">
+                    {rescheduleOpen && selectedMeeting.status !== "cancelled" && (
+                      <div className={`p-2 rounded border space-y-1.5 ${subCls}`}>
+                        <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+                          <input type="date" value={reschedDate} onChange={(e) => setReschedDate(e.target.value)} className={`h-7 px-1 rounded border ${inputCls}`} />
+                          <input type="time" value={reschedStart} onChange={(e) => setReschedStart(e.target.value)} className={`h-7 px-1 rounded border ${inputCls}`} />
+                          <input type="time" value={reschedEnd} onChange={(e) => setReschedEnd(e.target.value)} className={`h-7 px-1 rounded border ${inputCls}`} />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleRescheduleMeeting(selectedMeeting.id)}
+                          disabled={busy}
+                          className="w-full h-7 rounded bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[11px] font-medium cursor-pointer"
+                        >
+                          Apply Reschedule
+                        </button>
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      {selectedMeeting.status !== "cancelled" && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleCancelMeeting(selectedMeeting.id)}
+                            disabled={busy}
+                            className="h-[28px] px-2 rounded border border-rose-500/40 text-rose-500 text-[11px] cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRescheduleOpen((v) => !v)}
+                            className={`h-[28px] px-2 rounded border text-[11px] cursor-pointer ${subCls}`}
+                          >
+                            Reschedule
+                          </button>
+                        </>
+                      )}
+                      {selectedMeeting.google_sync_status === "sync_failed" && (
+                        <button
+                          type="button"
+                          onClick={() => void handleRetryGoogleSync(selectedMeeting.id)}
+                          disabled={busy}
+                          className={`h-[28px] px-2 rounded border text-[11px] cursor-pointer ${subCls}`}
+                        >
+                          Retry Sync
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveNotes(selectedMeeting.id)}
+                        disabled={busy}
+                        className="h-[28px] px-3 rounded bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer ml-auto"
+                      >
+                        <Check className="w-3 h-3" /> Save Notes
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </>
+          ) : (
+            <p className={`text-[12px] ${mutedCls}`}>
+              Select a meeting to inspect agenda, Google Meet sync status, attendees, and record decisions.
+            </p>
+          )}
+        </div>
+      </div>
+
+      {reportDialogOpen && (
+        <LazyReportDialog
+          isOpen={reportDialogOpen}
+          onClose={() => setReportDialogOpen(false)}
+          theme={theme}
+          currentUser={currentUser}
+          module="connect"
+          reportOptions={[
+            { value: "meetings_schedule", label: "Meetings & Collaboration Schedule Report" },
+          ]}
+          defaultReportType="meetings_schedule"
+          onEmailReport={onEmailReport}
+        />
+      )}
+    </div>
+  );
+}

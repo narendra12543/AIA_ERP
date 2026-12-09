@@ -2,7 +2,8 @@
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import dynamic from "next/dynamic";
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, Share2 } from "lucide-react";
+import { notify } from "../lib/notify";
 import Sidebar, { AppView } from "../components/Sidebar";
 import Header from "../components/Header";
 import RecordPresenceBanner from "../components/RecordPresenceBanner";
@@ -38,6 +39,7 @@ const PurchaseOrdersWorkspace = dynamic(() => import("../components/PurchaseOrde
 const FinanceOperationsView = dynamic(() => import("../components/FinanceOperationsView"), { loading: WorkspaceFallback });
 const StaffPortalView = dynamic(() => import("../components/StaffPortalView"), { loading: WorkspaceFallback });
 const MailCenter = dynamic(() => import("../components/MailCenter"), { loading: WorkspaceFallback });
+const ConnectWorkspace = dynamic(() => import("../components/ConnectWorkspace"), { loading: WorkspaceFallback });
 const AdminSettingsView = dynamic(() => import("../components/AdminSettingsView"), { loading: WorkspaceFallback });
 const PersonalSettingsWorkspace = dynamic(() => import("../components/PersonalSettingsWorkspace"), { loading: WorkspaceFallback });
 const UserManagementModal = dynamic(() => import("../components/UserManagementModal"), { ssr: false });
@@ -45,9 +47,13 @@ const VendorManagementModal = dynamic(() => import("../components/VendorManageme
 const PasswordChangeModal = dynamic(() => import("../components/PasswordChangeModal"), { ssr: false });
 const AuditLogsModal = dynamic(() => import("../components/AuditLogsModal"), { ssr: false });
 const OnboardingSecurityWizard = dynamic(() => import("../components/OnboardingSecurityWizard"), { ssr: false });
+const ReportExportShareDialog = dynamic(() => import("../components/ReportExportShareDialog"), { ssr: false });
+const DocShareToConnectModal = dynamic(() => import("../components/DocShareToConnectModal"), { ssr: false });
 import { CompanyInfo, CompanyProfile, PurchaseOrder as POType, Quotation, SpecProfile, User, Vendor } from "../lib/types";
+import type { EnterpriseFeatureFlags } from "../lib/feature-flags";
 import {
   canAccessAdminWorkspace,
+  canAccessConnect,
   canAccessErpView,
   canAccessFinance,
   canAccessMail,
@@ -58,6 +64,7 @@ import {
   getDefaultAuthorizedView,
   hasPermission,
   normalizeRole,
+  resolveRoleWorkspaceLabel,
 } from "../lib/permissions";
 import { initialData } from "../lib/mock-data";
 import { initialVendors } from "../lib/sample-data";
@@ -151,10 +158,19 @@ export default function Home() {
   const [onboardingRequired, setOnboardingRequired] = useState<boolean>(false);
   const [passwordExpiresAt, setPasswordExpiresAt] = useState<string | null>(null);
   const [isPasskeyExpiryExempt, setIsPasskeyExpiryExempt] = useState<boolean>(false);
+  const [featureFlags, setFeatureFlags] = useState<EnterpriseFeatureFlags>({
+    aconnect: false,
+    amailCampaigns: false,
+    acalendar: false,
+    managementReporting: false,
+    backgroundJobs: false,
+  });
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState<boolean>(false);
   const [personalSettingsSection, setPersonalSettingsSection] = useState<PersonalSettingsSection>("profile");
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
   const [isAuditLogsOpen, setIsAuditLogsOpen] = useState(false);
+  const [quoteReportDialogOpen, setQuoteReportDialogOpen] = useState(false);
+  const [quoteShareDocKind, setQuoteShareDocKind] = useState<"quotation" | "pi" | "ti" | null>(null);
   const [users, setUsers] = useState<User[]>(initialData.users);
   const [mailSeed, setMailSeed] = useState<MailComposeSeed | null>(null);
   const [mailOauthFeedback, setMailOauthFeedback] = useState<{ status: string; message: string } | null>(null);
@@ -199,6 +215,17 @@ export default function Home() {
       setCurrentView(getDefaultAuthorizedView(currentUser));
     }
   }, [currentUser, currentView, mustChangePassword, onboardingRequired]);
+
+  // Compact once-per-session 3-second password expiry reminder (respecting verified Passkey exemption)
+  useEffect(() => {
+    if (!currentUser || mustChangePassword || onboardingRequired || isPasskeyExpiryExempt) return;
+    if (!passwordExpiresAt) return;
+    const daysRemaining = Math.ceil((new Date(passwordExpiresAt).getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+    if (daysRemaining >= 0 && daysRemaining <= 5) {
+      const sessionScope = `${currentUser.id}_${sessionExpiresAt || passwordExpiresAt}`;
+      notify.passwordExpiryReminder(daysRemaining, sessionScope);
+    }
+  }, [currentUser, mustChangePassword, onboardingRequired, isPasskeyExpiryExempt, passwordExpiresAt, sessionExpiresAt]);
   const [quoteConflict, setQuoteConflict] = useState<{
     message: string;
     localQuote: Quotation;
@@ -212,7 +239,6 @@ export default function Home() {
 
   // Automatic Server-Backed Workspace Recovery State
   const [draftSaveStatus, setDraftSaveStatus] = useState<DraftSaveStatus>("idle");
-  const [draftLastSavedAt, setDraftLastSavedAt] = useState<string | null>(null);
   const [draftStatusDetail, setDraftStatusDetail] = useState<string | null>(null);
   const [pendingRecoverySnapshots, setPendingRecoverySnapshots] = useState<RecoverySnapshotRecord[]>([]);
   const [recoveredMailPayload, setRecoveredMailPayload] = useState<any | null>(null);
@@ -223,10 +249,28 @@ export default function Home() {
   const recoverySchedulerRef = useRef<WorkspaceRecoveryScheduler | null>(null);
 
   if (!recoverySchedulerRef.current) {
-    recoverySchedulerRef.current = new WorkspaceRecoveryScheduler((status, savedAt, detail) => {
-      setDraftSaveStatus(status);
-      setDraftLastSavedAt(savedAt);
-      setDraftStatusDetail(detail ?? null);
+    recoverySchedulerRef.current = new WorkspaceRecoveryScheduler((status, _savedAt, detail) => {
+      // Keep healthy background autosaves ("saving" / "saved") silent with zero persistent layout bar.
+      // Surface only actionable failure states (3s toast + persistent inline warning to prevent data loss).
+      if (status === "error" || status === "offline" || status === "partial") {
+        const msg =
+          detail ||
+          (status === "offline"
+            ? "Offline — workspace draft pending sync"
+            : status === "partial"
+              ? "Draft text saved; oversized attachment(s) omitted"
+              : "Draft sync warning — retrying");
+        setDraftSaveStatus(status);
+        setDraftStatusDetail(msg);
+        if (status === "partial") {
+          notify.warning(msg, { dedupeKey: `draft_partial_${msg}` });
+        } else {
+          notify.error(msg, { dedupeKey: `draft_err_${status}` });
+        }
+      } else {
+        setDraftSaveStatus((prev) => (prev === "idle" ? prev : "idle"));
+        setDraftStatusDetail((prev) => (prev === null ? prev : null));
+      }
     });
   }
 
@@ -318,8 +362,7 @@ export default function Home() {
     status: "Draft",
   });
 
-  // PDF Export Status
-  const [exportStatus, setExportStatus] = useState<string>("");
+  // PDF / Transient Status Refs (routed through global compact notify system)
   const loadPersistentInFlightRef = useRef<Promise<void> | null>(null);
   const quotesLoadedRef = useRef<boolean>(false);
   const vendorsLoadedRef = useRef<boolean>(false);
@@ -625,6 +668,7 @@ export default function Home() {
               .then((data) => {
                 if (data && data.authenticated && data.user) {
                   setCurrentUser(data.user);
+                  if (data.featureFlags) setFeatureFlags(data.featureFlags);
                   setMustChangePassword(Boolean(data.mustChangePassword));
                   const needsOnb = Boolean(data.onboardingRequired || data.user?.onboarding_required);
                   setOnboardingRequired(needsOnb);
@@ -1058,8 +1102,7 @@ export default function Home() {
     setQuotations([revisedQuote, ...quotations]);
     setCurrentQuote(revisedQuote);
     quoteDirtyRef.current = false;
-    setExportStatus(`Created Revision: ${revisedQuote.quotation_no}`);
-    setTimeout(() => setExportStatus(""), 4000);
+    notify.success(`Created Revision: ${revisedQuote.quotation_no}`);
   }
 
   // ============================================================
@@ -1082,18 +1125,15 @@ export default function Home() {
       return;
     }
 
-    setExportStatus(`Preparing ${fileName}...`);
+    notify.info(`Preparing ${fileName}...`, { dedupeKey: `pdf_prep_${fileName}` });
     const success = await exportElementsToPdf({
       fileName,
       elements: [p1, p2],
-      onProgress: (msg) => setExportStatus(msg),
+      onProgress: (msg) => notify.info(msg, { dedupeKey: `pdf_prog_${fileName}` }),
     });
 
     if (success) {
-      setExportStatus(`Saved ${fileName} successfully!`);
-      setTimeout(() => setExportStatus(""), 4000);
-    } else {
-      setTimeout(() => setExportStatus(""), 2000);
+      notify.success(`Saved ${fileName} successfully!`, { dedupeKey: `pdf_done_${fileName}` });
     }
   }
 
@@ -1111,18 +1151,15 @@ export default function Home() {
       return;
     }
 
-    setExportStatus(`Preparing ${fileName}...`);
+    notify.info(`Preparing ${fileName}...`, { dedupeKey: `pdf_prep_${fileName}` });
     const success = await exportElementsToPdf({
       fileName,
       elements: [pi],
-      onProgress: (msg) => setExportStatus(msg),
+      onProgress: (msg) => notify.info(msg, { dedupeKey: `pdf_prog_${fileName}` }),
     });
 
     if (success) {
-      setExportStatus(`Saved ${fileName} successfully!`);
-      setTimeout(() => setExportStatus(""), 4000);
-    } else {
-      setTimeout(() => setExportStatus(""), 2000);
+      notify.success(`Saved ${fileName} successfully!`, { dedupeKey: `pdf_done_${fileName}` });
     }
   }
 
@@ -1157,18 +1194,15 @@ export default function Home() {
       return;
     }
 
-    setExportStatus(`Preparing ${fileName}...`);
+    notify.info(`Preparing ${fileName}...`, { dedupeKey: `pdf_prep_${fileName}` });
     const success = await exportElementsToPdf({
       fileName,
       elements: [ti],
-      onProgress: (msg) => setExportStatus(msg),
+      onProgress: (msg) => notify.info(msg, { dedupeKey: `pdf_prog_${fileName}` }),
     });
 
     if (success) {
-      setExportStatus(`Saved ${fileName} successfully!`);
-      setTimeout(() => setExportStatus(""), 4000);
-    } else {
-      setTimeout(() => setExportStatus(""), 2000);
+      notify.success(`Saved ${fileName} successfully!`, { dedupeKey: `pdf_done_${fileName}` });
     }
   }
 
@@ -1185,18 +1219,15 @@ export default function Home() {
       return;
     }
 
-    setExportStatus(`Preparing ${fileName}...`);
+    notify.info(`Preparing ${fileName}...`, { dedupeKey: `pdf_prep_${fileName}` });
     const success = await exportElementsToPdf({
       fileName,
       elements: [po],
-      onProgress: (msg) => setExportStatus(msg),
+      onProgress: (msg) => notify.info(msg, { dedupeKey: `pdf_prog_${fileName}` }),
     });
 
     if (success) {
-      setExportStatus(`Saved ${fileName} successfully!`);
-      setTimeout(() => setExportStatus(""), 4000);
-    } else {
-      setTimeout(() => setExportStatus(""), 2000);
+      notify.success(`Saved ${fileName} successfully!`, { dedupeKey: `pdf_done_${fileName}` });
     }
   }
 
@@ -1294,9 +1325,11 @@ export default function Home() {
       onboardingRequired?: boolean;
       passwordExpiresAt?: string | null;
       passkeyExpiryExempt?: boolean;
+      featureFlags?: EnterpriseFeatureFlags;
     }
   ) {
     setCurrentUser(user);
+    if (sessionInfo?.featureFlags) setFeatureFlags(sessionInfo.featureFlags);
     const nextDefaultView = defaultViewForRole(user);
     setCurrentView(nextDefaultView);
     const forcedChange = Boolean(sessionInfo?.mustChangePassword || user.must_change_password);
@@ -1344,7 +1377,6 @@ export default function Home() {
     setDraftStatusDetail(null);
     setShowPreExpiryNotice(false);
     setDraftSaveStatus("idle");
-    setDraftLastSavedAt(null);
     setCurrentUser(null);
     setSessionExpiresAt(null);
     setMustChangePassword(false);
@@ -1678,15 +1710,6 @@ export default function Home() {
     );
   }
 
-  const daysUntilPasswordExpiry = passwordExpiresAt
-    ? Math.ceil((new Date(passwordExpiresAt).getTime() - Date.now()) / (1000 * 60 * 60 * 24))
-    : null;
-  const showPasswordExpiryBanner =
-    !isPasskeyExpiryExempt &&
-    daysUntilPasswordExpiry !== null &&
-    daysUntilPasswordExpiry <= 5 &&
-    daysUntilPasswordExpiry >= 0;
-
   const canExportPdf = hasPermission(currentUser, "quotations.export");
   const canSendEmail = hasPermission(currentUser, "mail.send");
   const canDeleteQuotation = hasPermission(currentUser, "quotations.delete");
@@ -1700,9 +1723,12 @@ export default function Home() {
   const canOpenPersonalSettings = canAccessPersonalSettings(currentUser);
   const defaultAuthorizedView = getDefaultAuthorizedView(currentUser);
 
-  const effectiveView: AppView = canAccessErpView(currentUser, currentView)
-    ? currentView
-    : defaultAuthorizedView;
+  const effectiveView: AppView =
+    currentView === "connect" && (!featureFlags.aconnect || !canAccessConnect(currentUser))
+      ? defaultAuthorizedView
+      : canAccessErpView(currentUser, currentView)
+      ? currentView
+      : defaultAuthorizedView;
 
   function navigateWithUnsavedGuard(targetView: AppView) {
     if (!canAccessErpView(currentUser, targetView)) {
@@ -1763,6 +1789,17 @@ export default function Home() {
     setCurrentView("mail");
   }
 
+  function openMailForReport(info: { title: string; reportRef: string; periodLabel: string; pdfAttachment?: any }) {
+    setMailSeed({
+      to: "",
+      subject: `${info.title} (${info.reportRef}) - ${info.periodLabel}`,
+      bodyHtml: `<p>Dear Team,</p><p>Please review the generated management report <strong>${info.title}</strong> (Reference: <code>${info.reportRef}</code>) covering <strong>${info.periodLabel}</strong>.</p><p>Generated in AVEN360 ERP.</p>`,
+      documentType: "General",
+      attachments: info.pdfAttachment ? [info.pdfAttachment] : undefined,
+    });
+    setCurrentView("mail");
+  }
+
   return (
     <FinancialYearProvider>
       <SystemRefreshProvider onRefreshCore={handleGlobalCoreRefresh}>
@@ -1807,6 +1844,7 @@ export default function Home() {
           onOpen={() => setMobileMenuOpen(true)}
           onClose={() => setMobileMenuOpen(false)}
           onOpenVendorManagement={() => setIsVendorModalOpen(true)}
+          enableConnect={featureFlags.aconnect}
         />
 
         {/* Main App Content (Fixed Header + Independently Scrollable Workspace) */}
@@ -1844,8 +1882,10 @@ export default function Home() {
                 ? canonicalRole === "Store" ? "aStore" : "aExpense"
                 : effectiveView === "mail"
                 ? "aMail"
+                : effectiveView === "connect"
+                ? "aConnect"
                 : effectiveView === "settings"
-                ? "aAdmin"
+                ? resolveRoleWorkspaceLabel(currentUser)
                 : effectiveView === "personal_settings"
                 ? "aSettings"
                 : "aQuote"
@@ -1861,8 +1901,10 @@ export default function Home() {
                 ? "Quick expense claims, approvals & reimbursements"
                 : effectiveView === "mail"
                 ? "Integrated Zoho SMTP, templates & AI assistant"
+                : effectiveView === "connect"
+                ? "Internal messaging, channels, calendar & report requests"
                 : effectiveView === "settings"
-                ? "Encrypted SMTP, AI Assistant, storage & security"
+                ? "Role-authorized configuration, profiles & governance"
                 : effectiveView === "personal_settings"
                 ? "Personal profile, security, devices & preferences"
                 : "Proposals and scope estimates"
@@ -1884,6 +1926,7 @@ export default function Home() {
             }}
             onToggleMobileMenu={() => setMobileMenuOpen((prev) => !prev)}
             onLogout={handleLogout}
+            onNavigateView={(v) => navigateWithUnsavedGuard(v as AppView)}
           />
 
           <div
@@ -1894,25 +1937,6 @@ export default function Home() {
                 : "overflow-y-auto overscroll-y-contain touch-pan-y"
             }`}
           >
-
-          {/* Password Expiry Reminder Banner (<= 5 days remaining) */}
-          {showPasswordExpiryBanner && (
-            <div className="mx-3 sm:mx-6 mt-3 px-4 py-2.5 rounded-[8px] bg-amber-500/10 border border-amber-500/40 text-amber-700 dark:text-amber-300 text-[12px] leading-[18px] flex flex-col sm:flex-row sm:items-center justify-between gap-2 no-print">
-              <span>
-                <strong className="font-semibold">Password Expiry Reminder:</strong> Your password expires in{" "}
-                <strong className="font-semibold">
-                  {daysUntilPasswordExpiry} day{daysUntilPasswordExpiry === 1 ? "" : "s"}
-                </strong>
-                . Update it early to avoid interruption.
-              </span>
-              <button
-                onClick={() => setIsChangePasswordOpen(true)}
-                className="px-3 py-1 rounded-[6px] bg-amber-500 text-zinc-950 font-medium text-[12px] cursor-pointer self-start sm:self-auto"
-              >
-                Change Password
-              </button>
-            </div>
-          )}
 
           {/* 5-Minute Inactivity Session Warning Banner */}
           {showSessionWarning && (
@@ -1949,19 +1973,23 @@ export default function Home() {
             </div>
           )}
 
-          {/* Subtle Auto-Draft Status Pill (only shown when active/offline/error) */}
-          {draftSaveStatus !== "idle" && (
-            <div className="mx-3 sm:mx-6 mt-2 flex justify-end no-print" aria-live="polite">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border border-[#DADADA] dark:border-[#363636] bg-[#FFFFFF] dark:bg-[#101010] text-[10px] text-[#525252] dark:text-[#B5B5B5]">
-                {draftSaveStatus === "saving"
-                  ? "Saving workspace draft…"
-                  : draftSaveStatus === "saved"
-                    ? `Draft protected${draftLastSavedAt ? ` · ${new Date(draftLastSavedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}`
+          {/* Inline Draft Protection Failure Alert (rendered ONLY on error/offline/partial to prevent data loss) */}
+          {(draftSaveStatus === "error" || draftSaveStatus === "offline" || draftSaveStatus === "partial") && (
+            <div
+              data-testid="draft-error-banner"
+              role="alert"
+              className="mx-3 sm:mx-6 mt-3 px-4 py-2 rounded-[8px] bg-rose-500/10 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-[12px] leading-[18px] flex items-center gap-2 no-print"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>
+                <strong className="font-semibold">
+                  {draftSaveStatus === "offline"
+                    ? "Offline — Draft Pending Sync:"
                     : draftSaveStatus === "partial"
-                      ? draftStatusDetail || "Draft text saved; oversized attachment(s) omitted"
-                      : draftSaveStatus === "offline"
-                        ? draftStatusDetail || "Offline — draft pending sync"
-                        : draftStatusDetail || "Draft sync warning — retrying"}
+                      ? "Draft Partially Saved:"
+                      : "Draft Protection Warning:"}
+                </strong>{" "}
+                {draftStatusDetail || "Unable to sync workspace draft — save your record directly."}
               </span>
             </div>
           )}
@@ -2045,8 +2073,13 @@ export default function Home() {
                         }, 300);
                       }
                     }
+                    const count = pendingRecoverySnapshots.length;
                     setPendingRecoverySnapshots([]);
                     if (targetView) setCurrentView(targetView);
+                    notify.success(
+                      `Recovered ${count} workspace draft${count > 1 ? "s" : ""}.`,
+                      { dedupeKey: "workspace_draft_recovered" }
+                    );
                   }}
                   className="px-3.5 py-1.5 rounded-[6px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] font-semibold text-xs cursor-pointer"
                 >
@@ -2141,6 +2174,8 @@ export default function Home() {
                 theme={theme}
                 vendors={vendors}
                 currentUser={currentUser}
+                enableReporting={featureFlags.managementReporting}
+                onEmailReport={openMailForReport}
                 canExportPdf={canExportPdf}
                 canSendEmail={canSendEmail}
                 canDeleteQuotation={canDeleteQuotation}
@@ -2180,6 +2215,12 @@ export default function Home() {
                 allQuotations={quotations}
                 currentQuote={currentQuote}
                 poData={workspacePoData}
+                onCompanyProfilesChanged={refreshCompanyProfiles}
+                onOpenUserManagement={() => {
+                  refreshUsers();
+                  setIsUserModalOpen(true);
+                }}
+                onOpenAuditLogs={() => setIsAuditLogsOpen(true)}
                 setPoData={(updater) => {
                   setWorkspacePoData((prev) => {
                     const next = typeof updater === "function" ? updater(prev) : updater;
@@ -2210,6 +2251,8 @@ export default function Home() {
                   });
                   setCurrentView("mail");
                 }}
+                enableReporting={featureFlags.managementReporting}
+                onEmailReport={openMailForReport}
               />
             </div>
           ) : effectiveView === "finance" && canViewFinance ? (
@@ -2218,6 +2261,8 @@ export default function Home() {
                 currentUser={currentUser}
                 quotations={quotations}
                 theme={theme}
+                enableReporting={featureFlags.managementReporting}
+                onEmailReport={openMailForReport}
                 recoveredFinancePayload={recoveredFinancePayload}
                 onClearRecoveredFinance={handleClearRecoveredFinance}
                 onFinanceRecoveryChange={handleFinanceRecoveryChange}
@@ -2236,6 +2281,8 @@ export default function Home() {
               <StaffPortalView
                 currentUser={currentUser}
                 theme={theme}
+                enableReporting={featureFlags.managementReporting}
+                onEmailReport={openMailForReport}
                 activeTab={staffTab}
                 onTabChange={(t) => setStaffTab(t)}
                 recoveredExpensePayload={recoveredExpensePayload}
@@ -2248,6 +2295,7 @@ export default function Home() {
               <MailCenter
                 theme={theme}
                 currentUser={currentUser}
+                enableCampaigns={featureFlags.amailCampaigns}
                 company={mailSeed?.autoAttachDoc === "po" ? effectivePoCompany : effectiveQuoteCompany}
                 quotations={quotations}
                 currentQuote={currentQuote}
@@ -2264,12 +2312,28 @@ export default function Home() {
                 }
               />
             </div>
+          ) : effectiveView === "connect" && featureFlags.aconnect ? (
+            <div className="w-full min-w-0 max-w-full flex-1 flex flex-col">
+              <ConnectWorkspace
+                theme={theme}
+                currentUser={currentUser}
+                enableCalendar={featureFlags.acalendar}
+                onEmailReport={openMailForReport}
+                onNavigateModule={(v) => {
+                  if (v === "overview" || v === "quotation" || v === "purchase_orders" || v === "finance" || v === "staff_portal" || v === "mail" || v === "settings" || v === "personal_settings") {
+                    navigateWithUnsavedGuard(v as AppView);
+                  }
+                }}
+              />
+            </div>
           ) : effectiveView === "settings" && canOpenAdmin ? (
             <div className="w-full min-w-0 max-w-full flex-1 flex flex-col">
               <AdminSettingsView
                 theme={theme}
                 currentUser={currentUser}
                 company={company}
+                enableReporting={featureFlags.managementReporting}
+                onEmailReport={openMailForReport}
                 onCompanyProfilesChanged={refreshCompanyProfiles}
                 recoveredAdminPayload={recoveredAdminPayload}
                 onClearRecoveredAdmin={handleClearRecoveredAdmin}
@@ -2426,17 +2490,123 @@ export default function Home() {
                   }}
                 />
               )}
+              {(featureFlags.managementReporting || featureFlags.aconnect) && (
+                <div className="no-print mx-3 sm:mx-5 mb-4 flex flex-wrap items-center justify-end gap-2">
+                  {featureFlags.aconnect &&
+                    canExportPdf &&
+                    hasPermission(currentUser, "connect.message") && (
+                      <>
+                        <button
+                          type="button"
+                          data-testid="share-quote-connect-btn"
+                          onClick={() => setQuoteShareDocKind("quotation")}
+                          className={`inline-flex items-center gap-1.5 h-[30px] px-3 rounded-[6px] border text-[12px] font-medium cursor-pointer ${
+                            theme === "dark"
+                              ? "border-[#363636] bg-[#141414] hover:bg-[#1E1E1E] text-[#FFFFFF]"
+                              : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
+                          }`}
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                          <span>Share Quote &rarr; aConnect</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="share-pi-connect-btn"
+                          onClick={() => setQuoteShareDocKind("pi")}
+                          className={`inline-flex items-center gap-1.5 h-[30px] px-3 rounded-[6px] border text-[12px] font-medium cursor-pointer ${
+                            theme === "dark"
+                              ? "border-[#363636] bg-[#141414] hover:bg-[#1E1E1E] text-[#FFFFFF]"
+                              : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
+                          }`}
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                          <span>Share PI &rarr; aConnect</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="share-ti-connect-btn"
+                          onClick={() => setQuoteShareDocKind("ti")}
+                          className={`inline-flex items-center gap-1.5 h-[30px] px-3 rounded-[6px] border text-[12px] font-medium cursor-pointer ${
+                            theme === "dark"
+                              ? "border-[#363636] bg-[#141414] hover:bg-[#1E1E1E] text-[#FFFFFF]"
+                              : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
+                          }`}
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                          <span>Share TI &rarr; aConnect</span>
+                        </button>
+                      </>
+                    )}
+                  {featureFlags.managementReporting &&
+                    (hasPermission(currentUser, "reports.view") ||
+                      hasPermission(currentUser, "reports.export") ||
+                      hasPermission(currentUser, "quotations.export")) && (
+                      <button
+                        type="button"
+                        data-testid="quotation-report-export-btn"
+                        onClick={() => setQuoteReportDialogOpen(true)}
+                        className={`inline-flex items-center gap-1.5 h-[30px] px-3 rounded-[6px] border text-[12px] font-medium cursor-pointer ${
+                          theme === "dark"
+                            ? "border-[#363636] bg-[#141414] hover:bg-[#1E1E1E] text-[#FFFFFF]"
+                            : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
+                        }`}
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        <span>Export &amp; Share Quotation Register</span>
+                      </button>
+                    )}
+                </div>
+              )}
+              {quoteShareDocKind && (
+                <DocShareToConnectModal
+                  isOpen={Boolean(quoteShareDocKind)}
+                  onClose={() => setQuoteShareDocKind(null)}
+                  theme={theme}
+                  docKind={quoteShareDocKind}
+                  refNumber={
+                    quoteShareDocKind === "pi"
+                      ? currentQuote.pi_number || currentQuote.quotation_no
+                      : quoteShareDocKind === "ti"
+                      ? currentQuote.tax_invoice_number || currentQuote.quotation_no
+                      : currentQuote.quotation_no
+                  }
+                  fileName={
+                    quoteShareDocKind === "pi"
+                      ? buildPIPdfName(currentQuote.pi_number, currentQuote.date)
+                      : quoteShareDocKind === "ti"
+                      ? buildTIPdfName(currentQuote.tax_invoice_number, currentQuote.date)
+                      : buildQuotationPdfName(currentQuote.quotation_no, currentQuote.date)
+                  }
+                  getElements={() =>
+                    quoteShareDocKind === "pi"
+                      ? [document.getElementById("export_pi")]
+                      : quoteShareDocKind === "ti"
+                      ? [document.getElementById("export_ti")]
+                      : [document.getElementById("export_page1"), document.getElementById("export_table2")]
+                  }
+                  moduleName="quotation"
+                  recordId={currentQuote.id || currentQuote.quotation_no}
+                />
+              )}
+              {quoteReportDialogOpen && (
+                <ReportExportShareDialog
+                  isOpen={quoteReportDialogOpen}
+                  onClose={() => setQuoteReportDialogOpen(false)}
+                  theme={theme}
+                  currentUser={currentUser}
+                  module="quotations"
+                  reportOptions={[
+                    { value: "quotation_register", label: "Quotation Register" },
+                    { value: "proforma_register", label: "Proforma Invoice (PI) Register" },
+                    { value: "tax_invoice_register", label: "Tax Invoice (TI) Register" },
+                  ]}
+                  defaultReportType="quotation_register"
+                  onEmailReport={openMailForReport}
+                />
+              )}
             </div>
           )}
           </div>
-
-          {/* Toast Notification for Export Progress */}
-          {exportStatus && (
-            <div className="fixed bottom-6 right-6 z-50 bg-zinc-900 border border-zinc-700 text-white text-xs px-4 py-3 rounded-lg shadow-2xl flex items-center gap-3 animate-fade-in no-print">
-              <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              <span className="font-semibold">{exportStatus}</span>
-            </div>
-          )}
 
           {/* User Management Modal */}
           <UserManagementModal

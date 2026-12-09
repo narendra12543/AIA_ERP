@@ -12,6 +12,11 @@ import {
   issueWebAuthnChallenge,
   recordWebAuthnVerifiedFailure,
 } from "@/lib/webauthn";
+import {
+  findEligibleDeviceCredentialForLogin,
+  isDeviceTotpEligibleAccount,
+  issueDeviceTotpChallenge,
+} from "@/lib/device-credential";
 
 export async function POST(req: NextRequest) {
   if (!checkOriginCsrf(req)) {
@@ -45,9 +50,12 @@ export async function POST(req: NextRequest) {
       checkWebAuthnRateLimitsBatch(rateChecks),
       !discoverable
         ? query(
-            `SELECT u.id, u.email, u.status, u.approval_status, u.offboarded_at, u.passkey_first_enabled,
+            `SELECT u.id, u.email, u.role, u.permissions, u.status, u.approval_status, u.offboarded_at,
+                    u.passkey_first_enabled, u.mfa_enabled, u.mfa_secret_enc,
+                    r.slug AS role_slug, r.permissions AS role_permissions,
                     p.credential_id, p.transports
              FROM users u
+             LEFT JOIN roles r ON r.id = u.role_id
              LEFT JOIN user_passkeys p ON p.user_id = u.id AND p.revoked_at IS NULL
              WHERE LOWER(u.email) = $1
              ORDER BY p.is_primary DESC NULLS LAST, p.created_at ASC NULLS LAST`,
@@ -133,7 +141,52 @@ export async function POST(req: NextRequest) {
         credential_id: String(r.credential_id),
         transports: Array.isArray(r.transports) ? r.transports : [],
       }));
+
+    // Check if an already-approved non-privileged device holds an enrolled ECDSA P-256 device credential
+    const accountElig = isDeviceTotpEligibleAccount(userRow);
+    const boundDeviceCred = accountElig.eligible
+      ? await findEligibleDeviceCredentialForLogin({ req, userId: userRow.id })
+      : null;
+
+    let deviceTotpPayload: {
+      challengeToken: string;
+      credentialId: string;
+      canonicalPayload: string;
+    } | null = null;
+    if (boundDeviceCred) {
+      const issuedDevChal = await issueDeviceTotpChallenge({
+        req,
+        userId: userRow.id,
+        email: userRow.email,
+        credentialId: boundDeviceCred.credentialId,
+        trustedDeviceId: boundDeviceCred.trustedDeviceId,
+        bindingCookie,
+        ip,
+      });
+      if (!("rateLimited" in issuedDevChal)) {
+        deviceTotpPayload = {
+          challengeToken: issuedDevChal.challengeToken,
+          credentialId: issuedDevChal.credentialId,
+          canonicalPayload: issuedDevChal.canonicalPayload,
+        };
+      }
+    }
+
     if (passkeys.length === 0) {
+      if (deviceTotpPayload) {
+        const devOnlyRes = NextResponse.json({
+          flow: "device_totp",
+          deviceTotp: deviceTotpPayload,
+        });
+        devOnlyRes.cookies.set("aven_wa_ctx", bindingCookie, {
+          httpOnly: true,
+          secure: isProduction,
+          sameSite: "strict",
+          path: "/",
+          maxAge: 180,
+        });
+        return devOnlyRes;
+      }
       return NextResponse.json({ flow: "password_required" });
     }
 
@@ -170,6 +223,7 @@ export async function POST(req: NextRequest) {
       flow: "passkey",
       options,
       challengeToken: issued.challengeToken,
+      ...(deviceTotpPayload ? { deviceTotp: deviceTotpPayload } : {}),
     });
     res.cookies.set("aven_wa_ctx", bindingCookie, {
       httpOnly: true,

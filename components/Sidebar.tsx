@@ -21,11 +21,13 @@ import {
   Bell,
   UserCircle,
   ShoppingCart,
+  MessageSquare,
   X,
 } from "lucide-react";
 import { User } from "../lib/types";
 import {
   canAccessAdminWorkspace,
+  canAccessConnect,
   canAccessFinance,
   canAccessMail,
   canAccessOverview,
@@ -33,6 +35,7 @@ import {
   canAccessPersonalSettings,
   canAccessPurchaseOrders,
   canAccessQuotations,
+  getManagementWorkspaceNav,
   hasPermission,
   isStaffPortalOnlyUser,
   normalizeRole,
@@ -42,7 +45,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/t
 import { Separator } from "./ui/separator";
 import { Badge } from "./ui/badge";
 
-export type AppView = "overview" | "quotation" | "purchase_orders" | "mail" | "settings" | "personal_settings" | "finance" | "staff_portal";
+export type AppView = "overview" | "quotation" | "purchase_orders" | "mail" | "connect" | "settings" | "personal_settings" | "finance" | "staff_portal";
 
 interface SidebarProps {
   currentView: AppView;
@@ -62,6 +65,7 @@ interface SidebarProps {
   isOpen?: boolean;
   onOpen?: () => void;
   onClose?: () => void;
+  enableConnect?: boolean;
 }
 
 export default function Sidebar({
@@ -82,6 +86,7 @@ export default function Sidebar({
   isOpen = false,
   onOpen,
   onClose,
+  enableConnect = true,
 }: SidebarProps) {
   const isDark = theme === "dark";
   const canonicalRole = normalizeRole(currentUser?.role);
@@ -92,9 +97,11 @@ export default function Sidebar({
   const canViewQuotations = canAccessQuotations(currentUser);
   const canViewPurchaseOrders = canAccessPurchaseOrders(currentUser);
   const canUseMail = canAccessMail(currentUser);
+  const canUseConnect = enableConnect && canAccessConnect(currentUser);
   const canViewFinance = canAccessFinance(currentUser);
   const canViewOwnExpenses = canAccessOwnExpenses(currentUser);
-  const canOpenSettings = canAccessAdminWorkspace(currentUser);
+  const mgmtNav = getManagementWorkspaceNav(currentUser);
+  const canOpenSettings = mgmtNav.canAccess && mgmtNav.showSidebarEntry;
   const canOpenPersonalSettings = canAccessPersonalSettings(currentUser);
   const isStaffOnly = isStaffPortalOnlyUser(currentUser);
 
@@ -370,11 +377,22 @@ export default function Sidebar({
 
                 {canOpenSettings && (
                   <NavItem
-                    label="aAdmin"
+                    label={mgmtNav.label}
                     testId="sidebar-aadmin-btn"
                     icon={<Settings className="w-4 h-4" />}
                     active={currentView === "settings"}
                     onClick={() => handleNav("settings")}
+                    isCollapsed={isCollapsed}
+                  />
+                )}
+
+                {canUseConnect && (
+                  <NavItem
+                    label="aConnect"
+                    testId="sidebar-aconnect-btn"
+                    icon={<MessageSquare className="w-4 h-4" />}
+                    active={currentView === "connect"}
+                    onClick={() => handleNav("connect")}
                     isCollapsed={isCollapsed}
                   />
                 )}
@@ -395,6 +413,16 @@ export default function Sidebar({
               : "border-[#1F1F1F]"
           } space-y-1`}
         >
+          {isStaffOnly && canUseConnect && (
+            <NavItem
+              label="aConnect"
+              testId="sidebar-aconnect-btn"
+              icon={<MessageSquare className="w-4 h-4" />}
+              active={currentView === "connect"}
+              onClick={() => handleNav("connect")}
+              isCollapsed={isCollapsed}
+            />
+          )}
           {canUseMail && (() => {
             const mailActive = currentView === "mail";
             const mailBtn = (

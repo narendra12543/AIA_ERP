@@ -16,6 +16,7 @@ import {
 } from "@/lib/auth";
 import { decryptSecret, encryptSecret } from "@/lib/crypto";
 import { applyDeviceCookie, evaluateTrustedDevice } from "@/lib/device-trust";
+import { getFeatureFlags } from "@/lib/feature-flags";
 import { normalizeRole, resolveEffectivePermissions } from "@/lib/permissions";
 import {
   buildOtpAuthUri,
@@ -208,12 +209,23 @@ export async function POST(req: NextRequest) {
       }
 
       const uRes = await query(
-        `SELECT u.*, r.slug AS role_slug, r.permissions AS role_permissions
+        `SELECT u.*, r.slug AS role_slug, r.permissions AS role_permissions,
+                COALESCE(r.workspace_label, '') AS role_workspace_label
          FROM users u
          LEFT JOIN roles r ON u.role_id = r.id
          WHERE u.id = $1`,
         [chal.user_id]
-      ).catch(() => query(`SELECT * FROM users WHERE id = $1`, [chal.user_id]));
+      )
+        .catch(() =>
+          query(
+            `SELECT u.*, r.slug AS role_slug, r.permissions AS role_permissions
+             FROM users u
+             LEFT JOIN roles r ON u.role_id = r.id
+             WHERE u.id = $1`,
+            [chal.user_id]
+          )
+        )
+        .catch(() => query(`SELECT * FROM users WHERE id = $1`, [chal.user_id]));
       const userRow = uRes?.rows[0];
       if (!userRow || userRow.status !== "active" || (userRow.approval_status && userRow.approval_status !== "Approved")) {
         return NextResponse.json({ error: "Account is not approved or active." }, { status: 403 });
@@ -302,7 +314,15 @@ export async function POST(req: NextRequest) {
         email: userRow.email,
         name: userRow.name,
         role: session.role,
-        permissions: Array.from(resolveEffectivePermissions({ role: session.role, permissions: userRow.permissions })),
+        roleId: userRow.role_id || null,
+        roleSlug: userRow.role_slug || session.role,
+        workspaceLabel: userRow.role_workspace_label || null,
+        permissions: Array.from(resolveEffectivePermissions({
+          role: session.role,
+          roleSlug: userRow.role_slug,
+          permissions: userRow.permissions,
+          rolePermissions: Array.isArray(userRow.role_permissions) ? userRow.role_permissions : null,
+        })),
         status: userRow.status,
         must_change_password: mustChangePassword,
         onboarding_required: onboardingRequired,
@@ -313,6 +333,7 @@ export async function POST(req: NextRequest) {
       const res = NextResponse.json({
         success: true,
         user: safeUser,
+        featureFlags: getFeatureFlags(),
         mustChangePassword,
         onboardingRequired,
         onboardingStatus,

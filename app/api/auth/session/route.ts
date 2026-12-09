@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifySession } from "@/lib/auth";
+import { getFeatureFlags } from "@/lib/feature-flags";
 
 export const dynamic = "force-dynamic";
 
@@ -37,6 +38,7 @@ export async function GET(req: NextRequest) {
         role: session.role,
         roleId: session.roleId || null,
         roleSlug: session.roleSlug || session.role,
+        workspaceLabel: session.workspaceLabel || null,
         departmentId: session.departmentId || null,
         permissions: session.permissions,
         recordScopes: session.recordScopes || {},
@@ -46,6 +48,7 @@ export async function GET(req: NextRequest) {
         onboarding_status: session.onboardingStatus || "Legacy_Exempt",
         password_expires_at: session.passwordExpiresAt || null,
       },
+      featureFlags: getFeatureFlags(),
       expiresAt: session.expiresAt.toISOString(),
     });
   } catch {

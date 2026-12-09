@@ -143,6 +143,7 @@ export interface User {
   role: "Admin" | "Sales" | "Accounts" | "Purchase" | "Store" | "Staff" | "User" | "ADMIN" | "SALES" | "ACCOUNTS" | "PURCHASE" | "STORE" | "STAFF" | "USER" | string;
   roleId?: string | null;
   roleSlug?: string | null;
+  workspaceLabel?: string | null;
   rolePermissions?: string[] | null;
   departmentId?: string | null;
   department?: string | null;

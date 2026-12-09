@@ -20,6 +20,7 @@ import {
 } from "@/lib/auth";
 import { normalizeRole, resolveEffectivePermissions } from "@/lib/permissions";
 import { applyDeviceCookie, evaluateTrustedDevice } from "@/lib/device-trust";
+import { getFeatureFlags } from "@/lib/feature-flags";
 
 export async function POST(req: NextRequest) {
   if (!checkOriginCsrf(req)) {
@@ -82,19 +83,32 @@ export async function POST(req: NextRequest) {
     let onboardingStatus = "Legacy_Exempt";
 
     const dbRes = await query(
-      `SELECT u.*, r.slug AS role_slug, r.permissions AS role_permissions
+      `SELECT u.*, r.slug AS role_slug, r.permissions AS role_permissions,
+              COALESCE(r.workspace_label, '') AS role_workspace_label
        FROM users u
        LEFT JOIN roles r ON u.role_id = r.id
        WHERE LOWER(u.email) = $1`,
       [trimmedEmail]
-    ).catch(() => query(`SELECT * FROM users WHERE LOWER(email) = $1`, [trimmedEmail]));
+    )
+      .catch(() =>
+        query(
+          `SELECT u.*, r.slug AS role_slug, r.permissions AS role_permissions
+           FROM users u
+           LEFT JOIN roles r ON u.role_id = r.id
+           WHERE LOWER(u.email) = $1`,
+          [trimmedEmail]
+        )
+      )
+      .catch(() => query(`SELECT * FROM users WHERE LOWER(email) = $1`, [trimmedEmail]));
     let roleSlug: string | null = null;
     let rolePermissions: string[] | null = null;
+    let roleWorkspaceLabel: string | null = null;
     if (dbRes && dbRes.rows.length > 0) {
       fromDatabase = true;
       const row = dbRes.rows[0];
       roleSlug = row.role_slug || null;
       rolePermissions = Array.isArray(row.role_permissions) ? row.role_permissions : null;
+      roleWorkspaceLabel = row.role_workspace_label || null;
       mfaEnabled = Boolean(row.mfa_enabled);
       approvalStatus = row.approval_status || "Approved";
       onboardingRequired = Boolean(row.onboarding_required);
@@ -274,7 +288,9 @@ export async function POST(req: NextRequest) {
       email: userRecord.email,
       name: userRecord.name,
       role: session.role,
-      permissions: Array.from(resolveEffectivePermissions({ role: session.role, permissions: userRecord.permissions })),
+      roleSlug: roleSlug || session.role,
+      workspaceLabel: roleWorkspaceLabel,
+      permissions: Array.from(resolveEffectivePermissions({ role: session.role, roleSlug, permissions: userRecord.permissions, rolePermissions })),
       status: userRecord.status,
       must_change_password: mustChangePassword,
       onboarding_required: onboardingRequired,
@@ -285,6 +301,7 @@ export async function POST(req: NextRequest) {
     const res = NextResponse.json({
       success: true,
       user: safeUser,
+      featureFlags: getFeatureFlags(),
       mustChangePassword,
       onboardingRequired,
       onboardingStatus,

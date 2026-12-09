@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { startAuthentication } from "@simplewebauthn/browser";
 import { User } from "../lib/types";
+import { hasLocalDeviceKey, signDeviceAuthChallenge } from "../lib/client-device-key";
 import {
   Lock,
   Mail,
@@ -44,7 +45,7 @@ interface LoginScreenProps {
   sessionMessage?: string;
 }
 
-type AuthViewMode = "primary" | "password" | "mfa_totp" | "recovery_verify" | "admin_recovery";
+type AuthViewMode = "primary" | "password" | "device_totp" | "mfa_totp" | "recovery_verify" | "admin_recovery";
 
 export default function LoginScreen({
   onLogin,
@@ -93,6 +94,15 @@ export default function LoginScreen({
   const [mfaCode, setMfaCode] = useState("");
   const [mfaUseRecoveryCode, setMfaUseRecoveryCode] = useState(false);
   const [trustDevice, setTrustDevice] = useState(true);
+
+  // Approved Cryptographic Device Key + TOTP step state (eligible Non-Admin only)
+  const [deviceTotpState, setDeviceTotpState] = useState<{
+    challengeToken: string;
+    credentialId: string;
+    canonicalPayload: string;
+    hasPasskeyToo: boolean;
+  } | null>(null);
+  const [deviceTotpCode, setDeviceTotpCode] = useState("");
 
   // Recovery view state
   const [recoveryPassword, setRecoveryPassword] = useState("");
@@ -201,7 +211,30 @@ export default function LoginScreen({
         return;
       }
 
+      if (optData?.flow === "device_totp" && optData?.deviceTotp?.credentialId) {
+        const hasKey = await hasLocalDeviceKey(optData.deviceTotp.credentialId);
+        if (hasKey) {
+          setDeviceTotpState({
+            challengeToken: optData.deviceTotp.challengeToken,
+            credentialId: optData.deviceTotp.credentialId,
+            canonicalPayload: optData.deviceTotp.canonicalPayload,
+            hasPasskeyToo: false,
+          });
+          setDeviceTotpCode("");
+          setLoading(false);
+          setMode("device_totp");
+          return;
+        }
+        setDeviceTotpState(null);
+        setLoading(false);
+        setPassword("");
+        setMode("password");
+        setInfoNotice("Browser device key unavailable on this profile. Continue with Password + Authenticator Code or re-enroll in aSettings.");
+        return;
+      }
+
       if (optData?.flow === "password_required" || optData?.passkeyRequired === false) {
+        setDeviceTotpState(null);
         if (opts?.isBackupAttempt) {
           setLoading(false);
           recordUiUnsuccessfulInteraction(
@@ -217,6 +250,21 @@ export default function LoginScreen({
       }
 
       if (optData?.flow === "passkey" && optData?.options && optData?.challengeToken) {
+        let localDevKeyReady = false;
+        if (optData?.deviceTotp?.credentialId) {
+          localDevKeyReady = await hasLocalDeviceKey(optData.deviceTotp.credentialId);
+        }
+        if (localDevKeyReady && optData?.deviceTotp) {
+          setDeviceTotpState({
+            challengeToken: optData.deviceTotp.challengeToken,
+            credentialId: optData.deviceTotp.credentialId,
+            canonicalPayload: optData.deviceTotp.canonicalPayload,
+            hasPasskeyToo: true,
+          });
+        } else {
+          setDeviceTotpState(null);
+        }
+
         let assertion: any;
         try {
           assertion = await startAuthentication({ optionsJSON: optData.options });
@@ -251,6 +299,7 @@ export default function LoginScreen({
         resetUiAttempts();
         onLogin(verifyData.user, {
           ...(verifyData.session || {}),
+          featureFlags: verifyData.featureFlags,
           authMethod: verifyData.authMethod || "passkey",
           passkeyExpiryExempt: Boolean(verifyData.passkeyExpiryExempt ?? verifyData.session?.passkeyExpiryExempt),
         });
@@ -322,11 +371,116 @@ export default function LoginScreen({
       resetUiAttempts();
       onLogin(data.user, {
         ...(data.session || {}),
+        featureFlags: data.featureFlags,
         authMethod: "password",
       });
     } catch {
       setLoading(false);
       recordUiUnsuccessfulInteraction("Network error while verifying credentials.", "network");
+    }
+  }
+
+  async function handleDeviceTotpSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (loading || !deviceTotpState) return;
+    clearFeedback();
+
+    const cleanCode = deviceTotpCode.replace(/\s+/g, "");
+    if (!/^\d{6}$/.test(cleanCode)) {
+      recordUiUnsuccessfulInteraction("Please enter your 6-digit Authenticator Code.", "rejected");
+      return;
+    }
+
+    setLoading(true);
+    setAuthStatusText("Verifying approved device key & TOTP…");
+    try {
+      let signatureB64 = "";
+      try {
+        signatureB64 = await signDeviceAuthChallenge(
+          deviceTotpState.credentialId,
+          deviceTotpState.canonicalPayload
+        );
+      } catch (keyErr: any) {
+        setLoading(false);
+        setDeviceTotpState(null);
+        setMode("primary");
+        recordUiUnsuccessfulInteraction(
+          keyErr?.message || "Local cryptographic device key unavailable on this browser.",
+          "unsupported"
+        );
+        return;
+      }
+
+      const res = await fetch("/api/auth/device-totp/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          challengeToken: deviceTotpState.challengeToken,
+          credentialId: deviceTotpState.credentialId,
+          signatureB64,
+          totpCode: cleanCode,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.user) {
+        const code = String(data?.code || "");
+        if (code === "DEVICE_NOT_APPROVED" || code === "DEVICE_REQUIRED" || code === "INELIGIBLE_ROLE" || res.status === 429) {
+          setLoading(false);
+          setDeviceTotpState(null);
+          setDeviceTotpCode("");
+          setMode("primary");
+          recordUiUnsuccessfulInteraction(
+            data?.error || "Device verification expired or unavailable. Please sign in again.",
+            res.status === 429 ? "network" : "rejected"
+          );
+          return;
+        }
+        // Single-use server challenge was consumed on this attempt; fetch a fresh single-use
+        // challenge automatically so the user can retry their 6-digit TOTP without bouncing screens.
+        try {
+          const cleanEmail = email.trim().toLowerCase();
+          if (cleanEmail) {
+            const refreshRes = await fetch("/api/auth/passkey/login/options", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ email: cleanEmail }),
+            });
+            const refreshData = await refreshRes.json().catch(() => ({}));
+            if (refreshRes.ok && refreshData?.deviceTotp?.credentialId && (await hasLocalDeviceKey(refreshData.deviceTotp.credentialId))) {
+              setDeviceTotpState({
+                challengeToken: refreshData.deviceTotp.challengeToken,
+                credentialId: refreshData.deviceTotp.credentialId,
+                canonicalPayload: refreshData.deviceTotp.canonicalPayload,
+                hasPasskeyToo: refreshData.flow === "passkey",
+              });
+            } else {
+              setDeviceTotpState(null);
+              setMode("primary");
+            }
+          }
+        } catch {
+          // Keep current state or fall back cleanly on next attempt
+        }
+        setLoading(false);
+        setDeviceTotpCode("");
+        recordUiUnsuccessfulInteraction(
+          data?.error || "Invalid Authenticator Code or device signature.",
+          "rejected"
+        );
+        return;
+      }
+
+      setLoading(false);
+      resetUiAttempts();
+      onLogin(data.user, {
+        ...(data.session || {}),
+        featureFlags: data.featureFlags,
+        authMethod: "device_totp",
+        passkeyExpiryExempt: false,
+      });
+    } catch {
+      setLoading(false);
+      recordUiUnsuccessfulInteraction("Network error while verifying device credential.", "network");
     }
   }
 
@@ -392,6 +546,7 @@ export default function LoginScreen({
       resetUiAttempts();
       onLogin(data.user, {
         ...(data.session || {}),
+        featureFlags: data.featureFlags,
         authMethod: "password",
       });
     } catch {
@@ -450,6 +605,7 @@ export default function LoginScreen({
       resetUiAttempts();
       onLogin(data.user, {
         ...(data.session || {}),
+        featureFlags: data.featureFlags,
         authMethod: data.authMethod || "recovery",
       });
     } catch {
@@ -659,8 +815,86 @@ export default function LoginScreen({
                     </>
                   )}
                 </button>
+
+                {deviceTotpState && (
+                  <button
+                    type="button"
+                    data-testid="use-approved-device-totp-btn"
+                    disabled={loading}
+                    onClick={() => {
+                      clearFeedback();
+                      setDeviceTotpCode("");
+                      setMode("device_totp");
+                    }}
+                    className={`w-full rounded-[10px] px-3 py-2 text-xs font-medium border flex items-center justify-center gap-2 min-h-[40px] cursor-pointer transition-colors ${secondaryBtnCls}`}
+                  >
+                    <Smartphone className="w-3.5 h-3.5" />
+                    <span>Use Approved Device + Authenticator Code</span>
+                  </button>
+                )}
               </form>
             )}
+
+          {/* VIEW 1B: APPROVED CRYPTOGRAPHIC DEVICE KEY + TOTP (ELIGIBLE NON-ADMIN) */}
+          {mode === "device_totp" && deviceTotpState && (
+            <form onSubmit={handleDeviceTotpSubmit} className="space-y-4">
+              <div className={`p-3 rounded-lg border text-xs ${secondaryBtnCls}`}>
+                <div className="font-medium flex items-center gap-1.5 mb-0.5">
+                  <ShieldCheck className="w-3.5 h-3.5" /> Approved Device + Authenticator Code
+                </div>
+                <p className={mutedCls}>
+                  Verified browser cryptographic key detected. Enter your 6-digit Authenticator Code to sign in without a password.
+                </p>
+              </div>
+
+              <div>
+                <label htmlFor="aven-device-totp" className="block text-xs font-medium mb-1.5">
+                  Authenticator Code
+                </label>
+                <input
+                  id="aven-device-totp"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  value={deviceTotpCode}
+                  onChange={(e) => setDeviceTotpCode(e.target.value)}
+                  placeholder="000000"
+                  maxLength={6}
+                  autoFocus
+                  disabled={loading}
+                  required
+                  className={`w-full rounded-[10px] px-3.5 py-2.5 text-[16px] sm:text-sm font-mono tracking-wider border outline-none transition-colors min-h-[46px] ${inputCls}`}
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading}
+                className={`w-full rounded-[12px] px-4 py-2.5 text-sm transition-all flex items-center justify-center gap-2 min-h-[48px] cursor-pointer disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#FFFFFF] ${primaryBtnCls}`}
+              >
+                {loading ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>{authStatusText}</span>
+                  </>
+                ) : (
+                  <span>Verify Device &amp; Sign In</span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  clearFeedback();
+                  setMode("primary");
+                }}
+                className={`w-full inline-flex items-center justify-center gap-1.5 text-xs py-1.5 cursor-pointer ${mutedCls} hover:underline`}
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Back to Secure Sign In
+              </button>
+            </form>
+          )}
 
           {/* VIEW 2: PASSWORD STEP (for non-passkey-first accounts or Password + MFA option) */}
           {mode === "password" && (
@@ -965,7 +1199,7 @@ export default function LoginScreen({
           )}
 
           {/* Footer Link & Progressive Recovery Options (strictly revealed after 3 unsuccessful attempts) */}
-          {(mode === "primary" || mode === "password" || mode === "mfa_totp") && uiFailureCount >= 3 && (
+          {(mode === "primary" || mode === "device_totp" || mode === "password" || mode === "mfa_totp") && uiFailureCount >= 3 && (
             <div className="mt-5 pt-4 border-t border-dashed border-[#363636]">
               <button
                 type="button"

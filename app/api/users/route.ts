@@ -490,6 +490,10 @@ export async function PUT(req: NextRequest) {
         [admin.email, reason, id]
       );
       await query(`UPDATE trusted_devices SET is_active = false WHERE user_id = $1`, [id]).catch(() => null);
+      await query(
+        `UPDATE user_device_credentials SET revoked_at = NOW(), revoked_by = $1 WHERE user_id = $2 AND revoked_at IS NULL`,
+        [admin.email, id]
+      ).catch(() => null);
       await revokeAllUserPasskeys(id, admin.email, reason);
       await revokeAllUserSessions(id);
       await logAudit(admin.userId, "EMPLOYEE_OFFBOARDED", { targetEmail: target.email, reason }, { actorName: admin.name, module: "users", recordRef: id, outcome: "SUCCESS" });

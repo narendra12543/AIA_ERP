@@ -47,7 +47,30 @@ export default function RootLayout({
       </head>
       <body className="font-sans bg-[var(--background)] text-[var(--foreground)] min-h-[100dvh] antialiased selection:bg-[#080808] selection:text-white dark:selection:bg-white dark:selection:text-[#080808]">
         {children}
-        <Toaster richColors position="bottom-right" />
+        <Toaster
+          position="top-right"
+          closeButton={false}
+          visibleToasts={3}
+          gap={8}
+          offset={{
+            top: "max(3.75rem, calc(env(safe-area-inset-top) + 3.5rem))",
+            right: "16px",
+            left: "12px",
+          }}
+          mobileOffset={{
+            top: "max(3.75rem, calc(env(safe-area-inset-top) + 3.5rem))",
+            left: "12px",
+            right: "12px",
+          }}
+          toastOptions={{
+            classNames: {
+              toast:
+                "!font-sans !rounded-[6px] !px-3 !py-2 !text-[12px] !leading-[16px] !font-medium !shadow-md !border !bg-[#FFFFFF]/95 dark:!bg-[#101010]/95 !border-[#DADADA] dark:!border-[#363636] !text-[#080808] dark:!text-[#FFFFFF] !backdrop-blur-md",
+              title: "!text-[12px] !leading-[16px] !font-medium",
+              description: "!text-[11px] !leading-[15px] !text-[#525252] dark:!text-[#B5B5B5]",
+            },
+          }}
+        />
       </body>
     </html>
   );

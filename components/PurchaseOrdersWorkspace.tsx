@@ -1,18 +1,21 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import dynamic from "next/dynamic";
+import { notify } from "../lib/notify";
 import {
   AlertTriangle,
   CheckCircle2,
   Clock,
   RefreshCw,
   Send,
+  Share2,
   ShieldCheck,
   XCircle,
 } from "lucide-react";
 import { CompanyInfo, CompanyProfile, PurchaseOrder as POType, Quotation, User, Vendor } from "../lib/types";
 import { useRegisterModuleRefresh } from "../contexts/SystemRefreshContext";
-import { hasPermission, normalizeRole } from "../lib/permissions";
+import { getManagementWorkspaceNav, hasPermission, normalizeRole } from "../lib/permissions";
 import { inr } from "../lib/vba-engine";
 import { resolveEffectiveCompany, toCompanySnapshot } from "../lib/company-profiles";
 import IssuingCompanySelector from "./IssuingCompanySelector";
@@ -20,6 +23,10 @@ import PurchaseOrderForm from "./PurchaseOrderForm";
 import { PageHeader } from "./ui/page-header";
 import { StatusBadge } from "./ui/status-badge";
 import { AVEN_SURFACES } from "../lib/design-system";
+
+const LazyDelegatedManagement = dynamic(() => import("./AdminSettingsView"), { ssr: false });
+const LazyReportDialog = dynamic(() => import("./ReportExportShareDialog"), { ssr: false });
+const LazyDocShareToConnectModal = dynamic(() => import("./DocShareToConnectModal"), { ssr: false });
 
 interface PurchaseOrdersWorkspaceProps {
   theme: "dark" | "light";
@@ -31,9 +38,14 @@ interface PurchaseOrdersWorkspaceProps {
   poData: POType;
   setPoData: React.Dispatch<React.SetStateAction<POType>>;
   currentUser: User | null;
+  enableReporting?: boolean;
+  onEmailReport?: (info: { title: string; reportRef: string; periodLabel: string }) => void;
   onOpenVendorModal?: () => void;
   onPrintPo: (po: POType) => void;
   onEmailPo?: (po: POType) => void;
+  onCompanyProfilesChanged?: () => void;
+  onOpenUserManagement?: () => void;
+  onOpenAuditLogs?: () => void;
 }
 
 export default function PurchaseOrdersWorkspace({
@@ -46,9 +58,14 @@ export default function PurchaseOrdersWorkspace({
   poData,
   setPoData,
   currentUser,
+  enableReporting = true,
+  onEmailReport,
   onOpenVendorModal,
   onPrintPo,
   onEmailPo,
+  onCompanyProfilesChanged,
+  onOpenUserManagement,
+  onOpenAuditLogs,
 }: PurchaseOrdersWorkspaceProps) {
   const isDark = theme === "dark";
   const canonRole = normalizeRole(currentUser?.role);
@@ -56,12 +73,24 @@ export default function PurchaseOrdersWorkspace({
   const canCreatePo = isAdmin || hasPermission(currentUser, "purchase_order.create");
   const canSubmitPo = hasPermission(currentUser, "purchase_order.submit");
   const canSendMailPerm = hasPermission(currentUser, "mail.send");
+  const canOpenReports =
+    Boolean(enableReporting) &&
+    (hasPermission(currentUser, "reports.view") || hasPermission(currentUser, "reports.export"));
+  const [reportDialogOpen, setReportDialogOpen] = useState(false);
+  const [shareDocOpen, setShareDocOpen] = useState(false);
+  const mgmtNav = getManagementWorkspaceNav(currentUser);
+  const hasIntegratedManagement = mgmtNav.canAccess && mgmtNav.integratedIntoView === "purchase_orders";
+  const [workspaceSubTab, setWorkspaceSubTab] = useState<"orders" | "management">("orders");
 
   const [poList, setPoList] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
   const [remarks, setRemarks] = useState("");
-  const [notice, setNotice] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const setNotice = (n: { type: "ok" | "err"; text: string } | null) => {
+    if (!n) return;
+    if (n.type === "ok") notify.success(n.text);
+    else notify.error(n.text);
+  };
 
   const poAbortRef = React.useRef<AbortController | null>(null);
   const loadPos = useCallback(async () => {
@@ -184,6 +213,49 @@ export default function PurchaseOrdersWorkspace({
 
   return (
     <div className="p-3 sm:p-4 md:p-6 max-w-7xl mx-auto space-y-5">
+      {hasIntegratedManagement && currentUser && (
+        <div className="flex items-center gap-1.5 pb-1">
+          <button
+            type="button"
+            onClick={() => setWorkspaceSubTab("orders")}
+            className={`h-[30px] px-3 rounded-[6px] text-[12px] font-medium border cursor-pointer transition-colors ${
+              workspaceSubTab === "orders"
+                ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] border-[#080808] dark:border-[#FFFFFF]"
+                : isDark
+                ? "bg-[#101010] border-[#363636] text-[#B5B5B5] hover:text-[#FFFFFF]"
+                : "bg-[#FFFFFF] border-[#DADADA] text-[#525252] hover:text-[#080808]"
+            }`}
+          >
+            Purchase Orders
+          </button>
+          <button
+            type="button"
+            data-testid="apurchase-management-tab"
+            onClick={() => setWorkspaceSubTab("management")}
+            className={`h-[30px] px-3 rounded-[6px] text-[12px] font-medium border cursor-pointer transition-colors ${
+              workspaceSubTab === "management"
+                ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] border-[#080808] dark:border-[#FFFFFF]"
+                : isDark
+                ? "bg-[#101010] border-[#363636] text-[#B5B5B5] hover:text-[#FFFFFF]"
+                : "bg-[#FFFFFF] border-[#DADADA] text-[#525252] hover:text-[#080808]"
+            }`}
+          >
+            Workspace Management
+          </button>
+        </div>
+      )}
+
+      {hasIntegratedManagement && workspaceSubTab === "management" && currentUser ? (
+        <LazyDelegatedManagement
+          theme={theme}
+          currentUser={currentUser}
+          company={company}
+          onCompanyProfilesChanged={onCompanyProfilesChanged}
+          onOpenUserManagement={onOpenUserManagement || (() => {})}
+          onOpenAuditLogs={onOpenAuditLogs || (() => {})}
+        />
+      ) : (
+      <>
       {/* Approval Status & Action Bar */}
       <div className={`${AVEN_SURFACES.card} p-3 sm:p-4 space-y-3`}>
         <PageHeader
@@ -200,6 +272,28 @@ export default function PurchaseOrdersWorkspace({
           }
           actions={
             <>
+              {canOpenReports && (
+                <button
+                  type="button"
+                  data-testid="po-report-export-btn"
+                  onClick={() => setReportDialogOpen(true)}
+                  className={AVEN_SURFACES.neutralBtn}
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>Export &amp; Share</span>
+                </button>
+              )}
+              {isApproved && hasPermission(currentUser, "connect.message") && (
+                <button
+                  type="button"
+                  data-testid="po-share-connect-btn"
+                  onClick={() => setShareDocOpen(true)}
+                  className={AVEN_SURFACES.neutralBtn}
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>Share PO PDF &rarr; aConnect</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={loadPos}
@@ -229,18 +323,6 @@ export default function PurchaseOrdersWorkspace({
           <div className={`p-2.5 rounded-lg border text-xs ${subCardBg}`}>
             <span className="font-semibold">Admin Remarks: </span>
             <span>{activeDbPo.approval_remarks}</span>
-          </div>
-        )}
-
-        {notice && (
-          <div
-            className={`px-3 py-2 rounded-lg border text-xs ${
-              notice.type === "ok"
-                ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
-                : "bg-rose-500/10 border-rose-500/30 text-rose-400"
-            }`}
-          >
-            {notice.text}
           </div>
         )}
 
@@ -399,6 +481,38 @@ export default function PurchaseOrdersWorkspace({
         }}
       />
       </div>
+      </>
+      )}
+
+      {reportDialogOpen && (
+        <LazyReportDialog
+          isOpen={reportDialogOpen}
+          onClose={() => setReportDialogOpen(false)}
+          theme={theme}
+          currentUser={currentUser}
+          module="purchase_orders"
+          reportOptions={[
+            { value: "po_register", label: "Purchase Order Register" },
+            { value: "pending_approval", label: "Purchase Orders Pending Approval" },
+            { value: "vendor_directory", label: "Approved Vendor & Supplier Directory" },
+          ]}
+          defaultReportType="po_register"
+          onEmailReport={onEmailReport}
+        />
+      )}
+      {shareDocOpen && (
+        <LazyDocShareToConnectModal
+          isOpen={shareDocOpen}
+          onClose={() => setShareDocOpen(false)}
+          theme={theme}
+          docKind="po"
+          refNumber={poData.po_number || "PO-Draft"}
+          fileName={`${(poData.po_number || "Purchase_Order").replace(/[^a-zA-Z0-9._-]/g, "_")}.pdf`}
+          getElements={() => [document.getElementById("export_po")]}
+          moduleName="purchase_orders"
+          recordId={poData.id || poData.po_number}
+        />
+      )}
     </div>
   );
 }

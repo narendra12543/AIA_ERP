@@ -6,7 +6,9 @@ import {
   PERMISSION_GROUPS,
   PermissionKey,
   isSystemRoleSlug,
+  validateWorkspaceLabelInput,
 } from "@/lib/permissions";
+import { ORGANIZATION_ROLE_TEMPLATES } from "@/lib/role-templates";
 import { withTransaction } from "@/lib/db-integrity";
 
 export const dynamic = "force-dynamic";
@@ -66,6 +68,7 @@ export async function GET(req: NextRequest) {
       roles: rolesRes?.rows || [],
       auditLogs: auditRes?.rows || [],
       permissionGroups: PERMISSION_GROUPS,
+      roleTemplates: ORGANIZATION_ROLE_TEMPLATES,
     });
   } catch (err: any) {
     console.error("Failed to fetch roles:", err);
@@ -99,10 +102,38 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    let permissions = sanitizePermissions(body.permissions);
-    let recordScopes = body.record_scopes && typeof body.record_scopes === "object" ? body.record_scopes : {};
+    const templateCode = body.templateCode ? String(body.templateCode).trim() : null;
+    const matchedTemplate = templateCode
+      ? ORGANIZATION_ROLE_TEMPLATES.find((t) => t.code === templateCode)
+      : null;
+    if (templateCode && !matchedTemplate) {
+      return NextResponse.json({ error: "Unknown role template." }, { status: 400 });
+    }
+
+    let workspaceLabel: string | null = null;
+    const rawLabelInput = body.workspace_label ?? matchedTemplate?.workspaceLabel ?? "";
+    if (rawLabelInput) {
+      const checkedLabel = validateWorkspaceLabelInput(String(rawLabelInput));
+      if (!checkedLabel.valid) {
+        return NextResponse.json({ error: checkedLabel.error || "Invalid workspace label." }, { status: 400 });
+      }
+      workspaceLabel = checkedLabel.label;
+    }
+
+    let permissions =
+      Array.isArray(body.permissions)
+        ? sanitizePermissions(body.permissions)
+        : matchedTemplate
+        ? sanitizePermissions(matchedTemplate.permissions)
+        : [];
+    let recordScopes =
+      body.record_scopes && typeof body.record_scopes === "object"
+        ? body.record_scopes
+        : matchedTemplate?.recordScopes || {};
     let confidentialFields =
-      body.confidential_fields && typeof body.confidential_fields === "object" ? body.confidential_fields : {};
+      body.confidential_fields && typeof body.confidential_fields === "object"
+        ? body.confidential_fields
+        : matchedTemplate?.confidentialFields || {};
 
     if (body.cloneFromRoleId) {
       const srcRes = await query(`SELECT * FROM roles WHERE id = $1 LIMIT 1`, [String(body.cloneFromRoleId)]);
@@ -140,19 +171,38 @@ export async function POST(req: NextRequest) {
 
       const ins = await client.query(
         `INSERT INTO roles (
-           id, slug, name, description, is_system, is_active, permissions, record_scopes, confidential_fields, created_by, updated_by
-         ) VALUES ($1,$2,$3,$4,false,true,$5::jsonb,$6::jsonb,$7::jsonb,$8,$8)
+           id, slug, name, description, workspace_label, template_code, is_system, is_active, permissions, record_scopes, confidential_fields, created_by, updated_by
+         ) VALUES ($1,$2,$3,$4,$5,$6,false,true,$7::jsonb,$8::jsonb,$9::jsonb,$10,$10)
          RETURNING *`,
         [
           id,
           rawSlug,
           name,
-          String(body.description || "").trim(),
+          String(body.description || matchedTemplate?.description || "").trim(),
+          workspaceLabel,
+          matchedTemplate?.code || null,
           JSON.stringify(permissions),
           JSON.stringify(recordScopes),
           JSON.stringify(confidentialFields),
           auth.user.email,
         ]
+      ).catch(() =>
+        client.query(
+          `INSERT INTO roles (
+             id, slug, name, description, is_system, is_active, permissions, record_scopes, confidential_fields, created_by, updated_by
+           ) VALUES ($1,$2,$3,$4,false,true,$5::jsonb,$6::jsonb,$7::jsonb,$8,$8)
+           RETURNING *`,
+          [
+            id,
+            rawSlug,
+            name,
+            String(body.description || matchedTemplate?.description || "").trim(),
+            JSON.stringify(permissions),
+            JSON.stringify(recordScopes),
+            JSON.stringify(confidentialFields),
+            auth.user.email,
+          ]
+        )
       );
 
       await client.query(
@@ -247,23 +297,34 @@ export async function PUT(req: NextRequest) {
         ? body.confidential_fields
         : existing.confidential_fields || {};
 
+    let nextWorkspaceLabel = existing.workspace_label ?? null;
+    if (body.workspace_label !== undefined) {
+      const checkedLabel = validateWorkspaceLabelInput(String(body.workspace_label || ""));
+      if (!checkedLabel.valid) {
+        return NextResponse.json({ error: checkedLabel.error || "Invalid workspace label." }, { status: 400 });
+      }
+      nextWorkspaceLabel = checkedLabel.label;
+    }
+
     const updated = await withTransaction(async (client) => {
       const upd = await client.query(
         `UPDATE roles SET
            name = COALESCE($1, name),
            description = COALESCE($2, description),
-           is_active = $3,
-           permissions = $4::jsonb,
-           record_scopes = $5::jsonb,
-           confidential_fields = $6::jsonb,
+           workspace_label = $3,
+           is_active = $4,
+           permissions = $5::jsonb,
+           record_scopes = $6::jsonb,
+           confidential_fields = $7::jsonb,
            permission_version = COALESCE(permission_version, 1) + 1,
-           updated_by = $7,
+           updated_by = $8,
            updated_at = CURRENT_TIMESTAMP
-         WHERE id = $8
+         WHERE id = $9
          RETURNING *`,
         [
           body.name ? String(body.name).trim() : null,
           body.description !== undefined ? String(body.description).trim() : null,
+          nextWorkspaceLabel,
           nextActive,
           JSON.stringify(nextPermissions),
           JSON.stringify(nextScopes),

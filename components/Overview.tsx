@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useMemo, useEffect } from "react";
+import dynamic from "next/dynamic";
 import {
   TrendingUp,
   FileText,
@@ -25,8 +26,10 @@ import {
   Search,
   Trash2,
   Wallet,
+  Share2,
 } from "lucide-react";
 import { Quotation, Vendor, User } from "../lib/types";
+import { hasPermission } from "../lib/permissions";
 import { useRegisterModuleRefresh } from "../contexts/SystemRefreshContext";
 import { inr, formatIsoToDdMmYyyy } from "../lib/vba-engine";
 import { Badge } from "./ui/badge";
@@ -37,6 +40,8 @@ import { AVEN_SURFACES } from "../lib/design-system";
 import { useFinancialYear } from "../contexts/FinancialYearContext";
 import { listAvailableFYs, matchesReportingFY, formatFYLabel } from "../lib/financial-year";
 
+const ReportExportShareDialog = dynamic(() => import("./ReportExportShareDialog"), { ssr: false });
+
 interface OverviewProps {
   quotations: Quotation[];
   quotesLoading?: boolean;
@@ -45,6 +50,8 @@ interface OverviewProps {
   theme?: "dark" | "light";
   vendors?: Vendor[];
   currentUser?: User | null;
+  enableReporting?: boolean;
+  onEmailReport?: (info: { title: string; reportRef: string; periodLabel: string }) => void;
   onOpenQuotation: (q: Quotation) => void;
   onNewQuotation: () => void;
   onOpenVendorModal?: () => void;
@@ -67,6 +74,8 @@ export default function Overview({
   theme = "dark",
   vendors = [],
   currentUser,
+  enableReporting = true,
+  onEmailReport,
   onOpenQuotation,
   onNewQuotation,
   onOpenVendorModal,
@@ -81,6 +90,12 @@ export default function Overview({
   canDeleteQuotation = false,
 }: OverviewProps) {
   const isDark = theme === "dark";
+  const [reportDialogOpen, setReportDialogOpen] = useState(false);
+  const canOpenReports =
+    Boolean(enableReporting) &&
+    (hasPermission(currentUser, "reports.view") ||
+      hasPermission(currentUser, "reports.export") ||
+      hasPermission(currentUser, "quotations.export"));
   const { selectedFY, setSelectedFY, currentFY, resetToCurrentFY } = useFinancialYear();
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [revisionFilter, setRevisionFilter] = useState<string>("all");
@@ -437,6 +452,17 @@ export default function Overview({
                 className={AVEN_SURFACES.neutralBtn}
               >
                 Reset to {formatFYLabel(currentFY)}
+              </button>
+            )}
+            {canOpenReports && (
+              <button
+                type="button"
+                data-testid="overview-report-export-btn"
+                onClick={() => setReportDialogOpen(true)}
+                className={AVEN_SURFACES.neutralBtn}
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Export &amp; Share</span>
               </button>
             )}
 
@@ -1024,6 +1050,21 @@ export default function Overview({
           </div>
         </div>
       </div>
+
+      {reportDialogOpen && (
+        <ReportExportShareDialog
+          isOpen={reportDialogOpen}
+          onClose={() => setReportDialogOpen(false)}
+          theme={theme}
+          currentUser={currentUser ?? null}
+          module="overview"
+          reportOptions={[
+            { value: "executive_quotation_summary", label: "Executive Quotation Summary" },
+          ]}
+          defaultReportType="executive_quotation_summary"
+          onEmailReport={onEmailReport}
+        />
+      )}
     </div>
   );
 }

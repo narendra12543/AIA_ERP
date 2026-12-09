@@ -1,6 +1,9 @@
 "use client";
 
 import React, { useState, useEffect, useCallback, useMemo } from "react";
+import dynamic from "next/dynamic";
+import { notify } from "../lib/notify";
+import { hasPermission } from "../lib/permissions";
 import {
   Plus,
   Receipt,
@@ -21,6 +24,7 @@ import {
   BadgeIndianRupee,
   Calendar,
   Download,
+  Share2,
 } from "lucide-react";
 import { User } from "../lib/types";
 import { useRegisterModuleRefresh } from "../contexts/SystemRefreshContext";
@@ -40,6 +44,8 @@ import { formatDisplayDate, formatDisplayTimestamp, formatINR } from "../lib/for
 import { AVEN_SURFACES, AVEN_TYPOGRAPHY } from "../lib/design-system";
 import PasskeyManagementCard from "./PasskeyManagementCard";
 
+const ReportExportShareDialog = dynamic(() => import("./ReportExportShareDialog"), { ssr: false });
+
 export type StaffPortalTab =
   | "dashboard"
   | "add_expense"
@@ -53,6 +59,8 @@ interface StaffPortalViewProps {
   theme?: "dark" | "light";
   activeTab: StaffPortalTab;
   onTabChange: (tab: StaffPortalTab) => void;
+  enableReporting?: boolean;
+  onEmailReport?: (info: { title: string; reportRef: string; periodLabel: string }) => void;
   recoveredExpensePayload?: any;
   onExpenseRecoveryChange?: (payload: any | null) => void;
   onClearRecoveredExpense?: () => void;
@@ -124,11 +132,19 @@ export default function StaffPortalView({
   theme = "dark",
   activeTab,
   onTabChange,
+  enableReporting = true,
+  onEmailReport,
   recoveredExpensePayload,
   onExpenseRecoveryChange,
   onClearRecoveredExpense,
 }: StaffPortalViewProps) {
   const isDark = theme === "dark";
+  const [reportDialogOpen, setReportDialogOpen] = useState(false);
+  const canOpenReports =
+    Boolean(enableReporting) &&
+    (hasPermission(currentUser, "reports.view") ||
+      hasPermission(currentUser, "reports.export") ||
+      hasPermission(currentUser, "expenses.export"));
   const { selectedFY, setSelectedFY, currentFY } = useFinancialYear();
 
   const [claims, setClaims] = useState<ExpenseClaim[]>([]);
@@ -141,7 +157,11 @@ export default function StaffPortalView({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedMonth, setSelectedMonth] = useState<string>("ALL");
   const [exportingPdf, setExportingPdf] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const setStatusMessage = (m: { type: "ok" | "err"; text: string } | null) => {
+    if (!m) return;
+    if (m.type === "ok") notify.success(m.text);
+    else notify.error(m.text);
+  };
 
   // Quick Expense Form State (<60s workflow)
   const [editingClaimId, setEditingClaimId] = useState<number | null>(null);
@@ -599,6 +619,18 @@ export default function StaffPortalView({
               <span>{exportingPdf ? "Exporting..." : "Export PDF"}</span>
             </button>
 
+            {canOpenReports && (
+              <button
+                type="button"
+                data-testid="expense-report-export-btn"
+                onClick={() => setReportDialogOpen(true)}
+                className={AVEN_SURFACES.neutralBtn}
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Export &amp; Share</span>
+              </button>
+            )}
+
             <button
               onClick={() => {
                 resetForm();
@@ -646,21 +678,6 @@ export default function StaffPortalView({
           <span>{loadError}</span>
           <button onClick={loadAll} className="underline cursor-pointer">
             Retry
-          </button>
-        </div>
-      )}
-
-      {statusMessage && (
-        <div
-          className={`p-3 rounded-lg border text-xs font-medium flex items-center justify-between ${
-            statusMessage.type === "ok"
-              ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
-              : "bg-rose-500/10 border-rose-500/30 text-rose-400"
-          }`}
-        >
-          <span>{statusMessage.text}</span>
-          <button onClick={() => setStatusMessage(null)} className="text-xs underline cursor-pointer">
-            Dismiss
           </button>
         </div>
       )}
@@ -1257,6 +1274,21 @@ export default function StaffPortalView({
             )}
           </div>
         </div>
+      )}
+
+      {reportDialogOpen && (
+        <ReportExportShareDialog
+          isOpen={reportDialogOpen}
+          onClose={() => setReportDialogOpen(false)}
+          theme={theme}
+          currentUser={currentUser}
+          module="expenses"
+          reportOptions={[
+            { value: "expense_register", label: "Employee Expense & Reimbursement Register" },
+          ]}
+          defaultReportType="expense_register"
+          onEmailReport={onEmailReport}
+        />
       )}
     </div>
   );
