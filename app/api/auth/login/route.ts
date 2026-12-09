@@ -19,7 +19,7 @@ import {
   logAudit,
 } from "@/lib/auth";
 import { normalizeRole, resolveEffectivePermissions } from "@/lib/permissions";
-import { evaluateTrustedDevice } from "@/lib/device-trust";
+import { applyDeviceCookie, evaluateTrustedDevice } from "@/lib/device-trust";
 
 export async function POST(req: NextRequest) {
   if (!checkOriginCsrf(req)) {
@@ -81,10 +81,20 @@ export async function POST(req: NextRequest) {
     let onboardingRequired = false;
     let onboardingStatus = "Legacy_Exempt";
 
-    const dbRes = await query(`SELECT * FROM users WHERE LOWER(email) = $1`, [trimmedEmail]);
+    const dbRes = await query(
+      `SELECT u.*, r.slug AS role_slug, r.permissions AS role_permissions
+       FROM users u
+       LEFT JOIN roles r ON u.role_id = r.id
+       WHERE LOWER(u.email) = $1`,
+      [trimmedEmail]
+    ).catch(() => query(`SELECT * FROM users WHERE LOWER(email) = $1`, [trimmedEmail]));
+    let roleSlug: string | null = null;
+    let rolePermissions: string[] | null = null;
     if (dbRes && dbRes.rows.length > 0) {
       fromDatabase = true;
       const row = dbRes.rows[0];
+      roleSlug = row.role_slug || null;
+      rolePermissions = Array.isArray(row.role_permissions) ? row.role_permissions : null;
       mfaEnabled = Boolean(row.mfa_enabled);
       approvalStatus = row.approval_status || "Approved";
       onboardingRequired = Boolean(row.onboarding_required);
@@ -210,15 +220,19 @@ export async function POST(req: NextRequest) {
     }
 
     const ua = req.headers.get("user-agent") || "";
-    let devCheck: { deviceId: string | null; setNewDeviceCookie: boolean; deviceToken: string } | null = null;
+    let devCheck: Extract<Awaited<ReturnType<typeof evaluateTrustedDevice>>, { allowed: true }> | null = null;
     if (fromDatabase) {
       const checked = await evaluateTrustedDevice({
         req,
         userId: userRecord.id,
         userEmail: userRecord.email,
         role: userRecord.role,
+        roleSlug,
+        permissions: userRecord.permissions,
+        rolePermissions,
         ip: clientIp,
         ua,
+        rememberDevice: body.trustDevice !== false,
       });
       if (checked.allowed === false) {
         return checked.response;
@@ -291,15 +305,7 @@ export async function POST(req: NextRequest) {
       path: "/",
       expires: session.expiresAt,
     });
-    if (devCheck?.setNewDeviceCookie && devCheck.deviceToken) {
-      res.cookies.set("aven_device", devCheck.deviceToken, {
-        httpOnly: true,
-        secure: isProduction,
-        sameSite: "strict",
-        path: "/",
-        maxAge: 60 * 60 * 24 * 90,
-      });
-    }
+    applyDeviceCookie(res, devCheck);
 
     return res;
   } catch (err: any) {

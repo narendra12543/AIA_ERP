@@ -28,16 +28,30 @@ export async function GET(req: NextRequest) {
     await initDb();
     const session = auth.user;
 
-    const [uRes, sessionsRes, devicesRes] = await Promise.all([
+    const [uRes, sessionsRes, devicesRes, profileMetaRes, selfActivityRes] = await Promise.all([
       query(
-        `SELECT u.id, u.email, u.name, u.role, u.permissions, r.name AS custom_role_name,
+        `SELECT u.id, u.email, u.name, u.role, u.status, u.approval_status, u.department_id,
+                u.permissions, r.name AS custom_role_name,
                 r.slug AS role_slug, r.permissions AS role_permissions,
                 u.mfa_enabled, u.mfa_enrolled_at, u.mfa_recovery_hashes,
-                u.passkey_first_enabled, u.passkey_enrolled_at, u.password_expires_at
+                u.passkey_first_enabled, u.passkey_enrolled_at, u.password_expires_at,
+                d.name AS dept_name
          FROM users u
          LEFT JOIN roles r ON r.id = u.role_id
+         LEFT JOIN departments d ON d.id = u.department_id
          WHERE u.id = $1 LIMIT 1`,
         [session.userId]
+      ).catch(() =>
+        query(
+          `SELECT u.id, u.email, u.name, u.role, u.status, u.permissions, r.name AS custom_role_name,
+                  r.slug AS role_slug, r.permissions AS role_permissions,
+                  u.mfa_enabled, u.mfa_enrolled_at, u.mfa_recovery_hashes,
+                  u.passkey_first_enabled, u.passkey_enrolled_at, u.password_expires_at
+           FROM users u
+           LEFT JOIN roles r ON r.id = u.role_id
+           WHERE u.id = $1 LIMIT 1`,
+          [session.userId]
+        )
       ),
       query(
         `SELECT s.id, s.device_id, s.passkey_credential_id, s.auth_method,
@@ -75,6 +89,21 @@ export async function GET(req: NextRequest) {
          LIMIT 50`,
         [session.userId]
       ).catch(() => ({ rows: [] })),
+      query(
+        `SELECT employee_id, designation, department, employment_status
+         FROM employee_profiles
+         WHERE user_id = $1
+         LIMIT 1`,
+        [session.userId]
+      ).catch(() => ({ rows: [] })),
+      query(
+        `SELECT id, action, module, outcome, created_at
+         FROM audit_logs
+         WHERE user_id = $1 AND module IN ('auth', 'security')
+         ORDER BY created_at DESC
+         LIMIT 20`,
+        [session.userId]
+      ).catch(() => ({ rows: [] })),
     ]);
 
     const userRow = uRes?.rows[0];
@@ -82,6 +111,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "User record not found." }, { status: 404 });
     }
 
+    const empRow = profileMetaRes?.rows?.[0] || null;
     const recoveryHashes = Array.isArray(userRow.mfa_recovery_hashes) ? userRow.mfa_recovery_hashes : [];
     const stepUpValid = await verifyStepUpAuthorization(session, STEP_UP_PURPOSES);
     const privileged = isPrivilegedAccount({
@@ -100,6 +130,11 @@ export async function GET(req: NextRequest) {
         email: userRow.email,
         name: userRow.name,
         role: userRow.custom_role_name || userRow.role,
+        employeeId: empRow?.employee_id || null,
+        department: empRow?.department || userRow.dept_name || null,
+        designation: empRow?.designation || null,
+        status: userRow.status || "active",
+        approvalStatus: userRow.approval_status || "Approved",
         isPrivileged: privileged,
         mfaEnabled: Boolean(userRow.mfa_enabled),
         mfaEnrolledAt: userRow.mfa_enrolled_at || null,
@@ -111,6 +146,13 @@ export async function GET(req: NextRequest) {
       stepUpValid,
       sessions: sessionsRes?.rows || [],
       devices: devicesRes?.rows || [],
+      activity: (selfActivityRes?.rows || []).map((a: any) => ({
+        id: a.id,
+        action: a.action,
+        module: a.module,
+        outcome: a.outcome,
+        created_at: a.created_at,
+      })),
     });
   } catch (err: any) {
     console.error("Personal security GET error:", err?.message || err);

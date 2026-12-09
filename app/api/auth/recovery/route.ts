@@ -15,7 +15,7 @@ import {
   verifyPassword,
 } from "@/lib/auth";
 import { decryptSecret } from "@/lib/crypto";
-import { evaluateTrustedDevice } from "@/lib/device-trust";
+import { applyDeviceCookie, evaluateTrustedDevice } from "@/lib/device-trust";
 import { normalizeRole, resolveEffectivePermissions } from "@/lib/permissions";
 import { verifyAndConsumeRecoveryCode, verifyTotpCode } from "@/lib/totp";
 
@@ -97,7 +97,14 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const uRes = await query(`SELECT * FROM users WHERE LOWER(email) = $1 LIMIT 1`, [email]);
+      const uRes = await query(
+        `SELECT u.*, r.slug AS role_slug, r.permissions AS role_permissions
+         FROM users u
+         LEFT JOIN roles r ON u.role_id = r.id
+         WHERE LOWER(u.email) = $1
+         LIMIT 1`,
+        [email]
+      ).catch(() => query(`SELECT * FROM users WHERE LOWER(email) = $1 LIMIT 1`, [email]));
       const userRow = uRes?.rows[0];
       if (!userRow) {
         await recordFailedLogin(recAcctKey, 5);
@@ -167,6 +174,9 @@ export async function POST(req: NextRequest) {
         userId: userRow.id,
         userEmail: userRow.email,
         role: canonicalRole,
+        roleSlug: userRow.role_slug || null,
+        permissions: Array.isArray(userRow.permissions) ? userRow.permissions : null,
+        rolePermissions: Array.isArray(userRow.role_permissions) ? userRow.role_permissions : null,
         ip,
         ua,
       });
@@ -241,15 +251,7 @@ export async function POST(req: NextRequest) {
         path: "/",
         expires: session.expiresAt,
       });
-      if (devCheck.setNewDeviceCookie && devCheck.deviceToken) {
-        res.cookies.set("aven_device", devCheck.deviceToken, {
-          httpOnly: true,
-          secure: isProduction,
-          sameSite: "strict",
-          path: "/",
-          maxAge: 60 * 60 * 24 * 90,
-        });
-      }
+      applyDeviceCookie(res, devCheck);
       return res;
     }
 

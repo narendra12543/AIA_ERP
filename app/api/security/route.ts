@@ -256,8 +256,17 @@ export async function POST(req: NextRequest) {
       const nextStatus = statusMap[action];
 
       const dRes = await query(
-        `UPDATE trusted_devices SET approval_status = $1, approved_by = $2, approved_at = CURRENT_TIMESTAMP WHERE id = $3 RETURNING user_id`,
-        [nextStatus, auth.user.email, deviceId]
+        `UPDATE trusted_devices
+         SET approval_status = $1,
+             approved_by = $2,
+             approved_at = CURRENT_TIMESTAMP,
+             expires_at = CASE
+               WHEN $4::boolean THEN COALESCE(expires_at, CURRENT_TIMESTAMP + INTERVAL '90 days')
+               ELSE expires_at
+             END
+         WHERE id = $3
+         RETURNING user_id`,
+        [nextStatus, auth.user.email, deviceId, action === "approve_device"]
       );
       if (action !== "approve_device" && dRes?.rows[0]?.user_id) {
         await revokeDeviceSessions(deviceId);

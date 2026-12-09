@@ -7,7 +7,6 @@ import {
   checkRateLimit,
   createSecurityAlert,
   createSession,
-  ENABLE_DEVICE_APPROVAL,
   extractTrustedIp,
   hashToken,
   logAudit,
@@ -16,6 +15,7 @@ import {
   verifyPassword,
 } from "@/lib/auth";
 import { decryptSecret, encryptSecret } from "@/lib/crypto";
+import { applyDeviceCookie, evaluateTrustedDevice } from "@/lib/device-trust";
 import { normalizeRole, resolveEffectivePermissions } from "@/lib/permissions";
 import {
   buildOtpAuthUri,
@@ -25,30 +25,6 @@ import {
   verifyAndConsumeRecoveryCode,
   verifyTotpCode,
 } from "@/lib/totp";
-
-function parseDeviceSummary(ua: string) {
-  const browser = /Edg/i.test(ua)
-    ? "Microsoft Edge"
-    : /Chrome/i.test(ua)
-    ? "Google Chrome"
-    : /Safari/i.test(ua)
-    ? "Safari"
-    : /Firefox/i.test(ua)
-    ? "Firefox"
-    : "Browser";
-  const os = /Windows/i.test(ua)
-    ? "Windows"
-    : /iPhone|iPad/i.test(ua)
-    ? "iOS"
-    : /Android/i.test(ua)
-    ? "Android"
-    : /Mac OS/i.test(ua)
-    ? "macOS"
-    : /Linux/i.test(ua)
-    ? "Linux"
-    : "Unknown OS";
-  return { browser, os, deviceName: `${browser} on ${os}` };
-}
 
 async function startMfaEnrollmentChallenge(userId: string) {
   await initDb();
@@ -231,7 +207,13 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "Maximum MFA verification attempts exceeded." }, { status: 429 });
       }
 
-      const uRes = await query(`SELECT * FROM users WHERE id = $1`, [chal.user_id]);
+      const uRes = await query(
+        `SELECT u.*, r.slug AS role_slug, r.permissions AS role_permissions
+         FROM users u
+         LEFT JOIN roles r ON u.role_id = r.id
+         WHERE u.id = $1`,
+        [chal.user_id]
+      ).catch(() => query(`SELECT * FROM users WHERE id = $1`, [chal.user_id]));
       const userRow = uRes?.rows[0];
       if (!userRow || userRow.status !== "active" || (userRow.approval_status && userRow.approval_status !== "Approved")) {
         return NextResponse.json({ error: "Account is not approved or active." }, { status: 403 });
@@ -272,87 +254,22 @@ export async function POST(req: NextRequest) {
       }
 
       const canonicalRole = normalizeRole(userRow.role);
-      let deviceToken = req.cookies.get("aven_device")?.value || "";
-      let deviceId: string | null = null;
-      let setNewDeviceCookie = false;
-
-      if (ENABLE_DEVICE_APPROVAL) {
-        const { browser, os, deviceName } = parseDeviceSummary(ua);
-        if (deviceToken) {
-          const dRes = await query(
-            `SELECT id, approval_status FROM trusted_devices WHERE device_token_hash = $1 AND user_id = $2`,
-            [hashToken(deviceToken), userRow.id]
-          );
-          const dev = dRes?.rows[0];
-          if (dev) {
-            if (dev.approval_status === "Blocked" || dev.approval_status === "Rejected" || dev.approval_status === "Revoked") {
-              return NextResponse.json(
-                { error: "This device has been revoked or blocked by the Administrator.", code: "DEVICE_BLOCKED" },
-                { status: 403 }
-              );
-            }
-            if (dev.approval_status === "Pending Approval") {
-              return NextResponse.json(
-                { error: "New device pending Admin approval. Please contact your Administrator.", code: "DEVICE_PENDING_APPROVAL" },
-                { status: 403 }
-              );
-            }
-            deviceId = dev.id;
-            await query(`UPDATE trusted_devices SET last_activity_at = CURRENT_TIMESTAMP, ip_approx = $1 WHERE id = $2`, [ip, dev.id]);
-          } else {
-            deviceToken = "";
-          }
-        }
-
-        if (!deviceToken) {
-          deviceToken = crypto.randomBytes(32).toString("hex");
-          deviceId = "dev_" + crypto.randomBytes(8).toString("hex");
-          // Staff new devices require Admin approval; Admin new devices trusted after MFA verification
-          const devApproval = canonicalRole === "Admin" ? "Approved" : "Pending Approval";
-          await query(
-            `INSERT INTO trusted_devices (id, user_id, device_token_hash, device_name, browser, os, ip_approx, approval_status, approved_by, approved_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, ${devApproval === "Approved" ? "CURRENT_TIMESTAMP" : "NULL"})`,
-            [
-              deviceId,
-              userRow.id,
-              hashToken(deviceToken),
-              deviceName,
-              browser,
-              os,
-              ip,
-              devApproval,
-              devApproval === "Approved" ? userRow.email : null,
-            ]
-          );
-          setNewDeviceCookie = true;
-
-          if (devApproval === "Pending Approval") {
-            await createSecurityAlert({
-              severity: "warning",
-              category: "device_approval",
-              title: "New Staff Device Pending Approval",
-              message: `${userRow.email} attempted login from unrecognized device (${deviceName}, IP ${ip}).`,
-              actorEmail: userRow.email,
-              targetRef: deviceId,
-            });
-            const pendingRes = NextResponse.json(
-              {
-                error: "Unrecognized device detected. Admin device approval is required before accessing the ERP.",
-                code: "DEVICE_PENDING_APPROVAL",
-              },
-              { status: 403 }
-            );
-            pendingRes.cookies.set("aven_device", deviceToken, {
-              httpOnly: true,
-              secure: isProduction,
-              sameSite: "strict",
-              path: "/",
-              maxAge: 60 * 60 * 24 * 90,
-            });
-            return pendingRes;
-          }
-        }
+      const devCheck = await evaluateTrustedDevice({
+        req,
+        userId: userRow.id,
+        userEmail: userRow.email,
+        role: canonicalRole,
+        roleSlug: userRow.role_slug || null,
+        permissions: Array.isArray(userRow.permissions) ? userRow.permissions : null,
+        rolePermissions: Array.isArray(userRow.role_permissions) ? userRow.role_permissions : null,
+        ip,
+        ua,
+        rememberDevice: body.trustDevice !== false,
+      });
+      if (devCheck.allowed === false) {
+        return devCheck.response;
       }
+      const deviceId = devCheck.deviceId;
 
       const mustChangePassword = Boolean(userRow.must_change_password) || (userRow.password_expires_at && new Date(userRow.password_expires_at).getTime() <= Date.now());
       const onboardingRequired = Boolean(userRow.onboarding_required);
@@ -416,15 +333,7 @@ export async function POST(req: NextRequest) {
         path: "/",
         expires: session.expiresAt,
       });
-      if (setNewDeviceCookie && deviceToken) {
-        res.cookies.set("aven_device", deviceToken, {
-          httpOnly: true,
-          secure: isProduction,
-          sameSite: "strict",
-          path: "/",
-          maxAge: 60 * 60 * 24 * 90,
-        });
-      }
+      applyDeviceCookie(res, devCheck);
       return res;
     }
 

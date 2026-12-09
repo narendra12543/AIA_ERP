@@ -7,7 +7,7 @@ import {
   extractTrustedIp,
   logAudit,
 } from "@/lib/auth";
-import { evaluateTrustedDevice } from "@/lib/device-trust";
+import { applyDeviceCookie, evaluateTrustedDevice } from "@/lib/device-trust";
 import { normalizeRole, resolveEffectivePermissions } from "@/lib/permissions";
 import {
   ENABLE_PASSKEY_AUTH,
@@ -94,9 +94,11 @@ export async function POST(req: NextRequest) {
                 u.permissions, u.status, u.approval_status, u.offboarded_at,
                 u.must_change_password, u.password_expires_at, u.passkey_first_enabled,
                 COALESCE(u.onboarding_required, false) AS onboarding_required,
-                COALESCE(u.onboarding_status, 'Legacy_Exempt') AS onboarding_status
+                COALESCE(u.onboarding_status, 'Legacy_Exempt') AS onboarding_status,
+                r.slug AS role_slug, r.permissions AS role_permissions
          FROM user_passkeys p
          JOIN users u ON p.user_id = u.id
+         LEFT JOIN roles r ON u.role_id = r.id
          WHERE p.credential_id = $1
          LIMIT 1`,
         [credentialId]
@@ -229,6 +231,9 @@ export async function POST(req: NextRequest) {
         userId: row.id,
         userEmail: row.email,
         role: canonicalRole,
+        roleSlug: row.role_slug || null,
+        permissions: Array.isArray(row.permissions) ? row.permissions : null,
+        rolePermissions: Array.isArray(row.role_permissions) ? row.role_permissions : null,
         ip,
         ua,
       }),
@@ -313,15 +318,7 @@ export async function POST(req: NextRequest) {
       path: "/",
       expires: session.expiresAt,
     });
-    if (devCheck.setNewDeviceCookie && devCheck.deviceToken) {
-      res.cookies.set("aven_device", devCheck.deviceToken, {
-        httpOnly: true,
-        secure: isProduction,
-        sameSite: "strict",
-        path: "/",
-        maxAge: 60 * 60 * 24 * 90,
-      });
-    }
+    applyDeviceCookie(res, devCheck);
     return res;
   } catch (err: any) {
     console.error("WebAuthn login verify error:", err?.message || err);

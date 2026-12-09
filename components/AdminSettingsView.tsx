@@ -19,6 +19,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { CompanyInfo, User } from "../lib/types";
+import { getAuthorizedAdminSections, hasPermission, type AdminSectionId } from "../lib/permissions";
 import { useRegisterModuleRefresh } from "../contexts/SystemRefreshContext";
 import { normalizeRecipientInput } from "../lib/email-sanitizer";
 import SecurityCenterSection from "./SecurityCenterSection";
@@ -70,9 +71,20 @@ export default function AdminSettingsView({
   onClearRecoveredAdmin,
 }: AdminSettingsViewProps) {
   const isDark = theme === "dark";
-  const [activeSection, setActiveSection] = useState<
-    "smtp" | "ai" | "infra" | "company" | "security" | "roles" | "org"
-  >("smtp");
+  const authorizedSections = React.useMemo(
+    () => getAuthorizedAdminSections(currentUser),
+    [currentUser]
+  );
+  const canReadSettingsApi = hasPermission(currentUser, "security.manage");
+  const [activeSection, setActiveSection] = useState<AdminSectionId>(
+    authorizedSections[0] || "smtp"
+  );
+
+  useEffect(() => {
+    if (authorizedSections.length > 0 && !authorizedSections.includes(activeSection)) {
+      setActiveSection(authorizedSections[0]);
+    }
+  }, [authorizedSections, activeSection]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -126,6 +138,10 @@ export default function AdminSettingsView({
   } | null>(null);
 
   async function loadSettings() {
+    if (!canReadSettingsApi) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const res = await fetch("/api/settings", { cache: "no-store", headers: getAuthHeaders() });
@@ -220,7 +236,12 @@ export default function AdminSettingsView({
 
   React.useEffect(() => {
     if (!recoveredAdminPayload || typeof recoveredAdminPayload !== "object") return;
-    if (recoveredAdminPayload.activeSection) setActiveSection(recoveredAdminPayload.activeSection);
+    if (
+      recoveredAdminPayload.activeSection &&
+      authorizedSections.includes(recoveredAdminPayload.activeSection)
+    ) {
+      setActiveSection(recoveredAdminPayload.activeSection);
+    }
     setSmtp((prev) => ({
       ...prev,
       ...(recoveredAdminPayload.displayName !== undefined ? { displayName: String(recoveredAdminPayload.displayName) } : {}),
@@ -358,6 +379,20 @@ export default function AdminSettingsView({
     ? "bg-[#080808] border-[#363636] text-[#FFFFFF] placeholder-[#B5B5B5]"
     : "bg-[#FFFFFF] border-[#DADADA] text-[#080808] placeholder-[#525252]";
 
+  if (authorizedSections.length === 0) {
+    return (
+      <div className="p-4 sm:p-6 max-w-3xl mx-auto">
+        <div className={`${cardCls} rounded-xl p-6 text-center space-y-2`}>
+          <ShieldCheck className="w-8 h-8 mx-auto opacity-70" />
+          <h2 className="text-sm font-semibold">Administrative Access Restricted</h2>
+          <p className="text-xs opacity-75">
+            Your account does not hold administrative section permissions. Personal settings are available in aSettings.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="p-3 sm:p-4 md:p-6 space-y-5 max-w-[1400px] mx-auto w-full min-w-0 overflow-x-hidden">
       {/* Header */}
@@ -367,15 +402,17 @@ export default function AdminSettingsView({
           description={`Signed in as ${currentUser.email} · Encrypted server-side configuration`}
           icon={<Settings className="w-4 h-4" />}
           actions={
-            <button
-              onClick={loadSettings}
-              disabled={loading}
-              className={`h-[44px] md:h-[36px] px-3 rounded-[6px] border text-[13px] font-medium flex items-center gap-1.5 cursor-pointer ${
-                isDark ? "border-[#363636] bg-[#181818] hover:bg-[#222222] text-[#FFFFFF]" : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
-              }`}
-            >
-              <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} /> Refresh
-            </button>
+            canReadSettingsApi ? (
+              <button
+                onClick={loadSettings}
+                disabled={loading}
+                className={`h-[44px] md:h-[36px] px-3 rounded-[6px] border text-[13px] font-medium flex items-center gap-1.5 cursor-pointer ${
+                  isDark ? "border-[#363636] bg-[#181818] hover:bg-[#222222] text-[#FFFFFF]" : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
+                }`}
+              >
+                <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} /> Refresh
+              </button>
+            ) : undefined
           }
         />
       </div>
@@ -392,7 +429,9 @@ export default function AdminSettingsView({
             { id: "roles", label: "Roles & Permissions", icon: Users },
             { id: "org", label: "Departments & Designations", icon: Building2 },
           ] as const
-        ).map((tab) => {
+        )
+          .filter((tab) => authorizedSections.includes(tab.id))
+          .map((tab) => {
           const Icon = tab.icon;
           return (
             <button
@@ -431,7 +470,7 @@ export default function AdminSettingsView({
       )}
 
       {/* 1. ZOHO MAIL OAUTH ACCOUNTS & RBAC */}
-      {activeSection === "smtp" && (
+      {activeSection === "smtp" && authorizedSections.includes("smtp") && (
         <div className="space-y-4">
           <AdminMailAccountsSection
             theme={theme}
@@ -442,7 +481,7 @@ export default function AdminSettingsView({
       )}
 
       {/* 2. AI ASSISTANT CONFIGURATION */}
-      {activeSection === "ai" && (
+      {activeSection === "ai" && authorizedSections.includes("ai") && (
         <form onSubmit={handleSaveAi} className={`${cardCls} rounded-xl p-4 sm:p-5 space-y-4`}>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-zinc-800/60">
             <div>
@@ -564,7 +603,7 @@ export default function AdminSettingsView({
       )}
 
       {/* 3. DATABASE & CLOUDINARY STATUS (READ-ONLY) */}
-      {activeSection === "infra" && (
+      {activeSection === "infra" && authorizedSections.includes("infra") && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className={`${cardCls} rounded-xl p-5 space-y-2`}>
             <div className="flex items-center gap-2 font-medium text-sm">
@@ -592,7 +631,7 @@ export default function AdminSettingsView({
       )}
 
       {/* 4. COMPANY PROFILES MANAGER */}
-      {activeSection === "company" && (
+      {activeSection === "company" && authorizedSections.includes("company") && (
         <CompanyProfilesManager
           theme={theme}
           onProfilesChanged={onCompanyProfilesChanged}
@@ -600,7 +639,7 @@ export default function AdminSettingsView({
       )}
 
       {/* 5. SECURITY & ACCESS */}
-      {activeSection === "security" && (
+      {activeSection === "security" && authorizedSections.includes("security") && (
         <div className="space-y-4">
           <div className={`${cardCls} rounded-xl p-5 space-y-4`}>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
@@ -630,29 +669,33 @@ export default function AdminSettingsView({
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
-              <button
-                onClick={onOpenUserManagement}
-                className="px-4 py-2 rounded-lg text-xs font-semibold border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] cursor-pointer flex items-center gap-1.5"
-              >
-                <Users className="w-4 h-4" /> Manage Users &amp; Role Permissions
-              </button>
-              <button
-                onClick={onOpenAuditLogs}
-                className="px-4 py-2 rounded-lg text-xs font-semibold border border-zinc-700 hover:bg-zinc-800 cursor-pointer flex items-center gap-1.5"
-              >
-                <ScrollText className="w-4 h-4" /> View Security Audit Logs
-              </button>
+              {hasPermission(currentUser, "users.manage") && (
+                <button
+                  onClick={onOpenUserManagement}
+                  className="px-4 py-2 rounded-lg text-xs font-semibold border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] cursor-pointer flex items-center gap-1.5"
+                >
+                  <Users className="w-4 h-4" /> Manage Users &amp; Role Permissions
+                </button>
+              )}
+              {hasPermission(currentUser, "audit_logs.view") && (
+                <button
+                  onClick={onOpenAuditLogs}
+                  className="px-4 py-2 rounded-lg text-xs font-semibold border border-zinc-700 hover:bg-zinc-800 cursor-pointer flex items-center gap-1.5"
+                >
+                  <ScrollText className="w-4 h-4" /> View Security Audit Logs
+                </button>
+              )}
             </div>
           </div>
           <SecurityCenterSection theme={theme} onOpenUserManagement={onOpenUserManagement} />
         </div>
       )}
 
-      {activeSection === "roles" && (
+      {activeSection === "roles" && authorizedSections.includes("roles") && (
         <AdminRolesAndOrgSection theme={theme} mode="roles" />
       )}
 
-      {activeSection === "org" && (
+      {activeSection === "org" && authorizedSections.includes("org") && (
         <AdminRolesAndOrgSection theme={theme} mode="departments" />
       )}
     </div>

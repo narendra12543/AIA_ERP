@@ -289,6 +289,13 @@ export default function LoginScreen({
 
       if (!res.ok) {
         setLoading(false);
+        const code = String(data?.code || "");
+        if (code === "DEVICE_PENDING_APPROVAL" || code === "DEVICE_BLOCKED" || code === "DEVICE_EXPIRED") {
+          setPassword("");
+          setMode("primary");
+          setError(data?.error || "Device approval required. Please contact your administrator to approve this device.");
+          return;
+        }
         recordUiUnsuccessfulInteraction(
           data?.error || "Invalid Work Email or password.",
           "rejected"
@@ -355,6 +362,25 @@ export default function LoginScreen({
 
       if (!res.ok || !data?.user) {
         setLoading(false);
+        const code = String(data?.code || "");
+        const errMsg = String(data?.error || "");
+        if (code === "DEVICE_PENDING_APPROVAL" || code === "DEVICE_BLOCKED" || code === "DEVICE_EXPIRED") {
+          setMfaChallengeToken("");
+          setMfaCode("");
+          setPassword("");
+          setMode("primary");
+          setError(errMsg || "Device approval required. Please contact your administrator to approve this device.");
+          return;
+        }
+        if (res.status === 401 && /expired or invalid/i.test(errMsg)) {
+          // Consumed or expired MFA challenge: restart authentication flow cleanly instead of reusing dead token
+          setMfaChallengeToken("");
+          setMfaCode("");
+          setPassword("");
+          setMode("primary");
+          setError("Authentication challenge expired. Please sign in again.");
+          return;
+        }
         recordUiUnsuccessfulInteraction(
           data?.error || "Invalid verification code. Please try again.",
           "rejected"
@@ -405,6 +431,14 @@ export default function LoginScreen({
 
       if (!res.ok || !data?.user) {
         setLoading(false);
+        const code = String(data?.code || "");
+        if (code === "DEVICE_PENDING_APPROVAL" || code === "DEVICE_BLOCKED" || code === "DEVICE_EXPIRED") {
+          setRecoveryPassword("");
+          setRecoveryCodeInput("");
+          setMode("primary");
+          setError(data?.error || "Device approval required. Please contact your administrator to approve this device.");
+          return;
+        }
         recordUiUnsuccessfulInteraction(
           data?.error || "Recovery verification failed.",
           "rejected"

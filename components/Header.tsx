@@ -242,12 +242,12 @@ export default function Header({
                       ? "bg-[#101010] border-[#363636] text-[#B5B5B5] hover:text-[#FFFFFF] hover:bg-[#181818]"
                       : "bg-[#FFFFFF] border-[#DADADA] text-[#525252] hover:text-[#080808] hover:bg-[#F5F5F5]"
                   }`}
-                  aria-label="Personal Security & Passkeys"
+                  aria-label="Personal Account & Security Settings"
                 >
                   <KeyRound className="w-3.5 h-3.5" />
                 </button>
               </TooltipTrigger>
-              <TooltipContent>Personal Security &amp; Passkeys</TooltipContent>
+              <TooltipContent>aSettings — Personal Security &amp; Passkeys</TooltipContent>
             </Tooltip>
           )}
 

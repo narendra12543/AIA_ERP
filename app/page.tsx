@@ -10,6 +10,7 @@ import IssuingCompanySelector from "../components/IssuingCompanySelector";
 import { resolveEffectiveCompany, toCompanySnapshot } from "../lib/company-profiles";
 import type { MailComposeSeed } from "../components/MailCenter";
 import type { StaffPortalTab } from "../components/StaffPortalView";
+import type { PersonalSettingsSection } from "../components/PersonalSettingsWorkspace";
 import { FinancialYearProvider } from "../contexts/FinancialYearContext";
 import { SystemRefreshProvider, CoreRefreshResult } from "../contexts/SystemRefreshContext";
 import Page1Technical from "../components/Page1Technical";
@@ -38,14 +39,26 @@ const FinanceOperationsView = dynamic(() => import("../components/FinanceOperati
 const StaffPortalView = dynamic(() => import("../components/StaffPortalView"), { loading: WorkspaceFallback });
 const MailCenter = dynamic(() => import("../components/MailCenter"), { loading: WorkspaceFallback });
 const AdminSettingsView = dynamic(() => import("../components/AdminSettingsView"), { loading: WorkspaceFallback });
+const PersonalSettingsWorkspace = dynamic(() => import("../components/PersonalSettingsWorkspace"), { loading: WorkspaceFallback });
 const UserManagementModal = dynamic(() => import("../components/UserManagementModal"), { ssr: false });
 const VendorManagementModal = dynamic(() => import("../components/VendorManagementModal"), { ssr: false });
 const PasswordChangeModal = dynamic(() => import("../components/PasswordChangeModal"), { ssr: false });
-const PersonalSecurityModal = dynamic(() => import("../components/PersonalSecurityModal"), { ssr: false });
 const AuditLogsModal = dynamic(() => import("../components/AuditLogsModal"), { ssr: false });
 const OnboardingSecurityWizard = dynamic(() => import("../components/OnboardingSecurityWizard"), { ssr: false });
 import { CompanyInfo, CompanyProfile, PurchaseOrder as POType, Quotation, SpecProfile, User, Vendor } from "../lib/types";
-import { hasPermission, normalizeRole } from "../lib/permissions";
+import {
+  canAccessAdminWorkspace,
+  canAccessErpView,
+  canAccessFinance,
+  canAccessMail,
+  canAccessOverview,
+  canAccessPersonalSettings,
+  canAccessPurchaseOrders,
+  canAccessQuotations,
+  getDefaultAuthorizedView,
+  hasPermission,
+  normalizeRole,
+} from "../lib/permissions";
 import { initialData } from "../lib/mock-data";
 import { initialVendors } from "../lib/sample-data";
 import {
@@ -65,12 +78,7 @@ import {
 import { exportElementsToPdf } from "../lib/pdf-export";
 
 function defaultViewForRole(user: User | null): AppView {
-  const r = normalizeRole(user?.role);
-  if (r === "Staff" || r === "Store") return "staff_portal";
-  if (r === "Accounts") return "finance";
-  if (r === "Purchase") return "purchase_orders";
-  if (r === "Sales") return "quotation";
-  return "overview";
+  return getDefaultAuthorizedView(user);
 }
 
 const EMPTY_PLACEHOLDER_QUOTE: Quotation = {
@@ -135,6 +143,8 @@ export default function Home() {
   const [theme, setTheme] = useState<"dark" | "light">("light");
   const [searchTerm, setSearchTerm] = useState("");
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const currentUserRef = useRef<User | null>(null);
+  currentUserRef.current = currentUser;
   const [isAuthChecking, setIsAuthChecking] = useState<boolean>(true);
   const [sessionExpiresAt, setSessionExpiresAt] = useState<number | null>(null);
   const [mustChangePassword, setMustChangePassword] = useState<boolean>(false);
@@ -142,7 +152,7 @@ export default function Home() {
   const [passwordExpiresAt, setPasswordExpiresAt] = useState<string | null>(null);
   const [isPasskeyExpiryExempt, setIsPasskeyExpiryExempt] = useState<boolean>(false);
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState<boolean>(false);
-  const [isPersonalSecurityOpen, setIsPersonalSecurityOpen] = useState<boolean>(false);
+  const [personalSettingsSection, setPersonalSettingsSection] = useState<PersonalSettingsSection>("profile");
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
   const [isAuditLogsOpen, setIsAuditLogsOpen] = useState(false);
   const [users, setUsers] = useState<User[]>(initialData.users);
@@ -171,12 +181,24 @@ export default function Home() {
       const target = ev.state?.avenView as AppView | undefined;
       if (target) {
         setQuoteViewOnly(false);
-        setCurrentView(target);
+        const u = currentUserRef.current;
+        if (!u || canAccessErpView(u, target)) {
+          setCurrentView(target);
+        } else {
+          setCurrentView(getDefaultAuthorizedView(u));
+        }
       }
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
+
+  useEffect(() => {
+    if (!currentUser || mustChangePassword || onboardingRequired) return;
+    if (!canAccessErpView(currentUser, currentView)) {
+      setCurrentView(getDefaultAuthorizedView(currentUser));
+    }
+  }, [currentUser, currentView, mustChangePassword, onboardingRequired]);
   const [quoteConflict, setQuoteConflict] = useState<{
     message: string;
     localQuote: Quotation;
@@ -551,7 +573,7 @@ export default function Home() {
         .catch(() => {});
     }
 
-    if (currentView === "settings" && !usersLoadedRef.current && normalizeRole(currentUser.role) === "Admin") {
+    if (currentView === "settings" && !usersLoadedRef.current && hasPermission(currentUser, "users.manage")) {
       usersLoadedRef.current = true;
       fetch("/api/users", { headers })
         .then((r) => (r.ok ? r.json() : null))
@@ -613,13 +635,17 @@ export default function Home() {
                   const left = Math.max(0, Math.floor((serverExpiresMs - Date.now()) / 1000));
                   setSessionSecondsLeft(left);
                   if (!data.mustChangePassword && !needsOnb) {
-                    const initialRestoredView =
-                      hadMailOauth && (data.user.role || "").toUpperCase() === "ADMIN"
-                        ? "settings"
-                        : currentView;
+                    const canAdminRestored = hadMailOauth && canAccessAdminWorkspace(data.user);
+                    const initialRestoredView = canAdminRestored
+                      ? "settings"
+                      : canAccessErpView(data.user, currentView)
+                      ? currentView
+                      : defaultViewForRole(data.user);
                     loadPersistentData(tabSession.token, data.user, initialRestoredView);
-                    if (hadMailOauth && (data.user.role || "").toUpperCase() === "ADMIN") {
+                    if (canAdminRestored) {
                       setCurrentView("settings");
+                    } else if (!canAccessErpView(data.user, currentView)) {
+                      setCurrentView(initialRestoredView);
                     }
                   }
                 } else {
@@ -1326,7 +1352,7 @@ export default function Home() {
     setPasswordExpiresAt(null);
     setIsPasskeyExpiryExempt(false);
     setIsChangePasswordOpen(false);
-    setIsPersonalSecurityOpen(false);
+    setPersonalSettingsSection("profile");
     if (typeof window !== "undefined") {
       sessionStorage.removeItem("aven_tab_session");
       localStorage.removeItem("aven_current_user");
@@ -1426,7 +1452,7 @@ export default function Home() {
       const needsSpecs =
         currentView === "quotation" &&
         (hasPermission(latestUser, "quotations.view_all") || hasPermission(latestUser, "quotations.view_own"));
-      const needsUsers = currentView === "settings" && role === "Admin";
+      const needsUsers = currentView === "settings" && hasPermission(latestUser, "users.manage");
 
       const tasks: Promise<void>[] = [];
       if (currentView === "settings" || currentView === "quotation" || currentView === "purchase_orders") {
@@ -1665,39 +1691,43 @@ export default function Home() {
   const canSendEmail = hasPermission(currentUser, "mail.send");
   const canDeleteQuotation = hasPermission(currentUser, "quotations.delete");
   const canonicalRole = normalizeRole(currentUser.role);
-  const canViewFinance =
-    hasPermission(currentUser, "finance.dashboard") ||
-    hasPermission(currentUser, "finance.orders") ||
-    hasPermission(currentUser, "expenses.view");
-  const canViewOverview = hasPermission(currentUser, "overview.view");
-  const canViewQuotations =
-    hasPermission(currentUser, "quotations.view_all") ||
-    hasPermission(currentUser, "quotations.view_own");
-  const canViewPurchaseOrders =
-    canonicalRole === "Admin" ||
-    hasPermission(currentUser, "purchase_order.create") ||
-    hasPermission(currentUser, "purchase_order.view_all") ||
-    hasPermission(currentUser, "purchase_order.view_own") ||
-    hasPermission(currentUser, "purchase_order.approve");
-  const canUseMail =
-    hasPermission(currentUser, "mail.view") || hasPermission(currentUser, "mail.send");
+  const canViewFinance = canAccessFinance(currentUser);
+  const canViewOverview = canAccessOverview(currentUser);
+  const canViewQuotations = canAccessQuotations(currentUser);
+  const canViewPurchaseOrders = canAccessPurchaseOrders(currentUser);
+  const canUseMail = canAccessMail(currentUser);
+  const canOpenAdmin = canAccessAdminWorkspace(currentUser);
+  const canOpenPersonalSettings = canAccessPersonalSettings(currentUser);
+  const defaultAuthorizedView = getDefaultAuthorizedView(currentUser);
 
-  const effectiveView: AppView =
-    currentView === "mail" && canUseMail
-      ? "mail"
-      : canonicalRole === "Staff" || canonicalRole === "Store"
-      ? "staff_portal"
-      : currentView === "overview" && !canViewOverview
-      ? defaultViewForRole(currentUser)
-      : currentView === "quotation" && !canViewQuotations
-      ? defaultViewForRole(currentUser)
-      : currentView === "purchase_orders" && !canViewPurchaseOrders
-      ? defaultViewForRole(currentUser)
-      : currentView === "finance" && !canViewFinance
-      ? defaultViewForRole(currentUser)
-      : currentView === "settings" && canonicalRole !== "Admin"
-      ? defaultViewForRole(currentUser)
-      : currentView;
+  const effectiveView: AppView = canAccessErpView(currentUser, currentView)
+    ? currentView
+    : defaultAuthorizedView;
+
+  function navigateWithUnsavedGuard(targetView: AppView) {
+    if (!canAccessErpView(currentUser, targetView)) {
+      setMobileMenuOpen(false);
+      return;
+    }
+    if (effectiveView === "quotation" && targetView !== "quotation" && quoteDirtyRef.current) {
+      if (typeof window !== "undefined" && !window.confirm("You have unsaved changes in this quotation. Leave without saving?")) {
+        setMobileMenuOpen(false);
+        return;
+      }
+      quoteDirtyRef.current = false;
+    }
+    if (targetView !== effectiveView) {
+      setNavHistory((prev) => [...prev.slice(-15), effectiveView]);
+      if (typeof window !== "undefined") {
+        try {
+          window.history.pushState({ avenView: targetView }, "");
+        } catch {}
+      }
+    }
+    setQuoteViewOnly(false);
+    setCurrentView(targetView);
+    setMobileMenuOpen(false);
+  }
 
   const effectiveQuoteCompany = resolveEffectiveCompany(currentQuote, companyProfiles, company);
   const effectivePoCompany = resolveEffectiveCompany(workspacePoData, companyProfiles, company);
@@ -1748,26 +1778,7 @@ export default function Home() {
         {/* Left Sidebar */}
         <Sidebar
           currentView={effectiveView}
-          onSelectView={(v) => {
-            if (effectiveView === "quotation" && v !== "quotation" && quoteDirtyRef.current) {
-              if (typeof window !== "undefined" && !window.confirm("You have unsaved changes in this quotation. Leave without saving?")) {
-                setMobileMenuOpen(false);
-                return;
-              }
-              quoteDirtyRef.current = false;
-            }
-            if (v !== effectiveView) {
-              setNavHistory((prev) => [...prev.slice(-15), effectiveView]);
-              if (typeof window !== "undefined") {
-                try {
-                  window.history.pushState({ avenView: v }, "");
-                } catch {}
-              }
-            }
-            setQuoteViewOnly(false);
-            setCurrentView(v);
-            setMobileMenuOpen(false);
-          }}
+          onSelectView={navigateWithUnsavedGuard}
           staffTab={staffTab}
           onSelectStaffTab={(t) => setStaffTab(t)}
           currentUser={currentUser}
@@ -1787,6 +1798,10 @@ export default function Home() {
             setIsChangePasswordOpen(true);
             setMobileMenuOpen(false);
           }}
+          onOpenPersonalSecurity={() => {
+            setPersonalSettingsSection("security");
+            navigateWithUnsavedGuard("personal_settings");
+          }}
           onLogout={handleLogout}
           isOpen={mobileMenuOpen}
           onOpen={() => setMobileMenuOpen(true)}
@@ -1801,7 +1816,7 @@ export default function Home() {
           } transition-[margin-left] duration-250 ease-out flex flex-col min-w-0 min-h-0 h-full w-full overflow-hidden`}
         >
           <Header
-            canGoBack={effectiveView !== "overview" && effectiveView !== "staff_portal"}
+            canGoBack={effectiveView !== defaultAuthorizedView}
             onBack={() => {
               if (effectiveView === "quotation" && quoteDirtyRef.current) {
                 if (typeof window !== "undefined" && !window.confirm("You have unsaved changes in this quotation. Leave without saving?")) {
@@ -1810,15 +1825,12 @@ export default function Home() {
                 quoteDirtyRef.current = false;
               }
               setQuoteViewOnly(false);
-              const fallbackView: AppView = hasPermission(currentUser, "overview.view")
-                ? "overview"
-                : "staff_portal";
               if (navHistory.length > 0) {
                 const prev = navHistory[navHistory.length - 1];
                 setNavHistory((h) => h.slice(0, -1));
-                setCurrentView(prev);
+                setCurrentView(canAccessErpView(currentUser, prev) ? prev : defaultAuthorizedView);
               } else {
-                setCurrentView(fallbackView);
+                setCurrentView(defaultAuthorizedView);
               }
             }}
             title={
@@ -1834,6 +1846,8 @@ export default function Home() {
                 ? "aMail"
                 : effectiveView === "settings"
                 ? "aAdmin"
+                : effectiveView === "personal_settings"
+                ? "aSettings"
                 : "aQuote"
             }
             subtitle={
@@ -1849,6 +1863,8 @@ export default function Home() {
                 ? "Integrated Zoho SMTP, templates & AI assistant"
                 : effectiveView === "settings"
                 ? "Encrypted SMTP, AI Assistant, storage & security"
+                : effectiveView === "personal_settings"
+                ? "Personal profile, security, devices & preferences"
                 : "Proposals and scope estimates"
             }
             theme={theme}
@@ -1862,7 +1878,10 @@ export default function Home() {
               setIsUserModalOpen(true);
             }}
             onOpenChangePassword={() => setIsChangePasswordOpen(true)}
-            onOpenPersonalSecurity={() => setIsPersonalSecurityOpen(true)}
+            onOpenPersonalSecurity={() => {
+              setPersonalSettingsSection("security");
+              navigateWithUnsavedGuard("personal_settings");
+            }}
             onToggleMobileMenu={() => setMobileMenuOpen((prev) => !prev)}
             onLogout={handleLogout}
           />
@@ -1872,7 +1891,7 @@ export default function Home() {
             className={`flex-1 min-h-0 min-w-0 w-full ${
               effectiveView === "mail"
                 ? "flex flex-col overflow-y-auto lg:overflow-hidden"
-                : "overflow-y-auto overscroll-y-contain"
+                : "overflow-y-auto overscroll-y-contain touch-pan-y"
             }`}
           >
 
@@ -2239,13 +2258,13 @@ export default function Home() {
                 onClearRecoveredMail={handleClearRecoveredMail}
                 onComposeRecoveryChange={handleComposeRecoveryChange}
                 onOpenAdminSettings={
-                  (currentUser.role || "").toUpperCase() === "ADMIN"
-                    ? () => setCurrentView("settings")
+                  canOpenAdmin
+                    ? () => navigateWithUnsavedGuard("settings")
                     : undefined
                 }
               />
             </div>
-          ) : currentView === "settings" && (currentUser.role || "").toUpperCase() === "ADMIN" ? (
+          ) : effectiveView === "settings" && canOpenAdmin ? (
             <div className="w-full min-w-0 max-w-full flex-1 flex flex-col">
               <AdminSettingsView
                 theme={theme}
@@ -2262,6 +2281,17 @@ export default function Home() {
                 onOpenAuditLogs={() => setIsAuditLogsOpen(true)}
                 oauthFeedback={mailOauthFeedback}
                 onClearOAuthFeedback={() => setMailOauthFeedback(null)}
+              />
+            </div>
+          ) : effectiveView === "personal_settings" && canOpenPersonalSettings ? (
+            <div className="w-full min-w-0 max-w-full flex-1 flex flex-col">
+              <PersonalSettingsWorkspace
+                theme={theme}
+                onToggleTheme={handleToggleTheme}
+                currentUser={currentUser}
+                initialSection={personalSettingsSection}
+                onSectionChange={setPersonalSettingsSection}
+                onOpenChangePassword={() => setIsChangePasswordOpen(true)}
               />
             </div>
           ) : quotesLoading && !currentQuote?.id ? (
@@ -2304,6 +2334,42 @@ export default function Home() {
                   }}
                 />
               )}
+              <div className={`w-full min-w-0 max-w-full aquote-workspace-shell ${quoteViewOnly ? "pointer-events-none opacity-85 select-text" : ""}`}>
+                <QuotationSystem
+                  currentQuote={currentQuote}
+                  company={effectiveQuoteCompany}
+                  allQuotations={quotations}
+                  specProfiles={specProfiles}
+                  theme={theme}
+                  vendors={vendors}
+                  canExportPdf={canExportPdf}
+                  canSendEmail={canSendEmail}
+                  onEmailDocument={(docKind) => openMailForQuotation(currentQuote, docKind)}
+                  onOpenVendorModal={() => setIsVendorModalOpen(true)}
+                  onUpdateSpecProfiles={(profs) => setSpecProfiles(profs)}
+                  onUpdateQuote={(q) => {
+                    quoteDirtyRef.current = q.id === currentQuote.id || q.quotation_no === currentQuote.quotation_no;
+                    setCurrentQuote(q);
+                    recoverySchedulerRef.current?.scheduleSave(
+                      "quotation",
+                      q.id || "current",
+                      {
+                        quote: q,
+                        recordId: q.id,
+                        loadedUpdatedAt: (q as any).updated_at || null,
+                      },
+                      Number((q as any).version || 1)
+                    );
+                  }}
+                  onSaveQuote={handleSaveQuotation}
+                  onNewQuote={handleNewQuotation}
+                  onReviseQuote={handleReviseQuotation}
+                  onDeleteQuote={handleDeleteQuotation}
+                  onUpdateCompany={handleUpdateCompany}
+                onPrintBothPages={handleExportQuotation}
+                onPrintSinglePage={handleExportSinglePage}
+              />
+              </div>
               {companyProfiles.length > 0 && (
                 <IssuingCompanySelector
                   theme={theme}
@@ -2316,6 +2382,7 @@ export default function Home() {
                   }
                   lockReason="This quotation is finalized / Tax-Invoiced; company snapshot is locked."
                   label="Issuing Company Profile (Quotation / PI / Tax Invoice)"
+                  className="aquote-bottom-company-selector mx-3 sm:mx-5 mt-0 mb-4"
                   onSelect={async (profile) => {
                     const snap = toCompanySnapshot(profile);
                     const updatedQuote: Quotation = {
@@ -2359,42 +2426,6 @@ export default function Home() {
                   }}
                 />
               )}
-              <div className={`aquote-workspace-shell ${quoteViewOnly ? "pointer-events-none opacity-85 select-text" : ""}`}>
-                <QuotationSystem
-                  currentQuote={currentQuote}
-                  company={effectiveQuoteCompany}
-                  allQuotations={quotations}
-                  specProfiles={specProfiles}
-                  theme={theme}
-                  vendors={vendors}
-                  canExportPdf={canExportPdf}
-                  canSendEmail={canSendEmail}
-                  onEmailDocument={(docKind) => openMailForQuotation(currentQuote, docKind)}
-                  onOpenVendorModal={() => setIsVendorModalOpen(true)}
-                  onUpdateSpecProfiles={(profs) => setSpecProfiles(profs)}
-                  onUpdateQuote={(q) => {
-                    quoteDirtyRef.current = q.id === currentQuote.id || q.quotation_no === currentQuote.quotation_no;
-                    setCurrentQuote(q);
-                    recoverySchedulerRef.current?.scheduleSave(
-                      "quotation",
-                      q.id || "current",
-                      {
-                        quote: q,
-                        recordId: q.id,
-                        loadedUpdatedAt: (q as any).updated_at || null,
-                      },
-                      Number((q as any).version || 1)
-                    );
-                  }}
-                  onSaveQuote={handleSaveQuotation}
-                  onNewQuote={handleNewQuotation}
-                  onReviseQuote={handleReviseQuotation}
-                  onDeleteQuote={handleDeleteQuotation}
-                  onUpdateCompany={handleUpdateCompany}
-                onPrintBothPages={handleExportQuotation}
-                onPrintSinglePage={handleExportSinglePage}
-              />
-              </div>
             </div>
           )}
           </div>
@@ -2421,20 +2452,6 @@ export default function Home() {
             isOpen={isAuditLogsOpen}
             onClose={() => setIsAuditLogsOpen(false)}
             theme={theme}
-          />
-
-          {/* Personal Security & Passkeys Modal (All Authenticated Roles) */}
-          <PersonalSecurityModal
-            isOpen={isPersonalSecurityOpen}
-            onClose={() => setIsPersonalSecurityOpen(false)}
-            theme={theme}
-            userName={currentUser.name}
-            userEmail={currentUser.email}
-            userRole={currentUser.role}
-            onOpenChangePassword={() => {
-              setIsPersonalSecurityOpen(false);
-              setIsChangePasswordOpen(true);
-            }}
           />
 
           {/* Voluntary Change Password Modal */}

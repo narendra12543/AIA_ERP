@@ -13,7 +13,7 @@ import {
 } from "@/lib/auth";
 import { generateRecoveryCodes, hashRecoveryCode, verifyTotpCode } from "@/lib/totp";
 import { decryptSecret } from "@/lib/crypto";
-import { evaluateTrustedDevice } from "@/lib/device-trust";
+import { applyDeviceCookie, evaluateTrustedDevice } from "@/lib/device-trust";
 import { normalizeRole, resolveEffectivePermissions } from "@/lib/permissions";
 import { getOnboardingProgress } from "@/lib/onboarding";
 
@@ -198,6 +198,8 @@ export async function POST(req: NextRequest) {
         userId: session.userId,
         userEmail: session.email,
         role: session.role,
+        roleSlug: session.roleSlug,
+        permissions: session.permissions,
         ip,
         ua,
       });
@@ -328,15 +330,7 @@ export async function POST(req: NextRequest) {
         path: "/",
         expires: fullSession.expiresAt,
       });
-      if (devCheck.setNewDeviceCookie && devCheck.deviceToken) {
-        res.cookies.set("aven_device", devCheck.deviceToken, {
-          httpOnly: true,
-          secure: isProduction,
-          sameSite: "strict",
-          path: "/",
-          maxAge: 60 * 60 * 24 * 90,
-        });
-      }
+      applyDeviceCookie(res, devCheck);
       return res;
     }
 

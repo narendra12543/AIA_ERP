@@ -12,6 +12,7 @@ interface IssuingCompanySelectorProps {
   isLocked?: boolean;
   lockReason?: string;
   label?: string;
+  className?: string;
   onSelect: (profile: CompanyProfile) => void;
 }
 
@@ -23,6 +24,7 @@ export default function IssuingCompanySelector({
   isLocked = false,
   lockReason,
   label = "Issuing Company Profile",
+  className = "mx-3 sm:mx-6 mt-3 mb-1",
   onSelect,
 }: IssuingCompanySelectorProps) {
   const isDark = theme === "dark";
@@ -31,7 +33,8 @@ export default function IssuingCompanySelector({
 
   return (
     <div
-      className={`no-print mx-3 sm:mx-6 mt-3 mb-1 rounded-xl border px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+      data-testid="issuing-company-selector-card"
+      className={`no-print ${className} rounded-xl border px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 min-w-0 max-w-full ${
         isDark
           ? "bg-[#121214] border-[#27272A] text-[#F4F4F5]"
           : "bg-[#FAFAFA] border-[#E4E4E7] text-[#18181B]"
@@ -93,8 +96,8 @@ export default function IssuingCompanySelector({
         </div>
       </div>
 
-      <div className="flex items-center gap-2 shrink-0">
-        <div className="relative">
+      <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto min-w-0">
+        <div className="relative w-full sm:w-auto min-w-0">
           <select
             aria-label={label}
             data-testid="issuing-company-select"
@@ -104,7 +107,7 @@ export default function IssuingCompanySelector({
               const found = profiles.find((p) => p.id === e.target.value);
               if (found) onSelect(found);
             }}
-            className={`appearance-none rounded-lg border pl-3 pr-8 py-1.5 text-xs font-semibold outline-none cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
+            className={`appearance-none rounded-lg border pl-3 pr-8 py-1.5 text-xs font-semibold outline-none cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed w-full sm:w-auto max-w-full truncate ${
               isDark
                 ? "bg-[#09090B] border-[#27272A] text-[#F4F4F5]"
                 : "bg-white border-[#D4D4D8] text-[#18181B]"

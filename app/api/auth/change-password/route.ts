@@ -15,7 +15,7 @@ import {
   validatePasswordStrength,
   verifyPassword,
 } from "@/lib/auth";
-import { evaluateTrustedDevice } from "@/lib/device-trust";
+import { applyDeviceCookie, evaluateTrustedDevice } from "@/lib/device-trust";
 
 export async function POST(req: NextRequest) {
   const auth = await authenticateRequest(req, { allowPasswordChangeOnly: true, allowOnboardingOnly: true });
@@ -102,6 +102,8 @@ export async function POST(req: NextRequest) {
       userId: userRow.id,
       userEmail: userRow.email,
       role: session.role,
+      roleSlug: session.roleSlug,
+      permissions: session.permissions,
       ip,
       ua,
     });
@@ -190,15 +192,7 @@ export async function POST(req: NextRequest) {
       path: "/",
       expires: newSession.expiresAt,
     });
-    if (devCheck.setNewDeviceCookie && devCheck.deviceToken) {
-      res.cookies.set("aven_device", devCheck.deviceToken, {
-        httpOnly: true,
-        secure: isProduction,
-        sameSite: "strict",
-        path: "/",
-        maxAge: 60 * 60 * 24 * 90,
-      });
-    }
+    applyDeviceCookie(res, devCheck);
 
     return res;
   } catch (err: any) {

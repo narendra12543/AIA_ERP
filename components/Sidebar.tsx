@@ -24,13 +24,25 @@ import {
   X,
 } from "lucide-react";
 import { User } from "../lib/types";
-import { hasPermission, normalizeRole } from "../lib/permissions";
+import {
+  canAccessAdminWorkspace,
+  canAccessFinance,
+  canAccessMail,
+  canAccessOverview,
+  canAccessOwnExpenses,
+  canAccessPersonalSettings,
+  canAccessPurchaseOrders,
+  canAccessQuotations,
+  hasPermission,
+  isStaffPortalOnlyUser,
+  normalizeRole,
+} from "../lib/permissions";
 import type { StaffPortalTab } from "./StaffPortalView";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/tooltip";
 import { Separator } from "./ui/separator";
 import { Badge } from "./ui/badge";
 
-export type AppView = "overview" | "quotation" | "purchase_orders" | "mail" | "settings" | "finance" | "staff_portal";
+export type AppView = "overview" | "quotation" | "purchase_orders" | "mail" | "settings" | "personal_settings" | "finance" | "staff_portal";
 
 interface SidebarProps {
   currentView: AppView;
@@ -45,6 +57,7 @@ interface SidebarProps {
   onOpenVendorManagement?: () => void;
   onOpenAuditLogs?: () => void;
   onOpenChangePassword?: () => void;
+  onOpenPersonalSecurity?: () => void;
   onLogout: () => void;
   isOpen?: boolean;
   onOpen?: () => void;
@@ -64,6 +77,7 @@ export default function Sidebar({
   onOpenVendorManagement,
   onOpenAuditLogs,
   onOpenChangePassword,
+  onOpenPersonalSecurity,
   onLogout,
   isOpen = false,
   onOpen,
@@ -71,28 +85,18 @@ export default function Sidebar({
 }: SidebarProps) {
   const isDark = theme === "dark";
   const canonicalRole = normalizeRole(currentUser?.role);
-  const isStaffOnly = canonicalRole === "Staff" || canonicalRole === "Store";
   const canManageUsers = hasPermission(currentUser, "users.manage");
   const canViewAuditLogs = hasPermission(currentUser, "audit_logs.view");
   const canViewVendors = hasPermission(currentUser, "vendors.view");
-  const canViewOverview = hasPermission(currentUser, "overview.view");
-  const canViewQuotations =
-    hasPermission(currentUser, "quotations.view_all") ||
-    hasPermission(currentUser, "quotations.view_own");
-  const canViewPurchaseOrders =
-    hasPermission(currentUser, "purchase_order.create") ||
-    hasPermission(currentUser, "purchase_order.view_all") ||
-    hasPermission(currentUser, "purchase_order.view_own") ||
-    hasPermission(currentUser, "purchase_order.approve");
-  const canUseMail =
-    hasPermission(currentUser, "mail.send") || hasPermission(currentUser, "mail.view");
-  const canViewFinance =
-    hasPermission(currentUser, "finance.dashboard") ||
-    hasPermission(currentUser, "finance.orders") ||
-    hasPermission(currentUser, "expenses.view");
-  const canViewOwnExpenses =
-    hasPermission(currentUser, "expenses.view_own") || hasPermission(currentUser, "expenses.create");
-  const canOpenSettings = hasPermission(currentUser, "mail.settings");
+  const canViewOverview = canAccessOverview(currentUser);
+  const canViewQuotations = canAccessQuotations(currentUser);
+  const canViewPurchaseOrders = canAccessPurchaseOrders(currentUser);
+  const canUseMail = canAccessMail(currentUser);
+  const canViewFinance = canAccessFinance(currentUser);
+  const canViewOwnExpenses = canAccessOwnExpenses(currentUser);
+  const canOpenSettings = canAccessAdminWorkspace(currentUser);
+  const canOpenPersonalSettings = canAccessPersonalSettings(currentUser);
+  const isStaffOnly = isStaffPortalOnlyUser(currentUser);
 
   const handleNav = (v: AppView) => {
     onSelectView(v);
@@ -111,12 +115,14 @@ export default function Sidebar({
     active,
     onClick,
     isCollapsed,
+    testId,
   }: {
     label: string;
     icon: React.ReactNode;
     active?: boolean;
     onClick: () => void;
     isCollapsed: boolean;
+    testId?: string;
   }) {
     // Inverted Signature Monochrome Sidebar:
     // Light workspace => #080808 sidebar with #FFFFFF text & #FFFFFF/#080808 active pill
@@ -124,6 +130,7 @@ export default function Sidebar({
     const btn = (
       <button
         type="button"
+        data-testid={testId}
         onClick={onClick}
         className={`group relative w-full flex items-center ${
           isCollapsed ? "justify-center px-2" : "gap-2.5 px-3"
@@ -364,6 +371,7 @@ export default function Sidebar({
                 {canOpenSettings && (
                   <NavItem
                     label="aAdmin"
+                    testId="sidebar-aadmin-btn"
                     icon={<Settings className="w-4 h-4" />}
                     active={currentView === "settings"}
                     onClick={() => handleNav("settings")}
@@ -438,6 +446,17 @@ export default function Sidebar({
               mailBtn
             );
           })()}
+
+          {canOpenPersonalSettings && (
+            <NavItem
+              label="aSettings"
+              testId="sidebar-asettings-btn"
+              icon={<Settings className="w-4 h-4" />}
+              active={currentView === "personal_settings"}
+              onClick={() => handleNav("personal_settings")}
+              isCollapsed={isCollapsed}
+            />
+          )}
 
           <NavItem
             label="aHelp"
@@ -534,11 +553,16 @@ export default function Sidebar({
                     <span>Users</span>
                   </button>
                 )}
-                {onOpenChangePassword && (
+                {(onOpenPersonalSecurity || onOpenChangePassword) && (
                   <button
                     type="button"
+                    data-testid="sidebar-security-shortcut"
                     onClick={() => {
-                      onOpenChangePassword();
+                      if (onOpenPersonalSecurity) {
+                        onOpenPersonalSecurity();
+                      } else if (onOpenChangePassword) {
+                        onOpenChangePassword();
+                      }
                       if (onClose) onClose();
                     }}
                     className={`flex items-center justify-center gap-1 py-1 px-2 text-[11px] font-medium rounded-[5px] border transition-colors cursor-pointer ${
@@ -546,10 +570,11 @@ export default function Sidebar({
                         ? "text-[#080808] hover:bg-black/[0.08] bg-transparent border-black/15"
                         : "text-[#FFFFFF] hover:bg-white/[0.12] bg-transparent border-white/20"
                     }`}
-                    title="Change Password"
+                    title="Personal Security & Password"
+                    aria-label="Personal Security & Password"
                   >
                     <KeyRound className="w-3 h-3" />
-                    <span>PW</span>
+                    <span>Security</span>
                   </button>
                 )}
                 <button
@@ -621,11 +646,11 @@ export default function Sidebar({
         s.locked = "v";
         return;
       }
-      if (dx > 12 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      if (dx > 16 && Math.abs(dx) > Math.abs(dy) * 1.8 && Math.abs(dy) < 20) {
         s.locked = "h";
       }
     }
-    if (s.locked === "h" && dx > 40 && onOpen) {
+    if (s.locked === "h" && dx > 48 && onOpen) {
       s.mode = null;
       onOpen();
     }

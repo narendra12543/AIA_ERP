@@ -140,7 +140,15 @@ export interface User {
   id: string;
   name: string;
   email: string;
-  role: "Admin" | "Sales" | "Accounts" | "Purchase" | "Store" | "Staff" | "User" | "ADMIN" | "SALES" | "ACCOUNTS" | "PURCHASE" | "STORE" | "STAFF" | "USER";
+  role: "Admin" | "Sales" | "Accounts" | "Purchase" | "Store" | "Staff" | "User" | "ADMIN" | "SALES" | "ACCOUNTS" | "PURCHASE" | "STORE" | "STAFF" | "USER" | string;
+  roleId?: string | null;
+  roleSlug?: string | null;
+  rolePermissions?: string[] | null;
+  departmentId?: string | null;
+  department?: string | null;
+  designation?: string | null;
+  recordScopes?: Record<string, string>;
+  confidentialFields?: Record<string, boolean>;
   status?: string;
   approval_status?: string;
   mfa_enabled?: boolean;

@@ -22,6 +22,29 @@ interface PersonalSecurityPanelProps {
   onOpenChangePassword?: () => void;
   onStatusChange?: () => void;
   showSessionsAndDevices?: boolean;
+  sectionMode?: "all" | "security_only" | "devices_sessions_only";
+  externalData?: {
+    account: PersonalAccountSummary | null;
+    stepUpValid: boolean;
+    sessions: any[];
+    devices: any[];
+  } | null;
+  onExternalReload?: () => Promise<void> | void;
+}
+
+function getTabSessionHeaders(includeJson = false): Record<string, string> {
+  const h: Record<string, string> = {};
+  if (includeJson) h["Content-Type"] = "application/json";
+  if (typeof window !== "undefined") {
+    try {
+      const raw = sessionStorage.getItem("aven_tab_session");
+      if (raw) {
+        const tok = JSON.parse(raw)?.token;
+        if (tok) h["x-tab-session"] = tok;
+      }
+    } catch {}
+  }
+  return h;
 }
 
 interface PersonalAccountSummary {
@@ -43,6 +66,9 @@ export default function PersonalSecurityPanel({
   onOpenChangePassword,
   onStatusChange,
   showSessionsAndDevices = true,
+  sectionMode = "all",
+  externalData,
+  onExternalReload,
 }: PersonalSecurityPanelProps) {
   const isDark = theme === "dark";
 
@@ -88,27 +114,57 @@ export default function PersonalSecurityPanel({
   const [devicePromptId, setDevicePromptId] = useState<string | null>(null);
   const [devicePassword, setDevicePassword] = useState("");
 
-  const loadPersonal = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await fetch("/api/auth/personal-security", { cache: "no-store" });
-      if (res.ok) {
-        const data = await res.json();
-        setAccount(data?.account || null);
-        setStepUpValid(Boolean(data?.stepUpValid));
-        setSessions(Array.isArray(data?.sessions) ? data.sessions : []);
-        setDevices(Array.isArray(data?.devices) ? data.devices : []);
+  const loadPersonal = useCallback(
+    async (signal?: AbortSignal) => {
+      if (externalData !== undefined) {
+        if (externalData) {
+          setAccount(externalData.account || null);
+          setStepUpValid(Boolean(externalData.stepUpValid));
+          setSessions(Array.isArray(externalData.sessions) ? externalData.sessions : []);
+          setDevices(Array.isArray(externalData.devices) ? externalData.devices : []);
+        }
+        setLoading(false);
+        return;
       }
-    } catch {
-      // ignore transient
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+      setLoading(true);
+      try {
+        const res = await fetch("/api/auth/personal-security", {
+          cache: "no-store",
+          signal,
+          headers: getTabSessionHeaders(),
+        });
+        if (signal?.aborted) return;
+        if (res.ok) {
+          const data = await res.json();
+          setAccount(data?.account || null);
+          setStepUpValid(Boolean(data?.stepUpValid));
+          setSessions(Array.isArray(data?.sessions) ? data.sessions : []);
+          setDevices(Array.isArray(data?.devices) ? data.devices : []);
+        }
+      } catch (err: any) {
+        if (err?.name !== "AbortError") {
+          // ignore transient
+        }
+      } finally {
+        if (!signal?.aborted) setLoading(false);
+      }
+    },
+    [externalData]
+  );
 
   useEffect(() => {
-    void loadPersonal();
+    const controller = new AbortController();
+    void loadPersonal(controller.signal);
+    return () => controller.abort();
   }, [loadPersonal]);
+
+  const reloadNow = useCallback(async () => {
+    if (onExternalReload) {
+      await onExternalReload();
+    } else {
+      await loadPersonal();
+    }
+  }, [onExternalReload, loadPersonal]);
 
   async function handleStartMfaEnroll() {
     setStatusMsg(null);
@@ -178,7 +234,7 @@ export default function PersonalSecurityPanel({
       );
       setStatusMsg({ type: "ok", text: data?.message || "Two-Factor Authenticator enabled successfully." });
       setPasskeyRefreshTick((t) => t + 1);
-      await loadPersonal();
+      await reloadNow();
       onStatusChange?.();
     } catch {
       setStatusMsg({ type: "err", text: "Network error confirming 2FA enrollment." });
@@ -212,7 +268,7 @@ export default function PersonalSecurityPanel({
       setRegenPassword("");
       setRegenTotp("");
       setStatusMsg({ type: "ok", text: data?.message || "Recovery codes regenerated." });
-      await loadPersonal();
+      await reloadNow();
       onStatusChange?.();
     } catch {
       setStatusMsg({ type: "err", text: "Network error regenerating recovery codes." });
@@ -236,7 +292,7 @@ export default function PersonalSecurityPanel({
         return;
       }
       setStatusMsg({ type: "ok", text: "Session signed out and revoked." });
-      await loadPersonal();
+      await reloadNow();
       onStatusChange?.();
     } catch {
       setStatusMsg({ type: "err", text: "Network error revoking session." });
@@ -260,7 +316,7 @@ export default function PersonalSecurityPanel({
         return;
       }
       setStatusMsg({ type: "ok", text: "All other active sessions for your account have been signed out." });
-      await loadPersonal();
+      await reloadNow();
       onStatusChange?.();
     } catch {
       setStatusMsg({ type: "err", text: "Network error signing out other sessions." });
@@ -296,7 +352,7 @@ export default function PersonalSecurityPanel({
       setDevicePromptId(null);
       setDevicePassword("");
       setStatusMsg({ type: "ok", text: "Device revoked and its active sessions signed out." });
-      await loadPersonal();
+      await reloadNow();
       onStatusChange?.();
     } catch {
       setStatusMsg({ type: "err", text: "Network error revoking device." });
@@ -317,6 +373,18 @@ export default function PersonalSecurityPanel({
 
   const mfaEnabled = Boolean(account?.mfaEnabled);
   const otherSessionsCount = sessions.filter((s) => !s.is_current).length;
+  const showSecurityBlocks = sectionMode === "all" || sectionMode === "security_only";
+  const showSessionDeviceBlocks =
+    showSessionsAndDevices && (sectionMode === "all" || sectionMode === "devices_sessions_only");
+
+  if (loading && !account) {
+    return (
+      <div className="py-10 flex items-center justify-center gap-2 text-xs opacity-70">
+        <Loader2 className="w-4 h-4 animate-spin" />
+        <span>Loading personal security state...</span>
+      </div>
+    );
+  }
 
   return (
     <div data-testid="personal-security-panel" className="space-y-5">
@@ -342,39 +410,41 @@ export default function PersonalSecurityPanel({
       )}
 
       {/* 1. Password Management Bar (Optional when Change Password callback provided) */}
-      {onOpenChangePassword && (
-        <div className={`rounded-xl border p-4 flex flex-wrap items-center justify-between gap-3 ${cardBg}`}>
-          <div>
-            <div className="text-sm font-semibold flex items-center gap-2">
-              <Lock className="w-4 h-4" /> Account Password
+      {showSecurityBlocks && (
+        <>
+          {onOpenChangePassword && (
+            <div className={`rounded-xl border p-4 flex flex-wrap items-center justify-between gap-3 ${cardBg}`}>
+              <div>
+                <div className="text-sm font-semibold flex items-center gap-2">
+                  <Lock className="w-4 h-4" /> Account Password
+                </div>
+                <p className={`text-xs mt-0.5 ${mutedCls}`}>
+                  {account?.passwordExpiresAt
+                    ? `Password expires on ${new Date(account.passwordExpiresAt).toLocaleDateString()}.`
+                    : "Rotate your AVEN360 Secure Access password at any time."}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenChangePassword}
+                className={`px-3.5 py-2 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${secondaryBtnCls}`}
+              >
+                <KeyRound className="w-3.5 h-3.5" /> Change Password
+              </button>
             </div>
-            <p className={`text-xs mt-0.5 ${mutedCls}`}>
-              {account?.passwordExpiresAt
-                ? `Password expires on ${new Date(account.passwordExpiresAt).toLocaleDateString()}.`
-                : "Rotate your AVEN360 Secure Access password at any time."}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenChangePassword}
-            className={`px-3.5 py-2 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${secondaryBtnCls}`}
-          >
-            <KeyRound className="w-3.5 h-3.5" /> Change Password
-          </button>
-        </div>
-      )}
+          )}
 
-      {/* 2. Passkeys & Passkey-First Authentication */}
-      <PasskeyManagementCard
-        theme={theme}
-        refreshTrigger={passkeyRefreshTick}
-        onStatusChange={() => {
-          void loadPersonal();
-          onStatusChange?.();
-        }}
-      />
+          {/* 2. Passkeys & Passkey-First Authentication */}
+          <PasskeyManagementCard
+            theme={theme}
+            refreshTrigger={passkeyRefreshTick}
+            onStatusChange={() => {
+              void reloadNow();
+              onStatusChange?.();
+            }}
+          />
 
-      {/* 3. Personal Two-Factor Authenticator (TOTP 2FA) & Recovery Codes */}
+          {/* 3. Personal Two-Factor Authenticator (TOTP 2FA) & Recovery Codes */}
       <div className={`rounded-xl border p-5 space-y-3 ${cardBg}`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -564,9 +634,11 @@ export default function PersonalSecurityPanel({
           </div>
         )}
       </div>
+        </>
+      )}
 
       {/* 4. Personal Active Sessions & Registered Devices */}
-      {showSessionsAndDevices && (
+      {showSessionDeviceBlocks && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {/* Active Sessions */}
           <div data-testid="personal-sessions-list" className={`rounded-xl border p-4 space-y-3 ${cardBg}`}>

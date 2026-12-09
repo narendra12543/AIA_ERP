@@ -17,7 +17,7 @@ import {
   validatePasswordStrength,
   verifyPassword,
 } from "@/lib/auth";
-import { evaluateTrustedDevice } from "@/lib/device-trust";
+import { applyDeviceCookie, evaluateTrustedDevice } from "@/lib/device-trust";
 import { normalizeRole, resolveEffectivePermissions } from "@/lib/permissions";
 
 export const dynamic = "force-dynamic";
@@ -194,7 +194,12 @@ export async function POST(req: NextRequest) {
       }
 
       const inv = invRes.rows[0];
-      const uRes = await client.query(`SELECT * FROM users WHERE id = $1 FOR UPDATE`, [inv.user_id]);
+      const uRes = await client.query(
+        `SELECT u.*, r.slug AS role_slug, r.permissions AS role_permissions
+         FROM users u LEFT JOIN roles r ON u.role_id = r.id
+         WHERE u.id = $1 FOR UPDATE OF u`,
+        [inv.user_id]
+      ).catch(() => client.query(`SELECT * FROM users WHERE id = $1 FOR UPDATE`, [inv.user_id]));
       const userRow = uRes.rows[0];
       if (!userRow || userRow.offboarded_at) {
         throw new Error("USER_UNAVAILABLE");
@@ -271,6 +276,9 @@ export async function POST(req: NextRequest) {
       userId: userRow.id,
       userEmail: userRow.email,
       role: canonicalRole,
+      roleSlug: userRow.role_slug || null,
+      permissions: Array.isArray(userRow.permissions) ? userRow.permissions : null,
+      rolePermissions: Array.isArray(userRow.role_permissions) ? userRow.role_permissions : null,
       ip,
       ua,
     });
@@ -286,7 +294,7 @@ export async function POST(req: NextRequest) {
       ).catch(() => {});
 
       const errData = await devCheck.response.json().catch(() => ({
-        error: "Unrecognized device detected. Admin device approval is required before completing security setup.",
+        error: "Device approval required. Please contact your administrator to approve this device.",
         code: "DEVICE_PENDING_APPROVAL",
       }));
 
@@ -297,8 +305,16 @@ export async function POST(req: NextRequest) {
         },
         { status: devCheck.response.status, headers: noReferrerHeaders() }
       );
-      const setCookie = devCheck.response.headers.get("set-cookie");
-      if (setCookie) outRes.headers.set("set-cookie", setCookie);
+      const setCookies =
+        typeof (devCheck.response.headers as any).getSetCookie === "function"
+          ? (devCheck.response.headers as any).getSetCookie()
+          : [];
+      if (setCookies.length > 0) {
+        for (const sc of setCookies) outRes.headers.append("set-cookie", sc);
+      } else {
+        const setCookie = devCheck.response.headers.get("set-cookie");
+        if (setCookie) outRes.headers.set("set-cookie", setCookie);
+      }
       return outRes;
     }
 
@@ -379,15 +395,7 @@ export async function POST(req: NextRequest) {
       path: "/",
       expires: session.expiresAt,
     });
-    if (devCheck.setNewDeviceCookie && devCheck.deviceToken) {
-      res.cookies.set("aven_device", devCheck.deviceToken, {
-        httpOnly: true,
-        secure: isProduction,
-        sameSite: "strict",
-        path: "/",
-        maxAge: 60 * 60 * 24 * 90,
-      });
-    }
+    applyDeviceCookie(res, devCheck);
     return res;
   } catch (err: any) {
     if (err?.message === "PASSWORD_REUSED") {

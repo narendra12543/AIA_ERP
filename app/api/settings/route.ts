@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import nodemailer from "nodemailer";
 import { authenticateRequest, logAudit } from "@/lib/auth";
+import { hasPermission } from "@/lib/permissions";
 import { query } from "@/lib/db";
 import {
   isEncryptionKeyExplicitlySet,
@@ -18,7 +19,7 @@ import {
 import { parseEmailList, sanitizeEmailHtml } from "@/lib/email-sanitizer";
 
 export async function GET(req: NextRequest) {
-  const auth = await authenticateRequest(req, { requiredPermission: "mail.settings" });
+  const auth = await authenticateRequest(req, { requiredPermission: "security.manage" });
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }
@@ -92,7 +93,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function PUT(req: NextRequest) {
-  const auth = await authenticateRequest(req, { requiredPermission: "mail.settings" });
+  const auth = await authenticateRequest(req);
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }
@@ -101,6 +102,9 @@ export async function PUT(req: NextRequest) {
     const body = await req.json();
 
     if (body.section === "smtp") {
+      if (!hasPermission(auth.user, "mail.manage_accounts")) {
+        return NextResponse.json({ error: "Forbidden: mail.manage_accounts permission required." }, { status: 403 });
+      }
       const smtp = body.data || {};
       const host = String(smtp.host || "").trim();
       if (isPrivateOrBlockedSmtpHost(host)) {
@@ -128,6 +132,9 @@ export async function PUT(req: NextRequest) {
     }
 
     if (body.section === "ai") {
+      if (!hasPermission(auth.user, "security.manage")) {
+        return NextResponse.json({ error: "Forbidden: security.manage permission required for AI settings." }, { status: 403 });
+      }
       const ai = body.data || {};
       await saveAiConfig(ai, auth.user.email);
       await logAudit(
@@ -147,7 +154,7 @@ export async function PUT(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = await authenticateRequest(req, { requiredPermission: "mail.settings" });
+  const auth = await authenticateRequest(req);
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }
@@ -155,6 +162,13 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const action = String(body.action || "");
+
+    if (["reset_smtp", "test_smtp", "send_test_email"].includes(action) && !hasPermission(auth.user, "mail.manage_accounts")) {
+      return NextResponse.json({ error: "Forbidden: mail.manage_accounts permission required." }, { status: 403 });
+    }
+    if (action === "test_ai" && !hasPermission(auth.user, "security.manage")) {
+      return NextResponse.json({ error: "Forbidden: security.manage permission required." }, { status: 403 });
+    }
 
     if (action === "reset_smtp") {
       await resetSmtpConfig(auth.user.email);

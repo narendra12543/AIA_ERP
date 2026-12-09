@@ -389,3 +389,179 @@ export function hasPermission(
   if (normalizeRole(user.role) === "Admin" || String(user.roleSlug || "").toLowerCase() === "admin") return true;
   return resolveEffectivePermissions(user).has(perm);
 }
+
+export type AdminSectionId = "smtp" | "ai" | "infra" | "company" | "security" | "roles" | "org";
+
+export type NavigableAppView =
+  | "overview"
+  | "quotation"
+  | "purchase_orders"
+  | "finance"
+  | "staff_portal"
+  | "mail"
+  | "settings"
+  | "personal_settings";
+
+type PermissionSubject =
+  | (Pick<User, "role" | "permissions"> & {
+      rolePermissions?: string[] | null;
+      roleSlug?: string | null;
+      must_change_password?: boolean;
+      onboarding_required?: boolean;
+    })
+  | null
+  | undefined;
+
+export function getAuthorizedAdminSections(user: PermissionSubject): AdminSectionId[] {
+  if (!user) return [];
+  const sections: AdminSectionId[] = [];
+  if (hasPermission(user, "mail.manage_accounts")) {
+    sections.push("smtp");
+  }
+  if (hasPermission(user, "security.manage")) {
+    sections.push("ai");
+    sections.push("infra");
+  }
+  if (hasPermission(user, "company.manage")) {
+    sections.push("company");
+  }
+  if (hasPermission(user, "security.manage")) {
+    sections.push("security");
+  }
+  if (hasPermission(user, "permissions.manage") || hasPermission(user, "users.manage")) {
+    sections.push("roles");
+  }
+  if (hasPermission(user, "employees.manage") || hasPermission(user, "users.manage")) {
+    sections.push("org");
+  }
+  return sections;
+}
+
+export function canAccessAdminWorkspace(user: PermissionSubject): boolean {
+  return getAuthorizedAdminSections(user).length > 0;
+}
+
+export function canAccessOverview(user: PermissionSubject): boolean {
+  return hasPermission(user, "overview.view");
+}
+
+export function canAccessQuotations(user: PermissionSubject): boolean {
+  return hasPermission(user, "quotations.view_all") || hasPermission(user, "quotations.view_own");
+}
+
+export function canAccessPurchaseOrders(user: PermissionSubject): boolean {
+  return (
+    hasPermission(user, "purchase_order.create") ||
+    hasPermission(user, "purchase_order.view_all") ||
+    hasPermission(user, "purchase_order.view_own") ||
+    hasPermission(user, "purchase_order.approve")
+  );
+}
+
+export function canAccessFinance(user: PermissionSubject): boolean {
+  return (
+    hasPermission(user, "finance.dashboard") ||
+    hasPermission(user, "finance.orders") ||
+    hasPermission(user, "expenses.view")
+  );
+}
+
+export function canAccessOwnExpenses(user: PermissionSubject): boolean {
+  return (
+    hasPermission(user, "expenses.view_own") ||
+    hasPermission(user, "expenses.create") ||
+    hasPermission(user, "expenses.submit")
+  );
+}
+
+export function canAccessMail(user: PermissionSubject): boolean {
+  return hasPermission(user, "mail.view") || hasPermission(user, "mail.send");
+}
+
+export function isStaffPortalOnlyUser(user: PermissionSubject): boolean {
+  if (!user) return false;
+  return (
+    !canAccessOverview(user) &&
+    !canAccessQuotations(user) &&
+    !canAccessPurchaseOrders(user) &&
+    !canAccessFinance(user) &&
+    !canAccessAdminWorkspace(user)
+  );
+}
+
+export function canAccessPersonalSettings(user: PermissionSubject): boolean {
+  if (!user) return false;
+  if (user.must_change_password || user.onboarding_required) return false;
+  return true;
+}
+
+export function canAccessErpView(user: PermissionSubject, view: NavigableAppView): boolean {
+  if (!user) return false;
+  if (user.must_change_password || user.onboarding_required) return false;
+  switch (view) {
+    case "overview":
+      return canAccessOverview(user);
+    case "quotation":
+      return canAccessQuotations(user);
+    case "purchase_orders":
+      return canAccessPurchaseOrders(user);
+    case "finance":
+      return canAccessFinance(user);
+    case "staff_portal":
+      return canAccessOwnExpenses(user) || isStaffPortalOnlyUser(user);
+    case "mail":
+      return canAccessMail(user);
+    case "settings":
+      return canAccessAdminWorkspace(user);
+    case "personal_settings":
+      return canAccessPersonalSettings(user);
+    default:
+      return false;
+  }
+}
+
+export function getDefaultAuthorizedView(user: PermissionSubject): NavigableAppView {
+  if (!user) return "personal_settings";
+  if (canAccessOverview(user)) return "overview";
+  if (canAccessQuotations(user)) return "quotation";
+  if (canAccessFinance(user)) return "finance";
+  if (canAccessPurchaseOrders(user)) return "purchase_orders";
+  if (canAccessAdminWorkspace(user)) return "settings";
+  if (canAccessOwnExpenses(user) || isStaffPortalOnlyUser(user)) return "staff_portal";
+  if (canAccessMail(user)) return "mail";
+  return "personal_settings";
+}
+
+export function getAuthorizedModuleSummary(user: PermissionSubject): Array<{
+  view: NavigableAppView;
+  label: string;
+  description: string;
+}> {
+  if (!user) return [];
+  const mods: Array<{ view: NavigableAppView; label: string; description: string }> = [];
+  if (canAccessOverview(user)) {
+    mods.push({ view: "overview", label: "aDash", description: "Executive dashboard & analytics overview" });
+  }
+  if (canAccessQuotations(user)) {
+    mods.push({ view: "quotation", label: "aQuote", description: "Quotations, Proforma & Tax Invoices" });
+  }
+  if (canAccessPurchaseOrders(user)) {
+    mods.push({ view: "purchase_orders", label: "aPurchase", description: "Supplier Purchase Orders" });
+  }
+  if (canAccessFinance(user)) {
+    mods.push({ view: "finance", label: "aFinance", description: "Orders, receivables, accounts & reports" });
+  }
+  if (canAccessOwnExpenses(user) || isStaffPortalOnlyUser(user)) {
+    mods.push({ view: "staff_portal", label: "aExpense", description: "Personal expenses & reimbursements" });
+  }
+  if (canAccessMail(user)) {
+    mods.push({ view: "mail", label: "aMail", description: "Authorized company mailbox workspace" });
+  }
+  if (canAccessAdminWorkspace(user)) {
+    mods.push({ view: "settings", label: "aAdmin", description: "Authorized organizational administration sections" });
+  }
+  if (canAccessPersonalSettings(user)) {
+    mods.push({ view: "personal_settings", label: "aSettings", description: "Personal profile, security & preferences" });
+  }
+  return mods;
+}

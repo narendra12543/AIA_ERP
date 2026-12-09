@@ -1,0 +1,707 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Activity,
+  BadgeCheck,
+  CheckCircle2,
+  Clock,
+  KeyRound,
+  Laptop,
+  Lock,
+  Mail,
+  Moon,
+  RefreshCw,
+  Settings,
+  Shield,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sun,
+  User as UserIcon,
+} from "lucide-react";
+import { User } from "../lib/types";
+import {
+  PERMISSION_GROUPS,
+  canAccessMail,
+  getAuthorizedModuleSummary,
+  getRecordScopeForModule,
+  resolveEffectivePermissions,
+  type ScopedModule,
+} from "../lib/permissions";
+import { AVEN_SURFACES } from "../lib/design-system";
+import { PageHeader } from "./ui/page-header";
+import PersonalSecurityPanel from "./PersonalSecurityPanel";
+
+export type PersonalSettingsSection =
+  | "profile"
+  | "security"
+  | "devices"
+  | "access"
+  | "preferences"
+  | "activity";
+
+interface PersonalSettingsWorkspaceProps {
+  theme: "dark" | "light";
+  onToggleTheme: (next: "dark" | "light") => void;
+  currentUser: User;
+  initialSection?: PersonalSettingsSection;
+  onSectionChange?: (section: PersonalSettingsSection) => void;
+  onOpenChangePassword: () => void;
+  onStatusChange?: () => void;
+}
+
+interface PersonalActivityEntry {
+  id: string;
+  action: string;
+  module?: string | null;
+  outcome?: string | null;
+  created_at: string;
+}
+
+interface PersonalSettingsPayload {
+  account: {
+    id: string;
+    email: string;
+    name: string;
+    role: string;
+    employeeId?: string | null;
+    department?: string | null;
+    designation?: string | null;
+    status?: string;
+    approvalStatus?: string;
+    isPrivileged: boolean;
+    mfaEnabled: boolean;
+    mfaEnrolledAt?: string | null;
+    recoveryCodesRemaining: number;
+    passkeyFirstEnabled: boolean;
+    passkeyEnrolledAt?: string | null;
+    passwordExpiresAt?: string | null;
+  } | null;
+  stepUpValid: boolean;
+  sessions: any[];
+  devices: any[];
+  activity: PersonalActivityEntry[];
+}
+
+function getTabAuthHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (typeof window !== "undefined") {
+    try {
+      const raw = sessionStorage.getItem("aven_tab_session");
+      if (raw) {
+        const tok = JSON.parse(raw)?.token;
+        if (tok) headers["x-tab-session"] = tok;
+      }
+    } catch {}
+  }
+  return headers;
+}
+
+const SECTION_ITEMS: Array<{
+  id: PersonalSettingsSection;
+  label: string;
+  shortLabel: string;
+  icon: React.ComponentType<{ className?: string }>;
+  description: string;
+}> = [
+  {
+    id: "profile",
+    label: "My Profile",
+    shortLabel: "Profile",
+    icon: UserIcon,
+    description: "Read-only identity, role & organization assignment",
+  },
+  {
+    id: "security",
+    label: "Security & Authentication",
+    shortLabel: "Security",
+    icon: ShieldCheck,
+    description: "Passkeys, 2FA authenticator, recovery codes & password",
+  },
+  {
+    id: "devices",
+    label: "Devices & Sessions",
+    shortLabel: "Devices",
+    icon: Laptop,
+    description: "Active sessions & registered browser devices",
+  },
+  {
+    id: "access",
+    label: "Access & Permissions",
+    shortLabel: "Access",
+    icon: Lock,
+    description: "Read-only effective modules, scopes & mailboxes",
+  },
+  {
+    id: "preferences",
+    label: "Preferences",
+    shortLabel: "Preferences",
+    icon: SlidersHorizontal,
+    description: "Workspace theme & personal interface settings",
+  },
+  {
+    id: "activity",
+    label: "Account Activity",
+    shortLabel: "Activity",
+    icon: Activity,
+    description: "Self-scoped sign-in & security event history",
+  },
+];
+
+const SCOPED_MODULE_LABELS: Array<{ key: ScopedModule; label: string }> = [
+  { key: "quotations", label: "Quotations & Invoices" },
+  { key: "purchase_orders", label: "Purchase Orders" },
+  { key: "finance", label: "Finance & Orders" },
+  { key: "expenses", label: "Expenses" },
+  { key: "employees", label: "Employee Records" },
+];
+
+export default function PersonalSettingsWorkspace({
+  theme,
+  onToggleTheme,
+  currentUser,
+  initialSection = "profile",
+  onSectionChange,
+  onOpenChangePassword,
+  onStatusChange,
+}: PersonalSettingsWorkspaceProps) {
+  const isDark = theme === "dark";
+  const [activeSection, setActiveSection] = useState<PersonalSettingsSection>(initialSection);
+
+  useEffect(() => {
+    setActiveSection(initialSection);
+  }, [initialSection]);
+
+  const handleSelectSection = (sec: PersonalSettingsSection) => {
+    setActiveSection(sec);
+    onSectionChange?.(sec);
+  };
+
+  const [personalData, setPersonalData] = useState<PersonalSettingsPayload | null>(null);
+  const [loadingPersonal, setLoadingPersonal] = useState(true);
+  const [personalError, setPersonalError] = useState("");
+
+  // Mailboxes (lazy-fetched ONLY when user opens Access & Permissions and holds mail.view)
+  const [mailboxes, setMailboxes] = useState<any[]>([]);
+  const [loadingMailboxes, setLoadingMailboxes] = useState(false);
+  const [mailboxesError, setMailboxesError] = useState("");
+  const mailboxesFetchedForUserRef = useRef<string | null>(null);
+  const userHasMailAccess = canAccessMail(currentUser);
+
+  // Reset user-scoped state cleanly when authenticated user changes
+  useEffect(() => {
+    setPersonalData(null);
+    setPersonalError("");
+    setMailboxes([]);
+    setMailboxesError("");
+    mailboxesFetchedForUserRef.current = null;
+  }, [currentUser.id]);
+
+  const loadPersonalSettings = useCallback(
+    async (signal?: AbortSignal) => {
+      setLoadingPersonal(true);
+      setPersonalError("");
+      try {
+        const res = await fetch("/api/auth/personal-security", {
+          cache: "no-store",
+          signal,
+          headers: getTabAuthHeaders(),
+        });
+        if (signal?.aborted) return;
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setPersonalError(data?.error || `Unable to load personal settings (HTTP ${res.status}).`);
+          return;
+        }
+        setPersonalData({
+          account: data?.account || null,
+          stepUpValid: Boolean(data?.stepUpValid),
+          sessions: Array.isArray(data?.sessions) ? data.sessions : [],
+          devices: Array.isArray(data?.devices) ? data.devices : [],
+          activity: Array.isArray(data?.activity) ? data.activity : [],
+        });
+      } catch (err: any) {
+        if (err?.name !== "AbortError") {
+          setPersonalError("Network error while loading personal account settings.");
+        }
+      } finally {
+        if (!signal?.aborted) setLoadingPersonal(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadPersonalSettings(controller.signal);
+    return () => controller.abort();
+  }, [loadPersonalSettings, currentUser.id]);
+
+  // Lazy-fetch assigned mailboxes only when opening Access & Permissions
+  useEffect(() => {
+    if (activeSection !== "access" || !userHasMailAccess) return;
+    if (mailboxesFetchedForUserRef.current === currentUser.id) return;
+
+    const controller = new AbortController();
+    mailboxesFetchedForUserRef.current = currentUser.id;
+    setLoadingMailboxes(true);
+    setMailboxesError("");
+
+    fetch("/api/mail/accounts", {
+      cache: "no-store",
+      signal: controller.signal,
+      headers: getTabAuthHeaders(),
+    })
+      .then(async (res) => {
+        if (controller.signal.aborted) return;
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setMailboxesError(data?.error || "Could not inspect assigned mailboxes.");
+          return;
+        }
+        setMailboxes(Array.isArray(data?.mailboxes) ? data.mailboxes : []);
+      })
+      .catch((err: any) => {
+        if (err?.name !== "AbortError") {
+          mailboxesFetchedForUserRef.current = null;
+          setMailboxesError("Network error loading mailbox assignments.");
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingMailboxes(false);
+      });
+
+    return () => controller.abort();
+  }, [activeSection, userHasMailAccess, currentUser.id]);
+
+  const effectivePerms = useMemo(() => resolveEffectivePermissions(currentUser), [currentUser]);
+  const authorizedModules = useMemo(() => getAuthorizedModuleSummary(currentUser), [currentUser]);
+  const permGroupsGranted = useMemo(() => {
+    return PERMISSION_GROUPS.map((g) => ({
+      category: g.category,
+      items: g.items.filter((it) => effectivePerms.has(it.key)),
+    })).filter((g) => g.items.length > 0);
+  }, [effectivePerms]);
+
+  const cardBg = isDark
+    ? "bg-[#101010] border border-[#363636] text-[#FFFFFF]"
+    : "bg-[#FFFFFF] border border-[#DADADA] text-[#080808]";
+  const subCardBg = isDark
+    ? "bg-[#080808] border border-[#262626]"
+    : "bg-[#F9F9F9] border border-[#E5E5E5]";
+  const mutedCls = isDark ? "text-[#A3A3A3]" : "text-[#525252]";
+  const pillCls = isDark
+    ? "bg-[#181818] border-[#363636] text-[#E5E5E5]"
+    : "bg-[#F4F4F5] border-[#D4D4D8] text-[#18181B]";
+
+  const account = personalData?.account;
+  const initials = (account?.name || currentUser.name || "AV")
+    .split(" ")
+    .map((s) => s[0])
+    .filter(Boolean)
+    .slice(0, 2)
+    .join("")
+    .toUpperCase();
+
+  return (
+    <div
+      data-testid="asettings-workspace"
+      className="p-3 sm:p-4 md:p-6 space-y-5 max-w-[1360px] mx-auto w-full min-w-0 overflow-x-hidden"
+    >
+      {/* Header */}
+      <div className={`${AVEN_SURFACES.card} p-3 sm:p-4`}>
+        <PageHeader
+          title="aSettings — Personal Account & Security"
+          description={`Self-scoped settings for ${currentUser.email} · Strict user isolation active`}
+          icon={<Settings className="w-4 h-4" />}
+          actions={
+            <button
+              type="button"
+              onClick={() => void loadPersonalSettings()}
+              disabled={loadingPersonal}
+              className={`h-[38px] md:h-[34px] px-3 rounded-[6px] border text-[12px] font-medium flex items-center gap-1.5 cursor-pointer ${
+                isDark
+                  ? "border-[#363636] bg-[#181818] hover:bg-[#222222] text-[#FFFFFF]"
+                  : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
+              }`}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingPersonal ? "animate-spin" : ""}`} />
+              <span>Refresh</span>
+            </button>
+          }
+        />
+      </div>
+
+      {personalError && (
+        <div className="p-3 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-500 dark:text-rose-300 text-xs flex items-center justify-between gap-2">
+          <span>{personalError}</span>
+          <button
+            type="button"
+            onClick={() => void loadPersonalSettings()}
+            className="px-2.5 py-1 rounded border border-rose-500/40 font-medium cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {/* Responsive Settings Layout: Horizontal Pills on Mobile/Tablet + Vertical Nav Rail on Desktop */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        <aside className="lg:col-span-3 min-w-0">
+          <nav
+            aria-label="Personal Settings Sections"
+            className={`${cardBg} rounded-xl p-1.5 flex lg:flex-col gap-1 overflow-x-auto no-scrollbar lg:overflow-visible`}
+          >
+            {SECTION_ITEMS.map((sec) => {
+              const Icon = sec.icon;
+              const active = activeSection === sec.id;
+              return (
+                <button
+                  key={sec.id}
+                  type="button"
+                  data-testid={`asettings-tab-${sec.id}`}
+                  onClick={() => handleSelectSection(sec.id)}
+                  className={`flex items-center gap-2.5 px-3 py-2 min-h-[38px] rounded-lg text-left text-xs font-medium whitespace-nowrap lg:whitespace-normal shrink-0 lg:w-full transition-colors cursor-pointer ${
+                    active
+                      ? isDark
+                        ? "bg-[#FFFFFF] text-[#080808]"
+                        : "bg-[#080808] text-[#FFFFFF]"
+                      : isDark
+                      ? "text-[#D4D4D8] hover:bg-[#181818]"
+                      : "text-[#3F3F46] hover:bg-[#F4F4F5]"
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{sec.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </aside>
+
+        <section className="lg:col-span-9 min-w-0 space-y-4">
+          {/* A. MY PROFILE (READ-ONLY) */}
+          {activeSection === "profile" && (
+            <div data-testid="asettings-section-profile" className={`${cardBg} rounded-xl p-4 sm:p-5 space-y-5`}>
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-zinc-200 dark:border-zinc-800">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div
+                    className={`w-12 h-12 rounded-full border flex items-center justify-center font-bold text-sm shrink-0 ${
+                      isDark ? "bg-[#1A1A1A] border-[#363636] text-[#FFFFFF]" : "bg-[#F4F4F5] border-[#D4D4D8] text-[#080808]"
+                    }`}
+                  >
+                    {initials}
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-base font-semibold truncate">{account?.name || currentUser.name}</h2>
+                    <p className={`text-xs truncate ${mutedCls}`}>{account?.email || currentUser.email}</p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold ${pillCls}`}>
+                    {account?.role || currentUser.roleSlug || currentUser.role}
+                  </span>
+                  <span
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border ${
+                      isDark
+                        ? "bg-[#111A14] border-[#284231] text-[#A7F3D0]"
+                        : "bg-[#F0FDF4] border-[#BBF7D0] text-[#166534]"
+                    }`}
+                  >
+                    {(account?.status || currentUser.status || "active").toUpperCase()}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                {[
+                  { label: "Full Name", value: account?.name || currentUser.name },
+                  { label: "Registered Work Email", value: account?.email || currentUser.email },
+                  { label: "Employee ID", value: account?.employeeId || currentUser.employee_id || "Not assigned" },
+                  { label: "Assigned Role", value: account?.role || currentUser.roleSlug || currentUser.role },
+                  { label: "Department", value: account?.department || currentUser.department || "Unassigned" },
+                  { label: "Designation", value: account?.designation || currentUser.designation || "Standard" },
+                  { label: "Account Approval", value: account?.approvalStatus || currentUser.approval_status || "Approved" },
+                  {
+                    label: "Authentication Mode",
+                    value: account?.passkeyFirstEnabled ? "Passkey-First Protected" : "Password + Available MFA",
+                  },
+                ].map((field) => (
+                  <div key={field.label} className={`${subCardBg} rounded-lg p-3 space-y-1`}>
+                    <div className={`text-[10px] uppercase tracking-wider font-medium ${mutedCls}`}>{field.label}</div>
+                    <div className="text-xs font-semibold break-words">{field.value}</div>
+                  </div>
+                ))}
+              </div>
+
+              <p className={`text-[11px] ${mutedCls}`}>
+                Identity, employee ID, role, and department assignments are read-only and managed centrally by authorized administrators.
+              </p>
+            </div>
+          )}
+
+          {/* B. SECURITY & AUTHENTICATION */}
+          {activeSection === "security" && (
+            <div data-testid="asettings-section-security" className="space-y-4">
+              {account && (
+                <div className={`${cardBg} rounded-xl p-4 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs`}>
+                  <div className={`${subCardBg} rounded-lg p-3`}>
+                    <div className={`text-[10px] uppercase tracking-wider ${mutedCls}`}>Passkey-First</div>
+                    <div className="font-semibold mt-1">{account.passkeyFirstEnabled ? "Active" : "Not Enabled"}</div>
+                  </div>
+                  <div className={`${subCardBg} rounded-lg p-3`}>
+                    <div className={`text-[10px] uppercase tracking-wider ${mutedCls}`}>Authenticator MFA</div>
+                    <div className="font-semibold mt-1">{account.mfaEnabled ? "Protected" : "Not Enrolled"}</div>
+                  </div>
+                  <div className={`${subCardBg} rounded-lg p-3`}>
+                    <div className={`text-[10px] uppercase tracking-wider ${mutedCls}`}>Recovery Codes</div>
+                    <div className="font-semibold mt-1">{account.recoveryCodesRemaining} Remaining</div>
+                  </div>
+                  <div className={`${subCardBg} rounded-lg p-3`}>
+                    <div className={`text-[10px] uppercase tracking-wider ${mutedCls}`}>Password Expiry</div>
+                    <div className="font-semibold mt-1">
+                      {account.passwordExpiresAt
+                        ? new Date(account.passwordExpiresAt).toLocaleDateString()
+                        : "Policy Standard"}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <PersonalSecurityPanel
+                theme={theme}
+                sectionMode="security_only"
+                externalData={personalData}
+                onExternalReload={() => loadPersonalSettings()}
+                onOpenChangePassword={onOpenChangePassword}
+                onStatusChange={onStatusChange}
+              />
+            </div>
+          )}
+
+          {/* C. DEVICES & SESSIONS */}
+          {activeSection === "devices" && (
+            <div data-testid="asettings-section-devices" className="space-y-4">
+              <div className={`${cardBg} rounded-xl p-3.5 text-xs flex items-center justify-between gap-3`}>
+                <div className="flex items-center gap-2 min-w-0">
+                  <Shield className="w-4 h-4 shrink-0 opacity-80" />
+                  <span className={mutedCls}>
+                    Only your own active sessions and registered devices are shown. New unrecognized devices require Administrator approval.
+                  </span>
+                </div>
+              </div>
+              <PersonalSecurityPanel
+                theme={theme}
+                sectionMode="devices_sessions_only"
+                externalData={personalData}
+                onExternalReload={() => loadPersonalSettings()}
+                onStatusChange={onStatusChange}
+              />
+            </div>
+          )}
+
+          {/* D. ACCESS & PERMISSIONS (READ-ONLY) */}
+          {activeSection === "access" && (
+            <div data-testid="asettings-section-access" className="space-y-4">
+              <div className={`${cardBg} rounded-xl p-4 sm:p-5 space-y-4`}>
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-zinc-200 dark:border-zinc-800">
+                  <div>
+                    <h2 className="text-sm font-semibold">Effective Role &amp; Authorized Modules</h2>
+                    <p className={`text-xs ${mutedCls}`}>
+                      Read-only view resolved by server-side RBAC policy
+                    </p>
+                  </div>
+                  <span className={`px-2.5 py-1 rounded-md border text-xs font-semibold ${pillCls}`}>
+                    Role: {account?.role || currentUser.roleSlug || currentUser.role}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {authorizedModules.map((mod) => (
+                    <div key={mod.view} className={`${subCardBg} rounded-lg p-3 space-y-1`}>
+                      <div className="flex items-center gap-1.5 text-xs font-semibold">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                        <span>{mod.label}</span>
+                      </div>
+                      <p className={`text-[11px] ${mutedCls}`}>{mod.description}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className={`${cardBg} rounded-xl p-4 sm:p-5 space-y-3`}>
+                <h3 className="text-sm font-semibold">Record Visibility Scopes</h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+                  {SCOPED_MODULE_LABELS.map((m) => {
+                    const scope = getRecordScopeForModule(currentUser, m.key, "own");
+                    return (
+                      <div key={m.key} className={`${subCardBg} rounded-lg p-3 flex items-center justify-between gap-2`}>
+                        <span className="font-medium">{m.label}</span>
+                        <span className={`px-2 py-0.5 rounded border text-[10px] font-semibold uppercase ${pillCls}`}>
+                          {scope}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {userHasMailAccess && (
+                <div className={`${cardBg} rounded-xl p-4 sm:p-5 space-y-3`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold flex items-center gap-2">
+                      <Mail className="w-4 h-4" /> Assigned Company Mailboxes
+                    </h3>
+                    {loadingMailboxes && <span className={`text-[11px] ${mutedCls}`}>Loading...</span>}
+                  </div>
+                  {mailboxesError ? (
+                    <p className="text-xs text-rose-500">{mailboxesError}</p>
+                  ) : mailboxes.length === 0 && !loadingMailboxes ? (
+                    <p className={`text-xs ${mutedCls}`}>No authorized mailboxes assigned to this account.</p>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {mailboxes.map((mb: any) => (
+                        <div key={mb.id || mb.email} className={`${subCardBg} rounded-lg p-3 space-y-1 text-xs`}>
+                          <div className="font-semibold truncate">{mb.email}</div>
+                          <div className={`text-[11px] truncate ${mutedCls}`}>{mb.display_name || "Zoho Mailbox"}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className={`${cardBg} rounded-xl p-4 sm:p-5 space-y-3`}>
+                <h3 className="text-sm font-semibold flex items-center gap-2">
+                  <BadgeCheck className="w-4 h-4" /> Effective Permitted Actions ({effectivePerms.size})
+                </h3>
+                <div className="space-y-3">
+                  {permGroupsGranted.map((grp) => (
+                    <div key={grp.category} className={`${subCardBg} rounded-lg p-3 space-y-2`}>
+                      <div className="text-[11px] font-semibold uppercase tracking-wider opacity-80">{grp.category}</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {grp.items.map((it) => (
+                          <span key={it.key} className={`px-2 py-0.5 rounded border text-[11px] font-medium ${pillCls}`}>
+                            {it.label}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* E. PREFERENCES */}
+          {activeSection === "preferences" && (
+            <div data-testid="asettings-section-preferences" className={`${cardBg} rounded-xl p-4 sm:p-5 space-y-4`}>
+              <div className="pb-3 border-b border-zinc-200 dark:border-zinc-800">
+                <h2 className="text-sm font-semibold">Workspace Appearance &amp; Interface</h2>
+                <p className={`text-xs mt-0.5 ${mutedCls}`}>
+                  Uses your existing browser theme preference without altering the fixed login theme.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-xs font-semibold">ERP Theme Mode</div>
+                  <div className={`text-[11px] ${mutedCls}`}>
+                    Switch between Signature Monochrome Light and Dark workspaces
+                  </div>
+                </div>
+                <div className={`inline-flex items-center p-1 rounded-lg border ${pillCls}`}>
+                  <button
+                    type="button"
+                    data-testid="asettings-theme-light"
+                    onClick={() => onToggleTheme("light")}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+                      theme === "light"
+                        ? "bg-[#080808] text-[#FFFFFF]"
+                        : isDark
+                        ? "text-[#D4D4D8] hover:text-[#FFFFFF]"
+                        : "text-[#525252] hover:text-[#080808]"
+                    }`}
+                  >
+                    <Sun className="w-3.5 h-3.5" /> Light
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="asettings-theme-dark"
+                    onClick={() => onToggleTheme("dark")}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+                      theme === "dark"
+                        ? "bg-[#FFFFFF] text-[#080808]"
+                        : isDark
+                        ? "text-[#D4D4D8] hover:text-[#FFFFFF]"
+                        : "text-[#525252] hover:text-[#080808]"
+                    }`}
+                  >
+                    <Moon className="w-3.5 h-3.5" /> Dark
+                  </button>
+                </div>
+              </div>
+
+              <div className={`${subCardBg} rounded-lg p-3.5 text-xs space-y-1.5`}>
+                <div className="font-semibold">Fixed Session &amp; Workspace Rules</div>
+                <p className={`text-[11px] ${mutedCls}`}>
+                  Viewing personal settings or changing appearance never extends active session timers. Unsaved document drafts continue auto-saving every 2 minutes before session expiry.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* F. SELF-SCOPED ACCOUNT ACTIVITY */}
+          {activeSection === "activity" && (
+            <div data-testid="asettings-section-activity" className={`${cardBg} rounded-xl p-4 sm:p-5 space-y-4`}>
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-zinc-200 dark:border-zinc-800">
+                <div>
+                  <h2 className="text-sm font-semibold">Recent Account Security Activity</h2>
+                  <p className={`text-xs mt-0.5 ${mutedCls}`}>
+                    Self-scoped sign-in and credential events for {currentUser.email}
+                  </p>
+                </div>
+              </div>
+
+              {loadingPersonal && !personalData ? (
+                <p className={`text-xs ${mutedCls}`}>Loading your recent security events...</p>
+              ) : (personalData?.activity?.length || 0) === 0 ? (
+                <div className={`${subCardBg} rounded-lg p-6 text-center text-xs ${mutedCls}`}>
+                  No recent sign-in or credential events recorded for this account.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {personalData?.activity.map((ev) => (
+                    <div
+                      key={ev.id}
+                      className={`${subCardBg} rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs`}
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium truncate">{ev.action.replace(/_/g, " ")}</div>
+                        <div className={`text-[11px] flex items-center gap-1.5 mt-0.5 ${mutedCls}`}>
+                          <Clock className="w-3 h-3 shrink-0" />
+                          <span>{new Date(ev.created_at).toLocaleString()}</span>
+                        </div>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded border text-[10px] font-semibold ${
+                          ev.outcome === "SUCCESS"
+                            ? isDark
+                              ? "bg-[#111A14] border-[#284231] text-[#A7F3D0]"
+                              : "bg-[#F0FDF4] border-[#BBF7D0] text-[#166534]"
+                            : pillCls
+                        }`}
+                      >
+                        {ev.outcome || "RECORDED"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}
