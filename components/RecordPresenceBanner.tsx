@@ -16,11 +16,24 @@ interface RecordPresenceBannerProps {
   mode?: "view" | "edit";
   knownVersion?: number | null;
   selfSavedVersion?: number | null;
+  isSaving?: boolean;
   hasActiveConflict?: boolean;
   theme?: "dark" | "light";
   viewOnly?: boolean;
   onSetViewOnly?: (next: boolean) => void;
   onReloadLatest?: () => void;
+}
+
+function getTabAuthHeader(): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = sessionStorage.getItem("aven_tab_session");
+    if (raw) {
+      const tok = JSON.parse(raw)?.token;
+      if (typeof tok === "string" && tok) return { "x-tab-session": tok };
+    }
+  } catch {}
+  return {};
 }
 
 function getTabId(): string {
@@ -39,6 +52,7 @@ export default function RecordPresenceBanner({
   mode = "edit",
   knownVersion,
   selfSavedVersion,
+  isSaving = false,
   hasActiveConflict = false,
   theme = "dark",
   viewOnly = false,
@@ -52,18 +66,36 @@ export default function RecordPresenceBanner({
   const [dismissedBanner, setDismissedBanner] = useState(false);
   const tabIdRef = useRef<string>("");
   const lastSigRef = useRef<string>("");
+  const isSavingRef = useRef<boolean>(isSaving);
+  isSavingRef.current = Boolean(isSaving);
+  const saveEpochRef = useRef<number>(0);
 
   useEffect(() => {
+    if (isSaving || selfSavedVersion || knownVersion) {
+      saveEpochRef.current += 1;
+    }
+  }, [isSaving, selfSavedVersion, knownVersion]);
+
+  useEffect(() => {
+    // Reset all record-specific state immediately whenever switching records so a higher version
+    // from a previously viewed quotation can never flash against the newly selected record.
+    setOtherUsers([]);
+    setTotalActive(0);
+    setLatestVersion(null);
+    setDismissedBanner(false);
+    lastSigRef.current = "";
+
     if (!recordId) return;
     tabIdRef.current = getTabId();
     let active = true;
 
     async function sendHeartbeat() {
-      if (!active || (typeof document !== "undefined" && document.hidden)) return;
+      if (!active || isSavingRef.current || (typeof document !== "undefined" && document.hidden)) return;
+      const epochAtStart = saveEpochRef.current;
       try {
         const res = await fetch("/api/presence", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...getTabAuthHeader() },
           body: JSON.stringify({
             recordType,
             recordId,
@@ -75,16 +107,20 @@ export default function RecordPresenceBanner({
         const data = await res.json();
         const nextUsers = Array.isArray(data.otherUsers) ? data.otherUsers : [];
         const nextTotal = Number(data.totalActiveUsers || 0);
-        const nextVer =
-          data.latestVersion !== undefined && data.latestVersion !== null
-            ? Number(data.latestVersion)
-            : null;
-        const sig = JSON.stringify({ u: nextUsers, t: nextTotal, v: nextVer });
+        const overlappingOwnSave = isSavingRef.current || epochAtStart !== saveEpochRef.current;
+        const nextVer = overlappingOwnSave
+          ? null
+          : data.latestVersion !== undefined && data.latestVersion !== null
+          ? Number(data.latestVersion)
+          : null;
+        const sig = JSON.stringify({ u: nextUsers, t: nextTotal, v: nextVer ?? "skip" });
         if (sig !== lastSigRef.current) {
           lastSigRef.current = sig;
           setOtherUsers(nextUsers);
           setTotalActive(nextTotal);
-          setLatestVersion(nextVer);
+          if (!overlappingOwnSave) {
+            setLatestVersion(nextVer);
+          }
         }
       } catch {
         // Presence is strictly advisory; failures never disrupt editing or saving
@@ -107,7 +143,7 @@ export default function RecordPresenceBanner({
         `/api/presence?recordType=${encodeURIComponent(recordType)}&recordId=${encodeURIComponent(
           recordId
         )}&tabId=${encodeURIComponent(tabIdRef.current)}`,
-        { method: "DELETE", keepalive: true }
+        { method: "DELETE", keepalive: true, headers: getTabAuthHeader() }
       ).catch(() => null);
     };
   }, [recordType, recordId, mode, viewOnly]);
@@ -116,6 +152,7 @@ export default function RecordPresenceBanner({
   const viewers = otherUsers.filter((u) => u.mode === "view");
   const effectiveKnownVersion = Math.max(knownVersion ?? 0, selfSavedVersion ?? 0);
   const hasNewerVersion =
+    !isSaving &&
     !hasActiveConflict &&
     knownVersion !== undefined &&
     knownVersion !== null &&

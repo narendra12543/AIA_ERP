@@ -172,6 +172,7 @@ export class WorkspaceRecoveryScheduler {
   private pending = new Map<string, PendingEntry>();
   private lastSavedHash = new Map<string, string>();
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private generations = new Map<string, number>();
   private status: DraftSaveStatus = "idle";
   private lastSavedAt: string | null = null;
   private statusDetail: string | null = null;
@@ -181,6 +182,12 @@ export class WorkspaceRecoveryScheduler {
     detail?: string | null
   ) => void;
   private isEnabled = true;
+
+  private bumpGeneration(mapKey: string): number {
+    const next = (this.generations.get(mapKey) || 0) + 1;
+    this.generations.set(mapKey, next);
+    return next;
+  }
 
   constructor(
     onStatusChange?: (
@@ -277,6 +284,8 @@ export class WorkspaceRecoveryScheduler {
     const entry = this.pending.get(mapKey);
     if (!entry) return true;
 
+    const genAtStart = this.generations.get(mapKey) || 0;
+
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
       this.emitStatus("offline", this.lastSavedAt, "Network offline — draft pending sync");
       return false;
@@ -312,6 +321,16 @@ export class WorkspaceRecoveryScheduler {
         }),
         keepalive,
       });
+
+      // If the underlying record was manually saved/discarded while this snapshot PUT was in flight,
+      // clean up the just-written stale snapshot instead of letting it linger with an outdated baseVersion.
+      if ((this.generations.get(mapKey) || 0) !== genAtStart) {
+        if (res.ok) {
+          const qs = new URLSearchParams({ module: entry.module, recordKey: entry.recordKey });
+          void fetch(`/api/drafts/recovery?${qs.toString()}`, { method: "DELETE" }).catch(() => {});
+        }
+        return true;
+      }
 
       if (!res.ok) {
         if (res.status === 401 || res.status === 403) {
@@ -372,6 +391,7 @@ export class WorkspaceRecoveryScheduler {
   async discardSnapshot(module?: ClientRecoveryModule, recordKey?: string): Promise<void> {
     if (module && recordKey) {
       const mapKey = `${module}::${recordKey}`;
+      this.bumpGeneration(mapKey);
       this.pending.delete(mapKey);
       this.lastSavedHash.delete(mapKey);
       const t = this.timers.get(mapKey);
@@ -380,13 +400,22 @@ export class WorkspaceRecoveryScheduler {
         this.timers.delete(mapKey);
       }
     } else if (module) {
+      for (const k of Array.from(this.generations.keys())) {
+        if (k.startsWith(`${module}::`)) this.bumpGeneration(k);
+      }
       for (const k of Array.from(this.pending.keys())) {
-        if (k.startsWith(`${module}::`)) this.pending.delete(k);
+        if (k.startsWith(`${module}::`)) {
+          this.bumpGeneration(k);
+          this.pending.delete(k);
+        }
       }
       for (const k of Array.from(this.lastSavedHash.keys())) {
         if (k.startsWith(`${module}::`)) this.lastSavedHash.delete(k);
       }
     } else {
+      for (const k of Array.from(this.generations.keys())) {
+        this.bumpGeneration(k);
+      }
       this.pending.clear();
       this.lastSavedHash.clear();
       this.clearTimers();

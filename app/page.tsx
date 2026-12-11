@@ -197,13 +197,24 @@ export default function Home() {
   const quoteDirtyRef = useRef<boolean>(false);
   const currentQuoteRef = useRef<Quotation>(currentQuote);
   currentQuoteRef.current = currentQuote;
+  const applyCurrentQuote = useCallback((next: Quotation | ((prev: Quotation) => Quotation)) => {
+    setCurrentQuote((prev) => {
+      const resolved = typeof next === "function" ? next(prev) : next;
+      currentQuoteRef.current = resolved;
+      return resolved;
+    });
+  }, []);
   const persistedQuoteIdsRef = useRef<Set<string>>(new Set());
   const fullQuoteInFlightRef = useRef<Map<string, Promise<Quotation | null>>>(new Map());
   const hydratedQuoteCacheRef = useRef<Map<string, Quotation>>(new Map());
   const authoritativeQuoteVersionRef = useRef<Map<string, number>>(new Map());
   const selfSavedVersionByQuoteRef = useRef<Map<string, number>>(new Map());
+  const [selfSavedVersions, setSelfSavedVersions] = useState<Record<string, number>>({});
+  const [savingQuoteId, setSavingQuoteId] = useState<string | null>(null);
   const quoteSaveChainRef = useRef<Map<string, Promise<any>>>(new Map());
   const quoteSaveSeqRef = useRef<number>(0);
+  const quoteEditSeqRef = useRef<number>(0);
+  const quoteIdAliasRef = useRef<Map<string, string>>(new Map());
   const exportInFlightRef = useRef<boolean>(false);
   const [navHistory, setNavHistory] = useState<AppView[]>([]);
   const [quoteViewOnly, setQuoteViewOnly] = useState<boolean>(false);
@@ -390,9 +401,20 @@ export default function Home() {
     if (!q?.id) return q || null;
     if (!(q as any)._lightweight) {
       if (persistedQuoteIdsRef.current.has(q.id)) {
-        hydratedQuoteCacheRef.current.set(q.id, q);
+        const authVer = authoritativeQuoteVersionRef.current.get(q.id) || 0;
+        const qVer = Number((q as any).version || 1);
+        const existingCached = hydratedQuoteCacheRef.current.get(q.id);
+        const cachedVer = Number((existingCached as any)?.version || 0);
+        if (qVer >= authVer && qVer >= cachedVer) {
+          hydratedQuoteCacheRef.current.set(q.id, q);
+          return q;
+        }
+        if (existingCached && cachedVer >= authVer && !(existingCached as any)._lightweight) {
+          return existingCached;
+        }
+      } else {
+        return q;
       }
-      return q;
     }
     if (!persistedQuoteIdsRef.current.has(q.id)) return q;
 
@@ -413,7 +435,7 @@ export default function Home() {
               _lightweight: false,
             } as Quotation
           : cachedFull;
-        setCurrentQuote(mergedCached);
+        applyCurrentQuote(mergedCached);
         return mergedCached;
       }
       return cachedFull;
@@ -452,7 +474,7 @@ export default function Home() {
         if (currentQuoteRef.current?.id === hydrated.id || currentQuoteRef.current?.id === q.id) {
           if (quoteDirtyRef.current) {
             const curVer = Number((currentQuoteRef.current as any).version || 1);
-            setCurrentQuote((prev) => ({
+            applyCurrentQuote((prev) => ({
               ...prev,
               design_image_path: prev.design_image_path || hydrated.design_image_path,
               company_snapshot: prev.company_snapshot || hydrated.company_snapshot,
@@ -460,7 +482,7 @@ export default function Home() {
               _lightweight: false,
             } as Quotation));
           } else {
-            setCurrentQuote(hydrated);
+            applyCurrentQuote(hydrated);
           }
         }
         return hydrated;
@@ -473,7 +495,7 @@ export default function Home() {
 
     fullQuoteInFlightRef.current.set(q.id, p);
     return p;
-  }, []);
+  }, [applyCurrentQuote]);
 
   const refreshQuotations = useCallback(async (explicitHeaders?: HeadersInit) => {
     const headers = explicitHeaders || getTabAuthHeaders();
@@ -534,20 +556,20 @@ export default function Home() {
               if (curVer <= matchedVer) {
                 const cachedFull = hydratedQuoteCacheRef.current.get(matched.id);
                 if (cachedFull && Number((cachedFull as any).version || 1) >= matchedVer && !(cachedFull as any)._lightweight) {
-                  setCurrentQuote(cachedFull);
+                  applyCurrentQuote(cachedFull);
                 } else if ((cur as any)._lightweight === false && (matched as any)._lightweight) {
-                  setCurrentQuote({
+                  applyCurrentQuote({
                     ...matched,
                     design_image_path: cur.design_image_path,
                     company_snapshot: cur.company_snapshot || matched.company_snapshot,
                     _lightweight: false,
                   } as Quotation);
                 } else {
-                  setCurrentQuote(matched);
+                  applyCurrentQuote(matched);
                 }
               }
             } else if (qData.length > 0 && !((cur as any)?._isRevisionDraft)) {
-              setCurrentQuote(qData[0]);
+              applyCurrentQuote(qData[0]);
             }
           }
           void import("../components/QuotationSystem").catch(() => {});
@@ -943,22 +965,47 @@ export default function Home() {
 
   // Update & Persist Quotation (Serialized per quotation ID to prevent false double-click concurrency conflicts)
   async function handleSaveQuotation(quote: Quotation, forceOverwrite = false): Promise<Quotation | null> {
-    const queueKey = quote.id || quote.quotation_no || "active_quote";
+    const initialAliasId = quote.id ? quoteIdAliasRef.current.get(quote.id) || quote.id : "";
+    const queueKey = initialAliasId || quote.quotation_no || "active_quote";
+    const queuedAtEditSeq = quoteEditSeqRef.current;
     const prevChain = quoteSaveChainRef.current.get(queueKey) || Promise.resolve();
 
     const executeSave = async (): Promise<Quotation | null> => {
       const saveSeq = ++quoteSaveSeqRef.current;
-
-      // Always read the latest local edits if this quote is currently active (except when forcing overwrite from conflict modal)
+      const resolvedIdAlias = (quote.id && quoteIdAliasRef.current.get(quote.id)) || quote.id;
       const activeCur = currentQuoteRef.current;
-      const latestQuoteSnapshot: Quotation =
-        !forceOverwrite && activeCur && (activeCur.id === quote.id || activeCur.quotation_no === quote.quotation_no)
-          ? { ...quote, ...activeCur }
+      const isActiveSameRecord = Boolean(
+        activeCur &&
+          (activeCur.id === quote.id ||
+            activeCur.id === resolvedIdAlias ||
+            (Boolean(quote.quotation_no) && activeCur.quotation_no === quote.quotation_no))
+      );
+
+      // Only merge activeCur on top of quote when edits happened AFTER this save was queued;
+      // otherwise an un-rendered currentQuoteRef must never clobber recalculated quoteToSave fields or newer versions.
+      const baseSnapshot: Quotation =
+        !forceOverwrite && isActiveSameRecord && quoteEditSeqRef.current > queuedAtEditSeq
+          ? ({ ...quote, ...activeCur } as Quotation)
           : quote;
 
-      // Preserve original technical drawing pixels, dimensions, annotations, and quality cleanly
-      const preparedQuote = latestQuoteSnapshot;
+      const canonicalId = (baseSnapshot.id && quoteIdAliasRef.current.get(baseSnapshot.id)) || baseSnapshot.id;
+      const isExisting =
+        persistedQuoteIdsRef.current.has(canonicalId) || persistedQuoteIdsRef.current.has(baseSnapshot.id);
+      const knownAuthVer = Math.max(
+        authoritativeQuoteVersionRef.current.get(canonicalId) || 0,
+        authoritativeQuoteVersionRef.current.get(baseSnapshot.id) || 0
+      );
+      const preparedVersion = isExisting
+        ? Math.max(knownAuthVer, Number((baseSnapshot as any).version || 1))
+        : (baseSnapshot as any).version;
 
+      const preparedQuote: Quotation = {
+        ...baseSnapshot,
+        id: canonicalId,
+        ...(preparedVersion !== undefined ? { version: preparedVersion } : {}),
+      } as Quotation;
+
+      setSavingQuoteId(preparedQuote.id);
       setQuotations((prev) => {
         const idx = prev.findIndex((q) => q.id === preparedQuote.id || q.quotation_no === preparedQuote.quotation_no);
         if (idx >= 0) {
@@ -968,14 +1015,10 @@ export default function Home() {
         }
         return [preparedQuote, ...prev];
       });
-      if (
-        currentQuoteRef.current?.id === preparedQuote.id ||
-        currentQuoteRef.current?.quotation_no === preparedQuote.quotation_no
-      ) {
-        setCurrentQuote(preparedQuote);
+      if (isActiveSameRecord) {
+        applyCurrentQuote(preparedQuote);
       }
 
-      const isExisting = persistedQuoteIdsRef.current.has(preparedQuote.id);
       const isRevisionDraft =
         !isExisting &&
         Boolean(
@@ -983,6 +1026,8 @@ export default function Home() {
             (preparedQuote as any).original_quotation_no ||
             /(?:-R\d+)+$/i.test(preparedQuote.quotation_no || "")
         );
+
+      const preFetchEditSeq = quoteEditSeqRef.current;
 
       try {
         const payload: any = { ...preparedQuote };
@@ -999,10 +1044,8 @@ export default function Home() {
         } else if (forceOverwrite && quoteConflict?.serverQuote) {
           payload.expected_version = (quoteConflict.serverQuote as any).version;
         } else {
-          const authVer = authoritativeQuoteVersionRef.current.get(preparedQuote.id);
-          const localVer = (preparedQuote as any).version !== undefined ? Number((preparedQuote as any).version) : undefined;
-          const expected = authVer !== undefined ? Math.max(authVer, localVer || 0) : localVer;
-          if (expected !== undefined && Number.isFinite(expected)) {
+          const expected = Math.max(knownAuthVer, Number((preparedQuote as any).version || 0));
+          if (Number.isFinite(expected) && expected > 0) {
             payload.expected_version = expected;
           }
         }
@@ -1041,6 +1084,13 @@ export default function Home() {
           const resolvedId = serverQuote.id || preparedQuote.id;
           const committedVer = Number(serverQuote.version ?? (Number((preparedQuote as any).version || 0) + 1));
 
+          if (resolvedId && resolvedId !== preparedQuote.id) {
+            quoteIdAliasRef.current.set(preparedQuote.id, resolvedId);
+          }
+          if (quote.id && resolvedId && quote.id !== resolvedId) {
+            quoteIdAliasRef.current.set(quote.id, resolvedId);
+          }
+
           persistedQuoteIdsRef.current.add(preparedQuote.id);
           if (resolvedId) persistedQuoteIdsRef.current.add(resolvedId);
           if (resolvedId) {
@@ -1049,19 +1099,29 @@ export default function Home() {
           }
           authoritativeQuoteVersionRef.current.set(preparedQuote.id, committedVer);
           selfSavedVersionByQuoteRef.current.set(preparedQuote.id, committedVer);
+          setSelfSavedVersions((prev) => ({
+            ...prev,
+            [preparedQuote.id]: committedVer,
+            ...(resolvedId ? { [resolvedId]: committedVer } : {}),
+          }));
+
+          const liveNow = currentQuoteRef.current;
+          const hadInFlightEdits = Boolean(
+            liveNow &&
+              (liveNow.id === preparedQuote.id || liveNow.id === resolvedId) &&
+              quoteEditSeqRef.current > preFetchEditSeq
+          );
 
           setQuoteConflict(null);
-          quoteDirtyRef.current = false;
+          quoteDirtyRef.current = hadInFlightEdits;
           void recoverySchedulerRef.current?.discardSnapshot("quotation", resolvedId || preparedQuote.id);
-          recoverySchedulerRef.current?.seedSavedHash("quotation", resolvedId || preparedQuote.id, {
-            quote: preparedQuote,
-            recordId: resolvedId || preparedQuote.id,
-          });
+          if (resolvedId && resolvedId !== preparedQuote.id) {
+            void recoverySchedulerRef.current?.discardSnapshot("quotation", preparedQuote.id);
+          }
 
           // Merge authoritative server fields onto any live keystrokes typed while PUT was in flight
-          const liveNow = currentQuoteRef.current;
           const liveBase =
-            liveNow && (liveNow.id === preparedQuote.id || liveNow.id === resolvedId) && saveSeq === quoteSaveSeqRef.current
+            hadInFlightEdits && saveSeq === quoteSaveSeqRef.current && liveNow
               ? liveNow
               : preparedQuote;
 
@@ -1081,6 +1141,14 @@ export default function Home() {
           } as Quotation;
           delete (syncedQuote as any)._isRevisionDraft;
 
+          if (!hadInFlightEdits) {
+            recoverySchedulerRef.current?.seedSavedHash("quotation", resolvedId || preparedQuote.id, {
+              quote: syncedQuote,
+              recordId: resolvedId || preparedQuote.id,
+              loadedUpdatedAt: (syncedQuote as any).updated_at || null,
+            });
+          }
+
           if (resolvedId && resolvedId !== preparedQuote.id) {
             hydratedQuoteCacheRef.current.delete(preparedQuote.id);
           }
@@ -1093,7 +1161,7 @@ export default function Home() {
             currentQuoteRef.current?.id === preparedQuote.id ||
             currentQuoteRef.current?.id === resolvedId
           ) {
-            setCurrentQuote(syncedQuote);
+            applyCurrentQuote(syncedQuote);
           }
           notify.success(`Saved ${syncedQuote.quotation_no}`, { dedupeKey: `quote_saved_${syncedQuote.quotation_no}` });
           return syncedQuote;
@@ -1106,6 +1174,8 @@ export default function Home() {
         notify.error("Could not save quotation right now. Your edits remain intact.", {
           dedupeKey: `quote_net_err_${preparedQuote.id}`,
         });
+      } finally {
+        setSavingQuoteId((prev) => (prev === preparedQuote.id ? null : prev));
       }
       return null;
     };
@@ -1238,8 +1308,10 @@ export default function Home() {
       spec_profile_id: "",
     };
     setQuotations([newQ, ...quotations]);
-    setCurrentQuote(newQ);
+    applyCurrentQuote(newQ);
     quoteDirtyRef.current = false;
+    setQuoteConflict(null);
+    setQuoteViewOnly(false);
 
     // Preview authoritative company-scoped next numbers without consuming counters
     void (async () => {
@@ -1255,7 +1327,7 @@ export default function Home() {
         );
         if (res.ok) {
           const preview = await res.json();
-          setCurrentQuote((prev) =>
+          applyCurrentQuote((prev) =>
             prev.id === newId
               ? {
                   ...prev,
@@ -1316,9 +1388,10 @@ export default function Home() {
     (revisedQuote as any)._isRevisionDraft = true;
 
     setQuotations((prev) => [revisedQuote, ...prev]);
-    setCurrentQuote(revisedQuote);
+    applyCurrentQuote(revisedQuote);
     quoteDirtyRef.current = false;
     setQuoteConflict(null);
+    setQuoteViewOnly(false);
     notify.success(`Created Revision Draft: ${revisedQuote.quotation_no}`);
   }
 
@@ -1630,6 +1703,10 @@ export default function Home() {
     persistedQuoteIdsRef.current.clear();
     authoritativeQuoteVersionRef.current.clear();
     selfSavedVersionByQuoteRef.current.clear();
+    setSelfSavedVersions({});
+    setSavingQuoteId(null);
+    quoteIdAliasRef.current.clear();
+    quoteEditSeqRef.current = 0;
     hydratedQuoteCacheRef.current.clear();
     quoteSaveChainRef.current.clear();
     fullQuoteInFlightRef.current.clear();
@@ -1822,16 +1899,16 @@ export default function Home() {
                     if (matched && Number((cur as any).version || 0) <= Number((matched as any).version || 1)) {
                       const cachedFull = hydratedQuoteCacheRef.current.get(matched.id);
                       if (cachedFull && Number((cachedFull as any).version || 1) >= Number((matched as any).version || 1) && !(cachedFull as any)._lightweight) {
-                        setCurrentQuote(cachedFull);
+                        applyCurrentQuote(cachedFull);
                       } else if ((cur as any)._lightweight === false && (matched as any)._lightweight) {
-                        setCurrentQuote({
+                        applyCurrentQuote({
                           ...matched,
                           design_image_path: cur.design_image_path,
                           company_snapshot: cur.company_snapshot || matched.company_snapshot,
                           _lightweight: false,
                         } as Quotation);
                       } else {
-                        setCurrentQuote(matched);
+                        applyCurrentQuote(matched);
                       }
                     }
                   }
@@ -2403,13 +2480,15 @@ export default function Home() {
                       persistedQuoteIdsRef.current.add(latest.id);
                       const v = Number((latest as any).version || 1);
                       authoritativeQuoteVersionRef.current.set(latest.id, v);
+                      selfSavedVersionByQuoteRef.current.set(latest.id, v);
+                      setSelfSavedVersions((prev) => ({ ...prev, [latest.id]: v }));
                       hydratedQuoteCacheRef.current.set(latest.id, { ...latest, _lightweight: false } as Quotation);
                     }
                     quoteDirtyRef.current = false;
                     setQuotations((prev) =>
                       prev.map((q) => (q.id === latest.id ? latest : q))
                     );
-                    setCurrentQuote(latest);
+                    applyCurrentQuote(latest);
                     setQuoteConflict(null);
                   }}
                   className="h-[30px] px-2.5 rounded-[6px] border border-[#DADADA] dark:border-[#363636] bg-[#FFFFFF] dark:bg-[#101010] hover:bg-[#F5F5F5] dark:hover:bg-[#181818] text-[#080808] dark:text-[#FFFFFF] font-medium text-[12px] cursor-pointer"
@@ -2475,9 +2554,18 @@ export default function Home() {
                 canDeleteQuotation={canDeleteQuotation}
                 canCreateQuotation={canCreateQuotation}
                 onOpenQuotation={(q) => {
-                  setCurrentQuote(q);
+                  const cached = hydratedQuoteCacheRef.current.get(q.id);
+                  const authVer = authoritativeQuoteVersionRef.current.get(q.id) || 0;
+                  const target =
+                    cached && !(cached as any)._lightweight && Number((cached as any).version || 0) >= Math.max(authVer, Number((q as any).version || 0))
+                      ? cached
+                      : q;
+                  setQuoteConflict(null);
+                  setQuoteViewOnly(false);
+                  quoteDirtyRef.current = false;
+                  applyCurrentQuote(target);
                   setCurrentView("quotation");
-                  void ensureFullQuote(q);
+                  void ensureFullQuote(target);
                 }}
                 onNewQuotation={() => {
                   handleNewQuotation();
@@ -2659,14 +2747,24 @@ export default function Home() {
             <div className="w-full min-w-0 max-w-full flex-1 flex flex-col">
               {currentQuote?.id && (
                 <RecordPresenceBanner
+                  key={currentQuote.id}
                   recordType="quotation"
                   recordId={currentQuote.id}
                   mode="edit"
-                  knownVersion={Math.max(
-                    Number((currentQuote as any).version ?? 0),
-                    authoritativeQuoteVersionRef.current.get(currentQuote.id) ?? 0
-                  ) || null}
-                  selfSavedVersion={selfSavedVersionByQuoteRef.current.get(currentQuote.id) ?? null}
+                  knownVersion={
+                    persistedQuoteIdsRef.current.has(currentQuote.id)
+                      ? Math.max(
+                          Number((currentQuote as any).version ?? 0),
+                          authoritativeQuoteVersionRef.current.get(currentQuote.id) ?? 0
+                        ) || null
+                      : null
+                  }
+                  selfSavedVersion={
+                    selfSavedVersions[currentQuote.id] ??
+                    selfSavedVersionByQuoteRef.current.get(currentQuote.id) ??
+                    null
+                  }
+                  isSaving={savingQuoteId === currentQuote.id}
                   hasActiveConflict={Boolean(quoteConflict)}
                   theme={theme}
                   viewOnly={quoteViewOnly}
@@ -2688,13 +2786,16 @@ export default function Home() {
                         const latest = await res.json();
                         if (latest?.id) {
                           const v = Number(latest.version || 1);
+                          persistedQuoteIdsRef.current.add(latest.id);
                           authoritativeQuoteVersionRef.current.set(latest.id, v);
+                          selfSavedVersionByQuoteRef.current.set(latest.id, v);
+                          setSelfSavedVersions((prev) => ({ ...prev, [latest.id]: v }));
                           const hydrated = { ...latest, version: v, _lightweight: false } as Quotation;
                           hydratedQuoteCacheRef.current.set(latest.id, hydrated);
                           quoteDirtyRef.current = false;
                           setQuoteConflict(null);
                           setQuotations((prev) => prev.map((q) => (q.id === hydrated.id ? hydrated : q)));
-                          setCurrentQuote(hydrated);
+                          applyCurrentQuote(hydrated);
                         }
                       }
                     } catch {}
@@ -2715,14 +2816,43 @@ export default function Home() {
                   onOpenVendorModal={() => setIsVendorModalOpen(true)}
                   onUpdateSpecProfiles={(profs) => setSpecProfiles(profs)}
                   onUpdateQuote={(q) => {
-                    const isSameRecord = q.id === currentQuote.id || q.quotation_no === currentQuote.quotation_no;
-                    const authVer = authoritativeQuoteVersionRef.current.get(q.id);
-                    const nextVersion = authVer !== undefined ? Math.max(authVer, Number((q as any).version || 0)) : (q as any).version;
-                    const normalizedQ: Quotation =
-                      nextVersion !== undefined ? ({ ...q, version: nextVersion } as Quotation) : q;
+                    const liveCur = currentQuoteRef.current;
+                    const resolvedQId = (q.id && quoteIdAliasRef.current.get(q.id)) || q.id;
+                    const isSameRecord =
+                      resolvedQId === liveCur.id ||
+                      q.id === liveCur.id ||
+                      (Boolean(q.quotation_no) && q.quotation_no === liveCur.quotation_no);
+                    const authVer = Math.max(
+                      authoritativeQuoteVersionRef.current.get(resolvedQId) || 0,
+                      authoritativeQuoteVersionRef.current.get(q.id) || 0
+                    );
+                    const nextVersion =
+                      authVer > 0 ? Math.max(authVer, Number((q as any).version || 0)) : (q as any).version;
+
+                    let baseQ = q;
+                    if (!isSameRecord) {
+                      setQuoteConflict(null);
+                      setQuoteViewOnly(false);
+                      const cached = hydratedQuoteCacheRef.current.get(resolvedQId);
+                      if (
+                        cached &&
+                        !(cached as any)._lightweight &&
+                        Number((cached as any).version || 0) >= Math.max(authVer, Number((q as any).version || 0))
+                      ) {
+                        baseQ = cached;
+                      }
+                    } else {
+                      quoteEditSeqRef.current += 1;
+                    }
+
+                    const normalizedQ: Quotation = {
+                      ...baseQ,
+                      ...(resolvedQId ? { id: resolvedQId } : {}),
+                      ...(nextVersion !== undefined ? { version: nextVersion } : {}),
+                    } as Quotation;
 
                     quoteDirtyRef.current = isSameRecord;
-                    setCurrentQuote(normalizedQ);
+                    applyCurrentQuote(normalizedQ);
 
                     if (isSameRecord) {
                       recoverySchedulerRef.current?.scheduleSave(
