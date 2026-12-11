@@ -64,6 +64,7 @@ interface OverviewProps {
   canExportPdf?: boolean;
   canSendEmail?: boolean;
   canDeleteQuotation?: boolean;
+  canCreateQuotation?: boolean;
 }
 
 export default function Overview({
@@ -88,6 +89,7 @@ export default function Overview({
   canExportPdf = true,
   canSendEmail = true,
   canDeleteQuotation = false,
+  canCreateQuotation = true,
 }: OverviewProps) {
   const isDark = theme === "dark";
   const [reportDialogOpen, setReportDialogOpen] = useState(false);
@@ -745,15 +747,17 @@ export default function Overview({
             </div>
           </div>
 
-          <div className={`pt-3 border-t ${isDark ? "border-[#363636]" : "border-[#DADADA]"}`}>
-            <button
-              onClick={onNewQuotation}
-              className="w-full flex items-center justify-center gap-1.5 bg-[#080808] dark:bg-[#FFFFFF] hover:bg-[#1A1A1A] dark:hover:bg-[#EAEAEA] text-[#FFFFFF] dark:text-[#080808] font-medium text-xs py-2 rounded-lg transition cursor-pointer"
-            >
-              <span>Create New Proposal</span>
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
+          {canCreateQuotation && (
+            <div className={`pt-3 border-t ${isDark ? "border-[#363636]" : "border-[#DADADA]"}`}>
+              <button
+                onClick={onNewQuotation}
+                className="w-full flex items-center justify-center gap-1.5 bg-[#080808] dark:bg-[#FFFFFF] hover:bg-[#1A1A1A] dark:hover:bg-[#EAEAEA] text-[#FFFFFF] dark:text-[#080808] font-medium text-xs py-2 rounded-lg transition cursor-pointer"
+              >
+                <span>Create New Proposal</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
         </div>
       </div>
 

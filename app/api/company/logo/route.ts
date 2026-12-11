@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { authenticateRequest, checkOriginCsrf, logAudit } from "@/lib/auth";
 import { isProduction } from "@/lib/db";
 import { uploadFileAsset } from "@/lib/storage";
+import { getValidatedCloudinaryCredentials } from "@/lib/credentials";
 import { COMPANY_LOGO_ALLOWED_MIMES, COMPANY_LOGO_MAX_BYTES } from "@/lib/company-profiles";
 
 export const dynamic = "force-dynamic";
@@ -67,11 +68,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const cloudReady = Boolean(
-      process.env.CLOUDINARY_CLOUD_NAME &&
-      process.env.CLOUDINARY_API_KEY &&
-      process.env.CLOUDINARY_API_SECRET
-    );
+    const cloudCfg = getValidatedCloudinaryCredentials();
+    const cloudReady = cloudCfg.configured;
 
     let url = "";
     let publicId = "";

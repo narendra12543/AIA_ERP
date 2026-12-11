@@ -39,41 +39,6 @@ function getQuotationRevisionIndex(quotationNo: string): number {
   return m ? parseInt(m[1], 10) || 0 : 0;
 }
 
-async function optimizeOversizedDrawingDataUrl(dataUrl: string): Promise<string> {
-  if (typeof window === "undefined" || !dataUrl || !dataUrl.startsWith("data:image/") || dataUrl.length <= 500_000) {
-    return dataUrl;
-  }
-  // SVG should never be rasterized
-  if (dataUrl.startsWith("data:image/svg")) return dataUrl;
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const i = new Image();
-      i.onload = () => resolve(i);
-      i.onerror = reject;
-      i.src = dataUrl;
-    });
-    const maxW = 1600;
-    const maxH = 1100;
-    const ratio = Math.min(1, maxW / Math.max(1, img.width), maxH / Math.max(1, img.height));
-    const w = Math.max(1, Math.round(img.width * ratio));
-    const h = Math.max(1, Math.round(img.height * ratio));
-    const canvas = document.createElement("canvas");
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return dataUrl;
-    ctx.drawImage(img, 0, 0, w, h);
-    const jpegOut = canvas.toDataURL("image/jpeg", 0.88);
-    if (jpegOut && jpegOut.length < dataUrl.length * 0.85 && jpegOut.length <= 900_000) {
-      return jpegOut;
-    }
-    const pngOut = canvas.toDataURL("image/png");
-    return pngOut && pngOut.length < dataUrl.length ? pngOut : dataUrl;
-  } catch {
-    return dataUrl;
-  }
-}
-
 const Overview = dynamic(() => import("../components/Overview"), { loading: WorkspaceFallback });
 const QuotationSystem = dynamic(() => import("../components/QuotationSystem"), { loading: WorkspaceFallback });
 import {
@@ -453,6 +418,9 @@ export default function Home() {
       }
       return cachedFull;
     }
+    if (cachedFull && Number((cachedFull as any).version || 1) < targetVer) {
+      hydratedQuoteCacheRef.current.delete(q.id);
+    }
 
     const existing = fullQuoteInFlightRef.current.get(q.id);
     if (existing) return existing;
@@ -538,6 +506,9 @@ export default function Home() {
               const srvVer = Number((srv as any).version || 1);
               const existingLocal = prevList.find((x) => x.id === srv.id);
               const cachedFull = hydratedQuoteCacheRef.current.get(srv.id);
+              if (cachedFull && srvVer > Number((cachedFull as any).version || 1)) {
+                hydratedQuoteCacheRef.current.delete(srv.id);
+              }
               if (fetchSeqSnapshot !== quoteSaveSeqRef.current && existingLocal && Number((existingLocal as any).version || 0) >= srvVer) {
                 return existingLocal;
               }
@@ -985,14 +956,8 @@ export default function Home() {
           ? { ...quote, ...activeCur }
           : quote;
 
-      // Ensure oversized newly pasted raw raster drawings are compact before saving & PDF export
-      let preparedQuote = latestQuoteSnapshot;
-      if (preparedQuote.design_image_path && preparedQuote.design_image_path.length > 500_000) {
-        const optimizedImg = await optimizeOversizedDrawingDataUrl(preparedQuote.design_image_path);
-        if (optimizedImg !== preparedQuote.design_image_path) {
-          preparedQuote = { ...preparedQuote, design_image_path: optimizedImg };
-        }
-      }
+      // Preserve original technical drawing pixels, dimensions, annotations, and quality cleanly
+      const preparedQuote = latestQuoteSnapshot;
 
       setQuotations((prev) => {
         const idx = prev.findIndex((q) => q.id === preparedQuote.id || q.quotation_no === preparedQuote.quotation_no);
@@ -1116,6 +1081,9 @@ export default function Home() {
           } as Quotation;
           delete (syncedQuote as any)._isRevisionDraft;
 
+          if (resolvedId && resolvedId !== preparedQuote.id) {
+            hydratedQuoteCacheRef.current.delete(preparedQuote.id);
+          }
           hydratedQuoteCacheRef.current.set(resolvedId || preparedQuote.id, syncedQuote);
 
           setQuotations((prev) =>
@@ -1832,6 +1800,9 @@ export default function Home() {
                       const srvVer = Number((srv as any).version || 1);
                       const existingLocal = prevList.find((x) => x.id === srv.id);
                       const cachedFull = hydratedQuoteCacheRef.current.get(srv.id);
+                      if (cachedFull && srvVer > Number((cachedFull as any).version || 1)) {
+                        hydratedQuoteCacheRef.current.delete(srv.id);
+                      }
                       if (fetchSeqSnapshot !== quoteSaveSeqRef.current && existingLocal && Number((existingLocal as any).version || 0) >= srvVer) {
                         return existingLocal;
                       }
@@ -2029,6 +2000,7 @@ export default function Home() {
   }
 
   const canExportPdf = hasPermission(currentUser, "quotations.export");
+  const canCreateQuotation = hasPermission(currentUser, "quotations.create");
   const canSendEmail = hasPermission(currentUser, "mail.send");
   const canDeleteQuotation = hasPermission(currentUser, "quotations.delete");
   const canonicalRole = normalizeRole(currentUser.role);
@@ -2501,6 +2473,7 @@ export default function Home() {
                 canExportPdf={canExportPdf}
                 canSendEmail={canSendEmail}
                 canDeleteQuotation={canDeleteQuotation}
+                canCreateQuotation={canCreateQuotation}
                 onOpenQuotation={(q) => {
                   setCurrentQuote(q);
                   setCurrentView("quotation");
@@ -2762,24 +2735,6 @@ export default function Home() {
                         },
                         Number((normalizedQ as any).version || 1)
                       );
-                      // Asynchronously downscale oversized raw data-URL CAD drawings > 500KB on upload
-                      if (
-                        normalizedQ.design_image_path &&
-                        normalizedQ.design_image_path !== currentQuote.design_image_path &&
-                        normalizedQ.design_image_path.length > 500_000
-                      ) {
-                        const origImg = normalizedQ.design_image_path;
-                        const targetId = normalizedQ.id;
-                        void optimizeOversizedDrawingDataUrl(origImg).then((opt) => {
-                          if (opt !== origImg && currentQuoteRef.current?.id === targetId && currentQuoteRef.current?.design_image_path === origImg) {
-                            setCurrentQuote((prev) =>
-                              prev.id === targetId && prev.design_image_path === origImg
-                                ? { ...prev, design_image_path: opt }
-                                : prev
-                            );
-                          }
-                        });
-                      }
                     }
                   }}
                   onSaveQuote={handleSaveQuotation}

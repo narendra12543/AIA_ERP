@@ -3,6 +3,7 @@ import path from "path";
 import crypto from "crypto";
 import { v2 as cloudinary } from "cloudinary";
 import { query, isProduction } from "./db";
+import { getValidatedCloudinaryCredentials } from "./credentials";
 
 export const MAX_PRIVATE_FILE_BYTES = 10 * 1024 * 1024; // 10 MB per upload
 export const DEFAULT_WORKSPACE_STORAGE_QUOTA_BYTES =
@@ -114,15 +115,14 @@ export function validatePrivateFileUpload(params: {
 }
 
 function getCloudinaryCredentials() {
-  const cloudName = (process.env.CLOUDINARY_CLOUD_NAME || "").trim();
-  const apiKey = (process.env.CLOUDINARY_API_KEY || "").trim();
-  const apiSecret = (process.env.CLOUDINARY_API_SECRET || "").trim();
+  const cfg = getValidatedCloudinaryCredentials();
   return {
-    configured: Boolean(cloudName && apiKey && apiSecret),
-    cloudName,
-    apiKey,
-    apiSecret,
-    folder: (process.env.CLOUDINARY_PRIVATE_FOLDER || "aven360_private").trim(),
+    configured: cfg.configured,
+    hasPlaceholder: cfg.hasPlaceholder,
+    cloudName: cfg.cloudName,
+    apiKey: cfg.apiKey,
+    apiSecret: cfg.apiSecret,
+    folder: cfg.privateFolder,
   };
 }
 
@@ -243,7 +243,9 @@ export async function storePrivateFile(params: {
     } else {
       if (isProduction && process.env.VERCEL === "1") {
         throw new Error(
-          "Private attachment storage requires Cloudinary private/authenticated configuration in Vercel production."
+          cloudCfg.hasPlaceholder
+            ? "Private attachment storage rejected placeholder Cloudinary credentials. Configure real Cloudinary credentials in Vercel."
+            : "Private attachment storage requires Cloudinary private/authenticated configuration in Vercel production."
         );
       }
       const dir = getLocalVaultDir();

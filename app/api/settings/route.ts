@@ -17,6 +17,7 @@ import {
   saveSmtpConfig,
 } from "@/lib/settings-store";
 import { parseEmailList, sanitizeEmailHtml } from "@/lib/email-sanitizer";
+import { getValidatedCloudinaryCredentials } from "@/lib/credentials";
 
 export async function GET(req: NextRequest) {
   const auth = await authenticateRequest(req, { requiredPermission: "security.manage" });
@@ -70,15 +71,15 @@ export async function GET(req: NextRequest) {
         connected: dbCheck.connected,
         sslMode: (process.env.DATABASE_URL || "").includes("sslmode=require") ? "TLS/SSL Required" : "Standard",
       },
-      cloudinary: {
-        configured: Boolean(
-          process.env.CLOUDINARY_CLOUD_NAME &&
-            process.env.CLOUDINARY_API_KEY &&
-            process.env.CLOUDINARY_API_SECRET
-        ),
-        cloudName: process.env.CLOUDINARY_CLOUD_NAME ? `${process.env.CLOUDINARY_CLOUD_NAME.slice(0, 3)}***` : null,
-        folder: process.env.CLOUDINARY_FOLDER || "new_erp",
-      },
+      cloudinary: (() => {
+        const c = getValidatedCloudinaryCredentials();
+        return {
+          configured: c.configured,
+          hasPlaceholder: c.hasPlaceholder,
+          cloudName: c.configured && c.cloudName ? `${c.cloudName.slice(0, 3)}***` : null,
+          folder: c.folder || "new_erp",
+        };
+      })(),
       security: {
         passwordExpiryDays: Number(process.env.PASSWORD_EXPIRY_DAYS || "15"),
         enablePasswordExpiry: (process.env.ENABLE_PASSWORD_EXPIRY ?? "true").toLowerCase() !== "false",

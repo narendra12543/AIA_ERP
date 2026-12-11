@@ -3,6 +3,7 @@ import path from "path";
 import crypto from "crypto";
 import { v2 as cloudinary } from "cloudinary";
 import { isProduction } from "./db";
+import { getValidatedCloudinaryCredentials } from "./credentials";
 
 export type StorageProvider = "cloudinary" | "local" | "s3";
 
@@ -58,14 +59,16 @@ export async function uploadFileAsset(params: {
   }
 
   // Default: Cloudinary (or local dev fallback if Cloudinary credentials are absent outside production)
-  const cloudName = process.env.CLOUDINARY_CLOUD_NAME || "";
-  const apiKey = process.env.CLOUDINARY_API_KEY || "";
-  const apiSecret = process.env.CLOUDINARY_API_SECRET || "";
-  const targetFolder = params.folder || process.env.CLOUDINARY_FOLDER || "new_erp";
+  const cloudCfg = getValidatedCloudinaryCredentials();
+  const targetFolder = params.folder || cloudCfg.folder || "new_erp";
 
-  if (!cloudName || !apiKey || !apiSecret) {
+  if (!cloudCfg.configured) {
     if (isProduction) {
-      throw new Error("Storage credentials missing in production.");
+      throw new Error(
+        cloudCfg.hasPlaceholder
+          ? "Storage placeholder credentials rejected in production."
+          : "Storage credentials missing in production."
+      );
     }
     const devDir = path.join(process.cwd(), "public", "uploads");
     fs.mkdirSync(devDir, { recursive: true });
@@ -79,9 +82,9 @@ export async function uploadFileAsset(params: {
   }
 
   cloudinary.config({
-    cloud_name: cloudName,
-    api_key: apiKey,
-    api_secret: apiSecret,
+    cloud_name: cloudCfg.cloudName,
+    api_key: cloudCfg.apiKey,
+    api_secret: cloudCfg.apiSecret,
     secure: true,
   });
 

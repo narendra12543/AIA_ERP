@@ -5,18 +5,16 @@ import { v2 as cloudinary } from "cloudinary";
 import { authenticateRequest, logAudit } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { isProduction } from "@/lib/db";
+import { getValidatedCloudinaryCredentials } from "@/lib/credentials";
 
-// Configure Cloudinary from server-side environment variables only (never hardcode secrets)
-const cloudName = process.env.CLOUDINARY_CLOUD_NAME || "";
-const apiKey = process.env.CLOUDINARY_API_KEY || "";
-const apiSecret = process.env.CLOUDINARY_API_SECRET || "";
-const targetFolder = process.env.CLOUDINARY_FOLDER || "new_erp";
+const cloudCfg = getValidatedCloudinaryCredentials();
+const targetFolder = cloudCfg.folder || "new_erp";
 
-if (cloudName && apiKey && apiSecret) {
+if (cloudCfg.configured) {
   cloudinary.config({
-    cloud_name: cloudName,
-    api_key: apiKey,
-    api_secret: apiSecret,
+    cloud_name: cloudCfg.cloudName,
+    api_key: cloudCfg.apiKey,
+    api_secret: cloudCfg.apiSecret,
     secure: true,
   });
 }
@@ -128,7 +126,7 @@ export async function POST(req: NextRequest) {
     const fileName = `${Date.now()}_${safeBaseName}${ext}`;
 
     // 1. Cloudinary upload under folder 'new_erp'
-    if (cloudName && apiKey && apiSecret) {
+    if (cloudCfg.configured) {
       try {
         const uploadResult = await new Promise<{ secure_url: string; public_id: string }>((resolve, reject) => {
           const uploadStream = cloudinary.uploader.upload_stream(

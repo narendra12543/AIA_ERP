@@ -10,6 +10,7 @@ export const dynamic = "force-dynamic";
 
 function htmlToPlainText(html: string): string {
   return String(html || "")
+    .replace(/<title[\s\S]*?<\/title>/gi, " ")
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
     .replace(/<[^>]+>/g, " ")
@@ -45,10 +46,11 @@ export async function POST(req: NextRequest) {
   const explicitPoNo = String(body.poNumber || "").trim();
   const plainText = htmlToPlainText(html);
 
+  const hasSalesInvoiceHeader = /\b(?:PROFORMA\s+INVOICE|TAX\s+INVOICE)\b/i.test(plainText);
   const isPoPayload =
-    /PURCHASE\s+ORDER/i.test(plainText) ||
-    /PO\s+NUMBER/i.test(plainText) ||
+    /\bPURCHASE\s+ORDER\b/i.test(plainText) ||
     /PURCHASE\s+ORDER\s+TO\s+\(VENDOR\)/i.test(plainText) ||
+    (!hasSalesInvoiceHeader && /\bPO\s+NUMBER\b/i.test(plainText)) ||
     /^PO[-_]/i.test(fileName) ||
     Boolean(explicitPoId) ||
     Boolean(explicitPoNo);

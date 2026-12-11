@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { Quotation } from "../../../lib/types";
 import { query, initDb, isDbConfigured } from "../../../lib/db";
 import { authenticateRequest } from "../../../lib/auth";
-import { getRecordScopeForModule, hasPermission, normalizeRole } from "../../../lib/permissions";
+import { getQuotationActionScope, getRecordScopeForModule, hasPermission, normalizeRole } from "../../../lib/permissions";
 import { getFYFromDate } from "../../../lib/financial-year";
 import {
   ConcurrencyConflictError,
@@ -32,6 +32,26 @@ function stripTrailingRevisionSuffix(quotationNo: string): string {
 
 function escapeRegexLiteral(val: string): string {
   return val.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function matchesQuotationScopeRow(
+  user: any,
+  row: { created_by_user_id?: string | null; assigned_user_id?: string | null; department_id?: string | null },
+  action: "view" | "edit" | "delete" | "revise"
+): boolean {
+  if (normalizeRole(user?.role) === "Admin" || String(user?.roleSlug || "").toLowerCase() === "admin") {
+    return true;
+  }
+  const scope = getQuotationActionScope(user, action);
+  if (scope === "company") return true;
+  if (scope === "department") {
+    return Boolean(user?.departmentId && row.department_id && row.department_id === user.departmentId);
+  }
+  if (scope === "assigned") {
+    return row.assigned_user_id === user?.userId || row.created_by_user_id === user?.userId;
+  }
+  // scope === "own"
+  return row.created_by_user_id === user?.userId;
 }
 
 async function allocateAtomicRevisionNumber(client: any, baseNo: string): Promise<string> {
@@ -148,8 +168,12 @@ export async function GET(req: NextRequest) {
 
     if (id) {
       const res = await query(
-        `SELECT data, COALESCE(version, 1) AS version FROM quotes WHERE (id = $1 OR quotation_no = $1)${scopeClause.replace(/\$1/g, "$2")} LIMIT 1`,
-        [id, ...scopeParams]
+        `SELECT id, data, COALESCE(version, 1) AS version, created_by_user_id, assigned_user_id, department_id
+         FROM quotes
+         WHERE id = $1 OR quotation_no = $1
+         ORDER BY CASE WHEN id = $1 THEN 0 ELSE 1 END
+         LIMIT 1`,
+        [id]
       );
       if (!res) {
         return dbUnavailableResponse("DATABASE_UNAVAILABLE: Failed to retrieve quotation from persistent storage.");
@@ -157,7 +181,14 @@ export async function GET(req: NextRequest) {
       if (res.rows.length === 0) {
         return NextResponse.json({ error: "Quotation not found" }, { status: 404 });
       }
-      return NextResponse.json({ ...res.rows[0].data, version: Number(res.rows[0].version || 1) });
+      const row = res.rows[0];
+      if (!matchesQuotationScopeRow(auth.user, row, "view")) {
+        return NextResponse.json(
+          { error: "Forbidden: Quotation is outside your authorized scope.", code: "FORBIDDEN" },
+          { status: 403 }
+        );
+      }
+      return NextResponse.json({ ...row.data, version: Number(row.version || 1) });
     } else {
       const fullMode = searchParams.get("full") === "1";
       const whereSql = scopeClause ? `WHERE 1=1${scopeClause}` : "";
@@ -189,15 +220,42 @@ export async function GET(req: NextRequest) {
   }
 }
 
-// POST /api/quotes (Create or Add)
+// POST /api/quotes (Create or Revise)
 export async function POST(req: NextRequest) {
-  const auth = await authenticateRequest(req, { requiredPermission: "quotations.create" });
+  const auth = await authenticateRequest(req);
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }
 
   try {
     const body = await req.json();
+
+    if (Array.isArray(body)) {
+      if (!hasPermission(auth.user, "quotations.create")) {
+        return NextResponse.json(
+          { error: "Forbidden: Missing required permission (quotations.create)", code: "PERMISSION_DENIED" },
+          { status: 403 }
+        );
+      }
+    } else {
+      const rawQuoteNo = body?.quotation_no ? String(body.quotation_no).trim() : "";
+      const isRevReq =
+        body?.is_revision === true ||
+        (body?.auto_number !== true && /(?:-R\d+)+$/i.test(rawQuoteNo));
+      if (isRevReq) {
+        if (!hasPermission(auth.user, "quotations.revise")) {
+          return NextResponse.json(
+            { error: "Forbidden: Missing required permission (quotations.revise)", code: "PERMISSION_DENIED" },
+            { status: 403 }
+          );
+        }
+      } else if (!hasPermission(auth.user, "quotations.create")) {
+        return NextResponse.json(
+          { error: "Forbidden: Missing required permission (quotations.create)", code: "PERMISSION_DENIED" },
+          { status: 403 }
+        );
+      }
+    }
 
     if (!isDbConfigured()) {
       return dbUnavailableResponse();
@@ -240,6 +298,19 @@ export async function POST(req: NextRequest) {
       const hasExplicitRevisionIntent =
         body.is_revision === true ||
         (body.auto_number !== true && /(?:-R\d+)+$/i.test(finalQuoteNo));
+
+      if (hasExplicitRevisionIntent) {
+        const baseNo = stripTrailingRevisionSuffix(body.revision_base_no || body.original_quotation_no || finalQuoteNo);
+        if (baseNo) {
+          const scopeCheck = await client.query(
+            `SELECT id, created_by_user_id, assigned_user_id, department_id FROM quotes WHERE quotation_no = $1 LIMIT 1`,
+            [baseNo]
+          );
+          if (scopeCheck.rows.length > 0 && !matchesQuotationScopeRow(auth.user, scopeCheck.rows[0], "revise")) {
+            throw new Error("Forbidden: Base quotation is outside your authorized scope.");
+          }
+        }
+      }
 
       if (hasCompanyProfiles) {
         let baseCompanySnapshot = companySnapshot;
@@ -386,6 +457,19 @@ export async function POST(req: NextRequest) {
       delete (newQuote as any).revision_base_no;
       delete (newQuote as any)._isRevisionDraft;
 
+      if (hasExplicitRevisionIntent) {
+        const baseNo = stripTrailingRevisionSuffix(body.revision_base_no || body.original_quotation_no || finalQuoteNo);
+        if (baseNo) {
+          const scopeCheck = await client.query(
+            `SELECT id, created_by_user_id, assigned_user_id, department_id FROM quotes WHERE quotation_no = $1 LIMIT 1`,
+            [baseNo]
+          );
+          if (scopeCheck.rows.length > 0 && !matchesQuotationScopeRow(auth.user, scopeCheck.rows[0], "revise")) {
+            throw new Error("Forbidden: Base quotation is outside your authorized scope.");
+          }
+        }
+      }
+
       if (hasCompanyProfiles) {
         await client.query(
           `INSERT INTO quotes (id, quotation_no, date, client_name, pi_number, tax_invoice_number, total, data, version, created_by_user_id, assigned_user_id, department_id, issuing_company_id, company_snapshot)
@@ -474,13 +558,13 @@ export async function PUT(req: NextRequest) {
     const updatedQuote = await withTransaction(async (client) => {
       const existingRes = await client.query(
         hasCompanyProfiles
-          ? `SELECT id, COALESCE(version, 1) AS version, data, issuing_company_id, company_snapshot, tax_invoice_number
+          ? `SELECT id, COALESCE(version, 1) AS version, data, issuing_company_id, company_snapshot, tax_invoice_number, created_by_user_id, assigned_user_id, department_id
              FROM quotes
              WHERE id = $1 OR quotation_no = $1
              ORDER BY CASE WHEN id = $1 THEN 0 ELSE 1 END
              LIMIT 1
              FOR UPDATE`
-          : `SELECT id, COALESCE(version, 1) AS version, data
+          : `SELECT id, COALESCE(version, 1) AS version, data, created_by_user_id, assigned_user_id, department_id
              FROM quotes
              WHERE id = $1 OR quotation_no = $1
              ORDER BY CASE WHEN id = $1 THEN 0 ELSE 1 END
@@ -491,6 +575,9 @@ export async function PUT(req: NextRequest) {
 
       if (existingRes.rows.length > 0) {
         const row = existingRes.rows[0];
+        if (!matchesQuotationScopeRow(auth.user, row, "edit")) {
+          throw new Error("Forbidden: You do not have permission to edit quotations outside your authorized scope.");
+        }
         const currentVer = Number(row.version || 1);
         if (expectedVersion !== undefined && Number.isFinite(expectedVersion) && currentVer !== expectedVersion) {
           throw new ConcurrencyConflictError(
@@ -622,6 +709,9 @@ export async function PUT(req: NextRequest) {
         }
         return nextQuote;
       } else {
+        if (!hasPermission(auth.user, "quotations.create")) {
+          throw new Error("Forbidden: Missing required permission (quotations.create)");
+        }
         let issuingCompanyId = body.issuing_company_id || "primary";
         let companySnapshot = body.company_snapshot || null;
         if (hasCompanyProfiles) {
@@ -643,8 +733,8 @@ export async function PUT(req: NextRequest) {
         };
         if (hasCompanyProfiles) {
           await client.query(
-            `INSERT INTO quotes (id, quotation_no, date, client_name, pi_number, tax_invoice_number, total, data, version, issuing_company_id, company_snapshot)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10)`,
+            `INSERT INTO quotes (id, quotation_no, date, client_name, pi_number, tax_invoice_number, total, data, version, created_by_user_id, assigned_user_id, department_id, issuing_company_id, company_snapshot)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10, $11, $12, $13)`,
             [
               nextQuote.id,
               nextQuote.quotation_no,
@@ -654,15 +744,28 @@ export async function PUT(req: NextRequest) {
               nextQuote.tax_invoice_number || "",
               Number(nextQuote.total) || 0,
               JSON.stringify(nextQuote),
+              auth.user.userId,
+              body.assigned_user_id ? String(body.assigned_user_id) : auth.user.userId,
+              auth.user.departmentId || null,
               issuingCompanyId,
               companySnapshot ? JSON.stringify(companySnapshot) : null,
             ]
           );
         } else {
           await client.query(
-            `INSERT INTO quotes (id, quotation_no, date, client_name, total, data, version)
-             VALUES ($1, $2, $3, $4, $5, $6, 1)`,
-            [nextQuote.id, nextQuote.quotation_no, nextQuote.date, nextQuote.client_name, Number(nextQuote.total) || 0, JSON.stringify(nextQuote)]
+            `INSERT INTO quotes (id, quotation_no, date, client_name, total, data, version, created_by_user_id, assigned_user_id, department_id)
+             VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8, $9)`,
+            [
+              nextQuote.id,
+              nextQuote.quotation_no,
+              nextQuote.date,
+              nextQuote.client_name,
+              Number(nextQuote.total) || 0,
+              JSON.stringify(nextQuote),
+              auth.user.userId,
+              body.assigned_user_id ? String(body.assigned_user_id) : auth.user.userId,
+              auth.user.departmentId || null,
+            ]
           );
         }
         return nextQuote;
@@ -708,11 +811,31 @@ export async function DELETE(req: NextRequest) {
     }
 
     await initDb();
-    const res = await query("DELETE FROM quotes WHERE id = $1 OR quotation_no = $1", [id]);
+    const targetRes = await query(
+      `SELECT id, created_by_user_id, assigned_user_id, department_id
+       FROM quotes
+       WHERE id = $1 OR quotation_no = $1
+       ORDER BY CASE WHEN id = $1 THEN 0 ELSE 1 END
+       LIMIT 1`,
+      [id]
+    );
+    if (!targetRes) {
+      return dbUnavailableResponse("DATABASE_UNAVAILABLE: Failed to delete quotation from persistent database.");
+    }
+    if (targetRes.rows.length === 0) {
+      return NextResponse.json({ error: "Quotation not found" }, { status: 404 });
+    }
+    if (!matchesQuotationScopeRow(auth.user, targetRes.rows[0], "delete")) {
+      return NextResponse.json(
+        { error: "Forbidden: You do not have permission to delete quotations outside your authorized scope.", code: "FORBIDDEN" },
+        { status: 403 }
+      );
+    }
+    const res = await query("DELETE FROM quotes WHERE id = $1", [targetRes.rows[0].id]);
     if (!res) {
       return dbUnavailableResponse("DATABASE_UNAVAILABLE: Failed to delete quotation from persistent database.");
     }
-    return NextResponse.json({ success: true, deleted: id });
+    return NextResponse.json({ success: true, deleted: targetRes.rows[0].id });
   } catch (err: any) {
     return NextResponse.json({ success: false, error: err.message }, { status: 400 });
   }

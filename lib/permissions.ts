@@ -384,13 +384,26 @@ export function resolveEffectivePermissions(
   if (normalizeRole(user.role) === "Admin" || String(user.roleSlug || "").trim().toLowerCase() === "admin") {
     return new Set(ALL_PERMISSIONS);
   }
-  if (Array.isArray(user.permissions) && user.permissions.length > 0) {
-    return new Set(user.permissions as PermissionKey[]);
+  const rawList: string[] =
+    Array.isArray(user.permissions) && user.permissions.length > 0
+      ? user.permissions
+      : Array.isArray(user.rolePermissions)
+      ? user.rolePermissions
+      : getDefaultPermissionsForRole(user.role);
+
+  const normalized = new Set<PermissionKey>();
+  for (const p of rawList) {
+    if (p === "quotations.edit_all") {
+      normalized.add("quotations.edit");
+      normalized.add("quotations.view_all");
+    } else if (p === "quotations.edit_own") {
+      normalized.add("quotations.edit");
+      normalized.add("quotations.view_own");
+    } else {
+      normalized.add(p as PermissionKey);
+    }
   }
-  if (Array.isArray(user.rolePermissions)) {
-    return new Set(user.rolePermissions as PermissionKey[]);
-  }
-  return new Set(getDefaultPermissionsForRole(user.role));
+  return normalized;
 }
 
 export function getRecordScopeForModule(
@@ -398,6 +411,7 @@ export function getRecordScopeForModule(
     role?: string | null;
     roleSlug?: string | null;
     permissions?: string[];
+    rolePermissions?: string[] | null;
     recordScopes?: RecordScopeMap | null;
   } | null | undefined,
   mod: ScopedModule,
@@ -407,21 +421,73 @@ export function getRecordScopeForModule(
   if (normalizeRole(user.role) === "Admin" || String(user.roleSlug || "").toLowerCase() === "admin") {
     return "company";
   }
-  const explicit = user.recordScopes?.[mod];
-  if (explicit && ["own", "assigned", "department", "company"].includes(explicit)) {
-    return explicit;
-  }
+  const rawExplicit = String(user.recordScopes?.[mod] || "").toLowerCase();
+  const explicit: RecordScope | null =
+    rawExplicit === "all"
+      ? "company"
+      : ["own", "assigned", "department", "company"].includes(rawExplicit)
+      ? (rawExplicit as RecordScope)
+      : null;
+
+  const rawPerms =
+    Array.isArray(user.permissions) && user.permissions.length > 0
+      ? user.permissions
+      : Array.isArray(user.rolePermissions) && user.rolePermissions.length > 0
+      ? user.rolePermissions
+      : getDefaultPermissionsForRole(user.role);
+
   if (mod === "quotations") {
-    const perms = user.permissions || [];
-    if (perms.includes("quotations.view_all")) return "company";
-    return "own";
+    const canViewAll = rawPerms.includes("quotations.view_all") || rawPerms.includes("quotations.edit_all");
+    if (!canViewAll) {
+      if (explicit === "assigned" || explicit === "department") return explicit;
+      return "own";
+    }
+    if (explicit) return explicit;
+    return "company";
   }
   if (mod === "purchase_orders") {
-    const perms = user.permissions || [];
-    if (perms.includes("purchase_order.view_all") || perms.includes("purchase_order.approve")) return "company";
-    return "own";
+    const canViewAllPo = rawPerms.includes("purchase_order.view_all") || rawPerms.includes("purchase_order.approve");
+    if (!canViewAllPo) {
+      if (explicit === "assigned" || explicit === "department") return explicit;
+      return "own";
+    }
+    if (explicit) return explicit;
+    return "company";
   }
+  if (explicit) return explicit;
   return fallback;
+}
+
+export function getQuotationActionScope(
+  user: {
+    role?: string | null;
+    roleSlug?: string | null;
+    permissions?: string[];
+    rolePermissions?: string[] | null;
+    recordScopes?: RecordScopeMap | null;
+  } | null | undefined,
+  action: "view" | "edit" | "delete" | "revise" = "view"
+): RecordScope {
+  if (!user) return "own";
+  if (normalizeRole(user.role) === "Admin" || String(user.roleSlug || "").toLowerCase() === "admin") {
+    return "company";
+  }
+  const rawPerms =
+    Array.isArray(user.permissions) && user.permissions.length > 0
+      ? user.permissions
+      : Array.isArray(user.rolePermissions) && user.rolePermissions.length > 0
+      ? user.rolePermissions
+      : getDefaultPermissionsForRole(user.role);
+
+  const viewScope = getRecordScopeForModule(user, "quotations", "own");
+  if (action === "edit" || action === "delete") {
+    const hasEditOwnAlias =
+      rawPerms.includes("quotations.edit_own") &&
+      !rawPerms.includes("quotations.edit_all") &&
+      !rawPerms.includes("quotations.edit");
+    if (hasEditOwnAlias) return "own";
+  }
+  return viewScope;
 }
 
 export function redactOrderConfidentialFields(

@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { query } from "./db";
 import { decryptSecret, encryptSecret } from "./crypto";
 import { writeSettingJson } from "./settings-store";
+import { isValidCredentialValue, isValidSenderEmail } from "./credentials";
 
 export type MarketingProviderKey = "unconfigured" | "brevo";
 
@@ -96,7 +97,10 @@ export async function getMarketingProviderStatus(): Promise<MarketingProviderSta
     };
   }
 
-  if ((stored.providerKey === "brevo" || envBrevoKey) && effectiveBrevoKey && senderEmail) {
+  const hasValidKey = isValidCredentialValue(effectiveBrevoKey, 10);
+  const hasValidSender = isValidSenderEmail(senderEmail);
+
+  if ((stored.providerKey === "brevo" || isValidCredentialValue(envBrevoKey, 10)) && hasValidKey && hasValidSender) {
     return {
       providerKey: "brevo",
       configured: true,
@@ -111,16 +115,24 @@ export async function getMarketingProviderStatus(): Promise<MarketingProviderSta
     };
   }
 
+  const invalidReason =
+    effectiveBrevoKey && !hasValidKey
+      ? "Configured Brevo API key appears to be a placeholder or malformed value; live sending remains disabled."
+      : senderEmail && !hasValidSender
+      ? "Configured Brevo sender email appears invalid or placeholder; verify a real domain sender."
+      : null;
+
   return {
     providerKey: "unconfigured",
     configured: false,
     liveSendingAllowed: false,
     mockModeActive: false,
-    senderEmail,
+    senderEmail: hasValidSender ? senderEmail : "",
     senderName,
     dailyLimit: 0,
     monthlyLimit: 0,
     blockerReason:
+      invalidReason ||
       "Live campaign delivery is disabled: no verified marketing provider API key & verified sender (e.g. Brevo API free tier: 300/day) is configured. Drafts, contact imports, segments, previews, approvals, and exports remain fully functional.",
     providerFacts: PROVIDER_FACTS,
   };
@@ -162,8 +174,8 @@ export async function dispatchMarketingEmail(
 
   const stored = await getStoredMarketingConfig();
   const apiKey = (stored.apiKeyEnc ? decryptSecret(stored.apiKeyEnc) : "") || (process.env.BREVO_API_KEY || "").trim();
-  if (!apiKey || !status.senderEmail) {
-    return { status: "failed", error: "Brevo API credentials or verified sender email missing." };
+  if (!isValidCredentialValue(apiKey, 10) || !isValidSenderEmail(status.senderEmail)) {
+    return { status: "failed", error: "Valid Brevo API credentials or verified sender email missing." };
   }
 
   try {
