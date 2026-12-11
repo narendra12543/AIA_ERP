@@ -15,6 +15,8 @@ interface RecordPresenceBannerProps {
   recordId?: string | null;
   mode?: "view" | "edit";
   knownVersion?: number | null;
+  selfSavedVersion?: number | null;
+  hasActiveConflict?: boolean;
   theme?: "dark" | "light";
   viewOnly?: boolean;
   onSetViewOnly?: (next: boolean) => void;
@@ -36,6 +38,8 @@ export default function RecordPresenceBanner({
   recordId,
   mode = "edit",
   knownVersion,
+  selfSavedVersion,
+  hasActiveConflict = false,
   theme = "dark",
   viewOnly = false,
   onSetViewOnly,
@@ -110,11 +114,13 @@ export default function RecordPresenceBanner({
 
   const editors = otherUsers.filter((u) => u.mode === "edit");
   const viewers = otherUsers.filter((u) => u.mode === "view");
+  const effectiveKnownVersion = Math.max(knownVersion ?? 0, selfSavedVersion ?? 0);
   const hasNewerVersion =
+    !hasActiveConflict &&
     knownVersion !== undefined &&
     knownVersion !== null &&
     latestVersion !== null &&
-    latestVersion > knownVersion;
+    latestVersion > effectiveKnownVersion;
 
   if (otherUsers.length === 0 && !hasNewerVersion && !viewOnly) {
     return null;
@@ -126,7 +132,7 @@ export default function RecordPresenceBanner({
     : viewers[0]
     ? `${viewers[0].displayName} is currently viewing this ${recordType.replace("_", " ")}.`
     : hasNewerVersion
-    ? `A newer saved version (v${latestVersion}) is available.`
+    ? "This quotation has been updated elsewhere. Your unsaved changes are safe."
     : `Viewing in read-only mode.`;
 
   if (dismissedBanner && !hasNewerVersion && !viewOnly) {
@@ -178,7 +184,6 @@ export default function RecordPresenceBanner({
         <span className="truncate font-medium">
           {headline}
           {totalActive > 1 ? ` (${totalActive} active)` : ""}
-          {hasNewerVersion ? ` Newer version v${latestVersion} saved.` : ""}
         </span>
       </div>
 

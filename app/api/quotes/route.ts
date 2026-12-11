@@ -23,6 +23,42 @@ function dbUnavailableResponse(message = "DATABASE_UNAVAILABLE: DATABASE_URL is 
   return NextResponse.json({ error: message, code: "DATABASE_UNAVAILABLE" }, { status: 503 });
 }
 
+function stripTrailingRevisionSuffix(quotationNo: string): string {
+  return String(quotationNo || "")
+    .trim()
+    .replace(/(?:-R\d+)+$/i, "")
+    .trim();
+}
+
+function escapeRegexLiteral(val: string): string {
+  return val.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+async function allocateAtomicRevisionNumber(client: any, baseNo: string): Promise<string> {
+  const cleanBase = stripTrailingRevisionSuffix(baseNo);
+  if (!cleanBase) {
+    throw new Error("Base quotation number is required to create a revision.");
+  }
+
+  // Advisory transaction lock per quotation family guarantees collision-free R1, R2, R3 under concurrency
+  await client.query(`SELECT pg_advisory_xact_lock(hashtext('qrev:' || $1))`, [cleanBase]);
+
+  const famRes = await client.query(
+    `SELECT quotation_no FROM quotes WHERE quotation_no = $1 OR quotation_no LIKE $2`,
+    [cleanBase, `${cleanBase}-R%`]
+  );
+  const re = new RegExp(`^${escapeRegexLiteral(cleanBase)}-R(\\d+)$`, "i");
+  let maxRev = 0;
+  for (const r of famRes.rows) {
+    const m = String(r.quotation_no || "").trim().match(re);
+    if (m) {
+      const idx = parseInt(m[1], 10);
+      if (Number.isFinite(idx) && idx > maxRev) maxRev = idx;
+    }
+  }
+  return `${cleanBase}-R${maxRev + 1}`;
+}
+
 async function syncClientFromQuote(quote: Quotation): Promise<void> {
   const cName = (quote.client_name || "").trim();
   if (!cName) return;
@@ -201,9 +237,33 @@ export async function POST(req: NextRequest) {
       let issuingCompanyId = body.issuing_company_id ? String(body.issuing_company_id).trim() : "primary";
       let companySnapshot = body.company_snapshot || null;
 
+      const hasExplicitRevisionIntent =
+        body.is_revision === true ||
+        (body.auto_number !== true && /(?:-R\d+)+$/i.test(finalQuoteNo));
+
       if (hasCompanyProfiles) {
+        let baseCompanySnapshot = companySnapshot;
+        let baseCompanyId = body.issuing_company_id || null;
+        if (hasExplicitRevisionIntent) {
+          const baseNo = stripTrailingRevisionSuffix(body.revision_base_no || body.original_quotation_no || finalQuoteNo);
+          if (!baseCompanySnapshot && baseNo) {
+            const origRes = await client.query(
+              `SELECT issuing_company_id, company_snapshot FROM quotes WHERE quotation_no = $1 LIMIT 1`,
+              [baseNo]
+            );
+            if (origRes.rows.length > 0) {
+              baseCompanyId = baseCompanyId || origRes.rows[0].issuing_company_id || "primary";
+              baseCompanySnapshot = origRes.rows[0].company_snapshot || null;
+            }
+          }
+        }
+
         const resolved = await resolveDocumentIssuingSnapshot({
-          requestedCompanyId: body.issuing_company_id || null,
+          requestedCompanyId: baseCompanyId,
+          existingDoc: baseCompanySnapshot
+            ? { issuing_company_id: baseCompanyId || "primary", company_snapshot: baseCompanySnapshot }
+            : undefined,
+          preserveExistingSnapshot: Boolean(hasExplicitRevisionIntent && baseCompanySnapshot),
           userRole: auth.user.role,
           isAdmin,
           runner: client,
@@ -211,7 +271,10 @@ export async function POST(req: NextRequest) {
         issuingCompanyId = resolved.issuing_company_id;
         companySnapshot = resolved.company_snapshot;
 
-        if (body.auto_number === true || !finalQuoteNo) {
+        if (hasExplicitRevisionIntent) {
+          const baseNo = stripTrailingRevisionSuffix(body.revision_base_no || body.original_quotation_no || finalQuoteNo);
+          finalQuoteNo = await allocateAtomicRevisionNumber(client, baseNo);
+        } else if (body.auto_number === true || !finalQuoteNo) {
           const allocQ = await allocateCompanyDocumentNumber(client, {
             companyId: issuingCompanyId,
             docType: "quotation",
@@ -224,7 +287,7 @@ export async function POST(req: NextRequest) {
             [finalQuoteNo]
           );
           if (dup.rows.length > 0) {
-            if (body.manual_number === true || finalQuoteNo.includes("-R")) {
+            if (body.manual_number === true || /(?:-R\d+)+$/i.test(finalQuoteNo)) {
               throw new ConcurrencyConflictError(
                 `Quotation number ${finalQuoteNo} already exists.`,
                 1,
@@ -271,7 +334,10 @@ export async function POST(req: NextRequest) {
         }
         (body as any)._resolvedQuoteId = newQuoteId;
       } else {
-        if (body.auto_number === true || !finalQuoteNo) {
+        if (hasExplicitRevisionIntent) {
+          const baseNo = stripTrailingRevisionSuffix(body.revision_base_no || body.original_quotation_no || finalQuoteNo);
+          finalQuoteNo = await allocateAtomicRevisionNumber(client, baseNo);
+        } else if (body.auto_number === true || !finalQuoteNo) {
           finalQuoteNo = await allocateAtomicQuotationNo(client, fyCode);
         } else {
           const dup = await client.query(
@@ -279,7 +345,7 @@ export async function POST(req: NextRequest) {
             [finalQuoteNo]
           );
           if (dup.rows.length > 0) {
-            if (body.manual_number === true || finalQuoteNo.includes("-R")) {
+            if (body.manual_number === true || /(?:-R\d+)+$/i.test(finalQuoteNo)) {
               throw new ConcurrencyConflictError(
                 `Quotation number ${finalQuoteNo} already exists.`,
                 1,
@@ -291,10 +357,17 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      const revMatch = finalQuoteNo.match(/^(.*?)-R(\d+)$/i);
       const newQuote: Quotation & { version?: number } = {
         ...body,
         id: (body as any)._resolvedQuoteId || body.id || `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         quotation_no: finalQuoteNo,
+        ...(revMatch
+          ? {
+              original_quotation_no: revMatch[1],
+              revision_index: parseInt(revMatch[2], 10),
+            }
+          : {}),
         pi_number: finalPiNo || body.pi_number || "",
         tax_invoice_number: finalTiNo || body.tax_invoice_number || "",
         issuing_company_id: issuingCompanyId,
@@ -309,6 +382,9 @@ export async function POST(req: NextRequest) {
       delete (newQuote as any).confirm_company_switch;
       delete (newQuote as any)._lightweight;
       delete (newQuote as any).has_design_image;
+      delete (newQuote as any).is_revision;
+      delete (newQuote as any).revision_base_no;
+      delete (newQuote as any)._isRevisionDraft;
 
       if (hasCompanyProfiles) {
         await client.query(
@@ -401,11 +477,13 @@ export async function PUT(req: NextRequest) {
           ? `SELECT id, COALESCE(version, 1) AS version, data, issuing_company_id, company_snapshot, tax_invoice_number
              FROM quotes
              WHERE id = $1 OR quotation_no = $1
+             ORDER BY CASE WHEN id = $1 THEN 0 ELSE 1 END
              LIMIT 1
              FOR UPDATE`
           : `SELECT id, COALESCE(version, 1) AS version, data
              FROM quotes
              WHERE id = $1 OR quotation_no = $1
+             ORDER BY CASE WHEN id = $1 THEN 0 ELSE 1 END
              LIMIT 1
              FOR UPDATE`,
         [id]
@@ -416,7 +494,7 @@ export async function PUT(req: NextRequest) {
         const currentVer = Number(row.version || 1);
         if (expectedVersion !== undefined && Number.isFinite(expectedVersion) && currentVer !== expectedVersion) {
           throw new ConcurrencyConflictError(
-            `Quotation ${body.quotation_no || id} was modified by another user (v${currentVer}).`,
+            "This quotation has been updated elsewhere. Your unsaved changes are safe.",
             currentVer,
             { ...(row.data || {}), version: currentVer }
           );
@@ -511,6 +589,9 @@ export async function PUT(req: NextRequest) {
         delete nextQuote.confirm_company_switch;
         delete nextQuote._lightweight;
         delete nextQuote.has_design_image;
+        delete nextQuote.is_revision;
+        delete nextQuote.revision_base_no;
+        delete nextQuote._isRevisionDraft;
 
         if (hasCompanyProfiles) {
           await client.query(

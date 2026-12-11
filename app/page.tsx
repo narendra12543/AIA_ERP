@@ -27,6 +27,53 @@ const WorkspaceFallback = () => (
   </div>
 );
 
+function stripQuotationRevisionSuffix(quotationNo: string): string {
+  return String(quotationNo || "")
+    .trim()
+    .replace(/(?:-R\d+)+$/i, "")
+    .trim();
+}
+
+function getQuotationRevisionIndex(quotationNo: string): number {
+  const m = String(quotationNo || "").trim().match(/-R(\d+)$/i);
+  return m ? parseInt(m[1], 10) || 0 : 0;
+}
+
+async function optimizeOversizedDrawingDataUrl(dataUrl: string): Promise<string> {
+  if (typeof window === "undefined" || !dataUrl || !dataUrl.startsWith("data:image/") || dataUrl.length <= 500_000) {
+    return dataUrl;
+  }
+  // SVG should never be rasterized
+  if (dataUrl.startsWith("data:image/svg")) return dataUrl;
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = reject;
+      i.src = dataUrl;
+    });
+    const maxW = 1600;
+    const maxH = 1100;
+    const ratio = Math.min(1, maxW / Math.max(1, img.width), maxH / Math.max(1, img.height));
+    const w = Math.max(1, Math.round(img.width * ratio));
+    const h = Math.max(1, Math.round(img.height * ratio));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return dataUrl;
+    ctx.drawImage(img, 0, 0, w, h);
+    const jpegOut = canvas.toDataURL("image/jpeg", 0.88);
+    if (jpegOut && jpegOut.length < dataUrl.length * 0.85 && jpegOut.length <= 900_000) {
+      return jpegOut;
+    }
+    const pngOut = canvas.toDataURL("image/png");
+    return pngOut && pngOut.length < dataUrl.length ? pngOut : dataUrl;
+  } catch {
+    return dataUrl;
+  }
+}
+
 const Overview = dynamic(() => import("../components/Overview"), { loading: WorkspaceFallback });
 const QuotationSystem = dynamic(() => import("../components/QuotationSystem"), { loading: WorkspaceFallback });
 import {
@@ -187,7 +234,12 @@ export default function Home() {
   currentQuoteRef.current = currentQuote;
   const persistedQuoteIdsRef = useRef<Set<string>>(new Set());
   const fullQuoteInFlightRef = useRef<Map<string, Promise<Quotation | null>>>(new Map());
+  const hydratedQuoteCacheRef = useRef<Map<string, Quotation>>(new Map());
+  const authoritativeQuoteVersionRef = useRef<Map<string, number>>(new Map());
+  const selfSavedVersionByQuoteRef = useRef<Map<string, number>>(new Map());
+  const quoteSaveChainRef = useRef<Map<string, Promise<any>>>(new Map());
   const quoteSaveSeqRef = useRef<number>(0);
+  const exportInFlightRef = useRef<boolean>(false);
   const [navHistory, setNavHistory] = useState<AppView[]>([]);
   const [quoteViewOnly, setQuoteViewOnly] = useState<boolean>(false);
 
@@ -371,8 +423,36 @@ export default function Home() {
 
   const ensureFullQuote = useCallback(async (q: Quotation | null | undefined): Promise<Quotation | null> => {
     if (!q?.id) return q || null;
-    if (!(q as any)._lightweight) return q;
+    if (!(q as any)._lightweight) {
+      if (persistedQuoteIdsRef.current.has(q.id)) {
+        hydratedQuoteCacheRef.current.set(q.id, q);
+      }
+      return q;
+    }
     if (!persistedQuoteIdsRef.current.has(q.id)) return q;
+
+    const targetVer = Math.max(
+      Number((q as any).version || 1),
+      authoritativeQuoteVersionRef.current.get(q.id) || 1
+    );
+    const cachedFull = hydratedQuoteCacheRef.current.get(q.id);
+    if (cachedFull && Number((cachedFull as any).version || 1) >= targetVer && !(cachedFull as any)._lightweight) {
+      if (currentQuoteRef.current?.id === q.id && (currentQuoteRef.current as any)._lightweight) {
+        const mergedCached: Quotation = quoteDirtyRef.current
+          ? {
+              ...cachedFull,
+              ...currentQuoteRef.current,
+              design_image_path: currentQuoteRef.current.design_image_path || cachedFull.design_image_path,
+              company_snapshot: currentQuoteRef.current.company_snapshot || cachedFull.company_snapshot,
+              version: Math.max(Number((currentQuoteRef.current as any).version || 1), Number((cachedFull as any).version || 1)),
+              _lightweight: false,
+            } as Quotation
+          : cachedFull;
+        setCurrentQuote(mergedCached);
+        return mergedCached;
+      }
+      return cachedFull;
+    }
 
     const existing = fullQuoteInFlightRef.current.get(q.id);
     if (existing) return existing;
@@ -386,15 +466,34 @@ export default function Home() {
         if (!res.ok) return q;
         const full = await res.json();
         if (!full?.id) return q;
-        const hydrated: Quotation = { ...full, _lightweight: false } as Quotation;
+        const serverVer = Number(full.version || 1);
+        const prevAuthVer = authoritativeQuoteVersionRef.current.get(full.id) || 0;
+        const bestVer = Math.max(serverVer, prevAuthVer);
+        authoritativeQuoteVersionRef.current.set(full.id, bestVer);
+
+        const hydrated: Quotation = { ...full, version: bestVer, _lightweight: false } as Quotation;
+        hydratedQuoteCacheRef.current.set(hydrated.id, hydrated);
+
         setQuotations((prev) =>
-          prev.map((item) => (item.id === hydrated.id ? hydrated : item))
+          prev.map((item) => {
+            if (item.id !== hydrated.id) return item;
+            const localVer = Number((item as any).version || 0);
+            return localVer > bestVer ? { ...item, design_image_path: hydrated.design_image_path, company_snapshot: hydrated.company_snapshot, _lightweight: false } as Quotation : hydrated;
+          })
         );
-        if (
-          !quoteDirtyRef.current &&
-          (currentQuoteRef.current?.id === hydrated.id || currentQuoteRef.current?.id === q.id)
-        ) {
-          setCurrentQuote(hydrated);
+        if (currentQuoteRef.current?.id === hydrated.id || currentQuoteRef.current?.id === q.id) {
+          if (quoteDirtyRef.current) {
+            const curVer = Number((currentQuoteRef.current as any).version || 1);
+            setCurrentQuote((prev) => ({
+              ...prev,
+              design_image_path: prev.design_image_path || hydrated.design_image_path,
+              company_snapshot: prev.company_snapshot || hydrated.company_snapshot,
+              version: Math.max(curVer, bestVer),
+              _lightweight: false,
+            } as Quotation));
+          } else {
+            setCurrentQuote(hydrated);
+          }
         }
         return hydrated;
       } catch {
@@ -410,6 +509,7 @@ export default function Home() {
 
   const refreshQuotations = useCallback(async (explicitHeaders?: HeadersInit) => {
     const headers = explicitHeaders || getTabAuthHeaders();
+    const fetchSeqSnapshot = quoteSaveSeqRef.current;
     setQuotesLoading(true);
     setQuotesError("");
     quotesLoadedRef.current = true;
@@ -418,27 +518,64 @@ export default function Home() {
       if (qRes.ok) {
         const qData = await qRes.json();
         if (Array.isArray(qData)) {
-          persistedQuoteIdsRef.current = new Set(
-            qData.map((q: any) => String(q.id || "")).filter(Boolean)
-          );
-          setQuotations(qData);
-          if (!quoteDirtyRef.current) {
+          for (const srv of qData) {
+            if (srv?.id) {
+              persistedQuoteIdsRef.current.add(String(srv.id));
+              const srvVer = Number((srv as any).version || 1);
+              const prevVer = authoritativeQuoteVersionRef.current.get(String(srv.id)) || 0;
+              if (srvVer >= prevVer) {
+                authoritativeQuoteVersionRef.current.set(String(srv.id), srvVer);
+              }
+            }
+          }
+
+          setQuotations((prevList) => {
+            const unsavedLocal = prevList.filter(
+              (item) => item?.id && !persistedQuoteIdsRef.current.has(item.id) && ((item as any)._isRevisionDraft || item.id === currentQuoteRef.current?.id)
+            );
+            const mergedServer = qData.map((srv: Quotation) => {
+              const localVer = authoritativeQuoteVersionRef.current.get(srv.id) || 0;
+              const srvVer = Number((srv as any).version || 1);
+              const existingLocal = prevList.find((x) => x.id === srv.id);
+              const cachedFull = hydratedQuoteCacheRef.current.get(srv.id);
+              if (fetchSeqSnapshot !== quoteSaveSeqRef.current && existingLocal && Number((existingLocal as any).version || 0) >= srvVer) {
+                return existingLocal;
+              }
+              if (existingLocal && localVer > srvVer) {
+                return existingLocal;
+              }
+              if (cachedFull && Number((cachedFull as any).version || 1) >= srvVer && !(cachedFull as any)._lightweight) {
+                return cachedFull;
+              }
+              return srv;
+            });
+            return [...unsavedLocal, ...mergedServer];
+          });
+
+          if (!quoteDirtyRef.current && fetchSeqSnapshot === quoteSaveSeqRef.current) {
             const cur = currentQuoteRef.current;
             const matched = cur?.id
               ? qData.find((q: Quotation) => q.id === cur.id || q.quotation_no === cur.quotation_no)
               : null;
             if (matched) {
-              if ((cur as any)._lightweight === false && (matched as any)._lightweight) {
-                setCurrentQuote({
-                  ...matched,
-                  design_image_path: cur.design_image_path,
-                  company_snapshot: cur.company_snapshot || matched.company_snapshot,
-                  _lightweight: false,
-                } as Quotation);
-              } else {
-                setCurrentQuote(matched);
+              const curVer = Number((cur as any).version || 0);
+              const matchedVer = Number((matched as any).version || 1);
+              if (curVer <= matchedVer) {
+                const cachedFull = hydratedQuoteCacheRef.current.get(matched.id);
+                if (cachedFull && Number((cachedFull as any).version || 1) >= matchedVer && !(cachedFull as any)._lightweight) {
+                  setCurrentQuote(cachedFull);
+                } else if ((cur as any)._lightweight === false && (matched as any)._lightweight) {
+                  setCurrentQuote({
+                    ...matched,
+                    design_image_path: cur.design_image_path,
+                    company_snapshot: cur.company_snapshot || matched.company_snapshot,
+                    _lightweight: false,
+                  } as Quotation);
+                } else {
+                  setCurrentQuote(matched);
+                }
               }
-            } else if (qData.length > 0) {
+            } else if (qData.length > 0 && !((cur as any)?._isRevisionDraft)) {
               setCurrentQuote(qData[0]);
             }
           }
@@ -626,6 +763,18 @@ export default function Home() {
         .catch(() => {});
     }
   }, [currentUser, currentView, mustChangePassword, onboardingRequired]);
+
+  // Pre-hydrate switched quotation in background so PDF export & revisions never block on cold fetch
+  useEffect(() => {
+    if (!currentUser || mustChangePassword || onboardingRequired || currentView !== "quotation") return;
+    if (
+      currentQuote?.id &&
+      (currentQuote as any)._lightweight &&
+      persistedQuoteIdsRef.current.has(currentQuote.id)
+    ) {
+      void ensureFullQuote(currentQuote);
+    }
+  }, [currentUser, mustChangePassword, onboardingRequired, currentView, currentQuote?.id, ensureFullQuote]);
 
   // Strict Tab-Level Authentication Check (Section 6)
   // When a new tab is opened in the browser, sessionStorage is empty by browser architecture.
@@ -821,103 +970,181 @@ export default function Home() {
     }
   }
 
-  // Update & Persist Quotation
-  async function handleSaveQuotation(quote: Quotation, forceOverwrite = false) {
-    const saveSeq = ++quoteSaveSeqRef.current;
-    const idx = quotations.findIndex(
-      (q) => q.id === quote.id || q.quotation_no === quote.quotation_no
-    );
-    let copy: Quotation[];
-    if (idx >= 0) {
-      copy = [...quotations];
-      copy[idx] = quote;
-    } else {
-      copy = [quote, ...quotations];
-    }
-    setQuotations(copy);
-    setCurrentQuote(quote);
+  // Update & Persist Quotation (Serialized per quotation ID to prevent false double-click concurrency conflicts)
+  async function handleSaveQuotation(quote: Quotation, forceOverwrite = false): Promise<Quotation | null> {
+    const queueKey = quote.id || quote.quotation_no || "active_quote";
+    const prevChain = quoteSaveChainRef.current.get(queueKey) || Promise.resolve();
 
-    const isExisting = persistedQuoteIdsRef.current.has(quote.id);
-    try {
-      const payload: any = { ...quote };
-      if (!isExisting) {
-        payload.auto_number = true;
-      } else if (forceOverwrite && quoteConflict?.serverQuote) {
-        payload.expected_version = (quoteConflict.serverQuote as any).version;
-      } else if ((quote as any).version !== undefined) {
-        payload.expected_version = (quote as any).version;
+    const executeSave = async (): Promise<Quotation | null> => {
+      const saveSeq = ++quoteSaveSeqRef.current;
+
+      // Always read the latest local edits if this quote is currently active (except when forcing overwrite from conflict modal)
+      const activeCur = currentQuoteRef.current;
+      const latestQuoteSnapshot: Quotation =
+        !forceOverwrite && activeCur && (activeCur.id === quote.id || activeCur.quotation_no === quote.quotation_no)
+          ? { ...quote, ...activeCur }
+          : quote;
+
+      // Ensure oversized newly pasted raw raster drawings are compact before saving & PDF export
+      let preparedQuote = latestQuoteSnapshot;
+      if (preparedQuote.design_image_path && preparedQuote.design_image_path.length > 500_000) {
+        const optimizedImg = await optimizeOversizedDrawingDataUrl(preparedQuote.design_image_path);
+        if (optimizedImg !== preparedQuote.design_image_path) {
+          preparedQuote = { ...preparedQuote, design_image_path: optimizedImg };
+        }
       }
 
-      const res = await fetch("/api/quotes", {
-        method: isExisting ? "PUT" : "POST",
-        headers: { "Content-Type": "application/json", ...getTabAuthHeaders() },
-        body: JSON.stringify(payload),
+      setQuotations((prev) => {
+        const idx = prev.findIndex((q) => q.id === preparedQuote.id || q.quotation_no === preparedQuote.quotation_no);
+        if (idx >= 0) {
+          const copy = [...prev];
+          copy[idx] = preparedQuote;
+          return copy;
+        }
+        return [preparedQuote, ...prev];
       });
-      const data = await res.json().catch(() => null);
-
-      // Prevent stale background save responses from overwriting newer edits/saves
-      if (saveSeq !== quoteSaveSeqRef.current) {
-        return;
+      if (
+        currentQuoteRef.current?.id === preparedQuote.id ||
+        currentQuoteRef.current?.quotation_no === preparedQuote.quotation_no
+      ) {
+        setCurrentQuote(preparedQuote);
       }
 
-      if (res.status === 409 && data?.code === "CONCURRENCY_CONFLICT") {
-        setQuoteConflict({
-          message:
-            data.error ||
-            "This quotation was modified by another user while you were editing.",
-          localQuote: quote,
-          serverQuote: data.serverRecord || quote,
-        });
-        return;
-      }
-
-      if (res.ok && data) {
-        const serverQuote =
-          data.quote && typeof data.quote === "object"
-            ? data.quote
-            : typeof data.id === "string" || data.version !== undefined || data.quotation_no
-            ? data
-            : null;
-        if (!serverQuote) {
-          return;
-        }
-        const resolvedId = serverQuote.id || quote.id;
-        persistedQuoteIdsRef.current.add(quote.id);
-        if (resolvedId) persistedQuoteIdsRef.current.add(resolvedId);
-        setQuoteConflict(null);
-        quoteDirtyRef.current = false;
-        void recoverySchedulerRef.current?.discardSnapshot("quotation", resolvedId || quote.id);
-        recoverySchedulerRef.current?.seedSavedHash("quotation", resolvedId || quote.id, {
-          quote,
-          recordId: resolvedId || quote.id,
-        });
-
-        const syncedQuote: Quotation = {
-          ...quote,
-          ...(resolvedId ? { id: resolvedId } : {}),
-          ...(serverQuote.quotation_no ? { quotation_no: serverQuote.quotation_no } : {}),
-          ...(serverQuote.pi_number !== undefined ? { pi_number: serverQuote.pi_number } : {}),
-          ...(serverQuote.tax_invoice_number !== undefined ? { tax_invoice_number: serverQuote.tax_invoice_number } : {}),
-          ...(serverQuote.issuing_company_id !== undefined ? { issuing_company_id: serverQuote.issuing_company_id } : {}),
-          ...(serverQuote.company_snapshot !== undefined ? { company_snapshot: serverQuote.company_snapshot } : {}),
-          ...(serverQuote.design_image_path !== undefined ? { design_image_path: serverQuote.design_image_path } : {}),
-          ...(serverQuote.version !== undefined ? { version: Number(serverQuote.version) } : {}),
-          _lightweight: false,
-        } as Quotation;
-
-        setQuotations((prev) =>
-          prev.map((q) => (q.id === quote.id || q.id === resolvedId ? syncedQuote : q))
+      const isExisting = persistedQuoteIdsRef.current.has(preparedQuote.id);
+      const isRevisionDraft =
+        !isExisting &&
+        Boolean(
+          (preparedQuote as any)._isRevisionDraft ||
+            (preparedQuote as any).original_quotation_no ||
+            /(?:-R\d+)+$/i.test(preparedQuote.quotation_no || "")
         );
-        if (
-          currentQuoteRef.current?.id === quote.id ||
-          currentQuoteRef.current?.id === resolvedId
-        ) {
-          setCurrentQuote(syncedQuote);
+
+      try {
+        const payload: any = { ...preparedQuote };
+        if (!isExisting) {
+          if (isRevisionDraft) {
+            payload.auto_number = false;
+            payload.is_revision = true;
+            payload.revision_base_no = stripQuotationRevisionSuffix(
+              (preparedQuote as any).original_quotation_no || preparedQuote.quotation_no
+            );
+          } else {
+            payload.auto_number = true;
+          }
+        } else if (forceOverwrite && quoteConflict?.serverQuote) {
+          payload.expected_version = (quoteConflict.serverQuote as any).version;
+        } else {
+          const authVer = authoritativeQuoteVersionRef.current.get(preparedQuote.id);
+          const localVer = (preparedQuote as any).version !== undefined ? Number((preparedQuote as any).version) : undefined;
+          const expected = authVer !== undefined ? Math.max(authVer, localVer || 0) : localVer;
+          if (expected !== undefined && Number.isFinite(expected)) {
+            payload.expected_version = expected;
+          }
         }
+
+        const res = await fetch("/api/quotes", {
+          method: isExisting ? "PUT" : "POST",
+          headers: { "Content-Type": "application/json", ...getTabAuthHeaders() },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => null);
+
+        if (res.status === 409 && data?.code === "CONCURRENCY_CONFLICT") {
+          setQuoteConflict({
+            message:
+              data.error ||
+              "This quotation has been updated elsewhere. Your unsaved changes are safe.",
+            localQuote: preparedQuote,
+            serverQuote: data.serverRecord || preparedQuote,
+          });
+          notify.warning("This quotation has been updated elsewhere. Your unsaved changes are safe.", {
+            dedupeKey: `quote_conflict_${preparedQuote.id}`,
+          });
+          return null;
+        }
+
+        if (res.ok && data) {
+          const serverQuote =
+            data.quote && typeof data.quote === "object"
+              ? data.quote
+              : typeof data.id === "string" || data.version !== undefined || data.quotation_no
+              ? data
+              : null;
+          if (!serverQuote) {
+            return null;
+          }
+          const resolvedId = serverQuote.id || preparedQuote.id;
+          const committedVer = Number(serverQuote.version ?? (Number((preparedQuote as any).version || 0) + 1));
+
+          persistedQuoteIdsRef.current.add(preparedQuote.id);
+          if (resolvedId) persistedQuoteIdsRef.current.add(resolvedId);
+          if (resolvedId) {
+            authoritativeQuoteVersionRef.current.set(resolvedId, committedVer);
+            selfSavedVersionByQuoteRef.current.set(resolvedId, committedVer);
+          }
+          authoritativeQuoteVersionRef.current.set(preparedQuote.id, committedVer);
+          selfSavedVersionByQuoteRef.current.set(preparedQuote.id, committedVer);
+
+          setQuoteConflict(null);
+          quoteDirtyRef.current = false;
+          void recoverySchedulerRef.current?.discardSnapshot("quotation", resolvedId || preparedQuote.id);
+          recoverySchedulerRef.current?.seedSavedHash("quotation", resolvedId || preparedQuote.id, {
+            quote: preparedQuote,
+            recordId: resolvedId || preparedQuote.id,
+          });
+
+          // Merge authoritative server fields onto any live keystrokes typed while PUT was in flight
+          const liveNow = currentQuoteRef.current;
+          const liveBase =
+            liveNow && (liveNow.id === preparedQuote.id || liveNow.id === resolvedId) && saveSeq === quoteSaveSeqRef.current
+              ? liveNow
+              : preparedQuote;
+
+          const syncedQuote: Quotation = {
+            ...liveBase,
+            ...(resolvedId ? { id: resolvedId } : {}),
+            ...(serverQuote.quotation_no ? { quotation_no: serverQuote.quotation_no } : {}),
+            ...(serverQuote.original_quotation_no !== undefined ? { original_quotation_no: serverQuote.original_quotation_no } : {}),
+            ...(serverQuote.revision_index !== undefined ? { revision_index: serverQuote.revision_index } : {}),
+            ...(serverQuote.pi_number !== undefined ? { pi_number: serverQuote.pi_number } : {}),
+            ...(serverQuote.tax_invoice_number !== undefined ? { tax_invoice_number: serverQuote.tax_invoice_number } : {}),
+            ...(serverQuote.issuing_company_id !== undefined ? { issuing_company_id: serverQuote.issuing_company_id } : {}),
+            ...(serverQuote.company_snapshot !== undefined ? { company_snapshot: serverQuote.company_snapshot } : {}),
+            ...(serverQuote.design_image_path !== undefined ? { design_image_path: serverQuote.design_image_path } : {}),
+            version: committedVer,
+            _lightweight: false,
+          } as Quotation;
+          delete (syncedQuote as any)._isRevisionDraft;
+
+          hydratedQuoteCacheRef.current.set(resolvedId || preparedQuote.id, syncedQuote);
+
+          setQuotations((prev) =>
+            prev.map((q) => (q.id === preparedQuote.id || q.id === resolvedId ? syncedQuote : q))
+          );
+          if (
+            currentQuoteRef.current?.id === preparedQuote.id ||
+            currentQuoteRef.current?.id === resolvedId
+          ) {
+            setCurrentQuote(syncedQuote);
+          }
+          notify.success(`Saved ${syncedQuote.quotation_no}`, { dedupeKey: `quote_saved_${syncedQuote.quotation_no}` });
+          return syncedQuote;
+        }
+        if (data?.error) {
+          notify.error(data.error, { dedupeKey: `quote_save_err_${preparedQuote.id}` });
+        }
+      } catch (e) {
+        console.warn("Failed to persist quote to database", e);
+        notify.error("Could not save quotation right now. Your edits remain intact.", {
+          dedupeKey: `quote_net_err_${preparedQuote.id}`,
+        });
       }
-    } catch (e) {
-      console.warn("Failed to persist quote to database", e);
-    }
+      return null;
+    };
+
+    const runPromise = prevChain.catch(() => null).then(executeSave);
+    quoteSaveChainRef.current.set(queueKey, runPromise);
+    return runPromise;
   }
 
   // Delete Quotation from Database
@@ -1087,22 +1314,44 @@ export default function Home() {
     })();
   }
 
-  // Revised Quotation Workflow (Exact VBA CreateRevision macro)
+  // Revised Quotation Workflow: always allocate -R1, -R2, -R3 within the original quotation family without touching new-quote counter
   async function handleReviseQuotation() {
     if (!currentQuote) return;
     const baseSource = (await ensureFullQuote(currentQuote)) || currentQuote;
-    const baseRev = createRevision(baseSource);
+    const baseNo = stripQuotationRevisionSuffix(baseSource.original_quotation_no || baseSource.quotation_no);
+    let maxFamilyRev = getQuotationRevisionIndex(baseSource.quotation_no);
+    for (const q of quotations) {
+      if (stripQuotationRevisionSuffix(q.original_quotation_no || q.quotation_no) === baseNo) {
+        const revIdx = getQuotationRevisionIndex(q.quotation_no);
+        if (revIdx > maxFamilyRev) maxFamilyRev = revIdx;
+      }
+    }
+    const nextRevIndex = maxFamilyRev + 1;
+    const baseRev = createRevision({
+      ...baseSource,
+      quotation_no: maxFamilyRev > 0 ? `${baseNo}-R${maxFamilyRev}` : baseNo,
+    });
+    const uniqueRevId = `qrev_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const revisedQuote: Quotation = {
       ...baseRev,
+      id: uniqueRevId,
+      quotation_no: `${baseNo}-R${nextRevIndex}`,
+      original_quotation_no: baseNo,
+      revision_index: nextRevIndex,
       issuing_company_id: baseSource.issuing_company_id || company.id || "primary",
       company_snapshot: baseSource.company_snapshot || toCompanySnapshot(resolveEffectiveCompany(baseSource, companyProfiles, company)),
       tax_invoice_number: "",
       tax_invoice_date: "",
-    };
-    setQuotations([revisedQuote, ...quotations]);
+      _lightweight: false,
+    } as Quotation;
+    delete (revisedQuote as any).version;
+    (revisedQuote as any)._isRevisionDraft = true;
+
+    setQuotations((prev) => [revisedQuote, ...prev]);
     setCurrentQuote(revisedQuote);
     quoteDirtyRef.current = false;
-    notify.success(`Created Revision: ${revisedQuote.quotation_no}`);
+    setQuoteConflict(null);
+    notify.success(`Created Revision Draft: ${revisedQuote.quotation_no}`);
   }
 
   // ============================================================
@@ -1112,97 +1361,130 @@ export default function Home() {
 
   // 1. Export Official 2-Page Quotation PDF (Page 1 Technical + Page 2 Commercial Offer)
   async function handleExportQuotation() {
-    if ((currentQuoteRef.current as any)?._lightweight) {
-      await ensureFullQuote(currentQuoteRef.current);
-      await new Promise((r) => setTimeout(r, 80));
-    }
-    const activeQuote = currentQuoteRef.current || currentQuote;
-    const fileName = buildQuotationPdfName(activeQuote.quotation_no, activeQuote.date);
-    const p1 = document.getElementById("export_page1");
-    const p2 = document.getElementById("export_table2");
-    if (!p1 || !p2) {
-      console.error("Quotation elements not found in DOM");
+    if (exportInFlightRef.current) {
+      notify.info("PDF generation is already in progress...", { dedupeKey: "pdf_busy_lock" });
       return;
     }
+    exportInFlightRef.current = true;
+    try {
+      if ((currentQuoteRef.current as any)?._lightweight) {
+        await ensureFullQuote(currentQuoteRef.current);
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      const activeQuote = currentQuoteRef.current || currentQuote;
+      const fileName = buildQuotationPdfName(activeQuote.quotation_no, activeQuote.date);
+      const p1 = document.getElementById("export_page1");
+      const p2 = document.getElementById("export_table2");
+      if (!p1 || !p2) {
+        console.error("Quotation elements not found in DOM");
+        return;
+      }
 
-    notify.info(`Preparing ${fileName}...`, { dedupeKey: `pdf_prep_${fileName}` });
-    const success = await exportElementsToPdf({
-      fileName,
-      elements: [p1, p2],
-      onProgress: (msg) => notify.info(msg, { dedupeKey: `pdf_prog_${fileName}` }),
-    });
+      notify.info(`Preparing ${fileName}...`, { dedupeKey: `pdf_prep_${fileName}` });
+      const success = await exportElementsToPdf({
+        fileName,
+        elements: [p1, p2],
+        onProgress: (msg) => {
+          if (msg) notify.info(msg, { dedupeKey: `pdf_stage_${fileName}_${msg.slice(0, 14)}` });
+        },
+      });
 
-    if (success) {
-      notify.success(`Saved ${fileName} successfully!`, { dedupeKey: `pdf_done_${fileName}` });
+      if (success) {
+        notify.success(`Saved ${fileName} successfully!`, { dedupeKey: `pdf_done_${fileName}` });
+      }
+    } finally {
+      exportInFlightRef.current = false;
     }
   }
 
   // 2. Export Official 1-Page Proforma Invoice (PI) PDF
   async function handleExportProforma() {
-    if ((currentQuoteRef.current as any)?._lightweight) {
-      await ensureFullQuote(currentQuoteRef.current);
-      await new Promise((r) => setTimeout(r, 80));
-    }
-    const activeQuote = currentQuoteRef.current || currentQuote;
-    const fileName = buildPIPdfName(activeQuote.pi_number, activeQuote.date);
-    const pi = document.getElementById("export_pi");
-    if (!pi) {
-      console.error("PI element not found in DOM");
+    if (exportInFlightRef.current) {
+      notify.info("PDF generation is already in progress...", { dedupeKey: "pdf_busy_lock" });
       return;
     }
+    exportInFlightRef.current = true;
+    try {
+      if ((currentQuoteRef.current as any)?._lightweight) {
+        await ensureFullQuote(currentQuoteRef.current);
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      const activeQuote = currentQuoteRef.current || currentQuote;
+      const fileName = buildPIPdfName(activeQuote.pi_number, activeQuote.date);
+      const pi = document.getElementById("export_pi");
+      if (!pi) {
+        console.error("PI element not found in DOM");
+        return;
+      }
 
-    notify.info(`Preparing ${fileName}...`, { dedupeKey: `pdf_prep_${fileName}` });
-    const success = await exportElementsToPdf({
-      fileName,
-      elements: [pi],
-      onProgress: (msg) => notify.info(msg, { dedupeKey: `pdf_prog_${fileName}` }),
-    });
+      notify.info(`Preparing ${fileName}...`, { dedupeKey: `pdf_prep_${fileName}` });
+      const success = await exportElementsToPdf({
+        fileName,
+        elements: [pi],
+        onProgress: (msg) => {
+          if (msg) notify.info(msg, { dedupeKey: `pdf_stage_${fileName}_${msg.slice(0, 14)}` });
+        },
+      });
 
-    if (success) {
-      notify.success(`Saved ${fileName} successfully!`, { dedupeKey: `pdf_done_${fileName}` });
+      if (success) {
+        notify.success(`Saved ${fileName} successfully!`, { dedupeKey: `pdf_done_${fileName}` });
+      }
+    } finally {
+      exportInFlightRef.current = false;
     }
   }
 
   // 3. Export Official 1-Page Tax Invoice (TI) PDF
   async function handleExportTaxInvoice() {
-    if ((currentQuoteRef.current as any)?._lightweight) {
-      await ensureFullQuote(currentQuoteRef.current);
-      await new Promise((r) => setTimeout(r, 80));
-    }
-    const activeQuote = currentQuoteRef.current || currentQuote;
-    // Statutory GST Validation Requirement
-    const clientGstin = (activeQuote.client_gstin || "").trim();
-    if (!clientGstin) {
-      alert(
-        "⚠️ Tax Invoice Generation Blocked: Client GSTIN is missing.\n\nA valid 15-digit GSTIN is mandatory by statutory law to issue an official Tax Invoice.\nPlease update the Client GSTIN in the quotation details before generating this Tax Invoice."
-      );
+    if (exportInFlightRef.current) {
+      notify.info("PDF generation is already in progress...", { dedupeKey: "pdf_busy_lock" });
       return;
     }
+    exportInFlightRef.current = true;
+    try {
+      if ((currentQuoteRef.current as any)?._lightweight) {
+        await ensureFullQuote(currentQuoteRef.current);
+        await new Promise((r) => setTimeout(r, 40));
+      }
+      const activeQuote = currentQuoteRef.current || currentQuote;
+      // Statutory GST Validation Requirement
+      const clientGstin = (activeQuote.client_gstin || "").trim();
+      if (!clientGstin) {
+        alert(
+          "⚠️ Tax Invoice Generation Blocked: Client GSTIN is missing.\n\nA valid 15-digit GSTIN is mandatory by statutory law to issue an official Tax Invoice.\nPlease update the Client GSTIN in the quotation details before generating this Tax Invoice."
+        );
+        return;
+      }
 
-    const gstinPattern = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/i;
-    if (!gstinPattern.test(clientGstin)) {
-      alert(
-        `⚠️ Tax Invoice Generation Blocked: Client GSTIN '${clientGstin}' is invalid.\n\nA standard GSTIN must be exactly 15 alphanumeric characters (e.g. 27ABLCS1425N1ZX).\nPlease enter a valid Client GSTIN before generating this Tax Invoice.`
-      );
-      return;
-    }
+      const gstinPattern = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/i;
+      if (!gstinPattern.test(clientGstin)) {
+        alert(
+          `⚠️ Tax Invoice Generation Blocked: Client GSTIN '${clientGstin}' is invalid.\n\nA standard GSTIN must be exactly 15 alphanumeric characters (e.g. 27ABLCS1425N1ZX).\nPlease enter a valid Client GSTIN before generating this Tax Invoice.`
+        );
+        return;
+      }
 
-    const fileName = buildTIPdfName(activeQuote.tax_invoice_number, activeQuote.date);
-    const ti = document.getElementById("export_ti");
-    if (!ti) {
-      console.error("TI element not found in DOM");
-      return;
-    }
+      const fileName = buildTIPdfName(activeQuote.tax_invoice_number, activeQuote.date);
+      const ti = document.getElementById("export_ti");
+      if (!ti) {
+        console.error("TI element not found in DOM");
+        return;
+      }
 
-    notify.info(`Preparing ${fileName}...`, { dedupeKey: `pdf_prep_${fileName}` });
-    const success = await exportElementsToPdf({
-      fileName,
-      elements: [ti],
-      onProgress: (msg) => notify.info(msg, { dedupeKey: `pdf_prog_${fileName}` }),
-    });
+      notify.info(`Preparing ${fileName}...`, { dedupeKey: `pdf_prep_${fileName}` });
+      const success = await exportElementsToPdf({
+        fileName,
+        elements: [ti],
+        onProgress: (msg) => {
+          if (msg) notify.info(msg, { dedupeKey: `pdf_stage_${fileName}_${msg.slice(0, 14)}` });
+        },
+      });
 
-    if (success) {
-      notify.success(`Saved ${fileName} successfully!`, { dedupeKey: `pdf_done_${fileName}` });
+      if (success) {
+        notify.success(`Saved ${fileName} successfully!`, { dedupeKey: `pdf_done_${fileName}` });
+      }
+    } finally {
+      exportInFlightRef.current = false;
     }
   }
 
@@ -1377,6 +1659,14 @@ export default function Home() {
     setDraftStatusDetail(null);
     setShowPreExpiryNotice(false);
     setDraftSaveStatus("idle");
+    persistedQuoteIdsRef.current.clear();
+    authoritativeQuoteVersionRef.current.clear();
+    selfSavedVersionByQuoteRef.current.clear();
+    hydratedQuoteCacheRef.current.clear();
+    quoteSaveChainRef.current.clear();
+    fullQuoteInFlightRef.current.clear();
+    exportInFlightRef.current = false;
+    setQuoteConflict(null);
     setCurrentUser(null);
     setSessionExpiresAt(null);
     setMustChangePassword(false);
@@ -1518,23 +1808,51 @@ export default function Home() {
       if (needsQuotes) {
         tasks.push(
           (async () => {
+            const fetchSeqSnapshot = quoteSaveSeqRef.current;
             try {
               const qRes = await fetch("/api/quotes", { cache: "no-store", signal, headers });
               if (qRes.ok) {
                 const qData = await qRes.json();
                 if (Array.isArray(qData)) {
-                  persistedQuoteIdsRef.current = new Set(
-                    qData.map((q: any) => String(q.id || "")).filter(Boolean)
-                  );
+                  for (const srv of qData) {
+                    if (srv?.id) {
+                      persistedQuoteIdsRef.current.add(String(srv.id));
+                      const srvVer = Number((srv as any).version || 1);
+                      const prevVer = authoritativeQuoteVersionRef.current.get(String(srv.id)) || 0;
+                      if (srvVer >= prevVer) authoritativeQuoteVersionRef.current.set(String(srv.id), srvVer);
+                    }
+                  }
                   setQuotesError("");
-                  setQuotations(qData);
-                  if (!quoteDirtyRef.current) {
+                  setQuotations((prevList) => {
+                    const unsavedLocal = prevList.filter(
+                      (item) => item?.id && !persistedQuoteIdsRef.current.has(item.id) && ((item as any)._isRevisionDraft || item.id === currentQuoteRef.current?.id)
+                    );
+                    const mergedServer = qData.map((srv: Quotation) => {
+                      const localVer = authoritativeQuoteVersionRef.current.get(srv.id) || 0;
+                      const srvVer = Number((srv as any).version || 1);
+                      const existingLocal = prevList.find((x) => x.id === srv.id);
+                      const cachedFull = hydratedQuoteCacheRef.current.get(srv.id);
+                      if (fetchSeqSnapshot !== quoteSaveSeqRef.current && existingLocal && Number((existingLocal as any).version || 0) >= srvVer) {
+                        return existingLocal;
+                      }
+                      if (existingLocal && localVer > srvVer) return existingLocal;
+                      if (cachedFull && Number((cachedFull as any).version || 1) >= srvVer && !(cachedFull as any)._lightweight) {
+                        return cachedFull;
+                      }
+                      return srv;
+                    });
+                    return [...unsavedLocal, ...mergedServer];
+                  });
+                  if (!quoteDirtyRef.current && fetchSeqSnapshot === quoteSaveSeqRef.current) {
                     const cur = currentQuoteRef.current;
                     const matched = qData.find(
                       (q: Quotation) => q.id === cur.id || q.quotation_no === cur.quotation_no
                     );
-                    if (matched) {
-                      if ((cur as any)._lightweight === false && (matched as any)._lightweight) {
+                    if (matched && Number((cur as any).version || 0) <= Number((matched as any).version || 1)) {
+                      const cachedFull = hydratedQuoteCacheRef.current.get(matched.id);
+                      if (cachedFull && Number((cachedFull as any).version || 1) >= Number((matched as any).version || 1) && !(cachedFull as any)._lightweight) {
+                        setCurrentQuote(cachedFull);
+                      } else if ((cur as any)._lightweight === false && (matched as any)._lightweight) {
                         setCurrentQuote({
                           ...matched,
                           design_image_path: cur.design_image_path,
@@ -2101,15 +2419,20 @@ export default function Home() {
 
           {/* Quotation Optimistic Concurrency Conflict Banner */}
           {quoteConflict && (
-            <div className="mx-3 sm:mx-6 mt-3 px-3 py-2 rounded-[8px] bg-[#F5F5F5] dark:bg-[#181818] border border-[#DADADA] dark:border-[#363636] text-[#080808] dark:text-[#FFFFFF] text-[12px] leading-[18px] flex flex-col sm:flex-row sm:items-center justify-between gap-2 no-print">
+            <div data-testid="quote-conflict-banner" className="mx-3 sm:mx-6 mt-3 px-3 py-2 rounded-[8px] bg-[#F5F5F5] dark:bg-[#181818] border border-[#DADADA] dark:border-[#363636] text-[#080808] dark:text-[#FFFFFF] text-[12px] leading-[18px] flex flex-col sm:flex-row sm:items-center justify-between gap-2 no-print">
               <span>
-                <strong className="font-semibold">Save Conflict:</strong> {quoteConflict.message} Your unsaved changes are preserved.
+                <strong className="font-semibold">Save Conflict:</strong> This quotation has been updated elsewhere. Your unsaved changes are safe.
               </span>
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   onClick={() => {
                     const latest = quoteConflict.serverQuote;
-                    if (latest?.id) persistedQuoteIdsRef.current.add(latest.id);
+                    if (latest?.id) {
+                      persistedQuoteIdsRef.current.add(latest.id);
+                      const v = Number((latest as any).version || 1);
+                      authoritativeQuoteVersionRef.current.set(latest.id, v);
+                      hydratedQuoteCacheRef.current.set(latest.id, { ...latest, _lightweight: false } as Quotation);
+                    }
                     quoteDirtyRef.current = false;
                     setQuotations((prev) =>
                       prev.map((q) => (q.id === latest.id ? latest : q))
@@ -2123,16 +2446,15 @@ export default function Home() {
                 </button>
                 <button
                   onClick={() => {
-                    const serverVer = (quoteConflict.serverQuote as any)?.version ?? "newer";
                     if (
                       typeof window !== "undefined" &&
                       !window.confirm(
-                        `Another user saved version ${serverVer} of this quotation. Overwrite their changes with yours?`
+                        "This quotation has been updated elsewhere. Overwrite the newer saved quotation with your local edits?"
                       )
                     ) {
                       return;
                     }
-                    handleSaveQuotation(quoteConflict.localQuote, true);
+                    void handleSaveQuotation(quoteConflict.localQuote, true);
                   }}
                   className="h-[30px] px-2.5 rounded-[6px] border border-rose-500/40 bg-transparent hover:bg-rose-500/10 text-rose-600 dark:text-rose-400 font-medium text-[12px] cursor-pointer"
                 >
@@ -2367,7 +2689,12 @@ export default function Home() {
                   recordType="quotation"
                   recordId={currentQuote.id}
                   mode="edit"
-                  knownVersion={(currentQuote as any).version ?? null}
+                  knownVersion={Math.max(
+                    Number((currentQuote as any).version ?? 0),
+                    authoritativeQuoteVersionRef.current.get(currentQuote.id) ?? 0
+                  ) || null}
+                  selfSavedVersion={selfSavedVersionByQuoteRef.current.get(currentQuote.id) ?? null}
+                  hasActiveConflict={Boolean(quoteConflict)}
                   theme={theme}
                   viewOnly={quoteViewOnly}
                   onSetViewOnly={setQuoteViewOnly}
@@ -2387,7 +2714,10 @@ export default function Home() {
                       if (res.ok) {
                         const latest = await res.json();
                         if (latest?.id) {
-                          const hydrated = { ...latest, _lightweight: false } as Quotation;
+                          const v = Number(latest.version || 1);
+                          authoritativeQuoteVersionRef.current.set(latest.id, v);
+                          const hydrated = { ...latest, version: v, _lightweight: false } as Quotation;
+                          hydratedQuoteCacheRef.current.set(latest.id, hydrated);
                           quoteDirtyRef.current = false;
                           setQuoteConflict(null);
                           setQuotations((prev) => prev.map((q) => (q.id === hydrated.id ? hydrated : q)));
@@ -2412,18 +2742,45 @@ export default function Home() {
                   onOpenVendorModal={() => setIsVendorModalOpen(true)}
                   onUpdateSpecProfiles={(profs) => setSpecProfiles(profs)}
                   onUpdateQuote={(q) => {
-                    quoteDirtyRef.current = q.id === currentQuote.id || q.quotation_no === currentQuote.quotation_no;
-                    setCurrentQuote(q);
-                    recoverySchedulerRef.current?.scheduleSave(
-                      "quotation",
-                      q.id || "current",
-                      {
-                        quote: q,
-                        recordId: q.id,
-                        loadedUpdatedAt: (q as any).updated_at || null,
-                      },
-                      Number((q as any).version || 1)
-                    );
+                    const isSameRecord = q.id === currentQuote.id || q.quotation_no === currentQuote.quotation_no;
+                    const authVer = authoritativeQuoteVersionRef.current.get(q.id);
+                    const nextVersion = authVer !== undefined ? Math.max(authVer, Number((q as any).version || 0)) : (q as any).version;
+                    const normalizedQ: Quotation =
+                      nextVersion !== undefined ? ({ ...q, version: nextVersion } as Quotation) : q;
+
+                    quoteDirtyRef.current = isSameRecord;
+                    setCurrentQuote(normalizedQ);
+
+                    if (isSameRecord) {
+                      recoverySchedulerRef.current?.scheduleSave(
+                        "quotation",
+                        normalizedQ.id || "current",
+                        {
+                          quote: normalizedQ,
+                          recordId: normalizedQ.id,
+                          loadedUpdatedAt: (normalizedQ as any).updated_at || null,
+                        },
+                        Number((normalizedQ as any).version || 1)
+                      );
+                      // Asynchronously downscale oversized raw data-URL CAD drawings > 500KB on upload
+                      if (
+                        normalizedQ.design_image_path &&
+                        normalizedQ.design_image_path !== currentQuote.design_image_path &&
+                        normalizedQ.design_image_path.length > 500_000
+                      ) {
+                        const origImg = normalizedQ.design_image_path;
+                        const targetId = normalizedQ.id;
+                        void optimizeOversizedDrawingDataUrl(origImg).then((opt) => {
+                          if (opt !== origImg && currentQuoteRef.current?.id === targetId && currentQuoteRef.current?.design_image_path === origImg) {
+                            setCurrentQuote((prev) =>
+                              prev.id === targetId && prev.design_image_path === origImg
+                                ? { ...prev, design_image_path: opt }
+                                : prev
+                            );
+                          }
+                        });
+                      }
+                    }
                   }}
                   onSaveQuote={handleSaveQuotation}
                   onNewQuote={handleNewQuotation}
