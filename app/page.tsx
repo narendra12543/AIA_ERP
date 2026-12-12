@@ -54,6 +54,7 @@ const MailCenter = dynamic(() => import("../components/MailCenter"), { loading: 
 const ConnectWorkspace = dynamic(() => import("../components/ConnectWorkspace"), { loading: WorkspaceFallback });
 const AdminSettingsView = dynamic(() => import("../components/AdminSettingsView"), { loading: WorkspaceFallback });
 const PersonalSettingsWorkspace = dynamic(() => import("../components/PersonalSettingsWorkspace"), { loading: WorkspaceFallback });
+const HelpWorkspace = dynamic(() => import("../components/HelpWorkspace"), { loading: WorkspaceFallback });
 const UserManagementModal = dynamic(() => import("../components/UserManagementModal"), { ssr: false });
 const VendorManagementModal = dynamic(() => import("../components/VendorManagementModal"), { ssr: false });
 const PasswordChangeModal = dynamic(() => import("../components/PasswordChangeModal"), { ssr: false });
@@ -158,7 +159,7 @@ export default function Home() {
   const [currentView, setCurrentView] = useState<AppView>("quotation");
   const [staffTab, setStaffTab] = useState<StaffPortalTab>("dashboard");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
   const [theme, setTheme] = useState<"dark" | "light">("light");
   const [searchTerm, setSearchTerm] = useState("");
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -179,6 +180,7 @@ export default function Home() {
   });
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState<boolean>(false);
   const [personalSettingsSection, setPersonalSettingsSection] = useState<PersonalSettingsSection>("profile");
+  const [helpSection, setHelpSection] = useState<"all" | "connect" | "mail" | "campaigns" | "security">("all");
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
   const [isAuditLogsOpen, setIsAuditLogsOpen] = useState(false);
   const [quoteReportDialogOpen, setQuoteReportDialogOpen] = useState(false);
@@ -783,6 +785,12 @@ export default function Home() {
       const savedTheme = localStorage.getItem("aven_theme");
       if (savedTheme === "light" || savedTheme === "dark") {
         setTheme(savedTheme);
+      }
+      const savedSidebar = localStorage.getItem("aven_sidebar_collapsed");
+      if (savedSidebar === "false") {
+        setSidebarCollapsed(false);
+      } else if (savedSidebar === "true") {
+        setSidebarCollapsed(true);
       }
 
       // Clear legacy localStorage user token so new tabs cannot bypass login
@@ -2311,7 +2319,17 @@ export default function Home() {
           currentUser={currentUser}
           theme={theme}
           collapsed={sidebarCollapsed}
-          onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+          onToggleCollapse={() =>
+            setSidebarCollapsed((prev) => {
+              const next = !prev;
+              if (typeof window !== "undefined") {
+                try {
+                  localStorage.setItem("aven_sidebar_collapsed", String(next));
+                } catch {}
+              }
+              return next;
+            })
+          }
           onOpenUserManagement={() => {
             refreshUsers();
             setIsUserModalOpen(true);
@@ -2378,6 +2396,8 @@ export default function Home() {
                 ? resolveRoleWorkspaceLabel(currentUser)
                 : effectiveView === "personal_settings"
                 ? "aSettings"
+                : effectiveView === "help"
+                ? "aHelp"
                 : "aQuote"
             }
             subtitle={
@@ -2397,6 +2417,8 @@ export default function Home() {
                 ? "Role-authorized configuration, profiles & governance"
                 : effectiveView === "personal_settings"
                 ? "Personal profile, security, devices & preferences"
+                : effectiveView === "help"
+                ? "Plain-language workspace guides, tips & walkthroughs"
                 : "Proposals and scope estimates"
             }
             theme={theme}
@@ -2847,6 +2869,11 @@ export default function Home() {
                     ? () => navigateWithUnsavedGuard("settings")
                     : undefined
                 }
+                onOpenHelpGuide={(topic) => {
+                  const mapped = topic === "campaigns" ? "campaigns" : topic === "security" ? "security" : "mail";
+                  setHelpSection(mapped);
+                  navigateWithUnsavedGuard("help");
+                }}
               />
             </div>
           ) : effectiveView === "connect" && featureFlags.aconnect ? (
@@ -2856,8 +2883,13 @@ export default function Home() {
                 currentUser={currentUser}
                 enableCalendar={featureFlags.acalendar}
                 onEmailReport={openMailForReport}
+                onOpenHelpGuide={(topic) => {
+                  const mapped = topic === "campaigns" ? "campaigns" : topic === "security" ? "security" : "connect";
+                  setHelpSection(mapped);
+                  navigateWithUnsavedGuard("help");
+                }}
                 onNavigateModule={(v) => {
-                  if (v === "overview" || v === "quotation" || v === "purchase_orders" || v === "finance" || v === "staff_portal" || v === "mail" || v === "settings" || v === "personal_settings") {
+                  if (v === "overview" || v === "quotation" || v === "purchase_orders" || v === "finance" || v === "staff_portal" || v === "mail" || v === "settings" || v === "personal_settings" || v === "help") {
                     navigateWithUnsavedGuard(v as AppView);
                   }
                 }}
@@ -2893,6 +2925,15 @@ export default function Home() {
                 initialSection={personalSettingsSection}
                 onSectionChange={setPersonalSettingsSection}
                 onOpenChangePassword={() => setIsChangePasswordOpen(true)}
+              />
+            </div>
+          ) : effectiveView === "help" ? (
+            <div className="w-full min-w-0 max-w-full flex-1 flex flex-col">
+              <HelpWorkspace
+                theme={theme}
+                currentUser={currentUser}
+                initialSection={helpSection}
+                onNavigateModule={(v) => navigateWithUnsavedGuard(v)}
               />
             </div>
           ) : quotesLoading && !currentQuote?.id ? (

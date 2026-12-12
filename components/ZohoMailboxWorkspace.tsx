@@ -897,8 +897,25 @@ export default function ZohoMailboxWorkspace({
             {/* Scrollable Message Rows */}
             <div ref={listScrollRef} data-testid="mail-list-scroll" className={`flex-1 overflow-y-auto min-h-0 overscroll-contain divide-y ${dividerCls}`}>
               {messages.length === 0 ? (
-                <div className={`p-8 text-center text-xs ${mutedCls}`}>
-                  {loadingFolders || loadingMessages ? "Loading emails..." : "No messages in this folder."}
+                <div className={`p-8 text-center text-xs space-y-2 ${mutedCls}`}>
+                  <div>
+                    {loadingFolders || loadingMessages
+                      ? "Loading emails..."
+                      : searchQuery
+                      ? `No emails matching "${searchQuery}" in ${activeFolderName}.`
+                      : `No messages in ${activeFolderName} yet.`}
+                  </div>
+                  {!loadingFolders && !loadingMessages && (
+                    <div className="flex items-center justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => onComposeAction({ mode: "new" })}
+                        className="px-2.5 py-1 rounded-md border border-[#DADADA] dark:border-[#363636] text-[11px] font-medium cursor-pointer"
+                      >
+                        Compose New Email
+                      </button>
+                    </div>
+                  )}
                 </div>
               ) : (
                 messages.map((m) => {
@@ -1052,9 +1069,11 @@ export default function ZohoMailboxWorkspace({
             className={`${activeMessage ? "flex" : "hidden lg:flex"} flex-1 min-w-0 min-h-0 flex-col`}
           >
             {!activeMessage ? (
-              <div className={`flex-1 flex flex-col items-center justify-center p-8 text-center text-xs ${mutedCls}`}>
-                <Inbox className="w-8 h-8 mb-2 opacity-50" />
-                <p>Select an email to read, reply, or manage attachments.</p>
+              <div className={`flex-1 flex flex-col items-center justify-center p-8 text-center text-xs space-y-2 ${mutedCls}`}>
+                <Inbox className="w-8 h-8 mb-1 opacity-50" />
+                <p className="max-w-xs">
+                  Select an email from the list to read, reply, forward, or preview PDF, Office, and image attachments.
+                </p>
               </div>
             ) : (() => {
               const sender = normalizeSender(activeMessage.fromName, activeMessage.fromAddress);
@@ -1136,6 +1155,7 @@ export default function ZohoMailboxWorkspace({
                         })
                       }
                       className={`inline-flex items-center gap-1 h-[30px] px-2.5 rounded-[6px] border text-[12px] font-medium cursor-pointer ${cardCls}`}
+                      title="Reply to sender"
                     >
                       <Reply className="w-3.5 h-3.5 shrink-0" /> <span>Reply</span>
                     </button>
@@ -1160,6 +1180,7 @@ export default function ZohoMailboxWorkspace({
                         });
                       }}
                       className={`inline-flex items-center gap-1 h-[30px] px-2.5 rounded-[6px] border text-[12px] font-medium cursor-pointer ${cardCls}`}
+                      title="Reply to all recipients"
                     >
                       <ReplyAll className="w-3.5 h-3.5 shrink-0" /> <span>Reply All</span>
                     </button>
@@ -1174,6 +1195,7 @@ export default function ZohoMailboxWorkspace({
                         })
                       }
                       className={`inline-flex items-center gap-1 h-[30px] px-2.5 rounded-[6px] border text-[12px] font-medium cursor-pointer ${cardCls}`}
+                      title="Forward message to another recipient"
                     >
                       <Forward className="w-3.5 h-3.5 shrink-0" /> <span>Forward</span>
                     </button>

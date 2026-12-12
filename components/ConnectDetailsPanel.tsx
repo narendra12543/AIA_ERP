@@ -19,6 +19,9 @@ interface ConnectDetailsPanelProps {
   theme: "dark" | "light";
   conversation: any;
   messages: any[];
+  sharedFiles?: any[];
+  hasMoreFiles?: boolean;
+  onLoadMoreFiles?: () => void;
   currentUserId: string;
   canManageConv: boolean;
   onClose: () => void;
@@ -35,6 +38,9 @@ export default function ConnectDetailsPanel({
   theme,
   conversation,
   messages,
+  sharedFiles,
+  hasMoreFiles = false,
+  onLoadMoreFiles,
   currentUserId,
   canManageConv,
   onClose,
@@ -54,12 +60,21 @@ export default function ConnectDetailsPanel({
 
   const participants: any[] = Array.isArray(conversation.participants) ? conversation.participants : [];
   const pinnedMsgs = messages.filter((m) => Boolean(m.is_pinned) && !m.deleted_at);
-  const sharedAttachments: any[] = [];
+  const loadedAttachments: any[] = [];
   for (const m of messages) {
     if (Array.isArray(m.attachments) && !m.deleted_at) {
-      for (const a of m.attachments) sharedAttachments.push({ ...a, msgCreatedAt: m.created_at });
+      for (const a of m.attachments) loadedAttachments.push({ ...a, msgCreatedAt: m.created_at });
     }
   }
+  const sharedAttachments =
+    Array.isArray(sharedFiles) && sharedFiles.length > 0
+      ? sharedFiles.map((f) => ({
+          fileId: f.id || f.fileId,
+          name: f.safe_name || f.name,
+          mimeType: f.mime_type || f.mimeType || "application/octet-stream",
+          sizeBytes: f.size_bytes ?? f.sizeBytes ?? 1024,
+        }))
+      : loadedAttachments;
 
   const presenceDot = (status?: string) => {
     if (status === "online") return "bg-emerald-500";
@@ -222,10 +237,10 @@ export default function ConnectDetailsPanel({
             <FileText className="w-3.5 h-3.5" /> Shared Files ({sharedAttachments.length})
           </div>
           {sharedAttachments.length === 0 ? (
-            <p className={`text-[11px] ${mutedCls}`}>No files in loaded messages.</p>
+            <p className={`text-[11px] ${mutedCls}`}>No files shared in this conversation yet.</p>
           ) : (
-            <div className="space-y-1 max-h-40 overflow-y-auto">
-              {sharedAttachments.slice(0, 12).map((a: any, idx: number) => (
+            <div className="space-y-1 max-h-48 overflow-y-auto">
+              {sharedAttachments.map((a: any, idx: number) => (
                 <button
                   key={`${a.fileId}_${idx}`}
                   type="button"
@@ -238,6 +253,15 @@ export default function ConnectDetailsPanel({
                   </span>
                 </button>
               ))}
+              {hasMoreFiles && onLoadMoreFiles && (
+                <button
+                  type="button"
+                  onClick={onLoadMoreFiles}
+                  className={`w-full h-7 rounded border text-[11px] font-medium cursor-pointer ${subCls}`}
+                >
+                  Load Older Files
+                </button>
+              )}
             </div>
           )}
         </div>

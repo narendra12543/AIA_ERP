@@ -157,7 +157,24 @@ export async function GET(req: NextRequest) {
   }
 
   if (mode === "files") {
-    // Only files from conversations the user can access, or files owned by the user
+    // Authorized paginated file history (supports optional conversationId, kind='all'|'files'|'photos', offset, limit)
+    const convFilter = String(req.nextUrl.searchParams.get("conversationId") || "").trim();
+    const kind = String(req.nextUrl.searchParams.get("kind") || "all").toLowerCase();
+    const limit = Math.min(60, Math.max(1, Number(req.nextUrl.searchParams.get("limit") || 24)));
+    const offset = Math.max(0, Number(req.nextUrl.searchParams.get("offset") || 0));
+    const kindClause =
+      kind === "photos"
+        ? `AND f.mime_type LIKE 'image/%'`
+        : kind === "files"
+        ? `AND f.mime_type NOT LIKE 'image/%'`
+        : "";
+    const convClause = convFilter ? `AND m.conversation_id = $3` : "";
+
+    const baseParams: any[] = [ws.workspaceId, auth.user.userId];
+    if (convFilter) baseParams.push(convFilter);
+    const limitIdx = baseParams.length + 1;
+    const offsetIdx = baseParams.length + 2;
+
     const res = await query(
       `SELECT f.id, f.original_name, f.safe_name, f.mime_type, f.file_ext, f.size_bytes,
               f.source_module, f.malware_scan_status, f.created_at, u.name AS owner_name,
@@ -177,23 +194,32 @@ export async function GET(req: NextRequest) {
        FROM connect_files f
        JOIN users u ON u.id = f.owner_user_id
        WHERE f.workspace_id = $1
+         ${kindClause}
          AND (
-           f.owner_user_id = $2
+           (${convFilter ? "false" : "f.owner_user_id = $2"})
            OR EXISTS (
              SELECT 1
              FROM connect_messages m
              JOIN connect_conversations c ON c.id = m.conversation_id
              LEFT JOIN connect_participants p ON p.conversation_id = c.id AND p.user_id = $2 AND p.is_active = true
              WHERE m.workspace_id = $1 AND m.deleted_at IS NULL
+               ${convClause}
                AND m.attachments @> jsonb_build_array(jsonb_build_object('fileId', f.id))
                AND (c.conv_type = 'announcement' OR p.user_id IS NOT NULL)
            )
          )
        ORDER BY f.created_at DESC
-       LIMIT 80`,
-      [ws.workspaceId, auth.user.userId]
+       LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
+      [...baseParams, limit + 1, offset]
     );
-    return NextResponse.json({ files: res?.rows || [] });
+    const rows = res?.rows || [];
+    const hasMore = rows.length > limit;
+    const files = hasMore ? rows.slice(0, limit) : rows;
+    return NextResponse.json({
+      files,
+      hasMore,
+      nextOffset: hasMore ? offset + limit : null,
+    });
   }
 
   if (mode === "activity") {

@@ -46,6 +46,7 @@ export default function AdminIntegrationsSection({
   };
   const [jobsData, setJobsData] = useState<any>(null);
   const [googleData, setGoogleData] = useState<any>(null);
+  const [cloudinaryData, setCloudinaryData] = useState<any>(null);
 
   // Brevo Marketing Adapter Config (encrypted via /api/mail/campaigns/provider)
   const [providerKey, setProviderKey] = useState<"unconfigured" | "brevo">("unconfigured");
@@ -56,10 +57,11 @@ export default function AdminIntegrationsSection({
   async function loadAll() {
     setLoading(true);
     try {
-      const [jRes, gRes, mRes] = await Promise.all([
+      const [jRes, gRes, mRes, sRes] = await Promise.all([
         fetch("/api/jobs", { cache: "no-store" }),
         fetch("/api/integrations/google?action=status", { cache: "no-store" }),
         fetch("/api/mail/campaigns?mode=provider_status", { cache: "no-store" }).catch(() => null),
+        canManageSecurity ? fetch("/api/settings", { cache: "no-store" }).catch(() => null) : Promise.resolve(null),
       ]);
       if (jRes.ok) setJobsData(await jRes.json());
       if (gRes.ok) setGoogleData(await gRes.json());
@@ -72,6 +74,10 @@ export default function AdminIntegrationsSection({
           setSenderName(st.senderName || "AVEN Industrial Automation");
           setBrevoApiKey(st.configured ? "••••••••" : "");
         }
+      }
+      if (sRes?.ok) {
+        const sJson = await sRes.json();
+        setCloudinaryData(sJson.cloudinary || null);
       }
     } finally {
       setLoading(false);
@@ -339,17 +345,60 @@ export default function AdminIntegrationsSection({
         </form>
       )}
 
-      {/* 3. Private Storage Quota & Background Jobs */}
+      {/* 3. Private Storage Quota, Cloudinary Health & Background Jobs */}
       {canManageSecurity && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <div className={`border rounded-lg p-4 space-y-2.5 ${cardCls}`}>
-            <h4 className="text-[13px] font-semibold flex items-center gap-2">
-              <HardDrive className="w-4 h-4" />
-              <span>Private File &amp; Report Vault Usage</span>
-            </h4>
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-[13px] font-semibold flex items-center gap-2">
+                <HardDrive className="w-4 h-4" />
+                <span>Private File Vault &amp; Cloudinary Storage</span>
+              </h4>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    const res = await fetch("/api/settings", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ action: "test_cloudinary" }),
+                    });
+                    const j = await res.json();
+                    if (res.ok) notify.success(`Cloudinary live API OK (${j.cloudNameMasked}, folder: ${j.privateFolder})`);
+                    else notify.error(j.error || "Cloudinary test failed.");
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                className={`h-[26px] px-2 rounded border text-[11px] font-medium cursor-pointer ${subCls}`}
+              >
+                Test Connection
+              </button>
+            </div>
             <p className={`text-[12px] ${mutedCls}`}>
               {jobsData?.storageUsage?.fileCount ?? 0} private files · {usedMb} MB / {quotaMb} MB workspace quota.
             </p>
+            {cloudinaryData && (
+              <div className={`p-2 rounded border text-[11px] space-y-1 ${subCls}`}>
+                <div className="flex items-center justify-between">
+                  <span>Cloudinary Runtime State</span>
+                  <span className={`font-medium ${cloudinaryData.configured ? "text-emerald-600 dark:text-emerald-400" : "text-rose-500"}`}>
+                    {cloudinaryData.configured
+                      ? `Configured (${cloudinaryData.cloudName})`
+                      : cloudinaryData.hasPlaceholder
+                      ? "Placeholder Rejected"
+                      : "Missing Credentials"}
+                  </span>
+                </div>
+                {!cloudinaryData.configured && cloudinaryData.placeholderFields?.length > 0 && (
+                  <p className="text-rose-500">
+                    Placeholder value found in Vercel env: <code className="font-mono">{cloudinaryData.placeholderFields.join(", ")}</code>. Update with your real Cloudinary dashboard keys in Vercel Production and redeploy.
+                  </p>
+                )}
+              </div>
+            )}
             <p className={`text-[11px] ${mutedCls}`}>
               Files use authenticated private storage + SHA-256 deduplication; malware status is explicitly flagged `not_scanned` unless an external scanner is configured.
             </p>

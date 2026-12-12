@@ -8,6 +8,7 @@ import { readPrivateFileBuffer, type StoredPrivateFileRecord } from "@/lib/priva
 import { canUserAccessReportModule, type ReportModuleId } from "@/lib/management-reports";
 
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 function extractDocxParagraphsSafe(zipBuf: Buffer): string[] {
   // Locate End of Central Directory (PK\x05\x06) from the tail

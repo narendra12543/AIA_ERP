@@ -45,7 +45,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/t
 import { Separator } from "./ui/separator";
 import { Badge } from "./ui/badge";
 
-export type AppView = "overview" | "quotation" | "purchase_orders" | "mail" | "connect" | "settings" | "personal_settings" | "finance" | "staff_portal";
+export type AppView = "overview" | "quotation" | "purchase_orders" | "mail" | "connect" | "settings" | "personal_settings" | "finance" | "staff_portal" | "help";
 
 interface SidebarProps {
   currentView: AppView;
@@ -138,6 +138,7 @@ export default function Sidebar({
       <button
         type="button"
         data-testid={testId}
+        aria-label={label}
         onClick={onClick}
         className={`group relative w-full flex items-center ${
           isCollapsed ? "justify-center px-2" : "gap-2.5 px-3"
@@ -488,8 +489,10 @@ export default function Sidebar({
 
           <NavItem
             label="aHelp"
+            testId="sidebar-ahelp-btn"
             icon={<HelpCircle className="w-4 h-4" />}
-            onClick={() => handleNav("overview")}
+            active={currentView === "help"}
+            onClick={() => handleNav("help")}
             isCollapsed={isCollapsed}
           />
 

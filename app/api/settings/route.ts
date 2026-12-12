@@ -76,8 +76,11 @@ export async function GET(req: NextRequest) {
         return {
           configured: c.configured,
           hasPlaceholder: c.hasPlaceholder,
+          placeholderFields: c.placeholderFields,
+          missingFields: c.missingFields,
           cloudName: c.configured && c.cloudName ? `${c.cloudName.slice(0, 3)}***` : null,
           folder: c.folder || "new_erp",
+          privateFolder: c.privateFolder || "aven360_private",
         };
       })(),
       security: {
@@ -167,7 +170,7 @@ export async function POST(req: NextRequest) {
     if (["reset_smtp", "test_smtp", "send_test_email"].includes(action) && !hasPermission(auth.user, "mail.manage_accounts")) {
       return NextResponse.json({ error: "Forbidden: mail.manage_accounts permission required." }, { status: 403 });
     }
-    if (action === "test_ai" && !hasPermission(auth.user, "security.manage")) {
+    if ((action === "test_ai" || action === "test_cloudinary") && !hasPermission(auth.user, "security.manage")) {
       return NextResponse.json({ error: "Forbidden: security.manage permission required." }, { status: 403 });
     }
 
@@ -247,6 +250,44 @@ export async function POST(req: NextRequest) {
           outcome: "failed",
         });
         return NextResponse.json({ error: `SMTP Test Failed: ${msg}` }, { status: 502 });
+      }
+    }
+
+    if (action === "test_cloudinary") {
+      const c = getValidatedCloudinaryCredentials();
+      if (!c.configured) {
+        return NextResponse.json(
+          {
+            error: c.hasPlaceholder
+              ? `Placeholder credentials detected in: ${c.placeholderFields.join(", ")}. Replace in Vercel Production Environment Settings.`
+              : `Missing credentials in server env: ${c.missingFields.join(", ")}.`,
+            placeholderFields: c.placeholderFields,
+            missingFields: c.missingFields,
+          },
+          { status: 422 }
+        );
+      }
+      try {
+        const { v2: cloudinary } = await import("cloudinary");
+        cloudinary.config({
+          cloud_name: c.cloudName,
+          api_key: c.apiKey,
+          api_secret: c.apiSecret,
+          secure: true,
+        });
+        const ping = await cloudinary.api.ping();
+        return NextResponse.json({
+          success: true,
+          status: ping?.status || "ok",
+          cloudNameMasked: `${c.cloudName.slice(0, 3)}***`,
+          folder: c.folder,
+          privateFolder: c.privateFolder,
+        });
+      } catch (cloudErr: any) {
+        return NextResponse.json(
+          { error: `Cloudinary API verification failed: ${String(cloudErr?.message || "Connection rejected")}` },
+          { status: 502 }
+        );
       }
     }
 

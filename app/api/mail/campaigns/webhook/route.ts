@@ -87,19 +87,57 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true, processed: "bounce_suppression", email });
   }
 
+  if (event === "delivered") {
+    const recRes = await query(
+      `UPDATE mail_campaign_recipients
+       SET status = 'delivered',
+           last_error = NULL,
+           sent_at = COALESCE(sent_at, NOW()),
+           updated_at = NOW()
+       WHERE status NOT IN ('bounced', 'unsubscribed', 'failed', 'delivered')
+         AND (($1 <> '' AND provider_message_id = $1) OR (LOWER(email) = $2 AND status IN ('sent','deferred','uncertain')))
+       RETURNING campaign_id`,
+      [messageId, email]
+    ).catch(() => null);
+    for (const row of recRes?.rows || []) {
+      await query(
+        `UPDATE mail_campaigns
+         SET sent_count = (SELECT COUNT(*)::int FROM mail_campaign_recipients WHERE campaign_id = $1 AND status IN ('sent','delivered')),
+             updated_at = NOW()
+         WHERE id = $1`,
+        [row.campaign_id]
+      ).catch(() => {});
+    }
+    return NextResponse.json({ ok: true, processed: "delivered", email, updated: recRes?.rows?.length || 0 });
+  }
+
+  if (event === "deferred" || event === "delayed") {
+    const recRes = await query(
+      `UPDATE mail_campaign_recipients
+       SET status = 'deferred',
+           last_error = $1,
+           updated_at = NOW()
+       WHERE status IN ('sent','pending','uncertain')
+         AND (($2 <> '' AND provider_message_id = $2) OR LOWER(email) = $3)
+       RETURNING campaign_id`,
+      [reason || "Provider deferred temporarily", messageId, email]
+    ).catch(() => null);
+    return NextResponse.json({ ok: true, processed: "deferred", email, updated: recRes?.rows?.length || 0 });
+  }
+
   if (event === "unsubscribed") {
     await query(
       `INSERT INTO campaign_unsubscribes (id, workspace_id, token_hash, email, reason, unsubscribed_at)
        VALUES ($1,$2,$3,$4,'provider_unsubscribe',NOW())
        ON CONFLICT (workspace_id, LOWER(email)) DO UPDATE SET unsubscribed_at = NOW(), reason = 'provider_unsubscribe'`,
-      [`unsub_${Date.now()}`, DEFAULT_WORKSPACE_ID, crypto.randomBytes(24).toString("hex"), email]
+      [`unsub_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`, DEFAULT_WORKSPACE_ID, crypto.randomBytes(24).toString("hex"), email]
     ).catch(() => {});
     await query(
       `UPDATE campaign_contacts SET consent_status = 'unsubscribed', unsubscribed_at = NOW(), updated_at = NOW() WHERE LOWER(email) = $1`,
       [email]
     ).catch(() => {});
     await query(
-      `UPDATE mail_campaign_recipients SET status = 'unsubscribed', unsubscribed_at = NOW(), updated_at = NOW() WHERE LOWER(email) = $1 AND status IN ('sent','pending')`,
+      `UPDATE mail_campaign_recipients SET status = 'unsubscribed', unsubscribed_at = NOW(), updated_at = NOW() WHERE LOWER(email) = $1 AND status IN ('sent','pending','delivered','deferred','uncertain')`,
       [email]
     ).catch(() => {});
     return NextResponse.json({ ok: true, processed: "unsubscribe", email });

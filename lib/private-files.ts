@@ -119,6 +119,8 @@ function getCloudinaryCredentials() {
   return {
     configured: cfg.configured,
     hasPlaceholder: cfg.hasPlaceholder,
+    placeholderFields: cfg.placeholderFields,
+    missingFields: cfg.missingFields,
     cloudName: cfg.cloudName,
     apiKey: cfg.apiKey,
     apiSecret: cfg.apiSecret,
@@ -250,10 +252,16 @@ export async function storePrivateFile(params: {
       storageKey = `${res.public_id}|${isImage ? res.format || params.ext.replace(".", "") : ""}`;
     } else {
       if (isProduction && process.env.VERCEL === "1") {
+        const fieldsHint =
+          cloudCfg.placeholderFields.length > 0
+            ? ` Placeholder variable(s): ${cloudCfg.placeholderFields.join(", ")}.`
+            : cloudCfg.missingFields.length > 0
+            ? ` Missing variable(s): ${cloudCfg.missingFields.join(", ")}.`
+            : "";
         throw new Error(
           cloudCfg.hasPlaceholder
-            ? "Private attachment storage rejected placeholder Cloudinary credentials. Configure real Cloudinary credentials in Vercel."
-            : "Private attachment storage requires Cloudinary private/authenticated configuration in Vercel production."
+            ? `Private attachment storage rejected placeholder Cloudinary credentials.${fieldsHint} Configure real Cloudinary credentials in Vercel Production environment settings.`
+            : `Private attachment storage requires valid Cloudinary configuration in Vercel production.${fieldsHint}`
         );
       }
       const dir = getLocalVaultDir();

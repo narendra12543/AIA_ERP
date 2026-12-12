@@ -540,7 +540,8 @@ export type NavigableAppView =
   | "mail"
   | "connect"
   | "settings"
-  | "personal_settings";
+  | "personal_settings"
+  | "help";
 
 type PermissionSubject =
   | (Pick<User, "role" | "permissions"> & {
@@ -834,6 +835,8 @@ export function canAccessErpView(user: PermissionSubject, view: NavigableAppView
     case "settings":
       return canAccessAdminWorkspace(user);
     case "personal_settings":
+      return canAccessPersonalSettings(user);
+    case "help":
       return canAccessPersonalSettings(user);
     default:
       return false;

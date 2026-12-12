@@ -138,6 +138,221 @@ export async function getMarketingProviderStatus(): Promise<MarketingProviderSta
   };
 }
 
+export interface BrevoLiveVerificationResult {
+  checkedAt: string;
+  state:
+    | "Not configured"
+    | "Credentials invalid"
+    | "Connected"
+    | "Sender verification required"
+    | "Ready to send"
+    | "Quota exhausted"
+    | "Provider unavailable"
+    | "Sending restricted";
+  providerKey: MarketingProviderKey;
+  configured: boolean;
+  accountEmail?: string;
+  planType?: string;
+  remainingCredits?: number | null;
+  dailyLimit: number;
+  monthlyLimit: number;
+  senderEmail?: string;
+  senderVerified: boolean;
+  sendersCount?: number;
+  blockerReason: string | null;
+  details: string;
+}
+
+export async function verifyBrevoProviderLive(): Promise<BrevoLiveVerificationResult> {
+  const checkedAt = new Date().toISOString();
+  const status = await getMarketingProviderStatus();
+  const stored = await getStoredMarketingConfig();
+  const envBrevoKey = (process.env.BREVO_API_KEY || "").trim();
+  const storedKey = stored.apiKeyEnc ? decryptSecret(stored.apiKeyEnc) : "";
+  const effectiveBrevoKey = isValidCredentialValue(storedKey, 10)
+    ? storedKey
+    : isValidCredentialValue(envBrevoKey, 10)
+    ? envBrevoKey
+    : "";
+
+  if (!effectiveBrevoKey) {
+    return {
+      checkedAt,
+      state: "Not configured",
+      providerKey: status.providerKey,
+      configured: false,
+      dailyLimit: status.dailyLimit,
+      monthlyLimit: status.monthlyLimit,
+      senderEmail: status.senderEmail,
+      senderVerified: false,
+      blockerReason: status.blockerReason || "Brevo API key is not configured.",
+      details: "No valid Brevo v3 API key found in Admin Integrations or server environment.",
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const accountRes = await fetch("https://api.brevo.com/v3/account", {
+      method: "GET",
+      headers: {
+        accept: "application/json",
+        "api-key": effectiveBrevoKey,
+      },
+      signal: controller.signal,
+    });
+
+    if (accountRes.status === 401 || accountRes.status === 403) {
+      return {
+        checkedAt,
+        state: "Credentials invalid",
+        providerKey: "brevo",
+        configured: true,
+        dailyLimit: status.dailyLimit,
+        monthlyLimit: status.monthlyLimit,
+        senderEmail: status.senderEmail,
+        senderVerified: false,
+        blockerReason: `Brevo rejected the configured API key (HTTP ${accountRes.status}).`,
+        details: "Verify the v3 transactional API key in Brevo -> SMTP & API -> API Keys.",
+      };
+    }
+
+    if (!accountRes.ok) {
+      return {
+        checkedAt,
+        state: "Provider unavailable",
+        providerKey: "brevo",
+        configured: true,
+        dailyLimit: status.dailyLimit,
+        monthlyLimit: status.monthlyLimit,
+        senderEmail: status.senderEmail,
+        senderVerified: false,
+        blockerReason: `Brevo account check returned HTTP ${accountRes.status}.`,
+        details: "Upstream provider returned an unexpected error. Try again shortly.",
+      };
+    }
+
+    const accountData = (await accountRes.json().catch(() => ({}))) as {
+      email?: string;
+      plan?: Array<{ type?: string; credits?: number; creditsType?: string }>;
+      relay?: { enabled?: boolean };
+    };
+    const primaryPlan = Array.isArray(accountData.plan) ? accountData.plan[0] : undefined;
+    const remainingCredits = typeof primaryPlan?.credits === "number" ? primaryPlan.credits : null;
+    const planType = String(primaryPlan?.type || "free");
+
+    if (typeof remainingCredits === "number" && remainingCredits <= 0) {
+      return {
+        checkedAt,
+        state: "Quota exhausted",
+        providerKey: "brevo",
+        configured: true,
+        accountEmail: accountData.email,
+        planType,
+        remainingCredits,
+        dailyLimit: status.dailyLimit,
+        monthlyLimit: status.monthlyLimit,
+        senderEmail: status.senderEmail,
+        senderVerified: false,
+        blockerReason: "Brevo account reports 0 remaining credits.",
+        details: `Connected account (${accountData.email || "verified"}) has exhausted available email credits.`,
+      };
+    }
+
+    if (status.liveSendingAllowed === false && status.mockModeActive !== true) {
+      // keep evaluating sender state honestly
+    }
+
+    let senderVerified = false;
+    let sendersCount = 0;
+    const targetSender = String(status.senderEmail || "").trim().toLowerCase();
+    try {
+      const sendersRes = await fetch("https://api.brevo.com/v3/senders", {
+        method: "GET",
+        headers: {
+          accept: "application/json",
+          "api-key": effectiveBrevoKey,
+        },
+        signal: controller.signal,
+      });
+      if (sendersRes.ok) {
+        const sendersJson = (await sendersRes.json().catch(() => ({}))) as {
+          senders?: Array<{ email?: string; active?: boolean }>;
+        };
+        const sendersList = Array.isArray(sendersJson.senders) ? sendersJson.senders : [];
+        sendersCount = sendersList.length;
+        if (targetSender) {
+          senderVerified = sendersList.some(
+            (s) => String(s.email || "").trim().toLowerCase() === targetSender && Boolean(s.active)
+          );
+        } else {
+          senderVerified = sendersList.some((s) => Boolean(s.active));
+        }
+      }
+    } catch {
+      // non-fatal; reported cleanly below
+    }
+
+    if (!targetSender || !senderVerified) {
+      return {
+        checkedAt,
+        state: "Sender verification required",
+        providerKey: "brevo",
+        configured: true,
+        accountEmail: accountData.email,
+        planType,
+        remainingCredits,
+        dailyLimit: status.dailyLimit,
+        monthlyLimit: status.monthlyLimit,
+        senderEmail: status.senderEmail,
+        senderVerified: false,
+        sendersCount,
+        blockerReason: targetSender
+          ? `Sender ${targetSender} is not verified/active in Brevo Senders & IPs.`
+          : "No verified sender email is configured.",
+        details: `Brevo account connected (${accountData.email || "active"}), plan ${planType}${
+          remainingCredits !== null ? `, ${remainingCredits} credits remaining` : ""
+        }. Verify the sender domain/email in Brevo before sending live campaigns.`,
+      };
+    }
+
+    return {
+      checkedAt,
+      state: "Ready to send",
+      providerKey: "brevo",
+      configured: true,
+      accountEmail: accountData.email,
+      planType,
+      remainingCredits,
+      dailyLimit: status.dailyLimit,
+      monthlyLimit: status.monthlyLimit,
+      senderEmail: status.senderEmail,
+      senderVerified: true,
+      sendersCount,
+      blockerReason: null,
+      details: `Connected (${accountData.email || "Brevo"}) · Plan: ${planType}${
+        remainingCredits !== null ? ` · Remaining credits: ${remainingCredits}` : ""
+      } · Sender ${targetSender} active.`,
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : "Network error reaching Brevo API";
+    return {
+      checkedAt,
+      state: "Provider unavailable",
+      providerKey: "brevo",
+      configured: true,
+      dailyLimit: status.dailyLimit,
+      monthlyLimit: status.monthlyLimit,
+      senderEmail: status.senderEmail,
+      senderVerified: false,
+      blockerReason: msg,
+      details: "Failed to reach https://api.brevo.com/v3/account within timeout.",
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export interface SendMarketingEmailParams {
   toEmail: string;
   toName?: string;

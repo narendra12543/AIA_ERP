@@ -9,7 +9,9 @@ import {
   dispatchMarketingEmail,
   getMarketingProviderStatus,
   saveMarketingConfig,
+  verifyBrevoProviderLive,
 } from "@/lib/marketing-provider";
+import { writeSettingJson } from "@/lib/settings-store";
 import { enqueueJob } from "@/lib/job-queue";
 import { processCampaignBatchJob } from "@/lib/campaign-runner";
 import { createCentralNotification } from "@/lib/notifications";
@@ -41,6 +43,19 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ providerStatus });
   }
 
+  if (mode === "verify_brevo_live") {
+    if (
+      !isCanonicalAdminSubject(auth.user) &&
+      !hasPermission(auth.user, "mail.campaigns_manage") &&
+      !hasPermission(auth.user, "mail.campaigns_approve") &&
+      !hasPermission(auth.user, "mail.campaigns_send")
+    ) {
+      return NextResponse.json({ error: "Forbidden", code: "FORBIDDEN" }, { status: 403 });
+    }
+    const live = await verifyBrevoProviderLive();
+    return NextResponse.json({ providerStatus, live });
+  }
+
   if (mode === "recipients") {
     const campaignId = String(req.nextUrl.searchParams.get("campaignId") || "").trim();
     if (!campaignId) return NextResponse.json({ error: "campaignId required." }, { status: 400 });
@@ -55,10 +70,10 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ recipients: rRes?.rows || [] });
   }
 
-  const [campRes, contactsRes, segRes, unsubRes, tplRes, sigRes, quotaRes] = await Promise.all([
-    query(`SELECT * FROM mail_campaigns WHERE workspace_id = $1 ORDER BY updated_at DESC LIMIT 60`, [ws.workspaceId]),
+  const [campRes, contactsRes, segRes, unsubRes, tplRes, sigRes, quotaRes, deliveryStatsRes, profilesRes, metaRes] = await Promise.all([
+    query(`SELECT * FROM mail_campaigns WHERE workspace_id = $1 ORDER BY updated_at DESC LIMIT 80`, [ws.workspaceId]),
     query(
-      `SELECT * FROM campaign_contacts WHERE workspace_id = $1 ORDER BY updated_at DESC LIMIT 250`,
+      `SELECT * FROM campaign_contacts WHERE workspace_id = $1 ORDER BY updated_at DESC LIMIT 300`,
       [ws.workspaceId]
     ),
     query(`SELECT * FROM campaign_segments WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT 50`, [ws.workspaceId]),
@@ -72,20 +87,80 @@ export async function GET(req: NextRequest) {
       [auth.user.email]
     ).catch(() => null),
     query(
-      `SELECT COUNT(*)::int AS sent_today FROM mail_campaign_recipients WHERE workspace_id = $1 AND status = 'sent' AND sent_at >= CURRENT_DATE`,
+      `SELECT COUNT(*)::int AS sent_today FROM mail_campaign_recipients WHERE workspace_id = $1 AND status IN ('sent','delivered') AND sent_at >= CURRENT_DATE`,
       [ws.workspaceId]
     ).catch(() => null),
+    query(
+      `SELECT campaign_id,
+              COUNT(*) FILTER (WHERE status = 'sent')::int AS submitted_count,
+              COUNT(*) FILTER (WHERE status = 'delivered')::int AS delivered_count,
+              COUNT(*) FILTER (WHERE status = 'deferred')::int AS deferred_count,
+              COUNT(*) FILTER (WHERE status = 'bounced')::int AS bounced_count,
+              COUNT(*) FILTER (WHERE status = 'unsubscribed')::int AS unsubscribed_count,
+              COUNT(*) FILTER (WHERE status = 'skipped_suppressed')::int AS skipped_count
+       FROM mail_campaign_recipients
+       WHERE workspace_id = $1
+       GROUP BY campaign_id`,
+      [ws.workspaceId]
+    ).catch(() => null),
+    query(
+      `SELECT id, profile_code, name, legal_name, tagline, logo_url, gstin, phone, email, website,
+              address, city, state, country, is_default, is_active
+       FROM company_profiles
+       WHERE COALESCE(is_active, true) = true
+       ORDER BY is_default DESC, name ASC LIMIT 25`,
+      []
+    ).catch(() => null),
+    query(
+      `SELECT key, value FROM system_settings WHERE key LIKE $1`,
+      [`campaign_builder_meta:${ws.workspaceId}:%`]
+    ).catch(() => null),
   ]);
+
+  const statsMap = new Map<string, Record<string, number>>();
+  for (const s of deliveryStatsRes?.rows || []) {
+    statsMap.set(String(s.campaign_id), {
+      submitted_count: Number(s.submitted_count || 0),
+      delivered_count: Number(s.delivered_count || 0),
+      deferred_count: Number(s.deferred_count || 0),
+      bounced_count: Number(s.bounced_count || 0),
+      unsubscribed_count: Number(s.unsubscribed_count || 0),
+      skipped_count: Number(s.skipped_count || 0),
+    });
+  }
+  const builderMetaMap: Record<string, unknown> = {};
+  const metaPrefix = `campaign_builder_meta:${ws.workspaceId}:`;
+  for (const row of metaRes?.rows || []) {
+    const cid = String(row.key || "").replace(metaPrefix, "");
+    try {
+      builderMetaMap[cid] = JSON.parse(String(row.value || "{}"));
+    } catch {
+      // ignore invalid meta JSON
+    }
+  }
+  const campaignsWithStats = (campRes?.rows || []).map((c: Record<string, unknown>) => ({
+    ...c,
+    deliveryStats: statsMap.get(String(c.id)) || {
+      submitted_count: Number(c.sent_count || 0),
+      delivered_count: 0,
+      deferred_count: 0,
+      bounced_count: 0,
+      unsubscribed_count: 0,
+      skipped_count: 0,
+    },
+    builderMeta: builderMetaMap[String(c.id)] || null,
+  }));
 
   return NextResponse.json({
     providerStatus,
     sentToday: Number(quotaRes?.rows[0]?.sent_today || 0),
-    campaigns: campRes?.rows || [],
+    campaigns: campaignsWithStats,
     contacts: contactsRes?.rows || [],
     segments: segRes?.rows || [],
     suppressions: unsubRes?.rows || [],
     templates: tplRes?.rows || [],
     signatures: sigRes?.rows || [],
+    companyProfiles: profilesRes?.rows || [],
   });
 }
 
@@ -153,6 +228,7 @@ export async function POST(req: NextRequest) {
     let updated = 0;
     let invalid = 0;
     let duplicates = 0;
+    let skippedSuppressed = 0;
     const seenBatch = new Set<string>();
 
     for (const r of inputRows) {
@@ -172,6 +248,7 @@ export async function POST(req: NextRequest) {
         [ws.workspaceId, email]
       );
       const isSuppressed = Boolean(unsub && unsub.rows.length > 0);
+      if (isSuppressed) skippedSuppressed++;
 
       const id = `ccont_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
       const consent = isSuppressed
@@ -180,6 +257,18 @@ export async function POST(req: NextRequest) {
         ? String(r.consentStatus)
         : "pending_consent";
 
+      const extraTags: string[] = Array.isArray(r.tags) ? r.tags.map((t: unknown) => String(t).trim()).filter(Boolean) : [];
+      for (const metaField of [
+        r.department ? `dept:${String(r.department).trim()}` : "",
+        r.designation ? `role:${String(r.designation).trim()}` : "",
+        r.industry ? `ind:${String(r.industry).trim()}` : "",
+        r.city ? `city:${String(r.city).trim()}` : "",
+        r.state ? `state:${String(r.state).trim()}` : "",
+        r.country ? `country:${String(r.country).trim()}` : "",
+      ]) {
+        if (metaField && !extraTags.includes(metaField)) extraTags.push(metaField);
+      }
+
       const res = await query(
         `INSERT INTO campaign_contacts (
            id, workspace_id, email, name, company, phone, category, tags, source, consent_status, consent_source, consent_at, created_by
@@ -187,7 +276,13 @@ export async function POST(req: NextRequest) {
          ON CONFLICT (workspace_id, LOWER(email)) DO UPDATE SET
            name = COALESCE(NULLIF(EXCLUDED.name,''), campaign_contacts.name),
            company = COALESCE(NULLIF(EXCLUDED.company,''), campaign_contacts.company),
+           phone = COALESCE(NULLIF(EXCLUDED.phone,''), campaign_contacts.phone),
            category = COALESCE(NULLIF(EXCLUDED.category,''), campaign_contacts.category),
+           tags = CASE WHEN jsonb_array_length(EXCLUDED.tags) > 0 THEN EXCLUDED.tags ELSE campaign_contacts.tags END,
+           consent_status = CASE
+             WHEN campaign_contacts.consent_status IN ('unsubscribed','suppressed') THEN campaign_contacts.consent_status
+             ELSE EXCLUDED.consent_status
+           END,
            updated_at = NOW()
          RETURNING (xmax = 0) AS is_new`,
         [
@@ -197,8 +292,8 @@ export async function POST(req: NextRequest) {
           String(r.name || "").slice(0, 200),
           String(r.company || "").slice(0, 200),
           String(r.phone || "").slice(0, 50),
-          String(r.category || "General").slice(0, 100),
-          JSON.stringify(Array.isArray(r.tags) ? r.tags.slice(0, 10) : []),
+          String(r.category || r.industry || "General").slice(0, 100),
+          JSON.stringify(extraTags.slice(0, 16)),
           body.source === "erp_clients" ? "erp_clients" : "import",
           consent,
           String(r.consentSource || (body.source === "erp_clients" ? "ERP Client Master" : "Manual Import")).slice(0, 140),
@@ -209,8 +304,16 @@ export async function POST(req: NextRequest) {
       else updated++;
     }
 
-    await logAudit(auth.user.userId, "CAMPAIGN_CONTACTS_IMPORTED", { inserted, updated, invalid, duplicates }, { actorName: auth.user.name, module: "campaigns", outcome: "SUCCESS" });
-    return NextResponse.json({ success: true, summary: { inserted, updated, invalid, duplicates } });
+    await logAudit(
+      auth.user.userId,
+      "CAMPAIGN_CONTACTS_IMPORTED",
+      { inserted, updated, invalid, duplicates, skippedSuppressed },
+      { actorName: auth.user.name, module: "campaigns", outcome: "SUCCESS" }
+    );
+    return NextResponse.json({
+      success: true,
+      summary: { inserted, updated, invalid, duplicates, skippedSuppressed },
+    });
   }
 
   if (action === "create_segment") {
@@ -300,29 +403,71 @@ export async function POST(req: NextRequest) {
     }
     const existingId = body.id ? String(body.id).trim() : null;
     if (existingId) {
+      const priorRes = await query(
+        `SELECT id, name, subject, body_html, segment_id, sender_email, sender_name, status, approval_status
+         FROM mail_campaigns WHERE id = $1 AND workspace_id = $2 LIMIT 1`,
+        [existingId, ws.workspaceId]
+      );
+      const prior = priorRes?.rows[0];
+      if (!prior) {
+        return NextResponse.json({ error: "Campaign not found." }, { status: 404 });
+      }
+      if (!["Draft", "Paused", "Approved", "PendingApproval"].includes(String(prior.status || ""))) {
+        return NextResponse.json(
+          { error: `Campaigns in status "${prior.status}" cannot be edited directly. Duplicate it instead.` },
+          { status: 409 }
+        );
+      }
+      const nextSegment = body.segmentId || null;
+      const nextSenderEmail = String(body.senderEmail || "");
+      const nextSenderName = String(body.senderName || "");
+      const materialChanged =
+        String(prior.subject || "") !== subject.slice(0, 290) ||
+        String(prior.body_html || "") !== bodyHtml ||
+        String(prior.segment_id || "") !== String(nextSegment || "") ||
+        String(prior.sender_email || "") !== nextSenderEmail ||
+        String(prior.sender_name || "") !== nextSenderName;
+
+      const mustResetApproval =
+        materialChanged && ["Approved", "PendingApproval"].includes(String(prior.status || ""));
+
       const upd = await query(
         `UPDATE mail_campaigns
          SET name = $1, subject = $2, body_html = $3, body_text = $4, segment_id = $5,
-             sender_email = $6, sender_name = $7, updated_by = $8, updated_at = NOW()
-         WHERE id = $9 AND workspace_id = $10 AND status IN ('Draft','Paused')
+             sender_email = $6, sender_name = $7, updated_by = $8, updated_at = NOW(),
+             status = CASE WHEN $11::boolean THEN 'Draft' ELSE status END,
+             approval_status = CASE WHEN $11::boolean THEN 'Draft' ELSE approval_status END,
+             approved_by = CASE WHEN $11::boolean THEN NULL ELSE approved_by END,
+             approved_by_name = CASE WHEN $11::boolean THEN NULL ELSE approved_by_name END,
+             approved_at = CASE WHEN $11::boolean THEN NULL ELSE approved_at END
+         WHERE id = $9 AND workspace_id = $10
          RETURNING *`,
         [
           name.slice(0, 190),
           subject.slice(0, 290),
           bodyHtml,
           String(body.bodyText || ""),
-          body.segmentId || null,
-          String(body.senderEmail || ""),
-          String(body.senderName || "AVEN Industrial Automation"),
+          nextSegment,
+          nextSenderEmail,
+          nextSenderName,
           auth.user.userId,
           existingId,
           ws.workspaceId,
+          mustResetApproval,
         ]
       );
-      if (!upd || upd.rows.length === 0) {
-        return NextResponse.json({ error: "Editable campaign not found." }, { status: 404 });
+      if (body.builderMeta && typeof body.builderMeta === "object") {
+        await writeSettingJson(`campaign_builder_meta:${ws.workspaceId}:${existingId}`, body.builderMeta, auth.user.email).catch(() => {});
       }
-      return NextResponse.json({ campaign: upd.rows[0] });
+      if (mustResetApproval) {
+        await logAudit(
+          auth.user.userId,
+          "CAMPAIGN_REAPPROVAL_REQUIRED",
+          { campaignId: existingId, priorStatus: prior.status },
+          { actorName: auth.user.name, module: "campaigns", outcome: "SUCCESS" }
+        );
+      }
+      return NextResponse.json({ campaign: upd?.rows[0], reapprovalRequired: mustResetApproval });
     }
 
     const id = `camp_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
@@ -343,7 +488,7 @@ export async function POST(req: NextRequest) {
         String(body.bodyText || ""),
         body.segmentId || null,
         String(body.senderEmail || ""),
-        String(body.senderName || "AVEN Industrial Automation"),
+        String(body.senderName || ""),
         idem,
         auth.user.userId,
         auth.user.name,
@@ -352,6 +497,9 @@ export async function POST(req: NextRequest) {
     if (!ins || ins.rows.length === 0) {
       const ex = await query(`SELECT * FROM mail_campaigns WHERE idempotency_key = $1 LIMIT 1`, [idem]);
       return NextResponse.json({ campaign: ex?.rows[0], deduplicated: true });
+    }
+    if (body.builderMeta && typeof body.builderMeta === "object") {
+      await writeSettingJson(`campaign_builder_meta:${ws.workspaceId}:${id}`, body.builderMeta, auth.user.email).catch(() => {});
     }
     return NextResponse.json({ campaign: ins.rows[0] }, { status: 201 });
   }
@@ -543,6 +691,64 @@ export async function POST(req: NextRequest) {
       createdBy: auth.user.userId,
     });
     return NextResponse.json({ success: true, insertedRecs, scheduledAt: scheduledAt.toISOString() });
+  }
+
+  if (action === "duplicate_campaign") {
+    if (!hasPermission(auth.user, "mail.campaigns_manage") || !camp) {
+      return NextResponse.json({ error: "Cannot duplicate campaign." }, { status: 403 });
+    }
+    const newId = `camp_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+    const copyRes = await query(
+      `INSERT INTO mail_campaigns (
+         id, workspace_id, name, subject, body_html, body_text, segment_id, sender_email, sender_name,
+         status, approval_status, idempotency_key, created_by, created_by_name
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'Draft','Draft',$10,$11,$12)
+       RETURNING *`,
+      [
+        newId,
+        ws.workspaceId,
+        `${String(camp.name || "Campaign").slice(0, 175)} (Copy)`,
+        camp.subject,
+        camp.body_html,
+        camp.body_text || "",
+        camp.segment_id || null,
+        camp.sender_email || "",
+        camp.sender_name || "",
+        `${auth.user.userId}:dup:${newId}`,
+        auth.user.userId,
+        auth.user.name,
+      ]
+    );
+    const oldMetaRes = await query(
+      `SELECT value FROM system_settings WHERE key = $1 LIMIT 1`,
+      [`campaign_builder_meta:${ws.workspaceId}:${camp.id}`]
+    ).catch(() => null);
+    if (oldMetaRes?.rows[0]?.value) {
+      try {
+        await writeSettingJson(
+          `campaign_builder_meta:${ws.workspaceId}:${newId}`,
+          JSON.parse(String(oldMetaRes.rows[0].value)),
+          auth.user.email
+        );
+      } catch {
+        // ignore meta clone parse error
+      }
+    }
+    return NextResponse.json({ campaign: copyRes?.rows[0] }, { status: 201 });
+  }
+
+  if (action === "archive_campaign") {
+    if (!hasPermission(auth.user, "mail.campaigns_manage") || !camp) {
+      return NextResponse.json({ error: "Cannot archive campaign." }, { status: 403 });
+    }
+    if (["Sending", "Scheduled"].includes(String(camp.status || ""))) {
+      return NextResponse.json({ error: "Pause or cancel active sending before archiving." }, { status: 409 });
+    }
+    await query(
+      `UPDATE mail_campaigns SET status = 'Archived', updated_by = $1, updated_at = NOW() WHERE id = $2 AND workspace_id = $3`,
+      [auth.user.userId, camp.id, ws.workspaceId]
+    );
+    return NextResponse.json({ success: true, status: "Archived" });
   }
 
   if (action === "pause" || action === "resume" || action === "cancel") {

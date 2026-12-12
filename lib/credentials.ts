@@ -50,6 +50,8 @@ export function isValidSenderEmail(email?: string | null): boolean {
 export interface ValidatedCloudinaryConfig {
   configured: boolean;
   hasPlaceholder: boolean;
+  placeholderFields: string[];
+  missingFields: string[];
   cloudName: string;
   apiKey: string;
   apiSecret: string;
@@ -74,12 +76,19 @@ export function getValidatedCloudinaryCredentials(): ValidatedCloudinaryConfig {
     } catch {}
   }
 
+  const placeholderFields: string[] = [];
+  if (rawCloudName && isPlaceholderCredentialValue(rawCloudName)) placeholderFields.push("CLOUDINARY_CLOUD_NAME");
+  if (rawApiKey && isPlaceholderCredentialValue(rawApiKey)) placeholderFields.push("CLOUDINARY_API_KEY");
+  if (rawApiSecret && isPlaceholderCredentialValue(rawApiSecret)) placeholderFields.push("CLOUDINARY_API_SECRET");
+  if (rawUrl && isPlaceholderCredentialValue(rawUrl)) placeholderFields.push("CLOUDINARY_URL");
+
+  const missingFields: string[] = [];
+  if (!rawCloudName) missingFields.push("CLOUDINARY_CLOUD_NAME");
+  if (!rawApiKey) missingFields.push("CLOUDINARY_API_KEY");
+  if (!rawApiSecret) missingFields.push("CLOUDINARY_API_SECRET");
+
   const anyProvided = Boolean(rawCloudName || rawApiKey || rawApiSecret || rawUrl);
-  const hasPlaceholder =
-    (Boolean(rawCloudName) && isPlaceholderCredentialValue(rawCloudName)) ||
-    (Boolean(rawApiKey) && isPlaceholderCredentialValue(rawApiKey)) ||
-    (Boolean(rawApiSecret) && isPlaceholderCredentialValue(rawApiSecret)) ||
-    (Boolean(rawUrl) && isPlaceholderCredentialValue(rawUrl));
+  const hasPlaceholder = placeholderFields.length > 0;
 
   const configured =
     !hasPlaceholder &&
@@ -88,12 +97,14 @@ export function getValidatedCloudinaryCredentials(): ValidatedCloudinaryConfig {
     isValidCredentialValue(rawApiSecret, 8);
 
   if (anyProvided && hasPlaceholder) {
-    console.warn("Cloudinary configuration rejected: placeholder credential value detected.");
+    console.warn(`Cloudinary configuration rejected: placeholder value detected in [${placeholderFields.join(", ")}].`);
   }
 
   return {
     configured,
     hasPlaceholder,
+    placeholderFields,
+    missingFields,
     cloudName: configured ? rawCloudName : "",
     apiKey: configured ? rawApiKey : "",
     apiSecret: configured ? rawApiSecret : "",

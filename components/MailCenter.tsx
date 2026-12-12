@@ -82,6 +82,7 @@ import {
   ShieldAlert,
   FileEdit,
   Megaphone,
+  HelpCircle,
 } from "lucide-react";
 import { useRegisterModuleRefresh, useSystemRefresh } from "../contexts/SystemRefreshContext";
 
@@ -235,6 +236,7 @@ interface MailCenterProps {
   onComposeRecoveryChange?: (payload: { tabs: any[]; activeComposeTabId: string | null } | null) => void;
   onClearRecoveredMail?: () => void;
   enableCampaigns?: boolean;
+  onOpenHelpGuide?: (topic?: string) => void;
 }
 
 interface PendingAttachment {
@@ -272,8 +274,10 @@ export default function MailCenter({
   onComposeRecoveryChange,
   onClearRecoveredMail,
   enableCampaigns = false,
+  onOpenHelpGuide,
 }: MailCenterProps) {
   const isDark = theme === "dark";
+  const [mailHelpOpen, setMailHelpOpen] = useState(false);
   const showCampaignsTab = enableCampaigns && canAccessCampaigns(currentUser);
   const { selectedFY } = useFinancialYear();
   const fyFilteredQuotations = useMemo(() => {
@@ -1953,9 +1957,21 @@ export default function MailCenter({
                   setSearchQuery(e.target.value);
                   if (activeTab !== "inbox") setActiveTab("inbox");
                 }}
-                placeholder="Search email..."
-                className={`w-full pl-8 pr-2.5 py-1 rounded-lg border text-xs ${inputCls}`}
+                placeholder="Search sender, subject, or message..."
+                title="Search emails in the active folder"
+                className={`w-full pl-8 pr-7 py-1 rounded-lg border text-xs ${inputCls}`}
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 cursor-pointer"
+                  aria-label="Clear search"
+                  title="Clear search"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
             </div>
 
             <button
@@ -1972,7 +1988,7 @@ export default function MailCenter({
                   : "border-slate-300 hover:bg-slate-100"
               }`}
               aria-label="Search Mail"
-              title="Search"
+              title="Search emails"
             >
               <Search className="w-3.5 h-3.5" />
             </button>
@@ -1984,10 +2000,22 @@ export default function MailCenter({
               className={`hidden lg:inline-flex p-1.5 rounded-lg border cursor-pointer ${
                 isDark ? "border-zinc-700 hover:bg-zinc-800" : "border-slate-300 hover:bg-slate-100"
               }`}
-              title="Refresh Mail"
+              title="Sync & refresh Zoho folders and messages"
               aria-label="Refresh Mail"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading || loadingFolders ? "animate-spin" : ""}`} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMailHelpOpen(true)}
+              className={`p-1.5 rounded-lg border cursor-pointer ${
+                isDark ? "border-zinc-700 hover:bg-zinc-800" : "border-slate-300 hover:bg-slate-100"
+              }`}
+              title="aMail Quick Help & Tips"
+              aria-label="aMail Quick Help"
+            >
+              <HelpCircle className="w-3.5 h-3.5" />
             </button>
 
             <button
@@ -2648,11 +2676,11 @@ export default function MailCenter({
               )}
               {(
                 [
-                  { id: "drafts", label: `ERP Drafts (${drafts.length})`, short: "ERP Drafts", icon: FileEdit },
-                  { id: "history", label: `ERP Sent History (${history.length})`, short: "ERP Sent History", icon: Clock },
-                  { id: "templates", label: `ERP Templates (${templates.length})`, short: "Templates", icon: FileText },
-                  { id: "signatures", label: `Signatures (${signatures.length})`, short: "Signatures", icon: PenTool },
-                  ...(showCampaignsTab ? [{ id: "campaigns" as const, label: "aMail Campaigns", short: "Campaigns", icon: Megaphone }] : []),
+                  { id: "drafts", label: `ERP Drafts (${drafts.length})`, short: "Auto-saved compose drafts", icon: FileEdit },
+                  { id: "history", label: `ERP Sent History (${history.length})`, short: "Audit trail of ERP emails sent", icon: Clock },
+                  { id: "templates", label: `ERP Templates (${templates.length})`, short: "Manage reusable email templates", icon: FileText },
+                  { id: "signatures", label: `Signatures (${signatures.length})`, short: "Configure personal & corporate signatures", icon: PenTool },
+                  ...(showCampaignsTab ? [{ id: "campaigns" as const, label: "aMail Campaigns", short: "Guided B2B email marketing campaigns", icon: Megaphone }] : []),
                 ] as const
               ).map((item) => {
                 const Icon = item.icon;
@@ -3927,6 +3955,7 @@ export default function MailCenter({
         <LazyMailCampaignsView
           theme={theme}
           currentUser={currentUser}
+          onOpenHelpGuide={onOpenHelpGuide}
           onEmailReport={(info) => {
             openNewComposeTab({
               documentType: "General",
@@ -3965,6 +3994,43 @@ export default function MailCenter({
                 className="aven-email-content"
                 dangerouslySetInnerHTML={{ __html: buildFinalEmailHtml(activeComposeTab) }}
               />
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Contextual aMail Quick Guide Modal */}
+      {mailHelpOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className={`${cardCls} max-w-md w-full rounded-xl p-4 space-y-3 text-xs shadow-2xl`}>
+            <div className="flex items-center justify-between">
+              <h4 className="text-sm font-semibold flex items-center gap-2">
+                <HelpCircle className="w-4 h-4" /> aMail Quick Guide
+              </h4>
+              <button type="button" onClick={() => setMailHelpOpen(false)} className="cursor-pointer"><X className="w-4 h-4" /></button>
+            </div>
+            <ul className="space-y-1.5 text-zinc-500 dark:text-zinc-300">
+              <li><strong className="text-zinc-900 dark:text-white">Compose &amp; Multi-Tab:</strong> Click <strong>Compose</strong> to write up to 5 concurrent emails without losing drafts.</li>
+              <li><strong className="text-zinc-900 dark:text-white">Recipients:</strong> Type email addresses and press <kbd className="px-1 border rounded">Enter</kbd>, comma, or click suggestions to add recipient chips.</li>
+              <li><strong className="text-zinc-900 dark:text-white">Send ERP Docs:</strong> Inside Compose, use <strong>Attach ERP Doc</strong> to send Quotations, PIs, Tax Invoices, or Approved POs as vector PDFs.</li>
+              <li><strong className="text-zinc-900 dark:text-white">Reply / Reply All / Forward:</strong> Select any email in your folder and use the sticky top toolbar to respond or preview attachments.</li>
+            </ul>
+            <div className="flex justify-end gap-2 pt-1">
+              {onOpenHelpGuide && (
+                <button
+                  type="button"
+                  onClick={() => { setMailHelpOpen(false); onOpenHelpGuide("amail"); }}
+                  className="px-3 py-1.5 rounded-lg border border-[#DADADA] dark:border-[#363636] text-[11px] font-medium cursor-pointer"
+                >
+                  Open Full aHelp Guides
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setMailHelpOpen(false)}
+                className="px-3 py-1.5 rounded-lg bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[11px] font-medium cursor-pointer"
+              >
+                Close
+              </button>
             </div>
           </div>
         </div>
