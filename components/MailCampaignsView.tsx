@@ -1,16 +1,21 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { notify } from "../lib/notify";
 import {
   AlertTriangle,
   BarChart3,
+  Bold,
   CheckCircle2,
   Clock,
+  Code2,
   Eye,
   FileSpreadsheet,
   Filter,
+  Italic,
+  Link2,
+  List,
   Mail,
   Monitor,
   Pause,
@@ -19,6 +24,7 @@ import {
   Settings,
   Share2,
   Smartphone,
+  Underline,
   Upload,
   Users,
   XCircle,
@@ -67,7 +73,10 @@ export default function MailCampaignsView({ theme, currentUser, onEmailReport }:
   };
   const [busy, setBusy] = useState(false);
 
-  // Campaign Draft Editor (with sessionStorage autosave recovery)
+  // Campaign Draft Editor (with 7-step guided workflow & sessionStorage autosave recovery)
+  const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4 | 5 | 6 | 7>(1);
+  const [editorMode, setEditorMode] = useState<"visual" | "html">("visual");
+  const visualEditorRef = useRef<HTMLDivElement>(null);
   const [draftId, setDraftId] = useState<string>("");
   const [campName, setCampName] = useState("");
   const [campSubject, setCampSubject] = useState("");
@@ -77,10 +86,16 @@ export default function MailCampaignsView({ theme, currentUser, onEmailReport }:
   const [testEmailTarget, setTestEmailTarget] = useState(currentUser.email || "");
   const [scheduleDateTime, setScheduleDateTime] = useState("");
 
-  // Import + Column Mapping state
+  // Provider Config form (Admin only)
+  const [provKeyInput, setProvKeyInput] = useState("");
+  const [provSenderEmail, setProvSenderEmail] = useState("");
+  const [provSenderName, setProvSenderName] = useState("AVEN Industrial Automation");
+  const [provDailyLimit, setProvDailyLimit] = useState(300);
+
+  // Import + Column Mapping state (NEVER auto-opts-in contacts without explicit verification!)
   const [rawImportHeaders, setRawImportHeaders] = useState<string[]>([]);
   const [rawImportRows, setRawImportRows] = useState<Array<Record<string, string>>>([]);
-  const [colMap, setColMap] = useState({ email: "", name: "", company: "", category: "", consent: "opted_in" });
+  const [colMap, setColMap] = useState({ email: "", name: "", company: "", category: "", consentCol: "", consent: "pending_consent" });
   const [segName, setSegName] = useState("");
   const [segCategory, setSegCategory] = useState("");
   const [supEmail, setSupEmail] = useState("");
@@ -91,6 +106,11 @@ export default function MailCampaignsView({ theme, currentUser, onEmailReport }:
       if (!res.ok) return;
       const json = await res.json();
       setProviderStatus(json.providerStatus || null);
+      if (json.providerStatus) {
+        setProvSenderEmail((prev) => prev || json.providerStatus.senderEmail || "");
+        setProvSenderName((prev) => prev || json.providerStatus.senderName || "AVEN Industrial Automation");
+        if (json.providerStatus.dailyLimit) setProvDailyLimit(Number(json.providerStatus.dailyLimit));
+      }
       setSentToday(Number(json.sentToday || 0));
       setCampaigns(json.campaigns || []);
       setContacts(json.contacts || []);
@@ -191,7 +211,8 @@ export default function MailCampaignsView({ theme, currentUser, onEmailReport }:
         name: findHdr(["name", "contact", "person"]),
         company: findHdr(["company", "org", "client"]),
         category: findHdr(["category", "segment", "industry"]),
-        consent: "opted_in",
+        consentCol: findHdr(["consent", "opt", "subscribed"]),
+        consent: "pending_consent",
       });
     } catch (e: any) {
       setNotice({ type: "err", text: e?.message || "Failed to parse contact file." });
@@ -214,12 +235,20 @@ export default function MailCampaignsView({ theme, currentUser, onEmailReport }:
         continue;
       }
       seen.add(email);
+      let parsedConsent = colMap.consent;
+      if (colMap.consentCol) {
+        const rawC = String(r[colMap.consentCol] || "").trim().toLowerCase();
+        if (["yes", "true", "opted_in", "opt-in", "subscribed"].includes(rawC)) parsedConsent = "opted_in";
+        else if (["b2b", "legitimate_interest", "client"].includes(rawC)) parsedConsent = "legitimate_interest";
+        else if (["no", "false", "unsubscribed", "opt-out"].includes(rawC)) parsedConsent = "unsubscribed";
+        else parsedConsent = "pending_consent";
+      }
       validRows.push({
         email,
         name: colMap.name ? String(r[colMap.name] || "").trim() : "",
         company: colMap.company ? String(r[colMap.company] || "").trim() : "",
         category: colMap.category ? String(r[colMap.category] || "").trim() || "Imported" : "Imported",
-        consentStatus: colMap.consent,
+        consentStatus: parsedConsent,
       });
     }
     return { validRows, invalid, duplicates };
@@ -246,6 +275,31 @@ export default function MailCampaignsView({ theme, currentUser, onEmailReport }:
       setBusy(false);
     }
   }
+
+  function applyRichCmd(cmd: string, val?: string) {
+    if (editorMode !== "visual") return;
+    visualEditorRef.current?.focus();
+    document.execCommand(cmd, false, val);
+    if (visualEditorRef.current) setCampBodyHtml(visualEditorRef.current.innerHTML);
+  }
+
+  function insertTokenOrSnippet(htmlSnippet: string) {
+    if (editorMode === "visual" && visualEditorRef.current) {
+      visualEditorRef.current.focus();
+      document.execCommand("insertHTML", false, htmlSnippet);
+      setCampBodyHtml(visualEditorRef.current.innerHTML);
+    } else {
+      setCampBodyHtml((prev) => `${prev}${htmlSnippet}`);
+    }
+  }
+
+  useEffect(() => {
+    if (section === "campaigns" && wizardStep === 3 && editorMode === "visual" && visualEditorRef.current) {
+      if (visualEditorRef.current.innerHTML !== campBodyHtml) {
+        visualEditorRef.current.innerHTML = campBodyHtml;
+      }
+    }
+  }, [section, wizardStep, editorMode, draftId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const previewRenderedHtml = useMemo(() => {
     const sample = { name: "Rahul Patil", company: "Metalmind Engineering", email: "rahul@example.com" };
@@ -316,7 +370,7 @@ export default function MailCampaignsView({ theme, currentUser, onEmailReport }:
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           {[
             { label: "Total Campaigns", val: campaigns.length },
-            { label: "Opted-in Contacts", val: contacts.filter((c) => c.consent_status !== "unsubscribed").length },
+            { label: "Consented Contacts", val: contacts.filter((c) => ["opted_in", "legitimate_interest"].includes(c.consent_status)).length },
             { label: "Suppressed / Unsub", val: suppressions.length },
             { label: "Total Sent", val: campaigns.reduce((s, c) => s + Number(c.sent_count || 0), 0) },
           ].map((k) => (
@@ -328,152 +382,408 @@ export default function MailCampaignsView({ theme, currentUser, onEmailReport }:
         </div>
       )}
 
-      {section === "campaigns" && (
+      {section === "campaigns" && (() => {
+        const activeDraft = campaigns.find((c) => c.id === draftId) || null;
+        const consentedContactsCount = contacts.filter((c) => ["opted_in", "legitimate_interest"].includes(c.consent_status)).length;
+        const pendingConsentCount = contacts.filter((c) => c.consent_status === "pending_consent").length;
+        const wizardStepsList = [
+          { n: 1 as const, label: "1. Details" },
+          { n: 2 as const, label: "2. Recipients" },
+          { n: 3 as const, label: "3. Design Email" },
+          { n: 4 as const, label: "4. Preview & Test" },
+          { n: 5 as const, label: "5. Approval" },
+          { n: 6 as const, label: "6. Schedule & Send" },
+          { n: 7 as const, label: "7. Report" },
+        ];
+        return (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-          {/* Draft & Approval Form */}
+          {/* 7-Step Guided Workflow */}
           <div className={`lg:col-span-7 border rounded-[6px] p-3.5 space-y-3 ${cardCls}`}>
-            <h4 className="text-[13px] font-semibold">Campaign Builder (Autosaved)</h4>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[12px]">
-              <input
-                type="text"
-                value={campName}
-                onChange={(e) => setCampName(e.target.value)}
-                placeholder="Campaign Name *"
-                className={`h-8 px-2.5 rounded border ${inputCls}`}
-              />
-              <select
-                value={campSegmentId}
-                onChange={(e) => setCampSegmentId(e.target.value)}
-                className={`h-8 px-2 rounded border ${inputCls}`}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-[13px] font-semibold">Guided 7-Step Campaign Builder</h4>
+              <button
+                type="button"
+                onClick={() => {
+                  setDraftId("");
+                  setCampName("");
+                  setCampSubject("");
+                  setCampBodyHtml("<p>Dear {{name}},</p><p>Discover our latest industrial automation solutions for {{company}}.</p>");
+                  setCampSegmentId("");
+                  setWizardStep(1);
+                }}
+                className={`h-7 px-2 rounded border text-[11px] inline-flex items-center gap-1 cursor-pointer ${subCls}`}
               >
-                <option value="">All Opted-in Contacts</option>
-                {segments.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.contact_count_cached})
-                  </option>
-                ))}
-              </select>
+                <Plus className="w-3 h-3" /> New Draft
+              </button>
             </div>
-            <input
-              type="text"
-              value={campSubject}
-              onChange={(e) => setCampSubject(e.target.value)}
-              placeholder="Email Subject (supports {{name}}, {{company}}) *"
-              className={`w-full h-8 px-2.5 rounded border text-[12px] ${inputCls}`}
-            />
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-              <span className={mutedCls}>Variables:</span>
-              {["{{name}}", "{{company}}", "{{email}}"].map((v) => (
+
+            {/* Stepper Strip */}
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-1">
+              {wizardStepsList.map((st) => (
                 <button
-                  key={v}
+                  key={st.n}
                   type="button"
-                  onClick={() => setCampBodyHtml((prev) => `${prev} ${v}`)}
-                  className={`h-6 px-2 rounded border font-mono text-[10px] cursor-pointer ${subCls}`}
+                  onClick={() => setWizardStep(st.n)}
+                  className={`h-[26px] px-2 rounded-[4px] border text-[11px] font-medium whitespace-nowrap cursor-pointer ${
+                    wizardStep === st.n
+                      ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] border-[#080808] dark:border-[#FFFFFF]"
+                      : `${subCls} ${mutedCls}`
+                  }`}
                 >
-                  + {v}
+                  {st.label}
                 </button>
               ))}
-              {signatures.length > 0 && (
-                <select
-                  aria-label="Insert signature"
-                  value=""
-                  onChange={(e) => {
-                    const sig = signatures.find((s) => s.id === e.target.value);
-                    if (sig?.html_content) {
-                      setCampBodyHtml((prev) => `${prev}\n${sig.html_content}`);
-                      notify.info(`Inserted signature "${sig.name}".`);
-                    }
-                  }}
-                  className={`h-6 px-2 rounded border text-[11px] ml-auto ${inputCls}`}
-                >
-                  <option value="">Insert Saved Signature…</option>
-                  {signatures.map((s) => (
-                    <option key={s.id} value={s.id}>{s.name}</option>
-                  ))}
-                </select>
-              )}
             </div>
-            <textarea
-              rows={5}
-              value={campBodyHtml}
-              onChange={(e) => setCampBodyHtml(e.target.value)}
-              className={`w-full p-2.5 rounded border font-mono text-[12px] ${inputCls}`}
-            />
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
+
+            {wizardStep === 1 && (
+              <div className="space-y-2.5 text-[12px]">
+                <label className="block space-y-1">
+                  <span className={`text-[11px] font-medium ${mutedCls}`}>Campaign Name *</span>
+                  <input
+                    type="text"
+                    value={campName}
+                    onChange={(e) => setCampName(e.target.value)}
+                    placeholder="e.g. Q2 Industrial Automation Product Update *"
+                    className={`w-full h-8 px-2.5 rounded border ${inputCls}`}
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className={`text-[11px] font-medium ${mutedCls}`}>Email Subject (supports {"{{name}}"}, {"{{company}}"}) *</span>
+                  <input
+                    type="text"
+                    value={campSubject}
+                    onChange={(e) => setCampSubject(e.target.value)}
+                    placeholder="Email Subject *"
+                    className={`w-full h-8 px-2.5 rounded border ${inputCls}`}
+                  />
+                </label>
+              </div>
+            )}
+
+            {wizardStep === 2 && (
+              <div className="space-y-2.5 text-[12px]">
+                <label className="block space-y-1">
+                  <span className={`text-[11px] font-medium ${mutedCls}`}>Target Audience Segment</span>
+                  <select
+                    value={campSegmentId}
+                    onChange={(e) => setCampSegmentId(e.target.value)}
+                    className={`w-full h-8 px-2 rounded border ${inputCls}`}
+                  >
+                    <option value="">All Consent-Verified Contacts ({consentedContactsCount} eligible)</option>
+                    {segments.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.contact_count_cached} active)
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <div className={`p-2.5 rounded border text-[11px] space-y-1 ${subCls}`}>
+                  <div>Eligible (Opted-in / Verified B2B): <strong>{consentedContactsCount}</strong></div>
+                  <div>Suppressed / Unsubscribed: <strong>{suppressions.length}</strong></div>
+                  {pendingConsentCount > 0 && (
+                    <div className="text-amber-500">
+                      {pendingConsentCount} imported contacts remain &quot;Pending Verification&quot; and will be skipped automatically until consent is confirmed.
+                    </div>
+                  )}
+                </div>
                 <button
                   type="button"
-                  onClick={() => setPreviewDevice("desktop")}
-                  className={`h-7 px-2 rounded border text-[11px] inline-flex items-center gap-1 cursor-pointer ${previewDevice === "desktop" ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808]" : subCls}`}
+                  onClick={() => setSection("contacts")}
+                  className={`h-7 px-2.5 rounded border text-[11px] cursor-pointer ${subCls}`}
                 >
-                  <Monitor className="w-3 h-3" /> Desktop
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPreviewDevice("mobile")}
-                  className={`h-7 px-2 rounded border text-[11px] inline-flex items-center gap-1 cursor-pointer ${previewDevice === "mobile" ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808]" : subCls}`}
-                >
-                  <Smartphone className="w-3 h-3" /> Mobile
+                  Manage Contacts &amp; Import Excel / CSV →
                 </button>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {draftId && (canPrepare || canSend) && (
-                  <>
+            )}
+
+            {wizardStep === 3 && (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                  <button type="button" onClick={() => applyRichCmd("bold")} className={`h-7 px-2 rounded border cursor-pointer ${subCls}`} title="Bold"><Bold className="w-3.5 h-3.5" /></button>
+                  <button type="button" onClick={() => applyRichCmd("italic")} className={`h-7 px-2 rounded border cursor-pointer ${subCls}`} title="Italic"><Italic className="w-3.5 h-3.5" /></button>
+                  <button type="button" onClick={() => applyRichCmd("underline")} className={`h-7 px-2 rounded border cursor-pointer ${subCls}`} title="Underline"><Underline className="w-3.5 h-3.5" /></button>
+                  <button type="button" onClick={() => applyRichCmd("insertUnorderedList")} className={`h-7 px-2 rounded border cursor-pointer ${subCls}`} title="Bullet List"><List className="w-3.5 h-3.5" /></button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const url = window.prompt("Enter link URL (https://...)");
+                      if (url) applyRichCmd("createLink", url);
+                    }}
+                    className={`h-7 px-2 rounded border cursor-pointer ${subCls}`}
+                    title="Insert Link"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => insertTokenOrSnippet(`<p><a href="https://aven360.avenautomation.in" style="display:inline-block;padding:8px 16px;background:#080808;color:#ffffff;text-decoration:none;border-radius:4px;font-weight:600;">Request Technical Consultation</a></p>`)}
+                    className={`h-7 px-2 rounded border text-[10px] cursor-pointer ${subCls}`}
+                  >
+                    + CTA Button
+                  </button>
+                  {["{{name}}", "{{company}}", "{{email}}"].map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      onClick={() => insertTokenOrSnippet(` ${v}`)}
+                      className={`h-7 px-2 rounded border font-mono text-[10px] cursor-pointer ${subCls}`}
+                    >
+                      + {v}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setEditorMode((m) => (m === "visual" ? "html" : "visual"))}
+                    className={`h-7 px-2 rounded border text-[10px] inline-flex items-center gap-1 ml-auto cursor-pointer ${subCls}`}
+                  >
+                    <Code2 className="w-3 h-3" /> {editorMode === "visual" ? "HTML Source" : "Visual Editor"}
+                  </button>
+                </div>
+
+                {signatures.length > 0 && (
+                  <select
+                    aria-label="Insert signature"
+                    value=""
+                    onChange={(e) => {
+                      const sig = signatures.find((s) => s.id === e.target.value);
+                      if (sig?.html_content) {
+                        insertTokenOrSnippet(`<br/>${sig.html_content}`);
+                        notify.info(`Inserted signature "${sig.name}".`);
+                      }
+                    }}
+                    className={`h-7 px-2 rounded border text-[11px] ${inputCls}`}
+                  >
+                    <option value="">Insert Saved aMail Signature…</option>
+                    {signatures.map((s) => (
+                      <option key={s.id} value={s.id}>{s.name}</option>
+                    ))}
+                  </select>
+                )}
+
+                {editorMode === "visual" ? (
+                  <div
+                    ref={visualEditorRef}
+                    contentEditable
+                    suppressContentEditableWarning
+                    onInput={(e) => setCampBodyHtml(e.currentTarget.innerHTML)}
+                    className={`min-h-[160px] max-h-64 overflow-y-auto p-3 rounded border text-[12px] leading-relaxed focus:outline-none ${inputCls}`}
+                  />
+                ) : (
+                  <textarea
+                    rows={7}
+                    value={campBodyHtml}
+                    onChange={(e) => setCampBodyHtml(e.target.value)}
+                    className={`w-full p-2.5 rounded border font-mono text-[12px] ${inputCls}`}
+                  />
+                )}
+              </div>
+            )}
+
+            {wizardStep === 4 && (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewDevice("desktop")}
+                      className={`h-7 px-2 rounded border text-[11px] inline-flex items-center gap-1 cursor-pointer ${previewDevice === "desktop" ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808]" : subCls}`}
+                    >
+                      <Monitor className="w-3 h-3" /> Desktop
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewDevice("mobile")}
+                      className={`h-7 px-2 rounded border text-[11px] inline-flex items-center gap-1 cursor-pointer ${previewDevice === "mobile" ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808]" : subCls}`}
+                    >
+                      <Smartphone className="w-3 h-3" /> Mobile
+                    </button>
+                  </div>
+                  {draftId && (canPrepare || canSend) && (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="email"
+                        value={testEmailTarget}
+                        onChange={(e) => setTestEmailTarget(e.target.value)}
+                        placeholder="Test email recipient"
+                        className={`h-[28px] w-44 px-2 rounded border text-[11px] ${inputCls}`}
+                      />
+                      <button
+                        type="button"
+                        disabled={busy || !testEmailTarget.trim()}
+                        onClick={() =>
+                          void postCampaignAction(
+                            { action: "send_test", campaignId: draftId, testEmail: testEmailTarget.trim() },
+                            "Test email dispatched."
+                          )
+                        }
+                        className={`h-[28px] px-2.5 rounded-[5px] border text-[11px] font-medium cursor-pointer disabled:opacity-40 ${subCls}`}
+                      >
+                        Send Test
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <div className={`border rounded p-3 ${subCls}`}>
+                  <p className={`text-[10px] uppercase mb-1.5 ${mutedCls}`}>
+                    Subject: {campSubject || "(Untitled)"} · Rendered Preview ({previewDevice})
+                  </p>
+                  <div
+                    className={`mx-auto bg-white text-black p-3 rounded border text-[12px] ${previewDevice === "mobile" ? "max-w-[340px]" : "w-full"}`}
+                    dangerouslySetInnerHTML={{ __html: previewRenderedHtml }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {wizardStep === 5 && (
+              <div className={`p-3 rounded border space-y-2 text-[12px] ${subCls}`}>
+                <div className="font-semibold">Admin Compliance &amp; Approval Gate</div>
+                <p className={`text-[11px] ${mutedCls}`}>
+                  {activeDraft
+                    ? `Current Status: ${activeDraft.status} · Approval: ${activeDraft.approval_status}`
+                    : "Save your campaign draft first, then submit for Canonical Admin approval."}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {activeDraft && canPrepare && activeDraft.status === "Draft" && (
+                    <button
+                      type="button"
+                      onClick={() => void postCampaignAction({ action: "submit_for_approval", campaignId: activeDraft.id }, "Submitted for Admin approval.")}
+                      className="h-8 px-3 rounded bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[11px] font-medium cursor-pointer"
+                    >
+                      Submit for Admin Approval
+                    </button>
+                  )}
+                  {activeDraft && canApprove && activeDraft.approval_status === "Pending_Approval" && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void postCampaignAction({ action: "approve", campaignId: activeDraft.id }, "Campaign approved.")}
+                        className="h-8 px-3 rounded bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[11px] font-medium cursor-pointer"
+                      >
+                        Approve Campaign
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void postCampaignAction({ action: "reject", campaignId: activeDraft.id }, "Returned to Draft.")}
+                        className="h-8 px-3 rounded border border-rose-500/40 text-rose-500 text-[11px] cursor-pointer"
+                      >
+                        Reject to Draft
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {wizardStep === 6 && (
+              <div className={`p-3 rounded border space-y-2 text-[12px] ${subCls}`}>
+                <div className="font-semibold">Schedule &amp; Controlled Dispatch (Brevo Quota-Aware)</div>
+                <p className={`text-[11px] ${mutedCls}`}>
+                  Today&apos;s Daily Quota Usage: {sentToday} / {providerStatus?.dailyLimit || 300}
+                </p>
+                {activeDraft && canSend && activeDraft.approval_status === "Approved" ? (
+                  <div className="flex flex-wrap items-center gap-2">
                     <input
-                      type="email"
-                      value={testEmailTarget}
-                      onChange={(e) => setTestEmailTarget(e.target.value)}
-                      placeholder="Test email recipient"
-                      className={`h-[30px] w-44 px-2 rounded border text-[11px] ${inputCls}`}
+                      type="datetime-local"
+                      value={scheduleDateTime}
+                      onChange={(e) => setScheduleDateTime(e.target.value)}
+                      className={`h-8 px-2 rounded border text-[11px] ${inputCls}`}
                     />
                     <button
                       type="button"
-                      disabled={busy || !testEmailTarget.trim()}
                       onClick={() =>
                         void postCampaignAction(
-                          { action: "send_test", campaignId: draftId, testEmail: testEmailTarget.trim() },
-                          "Test email dispatched."
+                          {
+                            action: activeDraft.status === "Paused" ? "resume" : "schedule_or_send",
+                            campaignId: activeDraft.id,
+                            ...(activeDraft.status === "Approved" && scheduleDateTime
+                              ? { scheduledAt: new Date(scheduleDateTime).toISOString() }
+                              : {}),
+                          },
+                          scheduleDateTime ? "Campaign scheduled." : "Campaign queued for delivery."
                         )
                       }
-                      className={`h-[30px] px-2.5 rounded-[5px] border text-[11px] font-medium cursor-pointer disabled:opacity-40 ${subCls}`}
+                      className="h-8 px-3 rounded bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[11px] font-medium cursor-pointer"
                     >
-                      Send Test
+                      {activeDraft.status === "Paused" ? "Resume Campaign" : scheduleDateTime ? "Schedule Delivery" : "Send Approved Batch Now"}
                     </button>
-                  </>
-                )}
-                {canPrepare && (
-                  <button
-                    type="button"
-                    disabled={busy || !campName.trim() || !campSubject.trim()}
-                    onClick={async () => {
-                      const res = await postCampaignAction(
-                        {
-                          action: "save_campaign",
-                          id: draftId || undefined,
-                          name: campName.trim(),
-                          subject: campSubject.trim(),
-                          bodyHtml: campBodyHtml,
-                          segmentId: campSegmentId || undefined,
-                        },
-                        "Campaign saved."
-                      );
-                      if (res?.campaign?.id) setDraftId(res.campaign.id);
-                    }}
-                    className="h-[30px] px-3 rounded-[5px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium cursor-pointer disabled:opacity-40"
-                  >
-                    Save Campaign Draft
-                  </button>
+                  </div>
+                ) : (
+                  <p className={`text-[11px] ${mutedCls}`}>Select an Approved campaign in the queue to schedule or send.</p>
                 )}
               </div>
-            </div>
+            )}
 
-            {/* Live Preview */}
-            <div className={`border rounded p-3 ${subCls}`}>
-              <p className={`text-[10px] uppercase mb-1.5 ${mutedCls}`}>Rendered Preview ({previewDevice})</p>
-              <div
-                className={`mx-auto bg-white text-black p-3 rounded border text-[12px] ${previewDevice === "mobile" ? "max-w-[340px]" : "w-full"}`}
-                dangerouslySetInnerHTML={{ __html: previewRenderedHtml }}
-              />
+            {wizardStep === 7 && (
+              <div className={`p-3 rounded border space-y-2 text-[12px] ${subCls}`}>
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold">Campaign Delivery Summary</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (draftId) setSelectedReportCampId(draftId);
+                      setSection("reports");
+                    }}
+                    className={`h-7 px-2.5 rounded border text-[11px] cursor-pointer ${cardCls}`}
+                  >
+                    Open Full Delivery Report →
+                  </button>
+                </div>
+                {activeDraft ? (
+                  <div className="grid grid-cols-3 gap-2 text-[11px]">
+                    <div className={`p-2 rounded border ${cardCls}`}>Sent: <strong>{activeDraft.sent_count || 0}</strong></div>
+                    <div className={`p-2 rounded border ${cardCls}`}>Recipients: <strong>{activeDraft.total_recipients || 0}</strong></div>
+                    <div className={`p-2 rounded border ${cardCls}`}>Status: <strong>{activeDraft.status}</strong></div>
+                  </div>
+                ) : (
+                  <p className={`text-[11px] ${mutedCls}`}>Select a campaign from the queue to inspect metrics.</p>
+                )}
+              </div>
+            )}
+
+            {/* Step Navigation & Save Draft Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#DADADA] dark:border-[#363636]">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={wizardStep === 1}
+                  onClick={() => setWizardStep((s) => Math.max(1, s - 1) as any)}
+                  className={`h-[28px] px-2.5 rounded border text-[11px] cursor-pointer disabled:opacity-40 ${subCls}`}
+                >
+                  Back
+                </button>
+                <button
+                  type="button"
+                  disabled={wizardStep === 7}
+                  onClick={() => setWizardStep((s) => Math.min(7, s + 1) as any)}
+                  className={`h-[28px] px-2.5 rounded border text-[11px] cursor-pointer disabled:opacity-40 ${subCls}`}
+                >
+                  Next Step
+                </button>
+              </div>
+              {canPrepare && (
+                <button
+                  type="button"
+                  disabled={busy || !campName.trim() || !campSubject.trim()}
+                  onClick={async () => {
+                    const res = await postCampaignAction(
+                      {
+                        action: "save_campaign",
+                        id: draftId || undefined,
+                        name: campName.trim(),
+                        subject: campSubject.trim(),
+                        bodyHtml: campBodyHtml,
+                        segmentId: campSegmentId || undefined,
+                      },
+                      "Campaign saved."
+                    );
+                    if (res?.campaign?.id) setDraftId(res.campaign.id);
+                  }}
+                  className="h-[30px] px-3 rounded-[5px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium cursor-pointer disabled:opacity-40"
+                >
+                  Save Campaign Draft
+                </button>
+              )}
             </div>
           </div>
 
@@ -591,7 +901,8 @@ export default function MailCampaignsView({ theme, currentUser, onEmailReport }:
             )}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {section === "contacts" && (
         <div className={`border rounded-[6px] p-3.5 space-y-3 ${cardCls}`}>
@@ -663,12 +974,13 @@ export default function MailCampaignsView({ theme, currentUser, onEmailReport }:
                   </button>
                 </div>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
+              <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-[11px]">
                 {[
                   { key: "email" as const, label: "Email Column *" },
                   { key: "name" as const, label: "Name Column" },
                   { key: "company" as const, label: "Company Column" },
                   { key: "category" as const, label: "Category Column" },
+                  { key: "consentCol" as const, label: "Consent Column" },
                 ].map((f) => (
                   <label key={f.key} className="space-y-0.5">
                     <span className={mutedCls}>{f.label}</span>
@@ -685,14 +997,15 @@ export default function MailCampaignsView({ theme, currentUser, onEmailReport }:
                   </label>
                 ))}
                 <label className="space-y-0.5">
-                  <span className={mutedCls}>Consent Basis</span>
+                  <span className={mutedCls}>Default Consent</span>
                   <select
                     value={colMap.consent}
                     onChange={(e) => setColMap((prev) => ({ ...prev, consent: e.target.value }))}
                     className={`w-full h-7 px-1.5 rounded border text-[11px] ${inputCls}`}
                   >
-                    <option value="opted_in">Opted In</option>
+                    <option value="pending_consent">Pending Verification (Safe Default)</option>
                     <option value="legitimate_interest">Legitimate B2B Interest</option>
+                    <option value="opted_in">Verified Opted In</option>
                   </select>
                 </label>
               </div>
@@ -745,7 +1058,28 @@ export default function MailCampaignsView({ theme, currentUser, onEmailReport }:
                     <td className="p-2">{c.name || "-"}</td>
                     <td className="p-2">{c.company || "-"}</td>
                     <td className="p-2">{c.category || "-"}</td>
-                    <td className="p-2">{c.consent_status}</td>
+                    <td className="p-2">
+                      {canPrepare ? (
+                        <select
+                          aria-label={`Consent for ${c.email}`}
+                          value={c.consent_status}
+                          onChange={(e) =>
+                            void postCampaignAction(
+                              { action: "update_contact_consent", contactId: c.id, consentStatus: e.target.value },
+                              "Updated contact consent status."
+                            )
+                          }
+                          className={`h-7 px-1.5 rounded border text-[11px] ${inputCls}`}
+                        >
+                          <option value="pending_consent">pending_consent</option>
+                          <option value="legitimate_interest">legitimate_interest</option>
+                          <option value="opted_in">opted_in</option>
+                          <option value="unsubscribed">unsubscribed</option>
+                        </select>
+                      ) : (
+                        c.consent_status
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -851,12 +1185,84 @@ export default function MailCampaignsView({ theme, currentUser, onEmailReport }:
       )}
 
       {section === "settings" && isCampaignAdmin && (
-        <div className={`border rounded-[6px] p-3.5 space-y-2 text-[12px] ${cardCls}`}>
-          <h4 className="text-[13px] font-semibold">Marketing Provider Compatibility Facts</h4>
-          <p className={mutedCls}>{providerStatus?.providerFacts?.brevo}</p>
-          <p className={mutedCls}>{providerStatus?.providerFacts?.zohoCampaigns}</p>
-          <p className={mutedCls}>{providerStatus?.providerFacts?.resend}</p>
-          <p className={mutedCls}>{providerStatus?.providerFacts?.mailchimp}</p>
+        <div className={`border rounded-[6px] p-3.5 space-y-4 text-[12px] ${cardCls}`}>
+          <div>
+            <h4 className="text-[13px] font-semibold">Brevo Marketing Provider Configuration (Admin Only)</h4>
+            <p className={`text-[11px] ${mutedCls}`}>
+              Configure Brevo API credentials &amp; verified sender domain. Credentials are encrypted at rest and never exposed to browsers.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <label className="space-y-1">
+              <span className={`text-[11px] ${mutedCls}`}>Brevo API v3 Key</span>
+              <input
+                type="password"
+                value={provKeyInput}
+                onChange={(e) => setProvKeyInput(e.target.value)}
+                placeholder={providerStatus?.configured ? "•••••••• (Configured)" : "xkeysib-..."}
+                className={`w-full h-8 px-2.5 rounded border ${inputCls}`}
+              />
+            </label>
+            <label className="space-y-1">
+              <span className={`text-[11px] ${mutedCls}`}>Verified Sender Email</span>
+              <input
+                type="email"
+                value={provSenderEmail}
+                onChange={(e) => setProvSenderEmail(e.target.value)}
+                placeholder="campaigns@avenautomation.in"
+                className={`w-full h-8 px-2.5 rounded border ${inputCls}`}
+              />
+            </label>
+            <label className="space-y-1">
+              <span className={`text-[11px] ${mutedCls}`}>Sender Display Name</span>
+              <input
+                type="text"
+                value={provSenderName}
+                onChange={(e) => setProvSenderName(e.target.value)}
+                className={`w-full h-8 px-2.5 rounded border ${inputCls}`}
+              />
+            </label>
+            <label className="space-y-1">
+              <span className={`text-[11px] ${mutedCls}`}>Daily Quota Cap</span>
+              <input
+                type="number"
+                min={10}
+                max={10000}
+                value={provDailyLimit}
+                onChange={(e) => setProvDailyLimit(Number(e.target.value) || 300)}
+                className={`w-full h-8 px-2.5 rounded border ${inputCls}`}
+              />
+            </label>
+          </div>
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void postCampaignAction(
+                  {
+                    action: "save_provider_config",
+                    providerKey: "brevo",
+                    ...(provKeyInput.trim() ? { apiKey: provKeyInput.trim() } : {}),
+                    senderEmail: provSenderEmail.trim(),
+                    senderName: provSenderName.trim(),
+                    dailyLimit: provDailyLimit,
+                  },
+                  "Marketing provider configuration saved."
+                )
+              }
+              className="h-8 px-3 rounded-[5px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium cursor-pointer"
+            >
+              Save Brevo Configuration
+            </button>
+          </div>
+          <div className={`p-3 rounded border space-y-1 text-[11px] ${subCls}`}>
+            <div className="font-semibold">Provider Compatibility Reference</div>
+            <p className={mutedCls}>{providerStatus?.providerFacts?.brevo}</p>
+            <p className={mutedCls}>{providerStatus?.providerFacts?.zohoCampaigns}</p>
+            <p className={mutedCls}>{providerStatus?.providerFacts?.resend}</p>
+            <p className={mutedCls}>{providerStatus?.providerFacts?.mailchimp}</p>
+          </div>
         </div>
       )}
 

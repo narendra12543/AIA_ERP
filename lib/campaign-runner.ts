@@ -106,8 +106,7 @@ export async function processCampaignBatchJob(payload: { campaignId: string; bat
     );
     const suppressed =
       (unsubCheck && unsubCheck.rows.length > 0) ||
-      r.consent_status === "unsubscribed" ||
-      r.consent_status === "suppressed" ||
+      !["opted_in", "legitimate_interest"].includes(String(r.consent_status || "")) ||
       Boolean(r.contact_unsub);
 
     if (suppressed) {

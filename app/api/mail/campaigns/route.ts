@@ -176,9 +176,9 @@ export async function POST(req: NextRequest) {
       const id = `ccont_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
       const consent = isSuppressed
         ? "unsubscribed"
-        : ["opted_in", "legitimate_interest"].includes(String(r.consentStatus || ""))
+        : ["opted_in", "legitimate_interest", "pending_consent"].includes(String(r.consentStatus || ""))
         ? String(r.consentStatus)
-        : "opted_in";
+        : "pending_consent";
 
       const res = await query(
         `INSERT INTO campaign_contacts (
@@ -267,6 +267,25 @@ export async function POST(req: NextRequest) {
       [ws.workspaceId, email]
     );
     return NextResponse.json({ success: true });
+  }
+
+  if (action === "update_contact_consent") {
+    if (!hasPermission(auth.user, "mail.campaigns_manage")) {
+      return NextResponse.json({ error: "Forbidden", code: "FORBIDDEN" }, { status: 403 });
+    }
+    const contactId = String(body.contactId || "").trim();
+    const nextConsent = ["opted_in", "legitimate_interest", "pending_consent", "unsubscribed"].includes(String(body.consentStatus || ""))
+      ? String(body.consentStatus)
+      : "";
+    if (!contactId || !nextConsent) {
+      return NextResponse.json({ error: "contactId and valid consentStatus required." }, { status: 400 });
+    }
+    await query(
+      `UPDATE campaign_contacts SET consent_status = $1, consent_at = NOW(), updated_at = NOW()
+       WHERE id = $2 AND workspace_id = $3`,
+      [nextConsent, contactId, ws.workspaceId]
+    );
+    return NextResponse.json({ success: true, consentStatus: nextConsent });
   }
 
   if (action === "save_campaign") {
@@ -458,7 +477,9 @@ export async function POST(req: NextRequest) {
       [ws.workspaceId]
     ).catch(() => null);
     const sentToday = Number(todayRes?.rows[0]?.sent_today || 0);
-    const eligibleRecipients = contacts.filter((c: any) => c.consent_status !== "unsubscribed" && c.consent_status !== "suppressed").length;
+    const eligibleRecipients = contacts.filter((c: any) =>
+      ["opted_in", "legitimate_interest"].includes(String(c.consent_status || ""))
+    ).length;
     if (!body.scheduledAt && sentToday + eligibleRecipients > provider.dailyLimit) {
       return NextResponse.json(
         {
@@ -471,6 +492,7 @@ export async function POST(req: NextRequest) {
     let insertedRecs = 0;
     for (const c of contacts) {
       const idem = `${camp.id}:${String(c.email).toLowerCase()}`;
+      const isConsentVerified = ["opted_in", "legitimate_interest"].includes(String(c.consent_status || ""));
       const rIns = await query(
         `INSERT INTO mail_campaign_recipients (
            id, campaign_id, workspace_id, contact_id, email, contact_name, company_name, status, idempotency_key
@@ -485,7 +507,7 @@ export async function POST(req: NextRequest) {
           c.email,
           c.name || "",
           c.company || "",
-          c.consent_status === "unsubscribed" ? "skipped_suppressed" : "pending",
+          isConsentVerified ? "pending" : "skipped_suppressed",
           idem,
         ]
       );

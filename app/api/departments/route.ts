@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { query, initDb } from "@/lib/db";
 import { authenticateRequest, logAudit } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
+import { syncOrgHierarchyGroups } from "@/lib/org-connect-sync";
 
 export const dynamic = "force-dynamic";
 
@@ -125,6 +126,7 @@ export async function POST(req: NextRequest) {
       [id, code, name, String(body.description || "").trim(), body.manager_user_id || null]
     );
     await logAudit(auth.user.userId, "DEPARTMENT_CREATED", { code, name }, { actorName: auth.user.name, module: "departments", recordRef: code, outcome: "SUCCESS" });
+    await syncOrgHierarchyGroups().catch(() => {});
     return NextResponse.json({ success: true, department: ins?.rows[0] }, { status: 201 });
   } catch (err: any) {
     if (String(err?.code) === "23505") {
@@ -195,6 +197,7 @@ export async function PUT(req: NextRequest) {
       ]
     );
     await logAudit(auth.user.userId, "DEPARTMENT_UPDATED", { id, is_active: body.is_active }, { actorName: auth.user.name, module: "departments", recordRef: id, outcome: "SUCCESS" });
+    await syncOrgHierarchyGroups().catch(() => {});
     return NextResponse.json({ success: true, department: upd?.rows[0] });
   } catch (err: any) {
     console.error("Failed to update department/designation:", err);

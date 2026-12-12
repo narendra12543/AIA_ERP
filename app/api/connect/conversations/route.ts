@@ -6,6 +6,8 @@ import { getRecordScopeForModule, hasPermission } from "@/lib/permissions";
 import { isFeatureEnabled } from "@/lib/feature-flags";
 import { resolveAuthorizedWorkspace, verifyWorkspaceMembershipForUsers } from "@/lib/workspace";
 import { createCentralNotification } from "@/lib/notifications";
+import { getSchema017Capabilities } from "@/lib/schema-compat";
+import { syncOrgHierarchyGroups } from "@/lib/org-connect-sync";
 
 export const dynamic = "force-dynamic";
 
@@ -52,6 +54,12 @@ export async function GET(req: NextRequest) {
   }
 
   if (mode === "erp_records") {
+    if ((auth.user as any).coreExpired) {
+      return NextResponse.json(
+        { error: "Core ERP session locked. Unlock with Passkey or sign in again.", code: "CORE_SESSION_EXPIRED" },
+        { status: 401 }
+      );
+    }
     const q = String(req.nextUrl.searchParams.get("q") || "").trim();
     const likeQ = `%${q}%`;
     const records: Array<{ recordType: string; recordId: string; title: string; subtitle: string; module: string }> = [];
@@ -152,7 +160,20 @@ export async function GET(req: NextRequest) {
     // Only files from conversations the user can access, or files owned by the user
     const res = await query(
       `SELECT f.id, f.original_name, f.safe_name, f.mime_type, f.file_ext, f.size_bytes,
-              f.source_module, f.malware_scan_status, f.created_at, u.name AS owner_name
+              f.source_module, f.malware_scan_status, f.created_at, u.name AS owner_name,
+              (
+                SELECT c.name FROM connect_messages m
+                JOIN connect_conversations c ON c.id = m.conversation_id
+                WHERE m.workspace_id = $1 AND m.deleted_at IS NULL
+                  AND m.attachments @> jsonb_build_array(jsonb_build_object('fileId', f.id))
+                ORDER BY m.created_at DESC LIMIT 1
+              ) AS conversation_name,
+              (
+                SELECT m.conversation_id FROM connect_messages m
+                WHERE m.workspace_id = $1 AND m.deleted_at IS NULL
+                  AND m.attachments @> jsonb_build_array(jsonb_build_object('fileId', f.id))
+                ORDER BY m.created_at DESC LIMIT 1
+              ) AS conversation_id
        FROM connect_files f
        JOIN users u ON u.id = f.owner_user_id
        WHERE f.workspace_id = $1
@@ -169,11 +190,38 @@ export async function GET(req: NextRequest) {
            )
          )
        ORDER BY f.created_at DESC
-       LIMIT 60`,
+       LIMIT 80`,
       [ws.workspaceId, auth.user.userId]
     );
     return NextResponse.json({ files: res?.rows || [] });
   }
+
+  if (mode === "activity") {
+    const res = await query(
+      `SELECT m.id, m.conversation_id, m.body_text, m.mentions, m.created_at,
+              u.name AS sender_name, c.name AS conversation_name, c.conv_type
+       FROM connect_messages m
+       JOIN connect_conversations c ON c.id = m.conversation_id
+       JOIN users u ON u.id = m.sender_id
+       LEFT JOIN connect_participants p ON p.conversation_id = c.id AND p.user_id = $1 AND p.is_active = true
+       WHERE m.workspace_id = $2
+         AND m.deleted_at IS NULL
+         AND m.sender_id <> $1
+         AND (c.conv_type = 'announcement' OR p.user_id IS NOT NULL)
+         AND (
+           m.mentions @> $3::jsonb
+           OR c.conv_type = 'announcement'
+           OR (p.unread_count > 0 AND m.created_at > COALESCE(p.last_read_at, '1970-01-01'::timestamptz))
+         )
+       ORDER BY m.created_at DESC
+       LIMIT 50`,
+      [auth.user.userId, ws.workspaceId, JSON.stringify([auth.user.userId])]
+    );
+    return NextResponse.json({ activities: res?.rows || [] });
+  }
+
+  const caps = await getSchema017Capabilities();
+  const includeArchived = req.nextUrl.searchParams.get("archived") === "1";
 
   // Ensure user is enrolled in default company announcement channel if missing
   await query(
@@ -184,8 +232,35 @@ export async function GET(req: NextRequest) {
     [auth.user.userId, ws.workspaceId]
   ).catch(() => {});
 
+  const convSelectExtra = caps.connect017
+    ? `COALESCE(p.is_favorite, false) AS is_favorite,
+       COALESCE(p.is_hidden, false) AS is_hidden,
+       COALESCE(p.marked_unread, false) AS marked_unread,
+       COALESCE(p.mention_unread_count, 0) AS mention_unread_count,
+       COALESCE(p.draft_text, '') AS draft_text,
+       COALESCE(c.is_org_managed, false) AS is_org_managed,
+       COALESCE(c.group_category, CASE WHEN c.conv_type = 'announcement' THEN 'announcement' WHEN c.conv_type = 'dm' THEN 'dm' WHEN c.conv_type = 'channel' THEN 'channel' WHEN c.department_id IS NOT NULL THEN 'department' ELSE 'custom' END) AS group_category,`
+    : `false AS is_favorite,
+       false AS is_hidden,
+       false AS marked_unread,
+       0 AS mention_unread_count,
+       '' AS draft_text,
+       false AS is_org_managed,
+       CASE WHEN c.conv_type = 'announcement' THEN 'announcement' WHEN c.conv_type = 'dm' THEN 'dm' WHEN c.conv_type = 'channel' THEN 'channel' WHEN c.department_id IS NOT NULL THEN 'department' ELSE 'custom' END AS group_category,`;
+
   const convRes = await query(
     `SELECT c.*, p.unread_count, p.muted_until, p.participant_role, p.last_read_at,
+            ${convSelectExtra}
+            (
+              SELECT jsonb_build_object('id', ce.id, 'title', ce.title, 'startTime', ce.start_at, 'endTime', ce.end_at, 'meetLink', ce.meet_link)
+              FROM calendar_meetings ce
+              WHERE ce.workspace_id = c.workspace_id
+                AND ce.status = 'scheduled'
+                AND c.department_id IS NOT NULL
+                AND ce.department_id = c.department_id
+                AND ce.end_at >= NOW() - INTERVAL '2 hours'
+              ORDER BY ce.start_at ASC LIMIT 1
+            ) AS linked_meeting,
             (
               SELECT COALESCE(jsonb_agg(jsonb_build_object(
                 'userId', u2.id,
@@ -193,6 +268,7 @@ export async function GET(req: NextRequest) {
                 'email', u2.email,
                 'role', u2.role,
                 'participantRole', p2.participant_role,
+                'lastReadAt', p2.last_read_at,
                 'presenceStatus', COALESCE(pr2.presence_status, 'offline')
               )), '[]'::jsonb)
               FROM connect_participants p2
@@ -202,9 +278,9 @@ export async function GET(req: NextRequest) {
             ) AS participants
      FROM connect_conversations c
      JOIN connect_participants p ON p.conversation_id = c.id AND p.user_id = $1 AND p.is_active = true
-     WHERE c.workspace_id = $2 AND c.is_archived = false
+     WHERE c.workspace_id = $2 ${includeArchived ? "" : "AND c.is_archived = false"}
      ORDER BY COALESCE(c.last_message_at, c.created_at) DESC
-     LIMIT 80`,
+     LIMIT 120`,
     [auth.user.userId, ws.workspaceId]
   );
 
@@ -213,10 +289,26 @@ export async function GET(req: NextRequest) {
     [auth.user.userId]
   ).catch(() => null);
 
+  let layoutPrefs = { connectPanelWidth: 300, connectDetailsOpen: true };
+  if (caps.prefs017) {
+    const prefRes = await query(
+      `SELECT connect_panel_width, connect_details_open FROM user_notification_preferences WHERE user_id = $1 AND workspace_id = $2 LIMIT 1`,
+      [auth.user.userId, ws.workspaceId]
+    ).catch(() => null);
+    if (prefRes?.rows[0]) {
+      layoutPrefs = {
+        connectPanelWidth: Math.min(440, Math.max(220, Number(prefRes.rows[0].connect_panel_width || 300))),
+        connectDetailsOpen: Boolean(prefRes.rows[0].connect_details_open),
+      };
+    }
+  }
+
   return NextResponse.json({
     workspace: ws,
     conversations: convRes?.rows || [],
     myPresence: myPres?.rows[0] || { presence_status: "online", custom_status: "", dnd_enabled: false },
+    layoutPrefs,
+    caps,
   });
 }
 
@@ -236,6 +328,9 @@ export async function POST(req: NextRequest) {
 
   const body = await req.json().catch(() => ({}));
   const action = String(body.action || "").toLowerCase();
+  if ((auth.user as any).coreExpired && ["manage_members", "sync_org_groups", "archive_conversation"].includes(action)) {
+    return NextResponse.json({ error: "Core ERP session expired. Re-authenticate to modify group membership.", code: "CORE_SESSION_EXPIRED" }, { status: 401 });
+  }
 
   if (action === "heartbeat_presence") {
     const statusVal = ["online", "busy", "dnd", "away"].includes(String(body.status || ""))
@@ -315,21 +410,47 @@ export async function POST(req: NextRequest) {
     }
     const allMembers = Array.from(new Set([auth.user.userId, ...memberIds]));
     const convId = `conv_${isChannel ? "ch" : "grp"}_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
-    const ins = await query(
-      `INSERT INTO connect_conversations (id, workspace_id, conv_type, name, description, department_id, is_private, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-       RETURNING *`,
-      [
-        convId,
-        ws.workspaceId,
-        isChannel ? "channel" : "group",
-        name.slice(0, 160),
-        String(body.description || "").slice(0, 500),
-        body.departmentId || null,
-        body.isPrivate !== false,
-        auth.user.userId,
-      ]
-    );
+    const caps = await getSchema017Capabilities();
+    const categoryVal = isChannel
+      ? "channel"
+      : body.category === "department"
+        ? "department"
+        : body.category === "project"
+          ? "project"
+          : "custom";
+
+    const ins = caps.connect017
+      ? await query(
+          `INSERT INTO connect_conversations (id, workspace_id, conv_type, name, description, department_id, is_private, is_org_managed, group_category, created_by)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,false,$8,$9)
+           RETURNING *`,
+          [
+            convId,
+            ws.workspaceId,
+            isChannel ? "channel" : "group",
+            name.slice(0, 160),
+            String(body.description || "").slice(0, 500),
+            body.departmentId || null,
+            body.isPrivate !== false,
+            categoryVal,
+            auth.user.userId,
+          ]
+        )
+      : await query(
+          `INSERT INTO connect_conversations (id, workspace_id, conv_type, name, description, department_id, is_private, created_by)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+           RETURNING *`,
+          [
+            convId,
+            ws.workspaceId,
+            isChannel ? "channel" : "group",
+            name.slice(0, 160),
+            String(body.description || "").slice(0, 500),
+            body.departmentId || null,
+            body.isPrivate !== false,
+            auth.user.userId,
+          ]
+        );
 
     for (const uid of allMembers) {
       await query(
@@ -389,10 +510,12 @@ export async function POST(req: NextRequest) {
       );
     }
     if (body.renameTo && String(body.renameTo).trim().length >= 2) {
+      const nextName = String(body.renameTo).trim().slice(0, 160);
       await query(`UPDATE connect_conversations SET name = $1, updated_at = NOW() WHERE id = $2`, [
-        String(body.renameTo).trim().slice(0, 160),
+        nextName,
         convId,
       ]);
+      await logAudit(auth.user.userId, "CONNECT_CONVERSATION_RENAMED", { convId, name: nextName }, { actorName: auth.user.name, module: "connect", outcome: "SUCCESS" });
     }
     return NextResponse.json({ success: true });
   }
@@ -406,6 +529,125 @@ export async function POST(req: NextRequest) {
       [until, convId, auth.user.userId]
     );
     return NextResponse.json({ success: true, muted });
+  }
+
+  if (action === "toggle_favorite") {
+    const caps = await getSchema017Capabilities();
+    if (!caps.connect017) {
+      return NextResponse.json({ success: true, favorite: false, schemaPending017: true });
+    }
+    const convId = String(body.conversationId || "").trim();
+    const favorite = typeof body.favorite === "boolean" ? body.favorite : true;
+    await query(
+      `UPDATE connect_participants SET is_favorite = $1, updated_at = NOW() WHERE conversation_id = $2 AND user_id = $3`,
+      [favorite, convId, auth.user.userId]
+    );
+    return NextResponse.json({ success: true, favorite });
+  }
+
+  if (action === "toggle_hide") {
+    const caps = await getSchema017Capabilities();
+    if (!caps.connect017) {
+      return NextResponse.json({ success: true, hidden: false, schemaPending017: true });
+    }
+    const convId = String(body.conversationId || "").trim();
+    const hidden = typeof body.hidden === "boolean" ? body.hidden : true;
+    await query(
+      `UPDATE connect_participants SET is_hidden = $1, updated_at = NOW() WHERE conversation_id = $2 AND user_id = $3`,
+      [hidden, convId, auth.user.userId]
+    );
+    return NextResponse.json({ success: true, hidden });
+  }
+
+  if (action === "mark_unread") {
+    const caps = await getSchema017Capabilities();
+    const convId = String(body.conversationId || "").trim();
+    if (caps.connect017) {
+      await query(
+        `UPDATE connect_participants SET marked_unread = true, unread_count = GREATEST(unread_count, 1), updated_at = NOW() WHERE conversation_id = $1 AND user_id = $2`,
+        [convId, auth.user.userId]
+      );
+    } else {
+      await query(
+        `UPDATE connect_participants SET unread_count = GREATEST(unread_count, 1), updated_at = NOW() WHERE conversation_id = $1 AND user_id = $2`,
+        [convId, auth.user.userId]
+      );
+    }
+    return NextResponse.json({ success: true });
+  }
+
+  if (action === "leave_conversation") {
+    const convId = String(body.conversationId || "").trim();
+    const convRes = await query(`SELECT conv_type, id FROM connect_conversations WHERE id = $1 AND workspace_id = $2 LIMIT 1`, [convId, ws.workspaceId]);
+    const conv = convRes?.rows[0];
+    if (!conv) return NextResponse.json({ error: "Conversation not found." }, { status: 404 });
+    if (conv.id === "conv_company_announcements" || conv.conv_type === "dm") {
+      return NextResponse.json({ error: "Cannot leave mandatory announcements or 1:1 chats." }, { status: 400 });
+    }
+    await query(
+      `UPDATE connect_participants SET is_active = false, updated_at = NOW() WHERE conversation_id = $1 AND user_id = $2`,
+      [convId, auth.user.userId]
+    );
+    await logAudit(auth.user.userId, "CONNECT_CONVERSATION_LEFT", { convId }, { actorName: auth.user.name, module: "connect", outcome: "SUCCESS" });
+    return NextResponse.json({ success: true });
+  }
+
+  if (action === "archive_conversation") {
+    const convId = String(body.conversationId || "").trim();
+    const convRes = await query(`SELECT * FROM connect_conversations WHERE id = $1 AND workspace_id = $2 LIMIT 1`, [convId, ws.workspaceId]);
+    const conv = convRes?.rows[0];
+    if (!conv || conv.id === "conv_company_announcements") {
+      return NextResponse.json({ error: "Protected or missing conversation." }, { status: 400 });
+    }
+    const actorPart = await query(
+      `SELECT participant_role FROM connect_participants WHERE conversation_id = $1 AND user_id = $2 AND is_active = true`,
+      [convId, auth.user.userId]
+    );
+    const isOwner = actorPart?.rows[0]?.participant_role === "owner";
+    if (!isOwner && !hasPermission(auth.user, "connect.manage")) {
+      return NextResponse.json({ error: "Forbidden", code: "FORBIDDEN" }, { status: 403 });
+    }
+    const archived = body.archived !== false;
+    await query(`UPDATE connect_conversations SET is_archived = $1, updated_at = NOW() WHERE id = $2`, [archived, convId]);
+    await logAudit(auth.user.userId, archived ? "CONNECT_CONVERSATION_ARCHIVED" : "CONNECT_CONVERSATION_RESTORED", { convId, name: conv.name }, { actorName: auth.user.name, module: "connect", outcome: "SUCCESS" });
+    return NextResponse.json({ success: true, archived });
+  }
+
+  if (action === "save_draft") {
+    const caps = await getSchema017Capabilities();
+    if (!caps.connect017) return NextResponse.json({ success: true, schemaPending017: true });
+    const convId = String(body.conversationId || "").trim();
+    const draftText = String(body.draftText || "").slice(0, 4000);
+    await query(
+      `UPDATE connect_participants SET draft_text = $1, updated_at = NOW() WHERE conversation_id = $2 AND user_id = $3`,
+      [draftText, convId, auth.user.userId]
+    );
+    return NextResponse.json({ success: true });
+  }
+
+  if (action === "save_layout_prefs") {
+    const caps = await getSchema017Capabilities();
+    if (!caps.prefs017) return NextResponse.json({ success: true, schemaPending017: true });
+    const panelWidth = Math.min(440, Math.max(220, Number(body.connectPanelWidth || 300)));
+    const detailsOpen = body.connectDetailsOpen !== false;
+    await query(
+      `INSERT INTO user_notification_preferences (user_id, workspace_id, connect_panel_width, connect_details_open, updated_at)
+       VALUES ($1,$2,$3,$4,NOW())
+       ON CONFLICT (user_id, workspace_id) DO UPDATE SET
+         connect_panel_width = EXCLUDED.connect_panel_width,
+         connect_details_open = EXCLUDED.connect_details_open,
+         updated_at = NOW()`,
+      [auth.user.userId, ws.workspaceId, panelWidth, detailsOpen]
+    );
+    return NextResponse.json({ success: true, connectPanelWidth: panelWidth, connectDetailsOpen: detailsOpen });
+  }
+
+  if (action === "sync_org_groups") {
+    if (!hasPermission(auth.user, "connect.manage") && !hasPermission(auth.user, "users.manage")) {
+      return NextResponse.json({ error: "Forbidden", code: "FORBIDDEN" }, { status: 403 });
+    }
+    const syncRes = await syncOrgHierarchyGroups(ws.workspaceId);
+    return NextResponse.json({ success: true, ...syncRes });
   }
 
   return NextResponse.json({ error: "Unsupported aConnect conversation action." }, { status: 400 });

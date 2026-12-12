@@ -16,6 +16,8 @@ export default function NotificationBell({ theme, onNavigateView }: Notification
   const [unreadCount, setUnreadCount] = useState(0);
   const [dndEnabled, setDndEnabled] = useState(false);
   const [browserPush, setBrowserPush] = useState(false);
+  const [quietCategories, setQuietCategories] = useState<string[]>([]);
+  const [catFilter, setCatFilter] = useState<"all" | "unread" | "security" | "connect" | "calendar" | "approvals">("all");
   const containerRef = useRef<HTMLDivElement>(null);
   const prevTopIdRef = useRef<string | null>(null);
 
@@ -69,6 +71,7 @@ export default function NotificationBell({ theme, onNavigateView }: Notification
         if (j?.preferences) {
           setDndEnabled(Boolean(j.preferences.dnd_enabled));
           setBrowserPush(Boolean(j.preferences.browser_push_enabled));
+          setQuietCategories(Array.isArray(j.preferences.quiet_categories) ? j.preferences.quiet_categories : []);
         }
       })
       .catch(() => {});
@@ -91,16 +94,17 @@ export default function NotificationBell({ theme, onNavigateView }: Notification
     await fetchNotifications();
   }
 
-  async function savePrefs(nextDnd: boolean, nextPush: boolean) {
+  async function savePrefs(nextDnd: boolean, nextPush: boolean, nextQuiet: string[] = quietCategories) {
     if (nextPush && typeof window !== "undefined" && "Notification" in window && Notification.permission === "default") {
       await Notification.requestPermission().catch(() => {});
     }
     setDndEnabled(nextDnd);
     setBrowserPush(nextPush);
+    setQuietCategories(nextQuiet);
     await fetch("/api/notifications/preferences", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ dnd_enabled: nextDnd, browser_push_enabled: nextPush }),
+      body: JSON.stringify({ dnd_enabled: nextDnd, browser_push_enabled: nextPush, quiet_categories: nextQuiet }),
     });
   }
 
@@ -159,13 +163,13 @@ export default function NotificationBell({ theme, onNavigateView }: Notification
           </div>
 
           {showPrefs && (
-            <div className={`p-2.5 border-b border-[#DADADA] dark:border-[#363636] space-y-1.5 text-[11px] ${isDark ? "bg-[#181818]" : "bg-[#F5F5F5]"}`}>
+            <div className={`p-2.5 border-b border-[#DADADA] dark:border-[#363636] space-y-2 text-[11px] ${isDark ? "bg-[#181818]" : "bg-[#F5F5F5]"}`}>
               <label className="flex items-center justify-between cursor-pointer">
                 <span>Do Not Disturb (Non-security alerts)</span>
                 <input
                   type="checkbox"
                   checked={dndEnabled}
-                  onChange={(e) => void savePrefs(e.target.checked, browserPush)}
+                  onChange={(e) => void savePrefs(e.target.checked, browserPush, quietCategories)}
                 />
               </label>
               <label className="flex items-center justify-between cursor-pointer">
@@ -173,18 +177,82 @@ export default function NotificationBell({ theme, onNavigateView }: Notification
                 <input
                   type="checkbox"
                   checked={browserPush}
-                  onChange={(e) => void savePrefs(dndEnabled, e.target.checked)}
+                  onChange={(e) => void savePrefs(dndEnabled, e.target.checked, quietCategories)}
                 />
               </label>
-              <p className="text-[10px] opacity-70">Security-critical notifications are never muted.</p>
+              <div className="space-y-1">
+                <span className="text-[10px] opacity-75 block">Quiet Non-Security Categories</span>
+                <div className="flex flex-wrap gap-1">
+                  {["message", "calendar", "report_request", "announcement"].map((cat) => {
+                    const isQuiet = quietCategories.includes(cat);
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => {
+                          const next = isQuiet
+                            ? quietCategories.filter((x) => x !== cat)
+                            : [...quietCategories, cat];
+                          void savePrefs(dndEnabled, browserPush, next);
+                        }}
+                        className={`px-1.5 py-0.5 rounded border text-[10px] cursor-pointer ${
+                          isQuiet ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808]" : "opacity-75"
+                        }`}
+                      >
+                        {isQuiet ? `Muted: ${cat}` : cat}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <p className="text-[10px] opacity-70">Security-critical &amp; DLP alerts are never muted.</p>
             </div>
           )}
 
+          {/* Category Filter Strip */}
+          <div className="px-2.5 py-1.5 border-b border-[#DADADA] dark:border-[#363636] flex items-center gap-1 overflow-x-auto no-scrollbar">
+            {(
+              [
+                { id: "all", label: "All" },
+                { id: "unread", label: "Unread" },
+                { id: "security", label: "Security" },
+                { id: "connect", label: "Connect" },
+                { id: "calendar", label: "Calendar" },
+                { id: "approvals", label: "Approvals" },
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setCatFilter(f.id)}
+                className={`px-2 py-0.5 rounded border text-[10px] whitespace-nowrap cursor-pointer ${
+                  catFilter === f.id
+                    ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808]"
+                    : "border-current/20 opacity-75"
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+
           <div className="max-h-80 overflow-y-auto divide-y divide-[#DADADA]/60 dark:divide-[#363636]/60">
-            {items.length === 0 ? (
-              <div className="p-4 text-center text-[12px] opacity-70">No notifications.</div>
-            ) : (
-              items.map((n) => (
+            {(() => {
+              const filteredItems = items.filter((n) => {
+                if (!n.is_security_critical && quietCategories.includes(String(n.category || ""))) {
+                  if (catFilter === "all") return false;
+                }
+                if (catFilter === "unread") return !n.is_read;
+                if (catFilter === "security") return n.is_security_critical || n.module === "security" || n.module === "dlp";
+                if (catFilter === "connect") return n.module === "connect";
+                if (catFilter === "calendar") return n.module === "calendar";
+                if (catFilter === "approvals") return String(n.category || "").includes("approval") || n.module === "campaigns";
+                return true;
+              });
+              if (filteredItems.length === 0) {
+                return <div className="p-4 text-center text-[12px] opacity-70">No notifications in this filter.</div>;
+              }
+              return filteredItems.map((n) => (
                 <div
                   key={n.id}
                   onClick={async () => {
@@ -219,8 +287,8 @@ export default function NotificationBell({ theme, onNavigateView }: Notification
                     </span>
                   )}
                 </div>
-              ))
-            )}
+              ));
+            })()}
           </div>
         </div>
       )}

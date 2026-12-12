@@ -3,34 +3,53 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { notify } from "../lib/notify";
+import ConnectDetailsPanel from "./ConnectDetailsPanel";
 import {
+  Archive,
   ArrowLeft,
   AtSign,
+  Bell,
   BellOff,
+  Bookmark,
   Briefcase,
   Calendar,
   Check,
+  CheckCheck,
   ClipboardList,
+  Copy,
   Download,
   Edit2,
   ExternalLink,
   Eye,
+  EyeOff,
   FileText,
+  Flag,
   FolderOpen,
+  Forward,
   Hash,
   History,
+  Image as ImageIcon,
+  Info,
   Loader2,
   Lock,
+  LogOut,
+  MailCheck,
   Megaphone,
   MessageSquare,
+  MoreVertical,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRight,
   Paperclip,
   Pin,
   Plus,
+  RefreshCw,
   Reply,
   RotateCcw,
   Search,
   Send,
   Share2,
+  Shield,
   Star,
   Trash2,
   UserPlus,
@@ -55,7 +74,18 @@ interface ConnectWorkspaceProps {
   onEmailReport?: (info: { title: string; reportRef: string; periodLabel: string; pdfAttachment?: any }) => void;
 }
 
-type ConnectSection = "messages" | "channels" | "announcements" | "calendar" | "files" | "requests";
+type ConnectSection =
+  | "messages"
+  | "channels"
+  | "announcements"
+  | "calendar"
+  | "files"
+  | "saved"
+  | "activity"
+  | "requests";
+
+type ConvQuickFilter = "all" | "unread" | "mentions" | "favorites" | "groups" | "meetings";
+type ThreadSubTab = "chat" | "files" | "photos";
 
 interface LocalQueuedMsg {
   clientMsgId: string;
@@ -63,6 +93,25 @@ interface LocalQueuedMsg {
   attachments: any[];
   status: "sending" | "failed";
   error?: string;
+}
+
+function getInitials(name?: string): string {
+  const parts = String(name || "U").trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "U";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function formatDateLabelIST(iso: string): string {
+  const d = new Date(iso);
+  const now = new Date();
+  const fmt = (x: Date) =>
+    x.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  const key = fmt(d);
+  if (key === fmt(now)) return "Today";
+  const yest = new Date(now.getTime() - 86400 * 1000);
+  if (key === fmt(yest)) return "Yesterday";
+  return d.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric" });
 }
 
 export default function ConnectWorkspace({
@@ -81,6 +130,7 @@ export default function ConnectWorkspace({
   const canMessage = hasPermission(currentUser, "connect.message");
   const canAnnouncements = hasPermission(currentUser, "connect.announcements");
   const canCreateChannels = hasPermission(currentUser, "connect.channels_manage") || hasPermission(currentUser, "connect.manage");
+  const canSyncOrg = hasPermission(currentUser, "connect.manage") || hasPermission(currentUser, "users.manage");
   const canViewCalendar = enableCalendar && hasPermission(currentUser, "calendar.view");
   const canRequestReports = hasPermission(currentUser, "reports.request");
 
@@ -93,8 +143,20 @@ export default function ConnectWorkspace({
   const [hasMoreHistory, setHasMoreHistory] = useState(false);
   const [oldestCursor, setOldestCursor] = useState<string | null>(null);
   const [msgFilter, setMsgFilter] = useState<"all" | "pinned" | "saved">("all");
+  const [threadSubTab, setThreadSubTab] = useState<ThreadSubTab>("chat");
   const [queuedMsgs, setQueuedMsgs] = useState<LocalQueuedMsg[]>([]);
 
+  // Resizable & Collapsible layout state
+  const [listWidth, setListWidth] = useState<number>(300);
+  const [listCollapsed, setListCollapsed] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [quickFilter, setQuickFilter] = useState<ConvQuickFilter>("all");
+  const [showHiddenOrArchived, setShowHiddenOrArchived] = useState(false);
+  const [convMenuId, setConvMenuId] = useState<string | null>(null);
+  const [activeMobileMsgMenuId, setActiveMobileMsgMenuId] = useState<string | null>(null);
+  const [unreadWatermarkCount, setUnreadWatermarkCount] = useState<number>(0);
+
+  // Composer state
   const [composerText, setComposerText] = useState("");
   const [replyTo, setReplyTo] = useState<any | null>(null);
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
@@ -108,18 +170,31 @@ export default function ConnectWorkspace({
   const [stagedAttachments, setStagedAttachments] = useState<any[]>([]);
   const [uploadingFile, setUploadingFile] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number>(0);
+  const [isDragOver, setIsDragOver] = useState(false);
+
+  // Search / directory / vault / activity
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<any[] | null>(null);
+  const [filesVault, setFilesVault] = useState<any[]>([]);
+  const [activityFeed, setActivityFeed] = useState<any[]>([]);
 
+  // Modals
   const [newModalType, setNewModalType] = useState<"dm" | "group" | "channel" | null>(null);
   const [newConvName, setNewConvName] = useState("");
+  const [newGroupCategory, setNewGroupCategory] = useState<"custom" | "project" | "department">("custom");
   const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>([]);
   const [manageMembersOpen, setManageMembersOpen] = useState(false);
   const [renameGroupVal, setRenameGroupVal] = useState("");
-  const [filesVault, setFilesVault] = useState<any[]>([]);
   const [previewFile, setPreviewFile] = useState<{ fileId: string; name: string; mimeType: string } | null>(null);
   const [structuredPreview, setStructuredPreview] = useState<any | null>(null);
   const [loadingStructuredPreview, setLoadingStructuredPreview] = useState(false);
+  const [forwardMsg, setForwardMsg] = useState<any | null>(null);
+  const [forwardTargetConvId, setForwardTargetConvId] = useState<string>("");
+  const [forwardNote, setForwardNote] = useState("");
+  const [detailsModalData, setDetailsModalData] = useState<any | null>(null);
+  const [reportMsgModal, setReportMsgModal] = useState<any | null>(null);
+  const [reportReason, setReportReason] = useState("Policy violation / inappropriate content");
+
   const [presenceStatus, setPresenceStatus] = useState<"online" | "busy" | "dnd">("online");
   const [reportDialogOpen, setReportDialogOpen] = useState(false);
   const [requestAuditLogs, setRequestAuditLogs] = useState<{ requestId: string; logs: any[] } | null>(null);
@@ -136,9 +211,13 @@ export default function ConnectWorkspace({
   const [reqPriority, setReqPriority] = useState<"Low" | "Normal" | "High">("Normal");
 
   const listScrollRef = useRef<HTMLDivElement>(null);
+  const feedScrollRef = useRef<HTMLDivElement>(null);
   const savedListScrollTopRef = useRef<number>(0);
   const msgAbortRef = useRef<AbortController | null>(null);
   const lastSyncIsoRef = useRef<string | null>(null);
+  const resizingRef = useRef(false);
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prefsHydratedRef = useRef(false);
 
   const selectedConv = useMemo(
     () => conversations.find((c) => c.id === selectedConvId) || null,
@@ -161,8 +240,9 @@ export default function ConnectWorkspace({
 
   const loadConversationsAndDirectory = useCallback(async () => {
     try {
+      const qs = showHiddenOrArchived ? "?archived=1" : "";
       const [cRes, dRes] = await Promise.all([
-        fetch("/api/connect/conversations", { cache: "no-store" }),
+        fetch(`/api/connect/conversations${qs}`, { cache: "no-store" }),
         fetch("/api/connect/conversations?mode=directory", { cache: "no-store" }),
       ]);
       if (cRes.ok) {
@@ -170,13 +250,30 @@ export default function ConnectWorkspace({
         const rows = Array.isArray(j.conversations) ? j.conversations : [];
         setConversations(rows);
         if (j.myPresence?.presence_status) setPresenceStatus(j.myPresence.presence_status);
-        setSelectedConvId((prev) => prev || rows[0]?.id || "");
+        if (!prefsHydratedRef.current && j.layoutPrefs) {
+          prefsHydratedRef.current = true;
+          if (typeof j.layoutPrefs.connectPanelWidth === "number") {
+            setListWidth(j.layoutPrefs.connectPanelWidth);
+          }
+          if (typeof j.layoutPrefs.connectDetailsOpen === "boolean" && typeof window !== "undefined" && window.innerWidth >= 1280) {
+            setDetailsOpen(j.layoutPrefs.connectDetailsOpen);
+          }
+        }
+        setSelectedConvId((prev) => prev || rows.find((r: any) => !r.is_hidden && !r.is_archived)?.id || rows[0]?.id || "");
       }
       if (dRes.ok) {
         const dj = await dRes.json();
         setDirectoryUsers(Array.isArray(dj.users) ? dj.users : []);
       }
     } catch {}
+  }, [showHiddenOrArchived]);
+
+  const scrollToBottomSmooth = useCallback((instant = false) => {
+    const el = feedScrollRef.current;
+    if (!el) return;
+    requestAnimationFrame(() => {
+      el.scrollTo({ top: el.scrollHeight, behavior: instant ? "auto" : "smooth" });
+    });
   }, []);
 
   const loadMessages = useCallback(
@@ -188,12 +285,21 @@ export default function ConnectWorkspace({
       const ctrl = new AbortController();
       if (!opts?.incremental) msgAbortRef.current = ctrl;
 
-      const qs = new URLSearchParams({ conversationId: convId, limit: "35", filter: msgFilter });
+      const qs = new URLSearchParams({
+        conversationId: convId,
+        limit: "35",
+        filter: section === "saved" ? "saved" : msgFilter,
+      });
       if (opts?.incremental && lastSyncIsoRef.current) {
         qs.set("since", lastSyncIsoRef.current);
       } else if (opts?.cursor) {
         qs.set("cursor", opts.cursor);
       }
+
+      const feedEl = feedScrollRef.current;
+      const prevHeight = feedEl ? feedEl.scrollHeight : 0;
+      const prevScrollTop = feedEl ? feedEl.scrollTop : 0;
+      const wasNearBottom = feedEl ? feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight < 90 : true;
 
       try {
         const res = await fetch(`/api/connect/messages?${qs.toString()}`, {
@@ -214,27 +320,44 @@ export default function ConnectWorkspace({
                 (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
               );
             });
+            if (wasNearBottom) scrollToBottomSmooth();
           }
         } else if (opts?.cursor) {
-          setMessages((prev) => [...fetched, ...prev]);
+          setMessages((prev) => {
+            const existingIds = new Set(prev.map((x) => x.id));
+            const uniqueOlder = fetched.filter((x: any) => !existingIds.has(x.id));
+            return [...uniqueOlder, ...prev];
+          });
           setHasMoreHistory(Boolean(json.hasMore));
           setOldestCursor(json.oldestCursor || null);
+          // Preserve exact scroll position after older messages prepend
+          requestAnimationFrame(() => {
+            if (feedScrollRef.current) {
+              const newHeight = feedScrollRef.current.scrollHeight;
+              feedScrollRef.current.scrollTop = prevScrollTop + (newHeight - prevHeight);
+            }
+          });
         } else {
           setMessages(fetched);
           setHasMoreHistory(Boolean(json.hasMore));
           setOldestCursor(json.oldestCursor || null);
+          scrollToBottomSmooth(true);
           const lastId = fetched[fetched.length - 1]?.id;
           void fetch("/api/connect/messages", {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ action: "mark_read", conversationId: convId, lastMessageId: lastId }),
           }).then(() => {
-            setConversations((prev) => prev.map((c) => (c.id === convId ? { ...c, unread_count: 0 } : c)));
+            setConversations((prev) =>
+              prev.map((c) =>
+                c.id === convId ? { ...c, unread_count: 0, marked_unread: false, mention_unread_count: 0 } : c
+              )
+            );
           });
         }
       } catch {}
     },
-    [msgFilter]
+    [msgFilter, section, scrollToBottomSmooth]
   );
 
   useEffect(() => {
@@ -244,31 +367,80 @@ export default function ConnectWorkspace({
   useEffect(() => {
     if (!selectedConvId) return;
     lastSyncIsoRef.current = null;
+    const conv = conversations.find((c) => c.id === selectedConvId);
+    setUnreadWatermarkCount(Number(conv?.unread_count || 0));
+    setThreadSubTab("chat");
     void loadMessages(selectedConvId);
-  }, [selectedConvId, msgFilter, loadMessages]);
+  }, [selectedConvId, msgFilter, section, loadMessages]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Draft recovery in sessionStorage per conversation
+  // Close menus on outside click
+  useEffect(() => {
+    if (!convMenuId) return;
+    const h = () => setConvMenuId(null);
+    window.addEventListener("click", h);
+    return () => window.removeEventListener("click", h);
+  }, [convMenuId]);
+
+  // Restore server/session draft when changing conversations
   useEffect(() => {
     if (!selectedConvId || typeof window === "undefined") return;
-    const savedDraft = sessionStorage.getItem(`aven_connect_draft_${selectedConvId}`) || "";
-    setComposerText(savedDraft);
-  }, [selectedConvId]);
+    const convDraft = conversations.find((c) => c.id === selectedConvId)?.draft_text || "";
+    const localDraft = sessionStorage.getItem(`aven_connect_draft_${selectedConvId}`) || "";
+    setComposerText(localDraft || convDraft);
+  }, [selectedConvId]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Persist composer draft to sessionStorage & debounced backend
   useEffect(() => {
     if (!selectedConvId || typeof window === "undefined") return;
     sessionStorage.setItem(`aven_connect_draft_${selectedConvId}`, composerText);
+    if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+    draftTimerRef.current = setTimeout(() => {
+      void fetch("/api/connect/conversations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "save_draft", conversationId: selectedConvId, draftText: composerText }),
+      }).catch(() => {});
+    }, 1100);
+    return () => {
+      if (draftTimerRef.current) clearTimeout(draftTimerRef.current);
+    };
   }, [composerText, selectedConvId]);
 
-  // Visibility-aware single-flight incremental sync (every 4s while visible)
+  // Resizable panel pointer drag handlers
   useEffect(() => {
-    if (section !== "messages" && section !== "channels" && section !== "announcements") return;
+    const onMove = (e: PointerEvent) => {
+      if (!resizingRef.current) return;
+      const next = Math.min(440, Math.max(220, listWidth + e.movementX));
+      setListWidth(next);
+    };
+    const onUp = () => {
+      if (!resizingRef.current) return;
+      resizingRef.current = false;
+      document.body.style.userSelect = "";
+      void fetch("/api/connect/conversations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "save_layout_prefs", connectPanelWidth: listWidth, connectDetailsOpen: detailsOpen }),
+      }).catch(() => {});
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+  }, [listWidth, detailsOpen]);
+
+  // Adaptive visibility-aware polling (4s visible -> paused hidden)
+  useEffect(() => {
+    if (section !== "messages" && section !== "channels" && section !== "announcements" && section !== "saved") return;
     const interval = setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
       if (selectedConvId) {
         void loadMessages(selectedConvId, { incremental: true });
       }
       void loadConversationsAndDirectory();
-    }, 4000);
+    }, 4500);
     return () => clearInterval(interval);
   }, [section, selectedConvId, loadMessages, loadConversationsAndDirectory]);
 
@@ -278,6 +450,14 @@ export default function ConnectWorkspace({
         .then((r) => (r.ok ? r.json() : null))
         .then((j) => {
           if (j?.files) setFilesVault(j.files);
+        })
+        .catch(() => {});
+    }
+    if (section === "activity") {
+      fetch("/api/connect/conversations?mode=activity", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j) => {
+          if (j?.activities) setActivityFeed(j.activities);
         })
         .catch(() => {});
     }
@@ -296,7 +476,8 @@ export default function ConnectWorkspace({
     textVal: string,
     attachVal: any[],
     mentionIds: string[] = [],
-    erpRefsVal: any[] = []
+    erpRefsVal: any[] = [],
+    parentId?: string
   ) {
     if (!selectedConvId) return;
     try {
@@ -307,7 +488,7 @@ export default function ConnectWorkspace({
           conversationId: selectedConvId,
           clientMsgId,
           bodyText: textVal,
-          parentMessageId: replyTo?.id || undefined,
+          parentMessageId: parentId || undefined,
           attachments: attachVal,
           mentions: mentionIds,
           erpRefs: erpRefsVal,
@@ -326,6 +507,7 @@ export default function ConnectWorkspace({
           if (prev.some((m) => m.id === json.message.id)) return prev;
           return [...prev, json.message];
         });
+        scrollToBottomSmooth();
       }
     } catch {
       setQueuedMsgs((prev) =>
@@ -334,8 +516,7 @@ export default function ConnectWorkspace({
     }
   }
 
-  async function handleSendComposer(e: React.FormEvent) {
-    e.preventDefault();
+  async function submitComposer() {
     const txt = composerText.trim();
     if ((!txt && stagedAttachments.length === 0 && stagedErpRefs.length === 0) || !selectedConvId) return;
 
@@ -343,14 +524,20 @@ export default function ConnectWorkspace({
     const attachCopy = [...stagedAttachments];
     const mentionCopy = [...stagedMentions];
     const erpCopy = [...stagedErpRefs];
-    setQueuedMsgs((prev) => [...prev, { clientMsgId, bodyText: txt || erpCopy[0]?.title || "Shared file", attachments: attachCopy, status: "sending" }]);
+    const parentIdCopy = replyTo?.id;
+
+    setQueuedMsgs((prev) => [
+      ...prev,
+      { clientMsgId, bodyText: txt || erpCopy[0]?.title || attachCopy[0]?.name || "Shared file", attachments: attachCopy, status: "sending" },
+    ]);
     setComposerText("");
     setStagedAttachments([]);
     setStagedMentions([]);
     setStagedErpRefs([]);
     setReplyTo(null);
+    setUnreadWatermarkCount(0);
     if (typeof window !== "undefined") sessionStorage.removeItem(`aven_connect_draft_${selectedConvId}`);
-    await sendMessageWithId(clientMsgId, txt, attachCopy, mentionCopy, erpCopy);
+    await sendMessageWithId(clientMsgId, txt, attachCopy, mentionCopy, erpCopy, parentIdCopy);
   }
 
   async function handleUploadAttachment(file: File) {
@@ -365,9 +552,7 @@ export default function ConnectWorkspace({
         const xhr = new XMLHttpRequest();
         xhr.open("POST", "/api/connect/files");
         xhr.upload.onprogress = (ev) => {
-          if (ev.lengthComputable) {
-            setUploadProgress(Math.round((ev.loaded / ev.total) * 100));
-          }
+          if (ev.lengthComputable) setUploadProgress(Math.round((ev.loaded / ev.total) * 100));
         };
         xhr.onload = () => {
           let parsed: any = {};
@@ -390,7 +575,7 @@ export default function ConnectWorkspace({
           sizeBytes: json.file.sizeBytes,
         },
       ]);
-      notify.success(`Attached "${json.file.name}" securely.`);
+      notify.success(`Attached "${json.file.name}".`);
     } catch (err: any) {
       notify.error(err?.message || "Upload failed.");
     } finally {
@@ -421,62 +606,106 @@ export default function ConnectWorkspace({
     }
   }
 
+  async function handleConvPostAction(action: string, payload: Record<string, any>) {
+    const res = await fetch("/api/connect/conversations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, ...payload }),
+    });
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      notify.error(j.error || "Action failed.");
+      return null;
+    }
+    await loadConversationsAndDirectory();
+    return j;
+  }
+
   async function handleStartConversation(e: React.FormEvent) {
     e.preventDefault();
     if (!newModalType) return;
     if (newModalType === "dm") {
       const uid = selectedMemberIds[0];
       if (!uid) return;
-      const res = await fetch("/api/connect/conversations", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "create_dm", targetUserId: uid }),
-      });
-      const j = await res.json();
-      if (res.ok && j.conversation?.id) {
+      const j = await handleConvPostAction("create_dm", { targetUserId: uid });
+      if (j?.conversation?.id) {
         setNewModalType(null);
         setSelectedMemberIds([]);
-        await loadConversationsAndDirectory();
         setSelectedConvId(j.conversation.id);
         setMobileShowThread(true);
       }
       return;
     }
-
-    const res = await fetch("/api/connect/conversations", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: newModalType === "channel" ? "create_channel" : "create_group",
-        name: newConvName.trim(),
-        memberIds: selectedMemberIds,
-      }),
+    const j = await handleConvPostAction(newModalType === "channel" ? "create_channel" : "create_group", {
+      name: newConvName.trim(),
+      memberIds: selectedMemberIds,
+      category: newModalType === "channel" ? "channel" : newGroupCategory,
     });
-    const j = await res.json();
-    if (res.ok && j.conversation?.id) {
+    if (j?.conversation?.id) {
       setNewModalType(null);
       setNewConvName("");
       setSelectedMemberIds([]);
-      await loadConversationsAndDirectory();
       setSelectedConvId(j.conversation.id);
       setMobileShowThread(true);
-    } else {
-      notify.error(j.error || "Could not create conversation.");
     }
   }
 
-  async function handleMsgAction(msgId: string, action: "pin" | "unpin" | "save" | "unsave" | "delete" | "react" | "edit", extra?: any) {
+  async function handleMsgAction(
+    msgId: string,
+    action: "pin" | "unpin" | "save" | "unsave" | "delete" | "react" | "edit" | "details" | "report",
+    extra?: any
+  ) {
     const res = await fetch("/api/connect/messages", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action, messageId: msgId, ...extra }),
     });
-    if (res.ok && selectedConvId) {
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      notify.error(j.error || "Unable to update message.");
+      return;
+    }
+    if (action === "details") {
+      setDetailsModalData(j.details);
+      return;
+    }
+    if (action === "report") {
+      setReportMsgModal(null);
+      notify.success("Message reported to Security Administrators.");
+      return;
+    }
+    if (selectedConvId) {
       if (action === "edit") {
         setEditingMsgId(null);
         setEditingText("");
       }
       await loadMessages(selectedConvId);
+    }
+  }
+
+  async function handleForwardSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!forwardMsg || !forwardTargetConvId) return;
+    const res = await fetch("/api/connect/messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        conversationId: forwardTargetConvId,
+        clientMsgId: `fwd_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        bodyText: forwardNote.trim(),
+        forwardedFromId: forwardMsg.id,
+      }),
+    });
+    if (res.ok) {
+      notify.success("Message forwarded.");
+      setForwardMsg(null);
+      setForwardNote("");
+      setSelectedConvId(forwardTargetConvId);
+      setMobileShowThread(true);
+      await loadConversationsAndDirectory();
+    } else {
+      const j = await res.json().catch(() => ({}));
+      notify.error(j.error || "Could not forward message.");
     }
   }
 
@@ -517,78 +746,123 @@ export default function ConnectWorkspace({
     }
   }
 
-  const visibleConversations = useMemo(() => {
-    if (section === "announcements") return conversations.filter((c) => c.conv_type === "announcement");
-    if (section === "channels") return conversations.filter((c) => c.conv_type === "channel" || c.conv_type === "group");
-    return conversations;
-  }, [conversations, section]);
+  const filteredConversations = useMemo(() => {
+    let list = [...conversations];
+    if (section === "announcements") list = list.filter((c) => c.conv_type === "announcement");
+    else if (section === "channels") list = list.filter((c) => c.conv_type === "channel" || c.conv_type === "group");
+
+    if (!showHiddenOrArchived) {
+      list = list.filter((c) => !c.is_hidden && !c.is_archived);
+    }
+
+    if (quickFilter === "unread") {
+      list = list.filter((c) => Number(c.unread_count || 0) > 0 || Boolean(c.marked_unread));
+    } else if (quickFilter === "mentions") {
+      list = list.filter((c) => Number(c.mention_unread_count || 0) > 0);
+    } else if (quickFilter === "favorites") {
+      list = list.filter((c) => Boolean(c.is_favorite));
+    } else if (quickFilter === "groups") {
+      list = list.filter((c) => c.conv_type === "group" || c.conv_type === "channel");
+    } else if (quickFilter === "meetings") {
+      list = list.filter((c) => Boolean(c.linked_meeting) || c.group_category === "meeting");
+    }
+    return list;
+  }, [conversations, section, showHiddenOrArchived, quickFilter]);
+
+  const categorizedGroups = useMemo(() => {
+    const favs = filteredConversations.filter((c) => c.is_favorite && !c.is_hidden && !c.is_archived);
+    const favIds = new Set(favs.map((c) => c.id));
+    const rest = filteredConversations.filter((c) => !favIds.has(c.id) && !c.is_hidden && !c.is_archived);
+    const hiddenArch = showHiddenOrArchived
+      ? filteredConversations.filter((c) => c.is_hidden || c.is_archived)
+      : [];
+
+    const announcements = rest.filter((c) => c.conv_type === "announcement");
+    const dms = rest.filter((c) => c.conv_type === "dm");
+    const groups = rest.filter((c) => c.conv_type === "group");
+    const channels = rest.filter((c) => c.conv_type === "channel");
+
+    const sections: Array<{ key: string; title: string; items: any[] }> = [];
+    if (favs.length) sections.push({ key: "fav", title: "Favourites", items: favs });
+    if (announcements.length) sections.push({ key: "ann", title: "Announcements", items: announcements });
+    if (dms.length) sections.push({ key: "dm", title: "Direct Chats", items: dms });
+    if (groups.length) sections.push({ key: "grp", title: "Groups & Departments", items: groups });
+    if (channels.length) sections.push({ key: "ch", title: "Channels", items: channels });
+    if (hiddenArch.length) sections.push({ key: "hid", title: "Hidden & Archived", items: hiddenArch });
+    return sections;
+  }, [filteredConversations, showHiddenOrArchived]);
 
   const totalUnread = useMemo(
     () => conversations.reduce((s, c) => s + Number(c.unread_count || 0), 0),
     [conversations]
   );
 
+  // Thread Files & Photos derived cleanly from loaded thread messages
+  const threadFiles = useMemo(() => {
+    const out: any[] = [];
+    for (const m of messages) {
+      if (m.deleted_at) continue;
+      if (Array.isArray(m.attachments)) {
+        for (const a of m.attachments) out.push({ ...a, sender_name: m.sender_name, created_at: m.created_at });
+      }
+    }
+    return out;
+  }, [messages]);
+
+  const threadPhotos = useMemo(
+    () => threadFiles.filter((f) => String(f.mimeType || "").startsWith("image/")),
+    [threadFiles]
+  );
+
+  const navItems: Array<{ id: ConnectSection; label: string; shortLabel: string; icon: any; badge?: number }> = [
+    { id: "messages", label: "Chats", shortLabel: "Chats", icon: MessageSquare, badge: totalUnread },
+    { id: "channels", label: "Channels & Groups", shortLabel: "Teams", icon: Hash },
+    { id: "announcements", label: "Announcements", shortLabel: "News", icon: Megaphone },
+    ...(canViewCalendar ? [{ id: "calendar" as ConnectSection, label: "aCalendar & Meet", shortLabel: "Calendar", icon: Calendar }] : []),
+    { id: "files", label: "Files Vault", shortLabel: "Files", icon: FolderOpen },
+    { id: "saved", label: "Saved Messages", shortLabel: "Saved", icon: Bookmark },
+    { id: "activity", label: "Activity & Mentions", shortLabel: "Activity", icon: Bell },
+    { id: "requests", label: "Report Requests", shortLabel: "Reports", icon: ClipboardList },
+  ];
+
+  const isChatWorkspace = section === "messages" || section === "channels" || section === "announcements" || section === "saved";
+
+  const presenceDot = (status?: string) => {
+    if (status === "online") return "bg-emerald-500";
+    if (status === "busy" || status === "dnd") return "bg-rose-500";
+    if (status === "away") return "bg-amber-400";
+    return "bg-neutral-400";
+  };
+
   return (
-    <div className="p-2.5 sm:p-4 md:p-5 max-w-[1440px] mx-auto w-full min-w-0 space-y-3">
-      {/* Compact Header & Sub-Navigation */}
-      <div className={`border rounded-[6px] p-2.5 sm:p-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 ${cardCls}`}>
-        <div className="flex items-center gap-2 overflow-x-auto pb-0.5 no-scrollbar">
-          {[
-            { id: "messages", label: `Messages${totalUnread > 0 ? ` (${totalUnread})` : ""}`, icon: MessageSquare },
-            { id: "channels", label: "Channels & Groups", icon: Hash },
-            { id: "announcements", label: "Announcements", icon: Megaphone },
-            ...(canViewCalendar ? [{ id: "calendar", label: "aCalendar & Meet", icon: Calendar }] : []),
-            { id: "files", label: "Files", icon: FolderOpen },
-            { id: "requests", label: "Report Requests", icon: ClipboardList },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const active = section === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                data-testid={`aconnect-tab-${tab.id}`}
-                onClick={() => {
-                  setSection(tab.id as ConnectSection);
-                  setMobileShowThread(false);
-                }}
-                className={`h-[30px] px-2.5 rounded-[5px] border text-[12px] font-medium whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer shrink-0 ${
-                  active
-                    ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] border-[#080808] dark:border-[#FFFFFF]"
-                    : `${subCls} ${mutedCls}`
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
+    <div className="h-[calc(100dvh-56px)] flex flex-col w-full min-w-0 overflow-hidden">
+      {/* Compact Workspace Top Utility Strip */}
+      <div className={`px-2.5 sm:px-3 py-2 border-b flex items-center justify-between gap-1.5 sm:gap-2 shrink-0 ${cardCls}`}>
+        <div className="flex items-center gap-2 min-w-0 shrink-0">
+          <span className="text-[12px] sm:text-[13px] font-semibold tracking-tight whitespace-nowrap">aConnect</span>
+          <span className={`hidden sm:inline text-[11px] ${mutedCls}`}>Enterprise Collaboration &amp; Meetings</span>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           <select
             value={presenceStatus}
             onChange={(e) => {
               const next = e.target.value as any;
               setPresenceStatus(next);
-              void fetch("/api/connect/conversations", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ action: "heartbeat_presence", status: next }),
-              });
+              void handleConvPostAction("heartbeat_presence", { status: next });
             }}
-            className={`h-[30px] px-2 rounded-[5px] border text-[11px] ${inputCls}`}
+            className={`h-[28px] max-w-[92px] sm:max-w-none px-1.5 sm:px-2 rounded-[5px] border text-[11px] ${inputCls}`}
             aria-label="Availability status"
           >
-            <option value="online">Status: Online</option>
-            <option value="busy">Status: Busy</option>
-            <option value="dnd">Status: Do Not Disturb</option>
+            <option value="online">Online</option>
+            <option value="busy">Busy</option>
+            <option value="dnd">Do Not Disturb</option>
           </select>
           {canMessage && (
             <button
               type="button"
               onClick={() => setNewModalType("dm")}
-              className="h-[30px] px-2.5 rounded-[5px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+              className="h-[28px] px-2.5 rounded-[5px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-3.5 h-3.5" /> New Chat
             </button>
@@ -597,787 +871,1463 @@ export default function ConnectWorkspace({
             <button
               type="button"
               onClick={() => setReportDialogOpen(true)}
-              className={`h-[30px] px-2.5 rounded-[5px] border text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${subCls}`}
+              className={`h-[28px] px-2 rounded-[5px] border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${subCls}`}
             >
-              <Share2 className="w-3.5 h-3.5" /> Export &amp; Share
+              <Share2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Export &amp; Share</span>
             </button>
           )}
         </div>
       </div>
 
-      {/* Calendar View */}
-      {section === "calendar" && canViewCalendar && (
-        <LazyCalendarWorkspace theme={theme} currentUser={currentUser} directoryUsers={directoryUsers} />
-      )}
+      {/* Mobile Horizontal Rail */}
+      <div className={`md:hidden px-2 py-1.5 border-b flex items-center gap-1 overflow-x-auto no-scrollbar shrink-0 ${cardCls}`}>
+        {navItems.map((tab) => {
+          const Icon = tab.icon;
+          const active = section === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                setSection(tab.id);
+                setMobileShowThread(false);
+              }}
+              className={`h-[30px] px-2.5 rounded-[5px] border text-[11px] font-medium whitespace-nowrap inline-flex items-center gap-1 cursor-pointer shrink-0 ${
+                active
+                  ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] border-[#080808] dark:border-[#FFFFFF]"
+                  : `${subCls} ${mutedCls}`
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{tab.shortLabel}</span>
+              {Number(tab.badge || 0) > 0 && (
+                <span className="px-1 rounded-full bg-current/15 text-[10px] tabular-nums">{tab.badge}</span>
+              )}
+            </button>
+          );
+        })}
+      </div>
 
-      {/* Files Vault View */}
-      {section === "files" && (
-        <div className={`border rounded-[6px] p-3.5 space-y-3 ${cardCls}`}>
-          <div className="flex items-center justify-between">
-            <h3 className="text-[14px] font-semibold">Authorized Shared Files</h3>
-            <span className={`text-[11px] ${mutedCls}`}>Private per-conversation storage (no public CDN exposure)</span>
-          </div>
-          {filesVault.length === 0 ? (
-            <p className={`text-[12px] ${mutedCls}`}>No shared files in your conversations yet.</p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-[12px]">
-                <thead className={subCls}>
-                  <tr>
-                    <th className="text-left p-2 font-medium">Filename</th>
-                    <th className="text-left p-2 font-medium">Owner</th>
-                    <th className="text-right p-2 font-medium">Size</th>
-                    <th className="text-right p-2 font-medium">Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filesVault.map((f) => (
-                    <tr key={f.id} className="border-t border-[#DADADA] dark:border-[#363636]">
-                      <td className="p-2 font-medium">{f.safe_name}</td>
-                      <td className={`p-2 ${mutedCls}`}>{f.owner_name}</td>
-                      <td className="p-2 text-right tabular-nums">{Math.max(1, Math.round(Number(f.size_bytes) / 1024))} KB</td>
-                      <td className="p-2 text-right space-x-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openFilePreview({ fileId: f.id, name: f.safe_name, mimeType: f.mime_type })}
-                          className={`h-[26px] px-2 rounded border text-[11px] inline-flex items-center gap-1 cursor-pointer ${subCls}`}
-                        >
-                          <Eye className="w-3 h-3" /> Preview
-                        </button>
-                        <a
-                          href={`/api/connect/files/${encodeURIComponent(f.id)}`}
-                          className={`h-[26px] px-2 rounded border text-[11px] inline-flex items-center gap-1 ${subCls}`}
-                        >
-                          <Download className="w-3 h-3" /> Download
-                        </a>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Report Requests Workflow */}
-      {section === "requests" && (
-        <div className={`border rounded-[6px] p-3.5 space-y-3 ${cardCls}`}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-[14px] font-semibold">Management Report Requests</h3>
-              <p className={`text-[11px] ${mutedCls}`}>
-                Request module reports from assigned employees without granting elevated permissions.
-              </p>
-            </div>
-            {canRequestReports && (
+      {/* Main 5-Zone Workspace Body */}
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        {/* Zone 2: Desktop Vertical Internal Rail */}
+        <nav
+          aria-label="aConnect navigation"
+          className={`hidden md:flex flex-col items-center w-[68px] shrink-0 border-r py-2 px-1 gap-1 overflow-y-auto ${cardCls}`}
+        >
+          {navItems.map((tab) => {
+            const Icon = tab.icon;
+            const active = section === tab.id;
+            return (
               <button
+                key={tab.id}
                 type="button"
-                data-testid="new-report-request-btn"
-                onClick={() => setNewReqOpen((v) => !v)}
-                className="h-[30px] px-3 rounded-[5px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                data-testid={`aconnect-tab-${tab.id}`}
+                onClick={() => {
+                  setSection(tab.id);
+                  setMobileShowThread(false);
+                }}
+                title={tab.label}
+                className={`relative w-full py-2 px-1 rounded-[6px] flex flex-col items-center gap-1 text-[10px] font-medium transition-colors cursor-pointer ${
+                  active
+                    ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808]"
+                    : `${mutedCls} hover:bg-black/[0.04] dark:hover:bg-white/[0.05]`
+                }`}
               >
-                <Plus className="w-3.5 h-3.5" /> Request Report
+                <Icon className="w-4 h-4" />
+                <span className="truncate w-full text-center leading-tight">{tab.shortLabel}</span>
+                {Number(tab.badge || 0) > 0 && (
+                  <span className="absolute top-1 right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] border border-white/20 dark:border-black/20 text-[9px] font-bold flex items-center justify-center tabular-nums">
+                    {tab.badge}
+                  </span>
+                )}
               </button>
-            )}
-          </div>
+            );
+          })}
+        </nav>
 
-          {newReqOpen && canRequestReports && (
-            <form onSubmit={handleCreateReportRequest} className={`p-3 rounded-[6px] border space-y-2.5 ${subCls}`}>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[12px]">
-                <input type="text" required value={reqTitle} onChange={(e) => setReqTitle(e.target.value)} placeholder="Report Request Title *" className={`h-8 px-2.5 rounded border ${inputCls}`} />
-                <select value={reqModule} onChange={(e) => setReqModule(e.target.value as any)} className={`h-8 px-2 rounded border ${inputCls}`}>
-                  <option value="finance">aFinance</option>
-                  <option value="quotations">aQuote</option>
-                  <option value="purchase_orders">aPurchase</option>
-                  <option value="expenses">aExpense</option>
-                </select>
-                <select value={reqAssigneeId} onChange={(e) => setReqAssigneeId(e.target.value)} required className={`h-8 px-2 rounded border ${inputCls}`}>
-                  <option value="">Assign Employee *</option>
-                  {directoryUsers.map((u) => (
-                    <option key={u.id} value={u.id}>{u.name} ({u.role})</option>
-                  ))}
-                </select>
-                <input type="date" value={reqDueDate} onChange={(e) => setReqDueDate(e.target.value)} className={`h-8 px-2 rounded border ${inputCls}`} />
-              </div>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input type="text" value={reqType} onChange={(e) => setReqType(e.target.value)} placeholder="Report Type (e.g. order_register, quotation_register)" className={`sm:w-56 h-8 px-2.5 rounded border text-[12px] ${inputCls}`} />
-                <input type="text" value={reqInstructions} onChange={(e) => setReqInstructions(e.target.value)} placeholder="Instructions & period..." className={`flex-1 h-8 px-2.5 rounded border text-[12px] ${inputCls}`} />
-                <select value={reqPriority} onChange={(e) => setReqPriority(e.target.value as any)} className={`h-8 px-2 rounded border text-[12px] ${inputCls}`}>
-                  <option value="Normal">Normal</option>
-                  <option value="High">High</option>
-                  <option value="Low">Low</option>
-                </select>
-                <button type="submit" className="h-8 px-3 rounded bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium cursor-pointer">
-                  Assign
-                </button>
-              </div>
-            </form>
-          )}
-
-          <div className="space-y-2">
-            {reportRequests.length === 0 ? (
-              <p className={`text-[12px] ${mutedCls}`}>No report requests assigned or created.</p>
-            ) : (
-              reportRequests.map((rq) => (
-                <div key={rq.id} className={`p-3 rounded-[6px] border flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${subCls}`}>
-                  <div className="min-w-0 text-[12px]">
-                    <div className="flex items-center gap-2 font-semibold">
-                      <span>{rq.title}</span>
-                      <span className={`text-[10px] px-1.5 py-0.5 rounded border ${cardCls}`}>{rq.status}</span>
-                      <span className={`text-[10px] ${mutedCls}`}>{rq.module} · {rq.report_type}</span>
-                    </div>
-                    <div className={`text-[11px] ${mutedCls}`}>
-                      Requested by {rq.requester_name} · Assigned to {rq.assignee_name}
-                      {rq.due_date ? ` · Due ${String(rq.due_date).slice(0, 10)}` : ""}
-                    </div>
-                    {rq.instructions && <p className="text-[11px] mt-1">{rq.instructions}</p>}
-                    {rq.status === "Changes Requested" && rq.review_notes && (
-                      <p className="text-[11px] mt-1 text-amber-500">Review Notes: {rq.review_notes}</p>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    {onNavigateModule && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onNavigateModule(
-                            rq.module === "finance"
-                              ? "finance"
-                              : rq.module === "quotations"
-                              ? "quotation"
-                              : rq.module === "purchase_orders"
-                              ? "purchase_orders"
-                              : "staff_portal"
-                          )
-                        }
-                        className={`h-[28px] px-2 rounded border text-[11px] inline-flex items-center gap-1 cursor-pointer ${cardCls}`}
-                      >
-                        <ExternalLink className="w-3 h-3" /> Open Module
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const r = await fetch(`/api/reports/requests?mode=audit&requestId=${encodeURIComponent(rq.id)}`, { cache: "no-store" });
-                        const j = await r.json().catch(() => ({}));
-                        if (r.ok) setRequestAuditLogs({ requestId: rq.id, logs: j.logs || [] });
-                      }}
-                      className={`h-[28px] px-2 rounded border text-[11px] inline-flex items-center gap-1 cursor-pointer ${cardCls}`}
-                    >
-                      <History className="w-3 h-3" /> History
-                    </button>
-                    {rq.assignee_id === currentUser.id && rq.status === "Assigned" && (
-                      <button
-                        type="button"
-                        onClick={() => void handleRequestDecision(rq.id, "accept_work")}
-                        className="h-[28px] px-2.5 rounded bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[11px] cursor-pointer"
-                      >
-                        Start Work
-                      </button>
-                    )}
-                    {rq.requester_id === currentUser.id && rq.status === "Submitted" && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => void handleRequestDecision(rq.id, "complete")}
-                          className="h-[28px] px-2.5 rounded bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[11px] cursor-pointer"
-                        >
-                          Accept Complete
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleRequestDecision(rq.id, "request_changes")}
-                          className={`h-[28px] px-2 rounded border text-[11px] cursor-pointer ${cardCls}`}
-                        >
-                          Return
-                        </button>
-                      </>
-                    )}
-                    {(rq.requester_id === currentUser.id || canRequestReports) && !["Completed", "Cancelled"].includes(rq.status) && (
-                      <button
-                        type="button"
-                        onClick={() => void handleRequestDecision(rq.id, "cancel")}
-                        className="h-[28px] px-2 rounded border border-rose-500/40 text-rose-500 text-[11px] cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))
-            )}
+        {/* Calendar Workspace */}
+        {section === "calendar" && canViewCalendar && (
+          <div className="flex-1 overflow-y-auto p-3 sm:p-4 min-w-0">
+            <LazyCalendarWorkspace theme={theme} currentUser={currentUser} directoryUsers={directoryUsers} />
           </div>
-          {requestAuditLogs && (
-            <div className={`p-3 rounded border space-y-1.5 text-[11px] ${subCls}`}>
-              <div className="flex items-center justify-between">
-                <span className="font-semibold">Request Audit History ({requestAuditLogs.requestId})</span>
-                <button type="button" onClick={() => setRequestAuditLogs(null)} className="underline cursor-pointer">Close</button>
+        )}
+
+        {/* Files Vault View */}
+        {section === "files" && (
+          <div className="flex-1 overflow-y-auto p-3 sm:p-4 min-w-0">
+            <div className={`border rounded-[6px] p-3.5 space-y-3 ${cardCls}`}>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-[14px] font-semibold">Authorized Shared Files</h3>
+                <span className={`text-[11px] ${mutedCls}`}>Private per-conversation storage (no public CDN exposure)</span>
               </div>
-              {requestAuditLogs.logs.length === 0 ? (
-                <p className={mutedCls}>No audit entries yet.</p>
+              {filesVault.length === 0 ? (
+                <p className={`text-[12px] ${mutedCls}`}>No shared files in your conversations yet.</p>
               ) : (
-                requestAuditLogs.logs.map((l) => (
-                  <div key={l.id} className="flex justify-between gap-2">
-                    <span>{l.action} · {l.actor_name}</span>
-                    <span className={mutedCls}>{new Date(l.created_at).toLocaleString("en-IN")}</span>
-                  </div>
-                ))
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Messaging / Channels / Announcements 2-Pane Split (Single-Pane Responsive on Mobile) */}
-      {(section === "messages" || section === "channels" || section === "announcements") && (
-        <div className={`border rounded-[6px] overflow-hidden grid grid-cols-1 md:grid-cols-12 min-h-[520px] max-h-[calc(100dvh-210px)] ${cardCls}`}>
-          {/* Conversation List Pane */}
-          <div
-            ref={listScrollRef}
-            className={`${mobileShowThread ? "hidden md:flex" : "flex"} md:col-span-4 lg:col-span-3 flex-col border-r border-[#DADADA] dark:border-[#363636] min-h-0`}
-          >
-            <div className="p-2.5 border-b border-[#DADADA] dark:border-[#363636] space-y-2">
-              <div className="relative">
-                <Search className={`w-3.5 h-3.5 absolute left-2.5 top-2.5 ${mutedCls}`} />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => {
-                    const q = e.target.value;
-                    setSearchQuery(q);
-                    if (q.trim().length >= 2) {
-                      fetch(`/api/connect/conversations?mode=search&q=${encodeURIComponent(q.trim())}`)
-                        .then((r) => (r.ok ? r.json() : null))
-                        .then((j) => setSearchResults(j?.results || []))
-                        .catch(() => {});
-                    } else {
-                      setSearchResults(null);
-                    }
-                  }}
-                  placeholder="Search messages or people..."
-                  className={`w-full h-8 pl-8 pr-2.5 rounded-[5px] border text-[12px] ${inputCls}`}
-                />
-              </div>
-              {canMessage && (
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setNewModalType("group")}
-                    className={`flex-1 h-[28px] px-2 rounded border text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer ${subCls}`}
-                  >
-                    <Users className="w-3 h-3" /> New Group
-                  </button>
-                  {canCreateChannels && (
-                    <button
-                      type="button"
-                      onClick={() => setNewModalType("channel")}
-                      className={`flex-1 h-[28px] px-2 rounded border text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer ${subCls}`}
-                    >
-                      <Hash className="w-3 h-3" /> New Channel
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="flex-1 overflow-y-auto divide-y divide-[#DADADA]/60 dark:divide-[#363636]/60">
-              {searchResults ? (
-                <div className="p-2 space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className={mutedCls}>Search Results ({searchResults.length})</span>
-                    <button type="button" onClick={() => { setSearchQuery(""); setSearchResults(null); }} className="underline cursor-pointer">Clear</button>
-                  </div>
-                  {searchResults.map((sr) => (
-                    <button
-                      key={sr.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedConvId(sr.conversation_id);
-                        setMobileShowThread(true);
-                        setSearchResults(null);
-                      }}
-                      className={`w-full text-left p-2 rounded border text-[12px] cursor-pointer ${subCls}`}
-                    >
-                      <div className="font-semibold text-[11px]">{sr.conversation_name} · {sr.sender_name}</div>
-                      <p className={`text-[11px] truncate ${mutedCls}`}>{sr.body_text}</p>
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                visibleConversations.map((c) => {
-                  const active = c.id === selectedConvId;
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      data-testid={`connect-conv-${c.id}`}
-                      onClick={() => {
-                        if (listScrollRef.current) savedListScrollTopRef.current = listScrollRef.current.scrollTop;
-                        setSelectedConvId(c.id);
-                        setMobileShowThread(true);
-                      }}
-                      className={`w-full text-left p-2.5 min-h-[54px] transition-colors cursor-pointer ${
-                        active ? subCls : "hover:bg-black/[0.03] dark:hover:bg-white/[0.04]"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[13px] font-medium truncate">{getConvTitle(c)}</span>
-                        {Number(c.unread_count || 0) > 0 && (
-                          <span className="px-1.5 py-0.5 rounded-full bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[10px] font-semibold tabular-nums">
-                            {c.unread_count}
-                          </span>
-                        )}
-                      </div>
-                      <p className={`text-[11px] truncate mt-0.5 ${mutedCls}`}>
-                        {c.last_message_preview || (c.conv_type === "announcement" ? "Company Announcements" : "Start a conversation")}
-                      </p>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </div>
-
-          {/* Active Thread & Composer Pane */}
-          <div className={`${mobileShowThread ? "flex" : "hidden md:flex"} md:col-span-8 lg:col-span-9 flex-col min-h-0`}>
-            {selectedConv ? (
-              <>
-                {/* Thread Header */}
-                <div className="px-3 py-2 border-b border-[#DADADA] dark:border-[#363636] flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMobileShowThread(false);
-                        setTimeout(() => {
-                          if (listScrollRef.current) listScrollRef.current.scrollTop = savedListScrollTopRef.current;
-                        }, 20);
-                      }}
-                      className="md:hidden min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded border border-[#DADADA] dark:border-[#363636] cursor-pointer"
-                      aria-label="Back to conversations"
-                    >
-                      <ArrowLeft className="w-4 h-4" />
-                    </button>
-                    <div className="min-w-0">
-                      <h3 className="text-[14px] font-semibold truncate">{getConvTitle(selectedConv)}</h3>
-                      <p className={`text-[11px] truncate ${mutedCls}`}>
-                        {selectedConv.conv_type === "announcement"
-                          ? "Company-wide announcements"
-                          : `${selectedConv.participants?.length || 1} participant(s)`}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    {(["all", "pinned", "saved"] as const).map((f) => (
-                      <button
-                        key={f}
-                        type="button"
-                        onClick={() => setMsgFilter(f)}
-                        className={`h-[26px] px-2 rounded border text-[11px] capitalize cursor-pointer ${
-                          msgFilter === f ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808]" : subCls
-                        }`}
-                      >
-                        {f}
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void fetch("/api/connect/conversations", {
-                          method: "POST",
-                          headers: { "Content-Type": "application/json" },
-                          body: JSON.stringify({
-                            action: "mute_conversation",
-                            conversationId: selectedConv.id,
-                            muted: !selectedConv.muted_until,
-                          }),
-                        }).then(loadConversationsAndDirectory)
-                      }
-                      className={`h-[26px] px-2 rounded border text-[11px] inline-flex items-center gap-1 cursor-pointer ${subCls}`}
-                      title="Mute / Unmute"
-                    >
-                      <BellOff className="w-3 h-3" />
-                    </button>
-                    {(selectedConv.conv_type === "group" || selectedConv.conv_type === "channel") && (
-                      <button
-                        type="button"
-                        data-testid="group-members-btn"
-                        onClick={() => {
-                          setRenameGroupVal(selectedConv.name || "");
-                          setManageMembersOpen(true);
-                        }}
-                        className={`h-[26px] px-2 rounded border text-[11px] inline-flex items-center gap-1 cursor-pointer ${subCls}`}
-                        title="Manage Group / Members"
-                      >
-                        <UserPlus className="w-3 h-3" /> Members
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Messages Feed */}
-                <div className="flex-1 overflow-y-auto p-3 space-y-2.5 min-h-0">
-                  {hasMoreHistory && oldestCursor && (
-                    <div className="text-center">
-                      <button
-                        type="button"
-                        onClick={() => void loadMessages(selectedConv.id, { cursor: oldestCursor })}
-                        className={`h-[28px] px-3 rounded border text-[11px] cursor-pointer ${subCls}`}
-                      >
-                        Load Older Messages
-                      </button>
-                    </div>
-                  )}
-
-                  {messages.map((m) => {
-                    const isMine = m.sender_id === currentUser.id;
-                    const parentMsg = m.parent_message_id ? messages.find((x) => x.id === m.parent_message_id) : null;
-                    return (
-                      <div
-                        key={m.id}
-                        className={`p-2.5 rounded-[6px] border space-y-1 ${
-                          m.is_pinned ? "border-[#080808] dark:border-[#FFFFFF]" : "border-[#DADADA] dark:border-[#363636]"
-                        } ${isMine ? subCls : ""}`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 text-[11px]">
-                            <span className="font-semibold text-[12px]">{m.sender_name}</span>
-                            <span className={mutedCls}>
-                              {new Date(m.created_at).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}
-                              {m.edited_at ? " · edited" : ""}
-                            </span>
-                            {m.is_pinned && <Pin className="w-3 h-3" />}
-                          </div>
-                          {!m.deleted_at && (
-                            <div className="flex items-center gap-1 text-[11px]">
-                              <button type="button" onClick={() => setReplyTo(m)} className={`p-1 hover:underline cursor-pointer ${mutedCls}`} title="Reply">
-                                <Reply className="w-3 h-3" />
-                              </button>
-                              {isMine && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingMsgId(m.id);
-                                    setEditingText(m.body_text || "");
-                                  }}
-                                  className={`p-1 cursor-pointer ${mutedCls}`}
-                                  title="Edit"
-                                >
-                                  <Edit2 className="w-3 h-3" />
-                                </button>
-                              )}
-                              <button type="button" onClick={() => void handleMsgAction(m.id, m.is_pinned ? "unpin" : "pin")} className={`p-1 cursor-pointer ${mutedCls}`} title="Pin">
-                                <Pin className="w-3 h-3" />
-                              </button>
-                              <button type="button" onClick={() => void handleMsgAction(m.id, m.is_saved ? "unsave" : "save")} className={`p-1 cursor-pointer ${mutedCls}`} title="Save">
-                                <Star className={`w-3 h-3 ${m.is_saved ? "fill-current" : ""}`} />
-                              </button>
-                              {["👍", "✅", "👀", "⚡"].map((emo) => (
-                                <button key={emo} type="button" onClick={() => void handleMsgAction(m.id, "react", { emoji: emo })} className={`px-0.5 cursor-pointer ${mutedCls}`}>
-                                  {emo}
-                                </button>
-                              ))}
-                              {isMine && (
-                                <button type="button" onClick={() => void handleMsgAction(m.id, "delete")} className="p-1 text-rose-500 cursor-pointer" title="Delete">
-                                  <Trash2 className="w-3 h-3" />
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-
-                        {parentMsg && (
-                          <div className={`px-2 py-1 rounded border-l-2 border-[#080808] dark:border-[#FFFFFF] text-[11px] truncate ${mutedCls}`}>
-                            Reply to {parentMsg.sender_name}: {parentMsg.body_text}
-                          </div>
-                        )}
-
-                        {editingMsgId === m.id ? (
-                          <div className="flex items-center gap-1.5 pt-1">
-                            <input
-                              type="text"
-                              value={editingText}
-                              onChange={(e) => setEditingText(e.target.value)}
-                              className={`flex-1 h-7 px-2 rounded border text-[12px] ${inputCls}`}
-                            />
+                <div className="overflow-x-auto">
+                  <table className="w-full text-[12px]">
+                    <thead className={subCls}>
+                      <tr>
+                        <th className="text-left p-2 font-medium">Filename</th>
+                        <th className="text-left p-2 font-medium">Conversation</th>
+                        <th className="text-left p-2 font-medium">Owner</th>
+                        <th className="text-right p-2 font-medium">Size</th>
+                        <th className="text-right p-2 font-medium">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filesVault.map((f) => (
+                        <tr key={f.id} className="border-t border-[#DADADA] dark:border-[#363636]">
+                          <td className="p-2 font-medium">{f.safe_name}</td>
+                          <td className={`p-2 ${mutedCls}`}>{f.conversation_name || "Direct Upload"}</td>
+                          <td className={`p-2 ${mutedCls}`}>{f.owner_name}</td>
+                          <td className="p-2 text-right tabular-nums">{Math.max(1, Math.round(Number(f.size_bytes) / 1024))} KB</td>
+                          <td className="p-2 text-right space-x-1.5">
                             <button
                               type="button"
-                              onClick={() => void handleMsgAction(m.id, "edit", { bodyText: editingText })}
-                              className="h-7 px-2 rounded bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[11px] cursor-pointer"
+                              onClick={() => openFilePreview({ fileId: f.id, name: f.safe_name, mimeType: f.mime_type })}
+                              className={`h-[26px] px-2 rounded border text-[11px] inline-flex items-center gap-1 cursor-pointer ${subCls}`}
                             >
-                              Save
+                              <Eye className="w-3 h-3" /> Preview
                             </button>
-                            <button type="button" onClick={() => setEditingMsgId(null)} className={`h-7 px-2 rounded border text-[11px] cursor-pointer ${cardCls}`}>
-                              Cancel
-                            </button>
-                          </div>
-                        ) : (
-                          <p className="text-[13px] whitespace-pre-wrap break-words">{m.body_text}</p>
-                        )}
+                            <a
+                              href={`/api/connect/files/${encodeURIComponent(f.id)}`}
+                              className={`h-[26px] px-2 rounded border text-[11px] inline-flex items-center gap-1 ${subCls}`}
+                            >
+                              <Download className="w-3 h-3" /> Download
+                            </a>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
-                        {/* Private Attachments */}
-                        {Array.isArray(m.attachments) && m.attachments.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5 pt-1">
-                            {m.attachments.map((att: any) => (
-                              <div key={att.fileId} className={`px-2 py-1 rounded border text-[11px] flex items-center gap-1.5 ${cardCls}`}>
-                                <FileText className="w-3.5 h-3.5" />
-                                <span className="truncate max-w-[180px]">{att.name}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => openFilePreview({ fileId: att.fileId, name: att.name, mimeType: att.mimeType })}
-                                  className="underline cursor-pointer"
-                                >
-                                  Preview
-                                </button>
-                                <a href={`/api/connect/files/${encodeURIComponent(att.fileId)}`} className="underline">
-                                  Download
-                                </a>
-                              </div>
-                            ))}
-                          </div>
-                        )}
+        {/* Activity & Mentions Feed */}
+        {section === "activity" && (
+          <div className="flex-1 overflow-y-auto p-3 sm:p-4 min-w-0">
+            <div className={`border rounded-[6px] p-3.5 space-y-3 ${cardCls}`}>
+              <div className="flex items-center justify-between">
+                <h3 className="text-[14px] font-semibold">Activity, Mentions &amp; Announcements</h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    fetch("/api/connect/conversations?mode=activity", { cache: "no-store" })
+                      .then((r) => (r.ok ? r.json() : null))
+                      .then((j) => {
+                        if (j?.activities) setActivityFeed(j.activities);
+                      });
+                  }}
+                  className={`h-[26px] px-2 rounded border text-[11px] inline-flex items-center gap-1 cursor-pointer ${subCls}`}
+                >
+                  <RefreshCw className="w-3 h-3" /> Refresh
+                </button>
+              </div>
+              {activityFeed.length === 0 ? (
+                <p className={`text-[12px] ${mutedCls}`}>All caught up. Mentions and announcements appear here.</p>
+              ) : (
+                <div className="space-y-2">
+                  {activityFeed.map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      onClick={() => {
+                        setSection("messages");
+                        setSelectedConvId(a.conversation_id);
+                        setMobileShowThread(true);
+                      }}
+                      className={`w-full text-left p-2.5 rounded-[6px] border flex items-center justify-between gap-2 cursor-pointer ${subCls}`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[12px] font-semibold truncate">
+                          {a.sender_name} · {a.conversation_name}
+                        </div>
+                        <p className={`text-[11px] truncate ${mutedCls}`}>{a.body_text}</p>
+                      </div>
+                      <span className={`text-[10px] shrink-0 ${mutedCls}`}>
+                        {new Date(a.created_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" })}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
-                        {/* Shared ERP Report/Record Links */}
-                        {Array.isArray(m.erp_refs) && m.erp_refs.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5 pt-1">
-                            {m.erp_refs.map((ref: any, idx: number) => (
-                              <div key={idx} className={`px-2.5 py-1.5 rounded border text-[11px] flex items-center gap-2 ${cardCls}`}>
-                                <Lock className="w-3 h-3" />
-                                <span>
-                                  <strong>{ref.title || ref.module}</strong>
-                                  {ref.subtitle ? ` · ${ref.subtitle}` : ""}
-                                  {ref.confidentiality ? ` (${ref.confidentiality})` : ""}
-                                </span>
-                                {ref.fileId && (
-                                  <button
-                                    type="button"
-                                    onClick={() => openFilePreview({ fileId: ref.fileId, name: `${ref.reportRef || "report"}.pdf`, mimeType: "application/pdf" })}
-                                    className="underline cursor-pointer font-medium"
-                                  >
-                                    Open PDF
-                                  </button>
-                                )}
-                                {!ref.fileId && ref.module && onNavigateModule && (
-                                  <button
-                                    type="button"
-                                    onClick={() => onNavigateModule(ref.module)}
-                                    className="underline cursor-pointer font-medium"
-                                  >
-                                    Open Record
-                                  </button>
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                        )}
+        {/* Report Requests Workflow */}
+        {section === "requests" && (
+          <div className="flex-1 overflow-y-auto p-3 sm:p-4 min-w-0">
+            <div className={`border rounded-[6px] p-3.5 space-y-3 ${cardCls}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-[14px] font-semibold">Management Report Requests</h3>
+                  <p className={`text-[11px] ${mutedCls}`}>
+                    Request module reports from assigned employees without granting elevated permissions.
+                  </p>
+                </div>
+                {canRequestReports && (
+                  <button
+                    type="button"
+                    data-testid="new-report-request-btn"
+                    onClick={() => setNewReqOpen((v) => !v)}
+                    className="h-[30px] px-3 rounded-[5px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Request Report
+                  </button>
+                )}
+              </div>
 
-                        {/* Emoji Reactions */}
-                        {m.reactions && Object.keys(m.reactions).length > 0 && (
-                          <div className="flex flex-wrap gap-1 pt-0.5">
-                            {Object.entries(m.reactions).map(([em, users]: [string, any]) => (
-                              <button
-                                key={em}
-                                type="button"
-                                onClick={() => void handleMsgAction(m.id, "react", { emoji: em })}
-                                className={`px-1.5 py-0.5 rounded border text-[10px] cursor-pointer ${subCls}`}
-                              >
-                                {em} {Array.isArray(users) ? users.length : 1}
-                              </button>
-                            ))}
-                          </div>
+              {newReqOpen && canRequestReports && (
+                <form onSubmit={handleCreateReportRequest} className={`p-3 rounded-[6px] border space-y-2.5 ${subCls}`}>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[12px]">
+                    <input type="text" required value={reqTitle} onChange={(e) => setReqTitle(e.target.value)} placeholder="Report Request Title *" className={`h-8 px-2.5 rounded border ${inputCls}`} />
+                    <select value={reqModule} onChange={(e) => setReqModule(e.target.value as any)} className={`h-8 px-2 rounded border ${inputCls}`}>
+                      <option value="finance">aFinance</option>
+                      <option value="quotations">aQuote</option>
+                      <option value="purchase_orders">aPurchase</option>
+                      <option value="expenses">aExpense</option>
+                    </select>
+                    <select value={reqAssigneeId} onChange={(e) => setReqAssigneeId(e.target.value)} required className={`h-8 px-2 rounded border ${inputCls}`}>
+                      <option value="">Assign Employee *</option>
+                      {directoryUsers.map((u) => (
+                        <option key={u.id} value={u.id}>{u.name} ({u.role})</option>
+                      ))}
+                    </select>
+                    <input type="date" value={reqDueDate} onChange={(e) => setReqDueDate(e.target.value)} className={`h-8 px-2 rounded border ${inputCls}`} />
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input type="text" value={reqType} onChange={(e) => setReqType(e.target.value)} placeholder="Report Type (e.g. order_register)" className={`sm:w-56 h-8 px-2.5 rounded border text-[12px] ${inputCls}`} />
+                    <input type="text" value={reqInstructions} onChange={(e) => setReqInstructions(e.target.value)} placeholder="Instructions & period..." className={`flex-1 h-8 px-2.5 rounded border text-[12px] ${inputCls}`} />
+                    <select value={reqPriority} onChange={(e) => setReqPriority(e.target.value as any)} className={`h-8 px-2 rounded border text-[12px] ${inputCls}`}>
+                      <option value="Normal">Normal</option>
+                      <option value="High">High</option>
+                      <option value="Low">Low</option>
+                    </select>
+                    <button type="submit" className="h-8 px-3 rounded bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium cursor-pointer">
+                      Assign
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="space-y-2">
+                {reportRequests.length === 0 ? (
+                  <p className={`text-[12px] ${mutedCls}`}>No report requests assigned or created.</p>
+                ) : (
+                  reportRequests.map((rq) => (
+                    <div key={rq.id} className={`p-3 rounded-[6px] border flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${subCls}`}>
+                      <div className="min-w-0 text-[12px]">
+                        <div className="flex items-center gap-2 font-semibold">
+                          <span>{rq.title}</span>
+                          <span className={`text-[10px] px-1.5 py-0.5 rounded border ${cardCls}`}>{rq.status}</span>
+                          <span className={`text-[10px] ${mutedCls}`}>{rq.module} · {rq.report_type}</span>
+                        </div>
+                        <div className={`text-[11px] ${mutedCls}`}>
+                          Requested by {rq.requester_name} · Assigned to {rq.assignee_name}
+                          {rq.due_date ? ` · Due ${String(rq.due_date).slice(0, 10)}` : ""}
+                        </div>
+                        {rq.instructions && <p className="text-[11px] mt-1">{rq.instructions}</p>}
+                        {rq.status === "Changes Requested" && rq.review_notes && (
+                          <p className="text-[11px] mt-1 text-amber-500">Review Notes: {rq.review_notes}</p>
                         )}
                       </div>
-                    );
-                  })}
-
-                  {/* Optimistic & Failed Retries */}
-                  {queuedMsgs.map((q) => (
-                    <div key={q.clientMsgId} className={`p-2 rounded border text-[12px] flex items-center justify-between gap-2 ${subCls}`}>
-                      <span className="truncate">{q.bodyText}</span>
-                      {q.status === "sending" ? (
-                        <span className={`text-[11px] inline-flex items-center gap-1 ${mutedCls}`}><Loader2 className="w-3 h-3 animate-spin" /> Sending</span>
-                      ) : (
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {onNavigateModule && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onNavigateModule(
+                                rq.module === "finance"
+                                  ? "finance"
+                                  : rq.module === "quotations"
+                                  ? "quotation"
+                                  : rq.module === "purchase_orders"
+                                  ? "purchase_orders"
+                                  : "staff_portal"
+                              )
+                            }
+                            className={`h-[28px] px-2 rounded border text-[11px] inline-flex items-center gap-1 cursor-pointer ${cardCls}`}
+                          >
+                            <ExternalLink className="w-3 h-3" /> Open Module
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => {
-                            setQueuedMsgs((prev) => prev.map((x) => (x.clientMsgId === q.clientMsgId ? { ...x, status: "sending" } : x)));
-                            void sendMessageWithId(q.clientMsgId, q.bodyText, q.attachments);
+                          onClick={async () => {
+                            const r = await fetch(`/api/reports/requests?mode=audit&requestId=${encodeURIComponent(rq.id)}`, { cache: "no-store" });
+                            const j = await r.json().catch(() => ({}));
+                            if (r.ok) setRequestAuditLogs({ requestId: rq.id, logs: j.logs || [] });
                           }}
-                          className="text-[11px] text-rose-500 underline inline-flex items-center gap-1 cursor-pointer"
+                          className={`h-[28px] px-2 rounded border text-[11px] inline-flex items-center gap-1 cursor-pointer ${cardCls}`}
                         >
-                          <RotateCcw className="w-3 h-3" /> Retry
+                          <History className="w-3 h-3" /> History
+                        </button>
+                        {rq.assignee_id === currentUser.id && rq.status === "Assigned" && (
+                          <button
+                            type="button"
+                            onClick={() => void handleRequestDecision(rq.id, "accept_work")}
+                            className="h-[28px] px-2.5 rounded bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[11px] cursor-pointer"
+                          >
+                            Start Work
+                          </button>
+                        )}
+                        {rq.requester_id === currentUser.id && rq.status === "Submitted" && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void handleRequestDecision(rq.id, "complete")}
+                              className="h-[28px] px-2.5 rounded bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[11px] cursor-pointer"
+                            >
+                              Accept Complete
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleRequestDecision(rq.id, "request_changes")}
+                              className={`h-[28px] px-2 rounded border text-[11px] cursor-pointer ${cardCls}`}
+                            >
+                              Return
+                            </button>
+                          </>
+                        )}
+                        {(rq.requester_id === currentUser.id || canRequestReports) && !["Completed", "Cancelled"].includes(rq.status) && (
+                          <button
+                            type="button"
+                            onClick={() => void handleRequestDecision(rq.id, "cancel")}
+                            className="h-[28px] px-2 rounded border border-rose-500/40 text-rose-500 text-[11px] cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {requestAuditLogs && (
+                <div className={`p-3 rounded border space-y-1.5 text-[11px] ${subCls}`}>
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold">Request Audit History ({requestAuditLogs.requestId})</span>
+                    <button type="button" onClick={() => setRequestAuditLogs(null)} className="underline cursor-pointer">Close</button>
+                  </div>
+                  {requestAuditLogs.logs.length === 0 ? (
+                    <p className={mutedCls}>No audit entries yet.</p>
+                  ) : (
+                    requestAuditLogs.logs.map((l) => (
+                      <div key={l.id} className="flex justify-between gap-2">
+                        <span>{l.action} · {l.actor_name}</span>
+                        <span className={mutedCls}>{new Date(l.created_at).toLocaleString("en-IN")}</span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Zone 3 + Zone 4 + Zone 5: Teams-Style Resizable Conversation List + Active Thread + Details */}
+        {isChatWorkspace && (
+          <div className="flex-1 flex min-h-0 min-w-0 overflow-hidden">
+            {/* Zone 3: Conversation List Pane */}
+            {!listCollapsed && (
+              <div
+                style={{ width: typeof window !== "undefined" && window.innerWidth >= 768 ? `${listWidth}px` : undefined }}
+                className={`${mobileShowThread ? "hidden md:flex" : "flex w-full"} md:shrink-0 flex-col border-r border-[#DADADA] dark:border-[#363636] min-h-0 ${cardCls}`}
+              >
+                {/* List Search + Actions */}
+                <div className="p-2.5 border-b border-[#DADADA] dark:border-[#363636] space-y-2 shrink-0">
+                  <div className="flex items-center gap-1.5">
+                    <div className="relative flex-1">
+                      <Search className={`w-3.5 h-3.5 absolute left-2.5 top-2.5 ${mutedCls}`} />
+                      <input
+                        type="text"
+                        value={searchQuery}
+                        onChange={(e) => {
+                          const q = e.target.value;
+                          setSearchQuery(q);
+                          if (q.trim().length >= 2) {
+                            fetch(`/api/connect/conversations?mode=search&q=${encodeURIComponent(q.trim())}`)
+                              .then((r) => (r.ok ? r.json() : null))
+                              .then((j) => setSearchResults(j?.results || []))
+                              .catch(() => {});
+                          } else {
+                            setSearchResults(null);
+                          }
+                        }}
+                        placeholder="Search chats & messages..."
+                        className={`w-full h-8 pl-8 pr-2.5 rounded-[5px] border text-[12px] ${inputCls}`}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setListCollapsed(true)}
+                      className={`hidden md:inline-flex h-8 w-8 items-center justify-center rounded-[5px] border cursor-pointer ${subCls}`}
+                      title="Collapse conversation list"
+                    >
+                      <PanelLeftClose className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {/* Quick Filters */}
+                  <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5">
+                    {(
+                      [
+                        { id: "all", label: "All" },
+                        { id: "unread", label: "Unread" },
+                        { id: "mentions", label: "Mentions" },
+                        { id: "favorites", label: "Favourites" },
+                        { id: "groups", label: "Groups" },
+                        { id: "meetings", label: "Meetings" },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setQuickFilter(f.id)}
+                        className={`h-[24px] px-2 rounded-[4px] border text-[10px] font-medium whitespace-nowrap cursor-pointer ${
+                          quickFilter === f.id
+                            ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] border-[#080808] dark:border-[#FFFFFF]"
+                            : `${subCls} ${mutedCls}`
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {canMessage && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setNewModalType("group")}
+                        className={`flex-1 h-[26px] px-2 rounded border text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer ${subCls}`}
+                      >
+                        <Users className="w-3 h-3" /> Group
+                      </button>
+                      {canCreateChannels && (
+                        <button
+                          type="button"
+                          onClick={() => setNewModalType("channel")}
+                          className={`flex-1 h-[26px] px-2 rounded border text-[11px] inline-flex items-center justify-center gap-1 cursor-pointer ${subCls}`}
+                        >
+                          <Hash className="w-3 h-3" /> Channel
+                        </button>
+                      )}
+                      {canSyncOrg && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleConvPostAction("sync_org_groups", {}).then((j) => {
+                              if (j?.success) notify.success(`Synced ${j.syncedDepartments || 0} org groups.`);
+                            })
+                          }
+                          className={`h-[26px] px-2 rounded border text-[11px] inline-flex items-center gap-1 cursor-pointer ${subCls}`}
+                          title="Sync Department & Manager Hierarchy Groups"
+                        >
+                          <RefreshCw className="w-3 h-3" />
                         </button>
                       )}
                     </div>
-                  ))}
+                  )}
                 </div>
 
-                {/* Sticky Bottom Composer */}
-                {(selectedConv.conv_type !== "announcement" || canAnnouncements) && canMessage && (
-                  <form onSubmit={handleSendComposer} className="p-2.5 border-t border-[#DADADA] dark:border-[#363636] space-y-2 shrink-0">
-                    {replyTo && (
-                      <div className={`px-2 py-1 rounded border text-[11px] flex items-center justify-between ${subCls}`}>
-                        <span className="truncate">Replying to {replyTo.sender_name}: {replyTo.body_text}</span>
-                        <button type="button" onClick={() => setReplyTo(null)} className="cursor-pointer"><X className="w-3.5 h-3.5" /></button>
+                {/* Conversation Scroll Feed */}
+                <div ref={listScrollRef} className="flex-1 overflow-y-auto p-1.5 space-y-3 min-h-0">
+                  {searchResults ? (
+                    <div className="p-1.5 space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className={mutedCls}>Search Results ({searchResults.length})</span>
+                        <button type="button" onClick={() => { setSearchQuery(""); setSearchResults(null); }} className="underline cursor-pointer">Clear</button>
                       </div>
-                    )}
-                    {mentionPickerOpen && (
-                      <div className={`p-1.5 rounded border flex flex-wrap gap-1 ${subCls}`}>
-                        {(selectedConv.participants?.length ? selectedConv.participants : directoryUsers)
-                          .filter((u: any) => (u.userId || u.id) !== currentUser.id)
-                          .map((u: any) => {
-                            const uid = u.userId || u.id;
-                            return (
-                              <button
-                                key={uid}
-                                type="button"
-                                onClick={() => {
-                                  setComposerText((p) => `${p ? `${p} ` : ""}@${u.name} `);
-                                  setStagedMentions((p) => Array.from(new Set([...p, uid])));
-                                  setMentionPickerOpen(false);
-                                }}
-                                className={`px-2 py-0.5 rounded border text-[11px] cursor-pointer ${cardCls}`}
-                              >
-                                @{u.name}
-                              </button>
-                            );
-                          })}
-                      </div>
-                    )}
-                    {erpPickerOpen && (
-                      <div className={`p-2 rounded border space-y-1.5 ${subCls}`}>
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="text"
-                            value={erpSearchQ}
-                            onChange={(e) => {
-                              const q = e.target.value;
-                              setErpSearchQ(q);
-                              fetch(`/api/connect/conversations?mode=erp_records&q=${encodeURIComponent(q)}`, { cache: "no-store" })
-                                .then((r) => (r.ok ? r.json() : null))
-                                .then((j) => setErpRecordResults(j?.records || []))
-                                .catch(() => {});
-                            }}
-                            placeholder="Filter authorized Quote, PO, or Order..."
-                            className={`flex-1 h-7 px-2 rounded border text-[11px] ${inputCls}`}
-                          />
-                          <button type="button" onClick={() => setErpPickerOpen(false)} className="cursor-pointer"><X className="w-3.5 h-3.5" /></button>
-                        </div>
-                        <div className="max-h-28 overflow-y-auto space-y-1">
-                          {erpRecordResults.map((rec) => (
-                            <button
-                              key={`${rec.recordType}:${rec.recordId}`}
-                              type="button"
-                              onClick={() => {
-                                setStagedErpRefs((p) => [...p, rec]);
-                                setErpPickerOpen(false);
-                              }}
-                              className={`w-full text-left px-2 py-1 rounded border text-[11px] flex justify-between cursor-pointer ${cardCls}`}
-                            >
-                              <span className="font-medium">{rec.title}</span>
-                              <span className={mutedCls}>{rec.subtitle}</span>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                    {uploadingFile && (
-                      <div className={`text-[11px] flex items-center gap-2 ${mutedCls}`}>
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                        <span>Uploading encrypted private file ({uploadProgress}%)…</span>
-                      </div>
-                    )}
-                    {(stagedAttachments.length > 0 || stagedErpRefs.length > 0) && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {stagedAttachments.map((a) => (
-                          <span key={a.fileId} className={`px-2 py-0.5 rounded border text-[11px] inline-flex items-center gap-1 ${subCls}`}>
-                            {a.name}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setStagedAttachments((p) => p.filter((x) => x.fileId !== a.fileId));
-                                void fetch(`/api/connect/files/${encodeURIComponent(a.fileId)}`, { method: "DELETE" }).catch(() => {});
-                              }}
-                              className="cursor-pointer"
-                            >
-                              <X className="w-3 h-3" />
-                            </button>
-                          </span>
-                        ))}
-                        {stagedErpRefs.map((r, i) => (
-                          <span key={i} className={`px-2 py-0.5 rounded border text-[11px] inline-flex items-center gap-1 ${subCls}`}>
-                            <Lock className="w-3 h-3" /> {r.title}
-                            <button type="button" onClick={() => setStagedErpRefs((p) => p.filter((_, idx) => idx !== i))} className="cursor-pointer">
-                              <X className="w-3 h-3" />
-                            </button>
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    <div className="flex items-center gap-1.5">
-                      <label className={`min-w-[36px] min-h-[36px] md:min-w-[32px] md:min-h-[32px] rounded-[5px] border inline-flex items-center justify-center cursor-pointer ${subCls}`} title="Attach private file">
-                        {uploadingFile ? <Loader2 className="w-4 h-4 animate-spin" /> : <Paperclip className="w-4 h-4" />}
-                        <input
-                          type="file"
-                          className="hidden"
-                          accept=".pdf,.xlsx,.xls,.csv,.doc,.docx,.png,.jpg,.jpeg,.webp"
-                          onChange={(e) => {
-                            const f = e.target.files?.[0];
-                            if (f) void handleUploadAttachment(f);
-                            e.target.value = "";
+                      {searchResults.map((sr) => (
+                        <button
+                          key={sr.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedConvId(sr.conversation_id);
+                            setMobileShowThread(true);
+                            setSearchResults(null);
                           }}
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => setMentionPickerOpen((v) => !v)}
-                        className={`min-w-[36px] min-h-[36px] md:min-w-[32px] md:min-h-[32px] rounded-[5px] border inline-flex items-center justify-center cursor-pointer ${subCls}`}
-                        title="Mention teammate (@)"
-                      >
-                        <AtSign className="w-4 h-4" />
-                      </button>
+                          className={`w-full text-left p-2 rounded border text-[12px] cursor-pointer ${subCls}`}
+                        >
+                          <div className="font-semibold text-[11px]">{sr.conversation_name} · {sr.sender_name}</div>
+                          <p className={`text-[11px] truncate ${mutedCls}`}>{sr.body_text}</p>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    categorizedGroups.map((grp) => (
+                      <div key={grp.key} className="space-y-0.5">
+                        <div className={`px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${mutedCls}`}>
+                          {grp.title}
+                        </div>
+                        {grp.items.map((c) => {
+                          const active = c.id === selectedConvId;
+                          const title = getConvTitle(c);
+                          const otherPart =
+                            c.conv_type === "dm" && Array.isArray(c.participants)
+                              ? c.participants.find((p: any) => p.userId !== currentUser.id)
+                              : null;
+                          const unreadNum = Number(c.unread_count || 0);
+                          const hasUnread = unreadNum > 0 || Boolean(c.marked_unread);
+                          const hasMention = Number(c.mention_unread_count || 0) > 0;
+                          const localDraft =
+                            typeof window !== "undefined" ? sessionStorage.getItem(`aven_connect_draft_${c.id}`) || c.draft_text || "" : "";
+
+                          return (
+                            <div
+                              key={c.id}
+                              className={`relative group flex items-center gap-2 px-2 py-2 rounded-[6px] min-h-[52px] transition-colors ${
+                                active
+                                  ? "bg-[#080808] text-[#FFFFFF] dark:bg-[#FFFFFF] dark:text-[#080808]"
+                                  : "hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                data-testid={`connect-conv-${c.id}`}
+                                onClick={() => {
+                                  if (listScrollRef.current) savedListScrollTopRef.current = listScrollRef.current.scrollTop;
+                                  setSelectedConvId(c.id);
+                                  setMobileShowThread(true);
+                                }}
+                                className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer"
+                              >
+                                <div className="relative shrink-0">
+                                  <div
+                                    className={`w-8 h-8 rounded-full border flex items-center justify-center text-[11px] font-semibold ${
+                                      active
+                                        ? "border-white/30 bg-white/15 dark:border-black/30 dark:bg-black/10"
+                                        : "border-[#DADADA] dark:border-[#363636] bg-[#F5F5F5] dark:bg-[#181818]"
+                                    }`}
+                                  >
+                                    {c.conv_type === "announcement" ? (
+                                      <Megaphone className="w-3.5 h-3.5" />
+                                    ) : c.conv_type === "channel" ? (
+                                      <Hash className="w-3.5 h-3.5" />
+                                    ) : (
+                                      getInitials(title)
+                                    )}
+                                  </div>
+                                  {otherPart && (
+                                    <span
+                                      className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 ${
+                                        active ? "border-[#080808] dark:border-[#FFFFFF]" : "border-[#FFFFFF] dark:border-[#101010]"
+                                      } ${presenceDot(otherPart.presenceStatus)}`}
+                                    />
+                                  )}
+                                </div>
+
+                                <div className="flex-1 min-w-0">
+                                  <div className="flex items-center justify-between gap-1">
+                                    <div className="flex items-center gap-1 min-w-0">
+                                      {c.is_favorite && <Star className="w-3 h-3 shrink-0 fill-current opacity-80" />}
+                                      <span className={`text-[12px] truncate ${hasUnread ? "font-bold" : "font-medium"}`}>
+                                        {title}
+                                      </span>
+                                      {c.is_org_managed && (
+                                        <span className="text-[9px] px-1 rounded border border-current/25 opacity-75 shrink-0">
+                                          Org
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      {c.muted_until && <BellOff className="w-3 h-3 opacity-60" />}
+                                      {hasMention && (
+                                        <span className="px-1 rounded bg-rose-500 text-white text-[9px] font-bold">@</span>
+                                      )}
+                                      {hasUnread && (
+                                        <span
+                                          className={`min-w-[16px] h-[16px] px-1 rounded-full text-[9px] font-bold flex items-center justify-center tabular-nums ${
+                                            active
+                                              ? "bg-[#FFFFFF] text-[#080808] dark:bg-[#080808] dark:text-[#FFFFFF]"
+                                              : "bg-[#080808] text-[#FFFFFF] dark:bg-[#FFFFFF] dark:text-[#080808]"
+                                          }`}
+                                        >
+                                          {unreadNum > 0 ? unreadNum : "•"}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <p
+                                    className={`text-[11px] truncate mt-0.5 ${
+                                      active ? "opacity-80" : mutedCls
+                                    }`}
+                                  >
+                                    {localDraft
+                                      ? `Draft: ${localDraft}`
+                                      : c.last_message_preview || (c.conv_type === "announcement" ? "Company Announcements" : "Start a conversation")}
+                                  </p>
+                                </div>
+                              </button>
+
+                              {/* Three-dot Context Menu Trigger */}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setConvMenuId((prev) => (prev === c.id ? null : c.id));
+                                }}
+                                className={`p-1 rounded opacity-70 hover:opacity-100 cursor-pointer shrink-0 ${
+                                  active ? "hover:bg-white/15 dark:hover:bg-black/15" : "hover:bg-black/10 dark:hover:bg-white/10"
+                                }`}
+                                aria-label={`Conversation options for ${title}`}
+                              >
+                                <MoreVertical className="w-3.5 h-3.5" />
+                              </button>
+
+                              {convMenuId === c.id && (
+                                <div
+                                  onClick={(e) => e.stopPropagation()}
+                                  className={`absolute right-2 top-11 z-40 w-44 border rounded-[6px] shadow-lg py-1 text-[11px] ${cardCls}`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setConvMenuId(null);
+                                      void handleConvPostAction("toggle_favorite", { conversationId: c.id, favorite: !c.is_favorite });
+                                    }}
+                                    className="w-full px-2.5 py-1.5 text-left flex items-center gap-2 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                                  >
+                                    <Star className="w-3.5 h-3.5" />
+                                    {c.is_favorite ? "Unpin Favourite" : "Pin to Favourites"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setConvMenuId(null);
+                                      if (hasUnread) {
+                                        void fetch("/api/connect/messages", {
+                                          method: "PATCH",
+                                          headers: { "Content-Type": "application/json" },
+                                          body: JSON.stringify({ action: "mark_read", conversationId: c.id }),
+                                        }).then(loadConversationsAndDirectory);
+                                      } else {
+                                        void handleConvPostAction("mark_unread", { conversationId: c.id });
+                                      }
+                                    }}
+                                    className="w-full px-2.5 py-1.5 text-left flex items-center gap-2 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                                  >
+                                    <MailCheck className="w-3.5 h-3.5" />
+                                    {hasUnread ? "Mark as Read" : "Mark as Unread"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setConvMenuId(null);
+                                      void handleConvPostAction("mute_conversation", { conversationId: c.id, muted: !c.muted_until });
+                                    }}
+                                    className="w-full px-2.5 py-1.5 text-left flex items-center gap-2 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                                  >
+                                    <BellOff className="w-3.5 h-3.5" />
+                                    {c.muted_until ? "Unmute" : "Mute Notifications"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setConvMenuId(null);
+                                      void handleConvPostAction("toggle_hide", { conversationId: c.id, hidden: !c.is_hidden });
+                                    }}
+                                    className="w-full px-2.5 py-1.5 text-left flex items-center gap-2 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                                  >
+                                    <EyeOff className="w-3.5 h-3.5" />
+                                    {c.is_hidden ? "Unhide Chat" : "Hide Chat"}
+                                  </button>
+                                  {c.conv_type !== "dm" && c.id !== "conv_company_announcements" && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setConvMenuId(null);
+                                        void handleConvPostAction("leave_conversation", { conversationId: c.id });
+                                      }}
+                                      className="w-full px-2.5 py-1.5 text-left flex items-center gap-2 text-rose-500 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                                    >
+                                      <LogOut className="w-3.5 h-3.5" /> Leave Group
+                                    </button>
+                                  )}
+                                  {c.conv_type !== "dm" && c.id !== "conv_company_announcements" && (c.participant_role === "owner" || canSyncOrg) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setConvMenuId(null);
+                                        void handleConvPostAction("archive_conversation", { conversationId: c.id, archived: !c.is_archived });
+                                      }}
+                                      className="w-full px-2.5 py-1.5 text-left flex items-center gap-2 text-rose-500 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                                    >
+                                      <Archive className="w-3.5 h-3.5" /> {c.is_archived ? "Restore Group" : "Archive Group"}
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                {/* Hidden/Archived Toggle Footer */}
+                <div className="px-2.5 py-1.5 border-t border-[#DADADA] dark:border-[#363636] flex items-center justify-between text-[11px] shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowHiddenOrArchived((v) => !v)}
+                    className={`hover:underline cursor-pointer ${mutedCls}`}
+                  >
+                    {showHiddenOrArchived ? "Hide Archived/Hidden" : "Show Hidden / Archived"}
+                  </button>
+                  <span className={mutedCls}>{filteredConversations.length} threads</span>
+                </div>
+              </div>
+            )}
+
+            {/* Desktop Resizer Handle */}
+            {!listCollapsed && (
+              <div
+                onPointerDown={() => {
+                  resizingRef.current = true;
+                  document.body.style.userSelect = "none";
+                }}
+                className="hidden md:block w-1 cursor-col-resize hover:bg-[#080808]/20 dark:hover:bg-[#FFFFFF]/25 transition-colors shrink-0"
+                title="Drag to resize conversation list"
+              />
+            )}
+
+            {/* Zone 4: Main Conversation Workspace */}
+            <div className={`${mobileShowThread ? "flex" : "hidden md:flex"} flex-1 flex-col min-w-0 min-h-0 ${cardCls}`}>
+              {selectedConv ? (
+                <>
+                  {/* Thread Header */}
+                  <div className="px-3 py-2 border-b border-[#DADADA] dark:border-[#363636] flex flex-wrap items-center justify-between gap-2 shrink-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {listCollapsed && (
+                        <button
+                          type="button"
+                          onClick={() => setListCollapsed(false)}
+                          className={`hidden md:inline-flex h-8 w-8 items-center justify-center rounded border cursor-pointer ${subCls}`}
+                          title="Expand conversation list"
+                        >
+                          <PanelLeftOpen className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
-                          setErpPickerOpen((v) => !v);
-                          fetch(`/api/connect/conversations?mode=erp_records`, { cache: "no-store" })
-                            .then((r) => (r.ok ? r.json() : null))
-                            .then((j) => setErpRecordResults(j?.records || []))
-                            .catch(() => {});
+                          setMobileShowThread(false);
+                          setTimeout(() => {
+                            if (listScrollRef.current) listScrollRef.current.scrollTop = savedListScrollTopRef.current;
+                          }, 20);
                         }}
-                        className={`min-w-[36px] min-h-[36px] md:min-w-[32px] md:min-h-[32px] rounded-[5px] border inline-flex items-center justify-center cursor-pointer ${subCls}`}
-                        title="Share authorized ERP record"
+                        className="md:hidden min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded border border-[#DADADA] dark:border-[#363636] cursor-pointer"
+                        aria-label="Back to conversations"
                       >
-                        <Briefcase className="w-4 h-4" />
+                        <ArrowLeft className="w-4 h-4" />
                       </button>
-                      <input
-                        type="text"
-                        value={composerText}
-                        onChange={(e) => setComposerText(e.target.value)}
-                        placeholder={`Message ${getConvTitle(selectedConv)}...`}
-                        className={`flex-1 min-h-[40px] md:min-h-[34px] px-3 rounded-[5px] border text-[16px] md:text-[13px] ${inputCls}`}
-                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <h3 className="text-[14px] font-semibold truncate">{getConvTitle(selectedConv)}</h3>
+                          {selectedConv.is_org_managed && (
+                            <span className={`px-1.5 py-0.5 rounded border text-[9px] inline-flex items-center gap-0.5 ${subCls}`}>
+                              <Shield className="w-2.5 h-2.5" /> Official
+                            </span>
+                          )}
+                        </div>
+                        <p className={`text-[11px] truncate ${mutedCls}`}>
+                          {selectedConv.conv_type === "announcement"
+                            ? "Company-wide announcements"
+                            : `${selectedConv.participants?.length || 1} participant(s)`}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1">
+                      {/* Sub-View Tabs: Chat / Files / Photos */}
+                      {(["chat", "files", "photos"] as const).map((tab) => (
+                        <button
+                          key={tab}
+                          type="button"
+                          onClick={() => setThreadSubTab(tab)}
+                          className={`h-[26px] px-2 rounded border text-[11px] capitalize cursor-pointer ${
+                            threadSubTab === tab
+                              ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808]"
+                              : subCls
+                          }`}
+                        >
+                          {tab}
+                        </button>
+                      ))}
+                      {threadSubTab === "chat" && (["all", "pinned", "saved"] as const).map((f) => (
+                        <button
+                          key={f}
+                          type="button"
+                          onClick={() => setMsgFilter(f)}
+                          className={`h-[26px] px-2 rounded border text-[11px] capitalize cursor-pointer ${
+                            msgFilter === f ? "border-[#080808] dark:border-[#FFFFFF] font-semibold" : `${subCls} ${mutedCls}`
+                          }`}
+                        >
+                          {f}
+                        </button>
+                      ))}
+                      {(selectedConv.conv_type === "group" || selectedConv.conv_type === "channel") && (
+                        <button
+                          type="button"
+                          data-testid="group-members-btn"
+                          onClick={() => {
+                            setRenameGroupVal(selectedConv.name || "");
+                            setManageMembersOpen(true);
+                          }}
+                          className={`h-[26px] px-2 rounded border text-[11px] inline-flex items-center gap-1 cursor-pointer ${subCls}`}
+                          title="Manage Group / Members"
+                        >
+                          <UserPlus className="w-3 h-3" /> Members
+                        </button>
+                      )}
                       <button
-                        type="submit"
-                        disabled={!composerText.trim() && stagedAttachments.length === 0 && stagedErpRefs.length === 0}
-                        className="min-h-[40px] md:min-h-[34px] px-3 rounded-[5px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+                        type="button"
+                        onClick={() => {
+                          const next = !detailsOpen;
+                          setDetailsOpen(next);
+                          void handleConvPostAction("save_layout_prefs", { connectPanelWidth: listWidth, connectDetailsOpen: next });
+                        }}
+                        className={`h-[26px] px-2 rounded border text-[11px] inline-flex items-center gap-1 cursor-pointer ${
+                          detailsOpen ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808]" : subCls
+                        }`}
+                        title="Toggle Details Panel"
                       >
-                        <Send className="w-3.5 h-3.5" />
-                        <span className="hidden sm:inline">Send</span>
+                        <PanelRight className="w-3 h-3" />
                       </button>
                     </div>
-                  </form>
-                )}
-              </>
-            ) : (
-              <div className={`flex-1 flex items-center justify-center p-6 text-[12px] ${mutedCls}`}>
-                Select a conversation or start a new chat.
+                  </div>
+
+                  {/* Thread Sub-Tab: Files */}
+                  {threadSubTab === "files" && (
+                    <div className="flex-1 overflow-y-auto p-3 space-y-2 min-h-0">
+                      {threadFiles.length === 0 ? (
+                        <p className={`text-[12px] ${mutedCls}`}>No files shared in this conversation yet.</p>
+                      ) : (
+                        threadFiles.map((f: any, idx: number) => (
+                          <div key={`${f.fileId}_${idx}`} className={`p-2.5 rounded border flex items-center justify-between gap-2 text-[12px] ${subCls}`}>
+                            <div className="min-w-0">
+                              <div className="font-medium truncate">{f.name}</div>
+                              <div className={`text-[10px] ${mutedCls}`}>
+                                Shared by {f.sender_name} · {Math.max(1, Math.round(Number(f.sizeBytes || 1024) / 1024))} KB
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => openFilePreview({ fileId: f.fileId, name: f.name, mimeType: f.mimeType })}
+                                className={`h-7 px-2 rounded border text-[11px] cursor-pointer ${cardCls}`}
+                              >
+                                Preview
+                              </button>
+                              <a href={`/api/connect/files/${encodeURIComponent(f.fileId)}`} className={`h-7 px-2 rounded border text-[11px] inline-flex items-center ${cardCls}`}>
+                                Download
+                              </a>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+
+                  {/* Thread Sub-Tab: Photos */}
+                  {threadSubTab === "photos" && (
+                    <div className="flex-1 overflow-y-auto p-3 min-h-0">
+                      {threadPhotos.length === 0 ? (
+                        <p className={`text-[12px] ${mutedCls}`}>No images shared in this conversation yet.</p>
+                      ) : (
+                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
+                          {threadPhotos.map((p: any, idx: number) => (
+                            <button
+                              key={`${p.fileId}_${idx}`}
+                              type="button"
+                              onClick={() => openFilePreview({ fileId: p.fileId, name: p.name, mimeType: p.mimeType })}
+                              className={`border rounded-[6px] overflow-hidden text-left cursor-pointer ${subCls}`}
+                            >
+                              <img
+                                src={`/api/connect/files/${encodeURIComponent(p.fileId)}?disposition=inline`}
+                                alt={p.name}
+                                className="w-full h-28 object-cover"
+                              />
+                              <div className="p-1.5 text-[10px] truncate">{p.name}</div>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Thread Sub-Tab: Chat Feed */}
+                  {threadSubTab === "chat" && (
+                    <div ref={feedScrollRef} className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-2 min-h-0">
+                      {hasMoreHistory && oldestCursor && (
+                        <div className="text-center pb-2">
+                          <button
+                            type="button"
+                            onClick={() => void loadMessages(selectedConv.id, { cursor: oldestCursor })}
+                            className={`h-[28px] px-3 rounded border text-[11px] cursor-pointer ${subCls}`}
+                          >
+                            Load Older Messages
+                          </button>
+                        </div>
+                      )}
+
+                      {messages.map((m, idx) => {
+                        const isMine = m.sender_id === currentUser.id;
+                        const prevMsg = idx > 0 ? messages[idx - 1] : null;
+                        const dateLabel = formatDateLabelIST(m.created_at);
+                        const prevDateLabel = prevMsg ? formatDateLabelIST(prevMsg.created_at) : null;
+                        const showDateSep = dateLabel !== prevDateLabel;
+                        const unreadDividerIdx =
+                          unreadWatermarkCount > 0 && idx === Math.max(0, messages.length - unreadWatermarkCount);
+
+                        const groupedWithPrev =
+                          !showDateSep &&
+                          !unreadDividerIdx &&
+                          prevMsg &&
+                          prevMsg.sender_id === m.sender_id &&
+                          new Date(m.created_at).getTime() - new Date(prevMsg.created_at).getTime() < 5 * 60 * 1000;
+
+                        const parentPreview =
+                          m.parent_preview ||
+                          (m.parent_message_id ? messages.find((x) => x.id === m.parent_message_id) : null);
+
+                        return (
+                          <React.Fragment key={m.id}>
+                            {showDateSep && (
+                              <div className="flex items-center justify-center my-2">
+                                <span className={`px-2.5 py-0.5 rounded-full border text-[10px] font-medium ${subCls} ${mutedCls}`}>
+                                  {dateLabel}
+                                </span>
+                              </div>
+                            )}
+                            {unreadDividerIdx && (
+                              <div className="flex items-center gap-2 my-2">
+                                <div className="flex-1 h-px bg-[#080808]/30 dark:bg-[#FFFFFF]/30" />
+                                <span className="text-[10px] font-semibold uppercase tracking-wide">Unread Messages</span>
+                                <div className="flex-1 h-px bg-[#080808]/30 dark:bg-[#FFFFFF]/30" />
+                              </div>
+                            )}
+
+                            <div className={`flex ${isMine ? "justify-end" : "justify-start"} ${groupedWithPrev ? "mt-0.5" : "mt-2"}`}>
+                              <div className={`group relative max-w-[88%] sm:max-w-[74%] flex gap-2 ${isMine ? "flex-row-reverse" : "flex-row"}`}>
+                                {!isMine && !groupedWithPrev && (
+                                  <div className={`w-7 h-7 rounded-full border flex items-center justify-center text-[10px] font-semibold shrink-0 mt-1 ${subCls}`}>
+                                    {getInitials(m.sender_name)}
+                                  </div>
+                                )}
+                                {!isMine && groupedWithPrev && <div className="w-7 shrink-0" />}
+
+                                <div
+                                  onClick={() => setActiveMobileMsgMenuId((cur) => (cur === m.id ? null : m.id))}
+                                  className={`rounded-[8px] border px-3 py-2 space-y-1 transition-colors ${
+                                    m.is_pinned ? "border-[#080808] dark:border-[#FFFFFF]" : "border-[#DADADA] dark:border-[#363636]"
+                                  } ${
+                                    isMine
+                                      ? "bg-[#181818] text-[#FFFFFF] dark:bg-[#E8E8E8] dark:text-[#080808]"
+                                      : subCls
+                                  }`}
+                                >
+                                  {!groupedWithPrev && (
+                                    <div className="flex items-center justify-between gap-3 text-[10px] opacity-80">
+                                      <span className="font-semibold text-[11px]">{isMine ? "You" : m.sender_name}</span>
+                                      <span className="inline-flex items-center gap-1 tabular-nums">
+                                        {new Date(m.created_at).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" })}
+                                        {m.edited_at ? " · edited" : ""}
+                                        {m.is_pinned && <Pin className="w-3 h-3" />}
+                                        {isMine && <CheckCheck className="w-3 h-3 opacity-80" />}
+                                      </span>
+                                    </div>
+                                  )}
+
+                                  {parentPreview && (
+                                    <div className="px-2 py-1 rounded border-l-2 border-current/50 bg-black/5 dark:bg-white/10 text-[11px] truncate opacity-85">
+                                      Reply to {parentPreview.senderName || parentPreview.sender_name}: {parentPreview.bodyText || parentPreview.body_text}
+                                    </div>
+                                  )}
+
+                                  {m.forwarded_preview && (
+                                    <div className="px-2 py-1 rounded border border-current/20 bg-black/5 dark:bg-white/10 text-[11px] space-y-0.5 opacity-90">
+                                      <div className="text-[10px] font-semibold inline-flex items-center gap-1">
+                                        <Forward className="w-3 h-3" /> Forwarded from {m.forwarded_preview.senderName} ({m.forwarded_preview.conversationName})
+                                      </div>
+                                      <p className="line-clamp-2 opacity-80">{m.forwarded_preview.bodyPreview}</p>
+                                    </div>
+                                  )}
+
+                                  {editingMsgId === m.id ? (
+                                    <div className="flex items-center gap-1.5 pt-1">
+                                      <input
+                                        type="text"
+                                        value={editingText}
+                                        onChange={(e) => setEditingText(e.target.value)}
+                                        className={`flex-1 h-7 px-2 rounded border text-[12px] ${inputCls}`}
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => void handleMsgAction(m.id, "edit", { bodyText: editingText })}
+                                        className="h-7 px-2 rounded bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[11px] cursor-pointer"
+                                      >
+                                        Save
+                                      </button>
+                                      <button type="button" onClick={() => setEditingMsgId(null)} className={`h-7 px-2 rounded border text-[11px] cursor-pointer ${cardCls}`}>
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <p className="text-[13px] whitespace-pre-wrap break-words leading-relaxed">{m.body_text}</p>
+                                  )}
+
+                                  {/* Attachments (inline image thumbnails + file cards) */}
+                                  {Array.isArray(m.attachments) && m.attachments.length > 0 && !m.deleted_at && (
+                                    <div className="flex flex-wrap gap-1.5 pt-1">
+                                      {m.attachments.map((att: any) =>
+                                        String(att.mimeType || "").startsWith("image/") ? (
+                                          <button
+                                            key={att.fileId}
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              openFilePreview({ fileId: att.fileId, name: att.name, mimeType: att.mimeType });
+                                            }}
+                                            className="rounded border border-current/25 overflow-hidden text-left cursor-pointer max-w-[200px]"
+                                          >
+                                            <img
+                                              src={`/api/connect/files/${encodeURIComponent(att.fileId)}?disposition=inline`}
+                                              alt={att.name}
+                                              className="w-full max-h-36 object-cover"
+                                            />
+                                            <div className="px-1.5 py-0.5 text-[10px] truncate">{att.name}</div>
+                                          </button>
+                                        ) : (
+                                          <div key={att.fileId} className={`px-2 py-1 rounded border text-[11px] flex items-center gap-1.5 ${cardCls}`}>
+                                            <FileText className="w-3.5 h-3.5 shrink-0" />
+                                            <span className="truncate max-w-[160px]">{att.name}</span>
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                openFilePreview({ fileId: att.fileId, name: att.name, mimeType: att.mimeType });
+                                              }}
+                                              className="underline cursor-pointer"
+                                            >
+                                              Preview
+                                            </button>
+                                            <a
+                                              href={`/api/connect/files/${encodeURIComponent(att.fileId)}`}
+                                              onClick={(e) => e.stopPropagation()}
+                                              className="underline"
+                                            >
+                                              Download
+                                            </a>
+                                          </div>
+                                        )
+                                      )}
+                                    </div>
+                                  )}
+
+                                  {/* Shared ERP Report/Record Cards */}
+                                  {Array.isArray(m.erp_refs) && m.erp_refs.length > 0 && !m.deleted_at && (
+                                    <div className="flex flex-wrap gap-1.5 pt-1">
+                                      {m.erp_refs.map((ref: any, rIdx: number) => (
+                                        <div key={rIdx} className={`px-2.5 py-1.5 rounded border text-[11px] flex items-center gap-2 ${cardCls}`}>
+                                          <Lock className="w-3 h-3 shrink-0" />
+                                          <span>
+                                            <strong>{ref.title || ref.module}</strong>
+                                            {ref.subtitle ? ` · ${ref.subtitle}` : ""}
+                                            {ref.confidentiality ? ` (${ref.confidentiality})` : ""}
+                                          </span>
+                                          {ref.fileId && (
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                openFilePreview({ fileId: ref.fileId, name: `${ref.reportRef || "report"}.pdf`, mimeType: "application/pdf" });
+                                              }}
+                                              className="underline cursor-pointer font-medium"
+                                            >
+                                              Open PDF
+                                            </button>
+                                          )}
+                                          {!ref.fileId && ref.module && onNavigateModule && (
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                onNavigateModule(ref.module);
+                                              }}
+                                              className="underline cursor-pointer font-medium"
+                                            >
+                                              Open Record
+                                            </button>
+                                          )}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+
+                                  {/* Emoji Reactions */}
+                                  {m.reactions && Object.keys(m.reactions).length > 0 && (
+                                    <div className="flex flex-wrap gap-1 pt-0.5">
+                                      {Object.entries(m.reactions).map(([em, users]: [string, any]) => (
+                                        <button
+                                          key={em}
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            void handleMsgAction(m.id, "react", { emoji: em });
+                                          }}
+                                          className={`px-1.5 py-0.5 rounded border text-[10px] cursor-pointer ${cardCls}`}
+                                        >
+                                          {em} {Array.isArray(users) ? users.length : 1}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
+
+                                  {/* Message Actions Bar (Hover on Desktop + Tap on Mobile) */}
+                                  {!m.deleted_at && (
+                                    <div
+                                      onClick={(e) => e.stopPropagation()}
+                                      className={`flex flex-wrap items-center gap-1 pt-1 text-[10px] ${
+                                        activeMobileMsgMenuId === m.id
+                                          ? "flex"
+                                          : "hidden md:group-hover:flex"
+                                      }`}
+                                    >
+                                      <button type="button" onClick={() => setReplyTo(m)} className="px-1.5 py-0.5 rounded border border-current/20 hover:bg-black/10 cursor-pointer inline-flex items-center gap-0.5" title="Reply">
+                                        <Reply className="w-3 h-3" /> Reply
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setForwardMsg(m);
+                                          setForwardTargetConvId(conversations.find((c) => c.id !== selectedConvId)?.id || "");
+                                        }}
+                                        className="px-1.5 py-0.5 rounded border border-current/20 hover:bg-black/10 cursor-pointer inline-flex items-center gap-0.5"
+                                        title="Forward"
+                                      >
+                                        <Forward className="w-3 h-3" /> Forward
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          void navigator.clipboard?.writeText(m.body_text || "");
+                                          notify.info("Copied message.");
+                                        }}
+                                        className="p-1 rounded border border-current/20 hover:bg-black/10 cursor-pointer"
+                                        title="Copy"
+                                      >
+                                        <Copy className="w-3 h-3" />
+                                      </button>
+                                      <button type="button" onClick={() => void handleMsgAction(m.id, m.is_pinned ? "unpin" : "pin")} className="p-1 rounded border border-current/20 hover:bg-black/10 cursor-pointer" title="Pin">
+                                        <Pin className="w-3 h-3" />
+                                      </button>
+                                      <button type="button" onClick={() => void handleMsgAction(m.id, m.is_saved ? "unsave" : "save")} className="p-1 rounded border border-current/20 hover:bg-black/10 cursor-pointer" title="Save">
+                                        <Star className={`w-3 h-3 ${m.is_saved ? "fill-current" : ""}`} />
+                                      </button>
+                                      {["👍", "✅", "👀", "⚡"].map((emo) => (
+                                        <button key={emo} type="button" onClick={() => void handleMsgAction(m.id, "react", { emoji: emo })} className="px-1 cursor-pointer">
+                                          {emo}
+                                        </button>
+                                      ))}
+                                      <button type="button" onClick={() => void handleMsgAction(m.id, "details")} className="p-1 rounded border border-current/20 hover:bg-black/10 cursor-pointer" title="Message Info / Read Receipts">
+                                        <Info className="w-3 h-3" />
+                                      </button>
+                                      {isMine && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setEditingMsgId(m.id);
+                                            setEditingText(m.body_text || "");
+                                          }}
+                                          className="p-1 rounded border border-current/20 hover:bg-black/10 cursor-pointer"
+                                          title="Edit"
+                                        >
+                                          <Edit2 className="w-3 h-3" />
+                                        </button>
+                                      )}
+                                      {!isMine && (
+                                        <button type="button" onClick={() => setReportMsgModal(m)} className="p-1 rounded border border-current/20 hover:bg-black/10 cursor-pointer" title="Report message">
+                                          <Flag className="w-3 h-3" />
+                                        </button>
+                                      )}
+                                      {isMine && (
+                                        <button type="button" onClick={() => void handleMsgAction(m.id, "delete")} className="p-1 text-rose-400 cursor-pointer" title="Delete">
+                                          <Trash2 className="w-3 h-3" />
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          </React.Fragment>
+                        );
+                      })}
+
+                      {/* Optimistic & Failed Retries */}
+                      {queuedMsgs.map((q) => (
+                        <div key={q.clientMsgId} className={`p-2 rounded border text-[12px] flex items-center justify-between gap-2 ${subCls}`}>
+                          <span className="truncate">{q.bodyText}</span>
+                          {q.status === "sending" ? (
+                            <span className={`text-[11px] inline-flex items-center gap-1 ${mutedCls}`}><Loader2 className="w-3 h-3 animate-spin" /> Sending</span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setQueuedMsgs((prev) => prev.map((x) => (x.clientMsgId === q.clientMsgId ? { ...x, status: "sending" } : x)));
+                                void sendMessageWithId(q.clientMsgId, q.bodyText, q.attachments);
+                              }}
+                              className="text-[11px] text-rose-500 underline inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <RotateCcw className="w-3 h-3" /> Retry
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Sticky Bottom Composer (with Drag-Drop + Clipboard Paste + Enter/Shift+Enter) */}
+                  {(selectedConv.conv_type !== "announcement" || canAnnouncements) && canMessage && threadSubTab === "chat" && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void submitComposer();
+                      }}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        setIsDragOver(true);
+                      }}
+                      onDragLeave={() => setIsDragOver(false)}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setIsDragOver(false);
+                        const f = e.dataTransfer?.files?.[0];
+                        if (f) void handleUploadAttachment(f);
+                      }}
+                      className={`p-2.5 border-t border-[#DADADA] dark:border-[#363636] space-y-2 shrink-0 transition-colors ${
+                        isDragOver ? "bg-[#080808]/5 dark:bg-[#FFFFFF]/10" : ""
+                      }`}
+                    >
+                      {replyTo && (
+                        <div className={`px-2 py-1 rounded border text-[11px] flex items-center justify-between ${subCls}`}>
+                          <span className="truncate">Replying to {replyTo.sender_name}: {replyTo.body_text}</span>
+                          <button type="button" onClick={() => setReplyTo(null)} className="cursor-pointer"><X className="w-3.5 h-3.5" /></button>
+                        </div>
+                      )}
+                      {mentionPickerOpen && (
+                        <div className={`p-1.5 rounded border flex flex-wrap gap-1 ${subCls}`}>
+                          {(selectedConv.participants?.length ? selectedConv.participants : directoryUsers)
+                            .filter((u: any) => (u.userId || u.id) !== currentUser.id)
+                            .map((u: any) => {
+                              const uid = u.userId || u.id;
+                              return (
+                                <button
+                                  key={uid}
+                                  type="button"
+                                  onClick={() => {
+                                    setComposerText((p) => `${p ? `${p} ` : ""}@${u.name} `);
+                                    setStagedMentions((p) => Array.from(new Set([...p, uid])));
+                                    setMentionPickerOpen(false);
+                                  }}
+                                  className={`px-2 py-0.5 rounded border text-[11px] cursor-pointer ${cardCls}`}
+                                >
+                                  @{u.name}
+                                </button>
+                              );
+                            })}
+                        </div>
+                      )}
+                      {erpPickerOpen && (
+                        <div className={`p-2 rounded border space-y-1.5 ${subCls}`}>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={erpSearchQ}
+                              onChange={(e) => {
+                                const q = e.target.value;
+                                setErpSearchQ(q);
+                                fetch(`/api/connect/conversations?mode=erp_records&q=${encodeURIComponent(q)}`, { cache: "no-store" })
+                                  .then((r) => (r.ok ? r.json() : null))
+                                  .then((j) => setErpRecordResults(j?.records || []))
+                                  .catch(() => {});
+                              }}
+                              placeholder="Filter authorized Quote, PO, or Order..."
+                              className={`flex-1 h-7 px-2 rounded border text-[11px] ${inputCls}`}
+                            />
+                            <button type="button" onClick={() => setErpPickerOpen(false)} className="cursor-pointer"><X className="w-3.5 h-3.5" /></button>
+                          </div>
+                          <div className="max-h-28 overflow-y-auto space-y-1">
+                            {erpRecordResults.map((rec) => (
+                              <button
+                                key={`${rec.recordType}:${rec.recordId}`}
+                                type="button"
+                                onClick={() => {
+                                  setStagedErpRefs((p) => [...p, rec]);
+                                  setErpPickerOpen(false);
+                                }}
+                                className={`w-full text-left px-2 py-1 rounded border text-[11px] flex justify-between cursor-pointer ${cardCls}`}
+                              >
+                                <span className="font-medium">{rec.title}</span>
+                                <span className={mutedCls}>{rec.subtitle}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {uploadingFile && (
+                        <div className={`text-[11px] flex items-center gap-2 ${mutedCls}`}>
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          <span>Uploading encrypted private file ({uploadProgress}%)…</span>
+                        </div>
+                      )}
+                      {(stagedAttachments.length > 0 || stagedErpRefs.length > 0) && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {stagedAttachments.map((a) => (
+                            <span key={a.fileId} className={`px-2 py-0.5 rounded border text-[11px] inline-flex items-center gap-1 ${subCls}`}>
+                              {a.name}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setStagedAttachments((p) => p.filter((x) => x.fileId !== a.fileId));
+                                  void fetch(`/api/connect/files/${encodeURIComponent(a.fileId)}`, { method: "DELETE" }).catch(() => {});
+                                }}
+                                className="cursor-pointer"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </span>
+                          ))}
+                          {stagedErpRefs.map((r, i) => (
+                            <span key={i} className={`px-2 py-0.5 rounded border text-[11px] inline-flex items-center gap-1 ${subCls}`}>
+                              <Lock className="w-3 h-3" /> {r.title}
+                              <button type="button" onClick={() => setStagedErpRefs((p) => p.filter((_, idx) => idx !== i))} className="cursor-pointer">
+                                <X className="w-3 h-3" />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      <div className="flex items-end gap-1.5">
+                        <label className={`min-w-[36px] min-h-[36px] md:min-w-[32px] md:min-h-[32px] rounded-[5px] border inline-flex items-center justify-center cursor-pointer shrink-0 ${subCls}`} title="Attach private file or drag & drop">
+                          {uploadingFile ? <Loader2 className="w-4 h-4 animate-spin" /> : <Paperclip className="w-4 h-4" />}
+                          <input
+                            type="file"
+                            className="hidden"
+                            accept=".pdf,.xlsx,.xls,.csv,.doc,.docx,.png,.jpg,.jpeg,.webp"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              if (f) void handleUploadAttachment(f);
+                              e.target.value = "";
+                            }}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setMentionPickerOpen((v) => !v)}
+                          className={`min-w-[36px] min-h-[36px] md:min-w-[32px] md:min-h-[32px] rounded-[5px] border inline-flex items-center justify-center cursor-pointer shrink-0 ${subCls}`}
+                          title="Mention teammate (@)"
+                        >
+                          <AtSign className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setErpPickerOpen((v) => !v);
+                            fetch(`/api/connect/conversations?mode=erp_records`, { cache: "no-store" })
+                              .then((r) => (r.ok ? r.json() : null))
+                              .then((j) => setErpRecordResults(j?.records || []))
+                              .catch(() => {});
+                          }}
+                          className={`min-w-[36px] min-h-[36px] md:min-w-[32px] md:min-h-[32px] rounded-[5px] border inline-flex items-center justify-center cursor-pointer shrink-0 ${subCls}`}
+                          title="Share authorized ERP record"
+                        >
+                          <Briefcase className="w-4 h-4" />
+                        </button>
+                        <textarea
+                          rows={1}
+                          value={composerText}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setComposerText(val);
+                            if (val.endsWith("@")) setMentionPickerOpen(true);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !e.shiftKey) {
+                              e.preventDefault();
+                              void submitComposer();
+                            }
+                          }}
+                          onPaste={(e) => {
+                            const files = e.clipboardData?.files;
+                            if (files && files.length > 0) {
+                              e.preventDefault();
+                              void handleUploadAttachment(files[0]);
+                            }
+                          }}
+                          placeholder="Write a message..."
+                          className={`flex-1 min-h-[38px] max-h-28 py-2 px-3 rounded-[5px] border text-[14px] md:text-[13px] resize-none leading-snug ${inputCls}`}
+                        />
+                        <button
+                          type="submit"
+                          disabled={!composerText.trim() && stagedAttachments.length === 0 && stagedErpRefs.length === 0}
+                          className="min-h-[38px] px-3 rounded-[5px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 shrink-0"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">Send</span>
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </>
+              ) : (
+                <div className={`flex-1 flex items-center justify-center p-6 text-[12px] ${mutedCls}`}>
+                  Select a conversation or start a new chat.
+                </div>
+              )}
+            </div>
+
+            {/* Zone 5: Collapsible Conversation Details Panel */}
+            {detailsOpen && selectedConv && (
+              <div className="fixed inset-0 z-40 bg-black/40 md:static md:inset-auto md:bg-transparent md:z-auto flex justify-end">
+                <ConnectDetailsPanel
+                  theme={theme}
+                  conversation={selectedConv}
+                  messages={messages}
+                  currentUserId={currentUser.id}
+                  canManageConv={selectedConv.participant_role === "owner" || canSyncOrg}
+                  onClose={() => {
+                    setDetailsOpen(false);
+                    void handleConvPostAction("save_layout_prefs", { connectPanelWidth: listWidth, connectDetailsOpen: false });
+                  }}
+                  onMuteToggle={() =>
+                    void handleConvPostAction("mute_conversation", { conversationId: selectedConv.id, muted: !selectedConv.muted_until })
+                  }
+                  onOpenMembers={() => {
+                    setRenameGroupVal(selectedConv.name || "");
+                    setManageMembersOpen(true);
+                  }}
+                  onLeave={() => void handleConvPostAction("leave_conversation", { conversationId: selectedConv.id })}
+                  onArchive={() => void handleConvPostAction("archive_conversation", { conversationId: selectedConv.id, archived: true })}
+                  onOpenCalendar={canViewCalendar ? () => setSection("calendar") : undefined}
+                  onPreviewFile={openFilePreview}
+                  onUnpinMessage={(msgId) => void handleMsgAction(msgId, "unpin")}
+                />
               </div>
             )}
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
       {/* New Chat / Group / Channel Modal */}
       {newModalType && (
@@ -1390,14 +2340,27 @@ export default function ConnectWorkspace({
               <button type="button" onClick={() => setNewModalType(null)} className="cursor-pointer"><X className="w-4 h-4" /></button>
             </div>
             {newModalType !== "dm" && (
-              <input
-                type="text"
-                required
-                value={newConvName}
-                onChange={(e) => setNewConvName(e.target.value)}
-                placeholder={newModalType === "channel" ? "#sales-pipeline" : "Project team name"}
-                className={`w-full h-9 px-2.5 rounded border text-[13px] ${inputCls}`}
-              />
+              <>
+                <input
+                  type="text"
+                  required
+                  value={newConvName}
+                  onChange={(e) => setNewConvName(e.target.value)}
+                  placeholder={newModalType === "channel" ? "#sales-pipeline" : "Project team name"}
+                  className={`w-full h-9 px-2.5 rounded border text-[13px] ${inputCls}`}
+                />
+                {newModalType === "group" && (
+                  <select
+                    value={newGroupCategory}
+                    onChange={(e) => setNewGroupCategory(e.target.value as any)}
+                    className={`w-full h-8 px-2 rounded border text-[12px] ${inputCls}`}
+                  >
+                    <option value="custom">Category: Custom Collaboration Group</option>
+                    <option value="project">Category: Project Team</option>
+                    <option value="department">Category: Department Group</option>
+                  </select>
+                )}
+              </>
             )}
             <div className="max-h-56 overflow-y-auto space-y-1 border rounded p-2 border-[#DADADA] dark:border-[#363636]">
               {directoryUsers
@@ -1432,6 +2395,104 @@ export default function ConnectWorkspace({
               <button type="submit" className="h-8 px-3 rounded bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium cursor-pointer">
                 Continue
               </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Forward Message Modal */}
+      {forwardMsg && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form onSubmit={handleForwardSubmit} className={`w-full max-w-md border rounded-[8px] p-4 space-y-3 ${cardCls}`}>
+            <div className="flex items-center justify-between">
+              <h4 className="text-[14px] font-semibold">Forward Message</h4>
+              <button type="button" onClick={() => setForwardMsg(null)} className="cursor-pointer"><X className="w-4 h-4" /></button>
+            </div>
+            <div className={`p-2 rounded border text-[11px] line-clamp-3 ${subCls}`}>
+              <strong>{forwardMsg.sender_name}:</strong> {forwardMsg.body_text}
+            </div>
+            <select
+              required
+              value={forwardTargetConvId}
+              onChange={(e) => setForwardTargetConvId(e.target.value)}
+              className={`w-full h-9 px-2 rounded border text-[12px] ${inputCls}`}
+            >
+              <option value="">Select destination conversation...</option>
+              {conversations
+                .filter((c) => !c.is_archived && (c.conv_type !== "announcement" || canAnnouncements))
+                .map((c) => (
+                  <option key={c.id} value={c.id}>{getConvTitle(c)}</option>
+                ))}
+            </select>
+            <input
+              type="text"
+              value={forwardNote}
+              onChange={(e) => setForwardNote(e.target.value)}
+              placeholder="Optional note..."
+              className={`w-full h-9 px-2.5 rounded border text-[12px] ${inputCls}`}
+            />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setForwardMsg(null)} className={`h-8 px-3 rounded border text-[12px] cursor-pointer ${subCls}`}>Cancel</button>
+              <button type="submit" className="h-8 px-3 rounded bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium cursor-pointer">Forward</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Message Details / Read Receipts Modal */}
+      {detailsModalData && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className={`w-full max-w-sm border rounded-[8px] p-4 space-y-3 text-[12px] ${cardCls}`}>
+            <div className="flex items-center justify-between">
+              <h4 className="text-[14px] font-semibold">Message Delivery &amp; Read Info</h4>
+              <button type="button" onClick={() => setDetailsModalData(null)} className="cursor-pointer"><X className="w-4 h-4" /></button>
+            </div>
+            <div className={`text-[11px] ${mutedCls}`}>
+              Sent: {new Date(detailsModalData.createdAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST
+              {detailsModalData.editedAt && ` · Edited ${new Date(detailsModalData.editedAt).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata" })}`}
+            </div>
+            <div className="max-h-56 overflow-y-auto space-y-1">
+              {(detailsModalData.readers || []).map((r: any) => (
+                <div key={r.userId} className={`p-2 rounded border flex items-center justify-between ${subCls}`}>
+                  <div>
+                    <div className="font-medium">{r.name}</div>
+                    <div className={`text-[10px] ${mutedCls}`}>{r.role}</div>
+                  </div>
+                  <span className={`text-[10px] inline-flex items-center gap-1 ${r.hasRead ? "font-semibold" : mutedCls}`}>
+                    {r.hasRead ? <CheckCheck className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5" />}
+                    {r.hasRead ? "Read" : "Delivered"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Report Inappropriate Message Modal */}
+      {reportMsgModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleMsgAction(reportMsgModal.id, "report", { reason: reportReason });
+            }}
+            className={`w-full max-w-sm border rounded-[8px] p-4 space-y-3 ${cardCls}`}
+          >
+            <div className="flex items-center justify-between">
+              <h4 className="text-[14px] font-semibold">Report Message to Security</h4>
+              <button type="button" onClick={() => setReportMsgModal(null)} className="cursor-pointer"><X className="w-4 h-4" /></button>
+            </div>
+            <input
+              type="text"
+              required
+              value={reportReason}
+              onChange={(e) => setReportReason(e.target.value)}
+              className={`w-full h-9 px-2.5 rounded border text-[12px] ${inputCls}`}
+            />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setReportMsgModal(null)} className={`h-8 px-3 rounded border text-[12px] cursor-pointer ${subCls}`}>Cancel</button>
+              <button type="submit" className="h-8 px-3 rounded bg-rose-600 text-white text-[12px] font-medium cursor-pointer">Submit Report</button>
             </div>
           </form>
         </div>
@@ -1530,18 +2591,8 @@ export default function ConnectWorkspace({
               <button
                 type="button"
                 onClick={async () => {
-                  const res = await fetch("/api/connect/conversations", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ action: "manage_members", conversationId: selectedConv.id, renameTo: renameGroupVal }),
-                  });
-                  if (res.ok) {
-                    notify.success("Updated conversation title.");
-                    await loadConversationsAndDirectory();
-                  } else {
-                    const j = await res.json().catch(() => ({}));
-                    notify.error(j.error || "Unable to rename.");
-                  }
+                  const j = await handleConvPostAction("manage_members", { conversationId: selectedConv.id, renameTo: renameGroupVal });
+                  if (j) notify.success("Updated conversation title.");
                 }}
                 className="h-8 px-2.5 rounded bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[11px] font-medium cursor-pointer"
               >
@@ -1555,14 +2606,7 @@ export default function ConnectWorkspace({
                   {p.userId !== selectedConv.created_by && (
                     <button
                       type="button"
-                      onClick={async () => {
-                        const res = await fetch("/api/connect/conversations", {
-                          method: "POST",
-                          headers: { "Content-Type": "application/json" },
-                          body: JSON.stringify({ action: "manage_members", conversationId: selectedConv.id, removeUserId: p.userId }),
-                        });
-                        if (res.ok) await loadConversationsAndDirectory();
-                      }}
+                      onClick={() => void handleConvPostAction("manage_members", { conversationId: selectedConv.id, removeUserId: p.userId })}
                       className="text-[11px] text-rose-500 underline cursor-pointer"
                     >
                       Remove
@@ -1580,14 +2624,7 @@ export default function ConnectWorkspace({
                     <button
                       key={u.id}
                       type="button"
-                      onClick={async () => {
-                        const res = await fetch("/api/connect/conversations", {
-                          method: "POST",
-                          headers: { "Content-Type": "application/json" },
-                          body: JSON.stringify({ action: "manage_members", conversationId: selectedConv.id, addUserId: u.id }),
-                        });
-                        if (res.ok) await loadConversationsAndDirectory();
-                      }}
+                      onClick={() => void handleConvPostAction("manage_members", { conversationId: selectedConv.id, addUserId: u.id })}
                       className={`h-7 px-2 rounded border text-[11px] cursor-pointer ${subCls}`}
                     >
                       + {u.name}

@@ -3,6 +3,7 @@ import { query, initDb } from "@/lib/db";
 import { authenticateRequest, extractTrustedIp, logAudit, verifyPassword } from "@/lib/auth";
 import { verifyTotpCode } from "@/lib/totp";
 import { decryptSecret } from "@/lib/crypto";
+import { refreshCoreWindowAfterVerifiedAuth } from "@/lib/adaptive-session";
 import {
   WEBAUTHN_MAX_FAILURES_PER_15M,
   checkWebAuthnRateLimit,
@@ -18,10 +19,15 @@ const ALLOWED_STEPUP_PURPOSES = new Set([
   "verify_credential",
   "security_admin",
   "sensitive_op",
+  "core_unlock",
 ]);
 
 export async function POST(req: NextRequest) {
-  const auth = await authenticateRequest(req, { allowPasswordChangeOnly: false, allowOnboardingOnly: true });
+  const auth = await authenticateRequest(req, {
+    allowPasswordChangeOnly: false,
+    allowOnboardingOnly: true,
+    allowCommunicationWindow: true,
+  });
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }
@@ -188,11 +194,18 @@ export async function POST(req: NextRequest) {
       { actorName: session.name, module: "security", recordRef: cred.id, outcome: "SUCCESS" }
     );
 
+    let renewedExpiresAt: string | null = null;
+    if (resolvedPurpose === "core_unlock") {
+      const renewed = await refreshCoreWindowAfterVerifiedAuth(session.id, session.role);
+      renewedExpiresAt = renewed.expiresAt;
+    }
+
     return NextResponse.json({
       success: true,
       verifiedAt: new Date().toISOString(),
       purpose: resolvedPurpose,
       verifiedPasskeyId: cred.id,
+      ...(renewedExpiresAt ? { expiresAt: renewedExpiresAt } : {}),
     });
   } catch (err: any) {
     console.error("Step-up verify error:", err?.message || err);

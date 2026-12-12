@@ -12,6 +12,7 @@ import { DEFAULT_STAFF_PERMISSIONS, getDefaultPermissionsForRole, isSystemRoleSl
 import { generateNextEmployeeId } from "@/lib/employee-id";
 import { withTransaction } from "@/lib/db-integrity";
 import { revokeAllUserPasskeys, isPrivilegedAccount } from "@/lib/webauthn";
+import { syncOrgHierarchyGroups } from "@/lib/org-connect-sync";
 
 export const dynamic = "force-dynamic";
 
@@ -594,6 +595,17 @@ export async function PUT(req: NextRequest) {
       );
     }
 
+    if (
+      departmentId !== undefined ||
+      role !== undefined ||
+      roleId !== undefined ||
+      status !== undefined ||
+      approvalAction !== undefined ||
+      offboard === true
+    ) {
+      await syncOrgHierarchyGroups().catch(() => {});
+    }
+
     return NextResponse.json({ success: true });
   } catch (err: any) {
     if (err?.message === "LAST_ADMIN_PROTECTED") {
@@ -641,6 +653,7 @@ export async function DELETE(req: NextRequest) {
       { targetId: id },
       { actorName: admin.name, module: "users", recordRef: id, outcome: "SUCCESS" }
     );
+    await syncOrgHierarchyGroups().catch(() => {});
 
     return NextResponse.json({ success: true });
   } catch {

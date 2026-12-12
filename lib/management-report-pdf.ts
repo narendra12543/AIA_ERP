@@ -153,6 +153,10 @@ export async function renderManagementReportPdf(report: GeneratedReportResult): 
           .join("")}</div>`
       : "";
 
+  const isConfidentialWatermarked =
+    report.confidentialityLevel === "Restricted" || report.confidentialityLevel === "Confidential";
+  const watermarkText = `${report.confidentialityLevel.toUpperCase()} · ${report.generatedByName} · ${report.generatedAtIst} · ${report.reportRef}`;
+
   const html = `<!doctype html>
 <html lang="en">
 <head>
@@ -161,6 +165,7 @@ export async function renderManagementReportPdf(report: GeneratedReportResult): 
   @page { size: A4 ${report.landscape ? "landscape" : "portrait"}; margin: 14mm 11mm 16mm 11mm; }
   * { box-sizing: border-box; }
   body { font-family: "Segoe UI", Arial, sans-serif; color: #080808; background: #ffffff; margin: 0; font-size: 9.5px; line-height: 1.35; }
+  .wm { position: fixed; top: 44%; left: 5%; width: 90%; transform: rotate(-28deg); text-align: center; font-size: 16px; font-weight: 700; letter-spacing: 0.08em; color: rgba(8, 8, 8, 0.085); pointer-events: none; z-index: 9999; text-transform: uppercase; }
   .hdr { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 1.5px solid #080808; padding-bottom: 8px; margin-bottom: 10px; gap: 12px; }
   .brand { display: flex; align-items: center; gap: 10px; }
   .logo { height: 36px; width: auto; object-fit: contain; }
@@ -186,6 +191,7 @@ export async function renderManagementReportPdf(report: GeneratedReportResult): 
 </style>
 </head>
 <body>
+  ${isConfidentialWatermarked ? `<div class="wm">${esc(watermarkText)}</div>` : ""}
   <div class="hdr">
     <div class="brand">
       ${logoDataUri ? `<img class="logo" src="${logoDataUri}" alt="Logo" />` : ""}

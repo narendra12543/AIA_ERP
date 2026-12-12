@@ -24,13 +24,14 @@ import {
 } from "lucide-react";
 import PersonalSecurityPanel from "./PersonalSecurityPanel";
 import StepUpVerificationModal from "./StepUpVerificationModal";
+import DlpGovernanceTab from "./DlpGovernanceTab";
 
 interface SecurityCenterSectionProps {
   theme: "dark" | "light";
   onOpenUserManagement: () => void;
 }
 
-type SecuritySubTab = "directory" | "devices_sessions" | "recovery_audit" | "my_security";
+type SecuritySubTab = "directory" | "devices_sessions" | "recovery_audit" | "dlp_governance" | "my_security";
 
 export default function SecurityCenterSection({
   theme,
@@ -299,6 +300,7 @@ export default function SecurityCenterSection({
             { id: "directory", label: `User Security Directory (${directoryUsers.length})`, icon: Users },
             { id: "devices_sessions", label: `Devices & Sessions (${sessions.length})`, icon: Monitor },
             { id: "recovery_audit", label: `Recovery (${pendingRecoveries.length}) & Audit`, icon: ScrollText },
+            { id: "dlp_governance", label: "DLP & Share Links", icon: Lock },
             { id: "my_security", label: "My Passkeys & 2FA", icon: KeyRound },
           ].map((tab) => {
             const Icon = tab.icon;
@@ -747,6 +749,11 @@ export default function SecurityCenterSection({
       {/* TAB 4: MY PASSKEYS & PERSONAL 2FA */}
       {subTab === "my_security" && (
         <PersonalSecurityPanel theme={theme} onStatusChange={loadData} />
+      )}
+
+      {/* TAB 5: ENTERPRISE DLP POLICY & SHARE LINKS */}
+      {subTab === "dlp_governance" && (
+        <DlpGovernanceTab theme={theme} />
       )}
 
       {/* INDIVIDUAL USER SECURITY DETAIL DRAWER / MODAL */}

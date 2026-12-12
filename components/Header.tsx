@@ -33,6 +33,9 @@ interface HeaderProps {
   canGoBack?: boolean;
   onBack?: () => void;
   onNavigateView?: (view: string) => void;
+  commSessionMode?: "full" | "communication" | "meeting" | null;
+  commInactivitySecondsLeft?: number | null;
+  onUnlockCoreSession?: () => void;
 }
 
 export default function Header({
@@ -54,6 +57,9 @@ export default function Header({
   canGoBack = false,
   onBack,
   onNavigateView,
+  commSessionMode = "full",
+  commInactivitySecondsLeft = null,
+  onUnlockCoreSession,
 }: HeaderProps) {
   const isDark = theme === "dark";
   const sysRefresh = useSystemRefresh();
@@ -240,28 +246,56 @@ export default function Header({
             </Tooltip>
           )}
 
-          {/* Session Countdown Timer */}
+          {/* Session Countdown Timer (Core Fixed or Adaptive Communication Mode) */}
           {sessionSecondsLeft !== undefined && (
             <Tooltip>
               <TooltipTrigger asChild>
-                <div
-                  className={`flex items-center gap-1 sm:gap-1.5 px-2 py-1 rounded-[6px] border text-[11px] leading-[16px] font-medium tabular-nums transition-colors ${
-                    sessionSecondsLeft <= 300
-                      ? "bg-rose-500/10 border-rose-500/40 text-rose-500 dark:text-rose-400"
-                      : isDark
-                      ? "bg-[#101010] border-[#363636] text-[#B5B5B5]"
-                      : "bg-[#FFFFFF] border-[#DADADA] text-[#525252]"
-                  }`}
-                >
-                  <Clock className={`w-3 h-3 ${sessionSecondsLeft <= 300 ? "text-rose-500" : ""}`} />
-                  <span>
-                    <span className="hidden md:inline">Session </span>
-                    {String(Math.floor(sessionSecondsLeft / 60)).padStart(2, "0")}:
-                    {String(sessionSecondsLeft % 60).padStart(2, "0")}
-                  </span>
+                <div className="flex items-center gap-1">
+                  <div
+                    className={`flex items-center gap-1 sm:gap-1.5 px-2 py-1 rounded-[6px] border text-[11px] leading-[16px] font-medium tabular-nums transition-colors ${
+                      commSessionMode && commSessionMode !== "full"
+                        ? "bg-amber-500/10 border-amber-500/40 text-amber-600 dark:text-amber-400"
+                        : sessionSecondsLeft <= 300
+                        ? "bg-rose-500/10 border-rose-500/40 text-rose-500 dark:text-rose-400"
+                        : isDark
+                        ? "bg-[#101010] border-[#363636] text-[#B5B5B5]"
+                        : "bg-[#FFFFFF] border-[#DADADA] text-[#525252]"
+                    }`}
+                  >
+                    <Clock className={`w-3 h-3 ${sessionSecondsLeft <= 300 && (!commSessionMode || commSessionMode === "full") ? "text-rose-500" : ""}`} />
+                    {commSessionMode === "meeting" ? (
+                      <span>Meeting Mode</span>
+                    ) : commSessionMode === "communication" ? (
+                      <span>
+                        <span className="hidden md:inline">Comm Idle </span>
+                        {commInactivitySecondsLeft !== null
+                          ? `${String(Math.floor(commInactivitySecondsLeft / 60)).padStart(2, "0")}:${String(commInactivitySecondsLeft % 60).padStart(2, "0")}`
+                          : "Active"}
+                      </span>
+                    ) : (
+                      <span>
+                        <span className="hidden md:inline">Session </span>
+                        {String(Math.floor(sessionSecondsLeft / 60)).padStart(2, "0")}:
+                        {String(sessionSecondsLeft % 60).padStart(2, "0")}
+                      </span>
+                    )}
+                  </div>
+                  {commSessionMode && commSessionMode !== "full" && onUnlockCoreSession && (
+                    <button
+                      type="button"
+                      onClick={onUnlockCoreSession}
+                      className="h-[26px] px-2 rounded-[5px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[10px] font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      Unlock ERP
+                    </button>
+                  )}
                 </div>
               </TooltipTrigger>
-              <TooltipContent>Fixed session expiry countdown</TooltipContent>
+              <TooltipContent>
+                {commSessionMode && commSessionMode !== "full"
+                  ? "Core ERP session expired. Communication mode active (15m inactivity lock, 8h max)."
+                  : "Fixed Core ERP session expiry countdown"}
+              </TooltipContent>
             </Tooltip>
           )}
 

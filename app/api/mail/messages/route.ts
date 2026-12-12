@@ -2,6 +2,7 @@ import { NextRequest, NextResponse, after } from "next/server";
 import zlib from "zlib";
 import { query, initDb } from "@/lib/db";
 import { authenticateRequest, logAudit } from "@/lib/auth";
+import { touchCommunicationActivity } from "@/lib/adaptive-session";
 import { hasPermission, normalizeRole } from "@/lib/permissions";
 import {
   authorizeMailboxAction,
@@ -976,9 +977,17 @@ export async function POST(req: NextRequest) {
       }
     }
     const isAdmin = normalizeRole(auth.user.role) === "Admin";
+    const docTypeLower = String(body.document_type || "").toLowerCase();
+    const isErpDocSend = ["quotation", "pi", "ti", "po"].includes(docTypeLower) || Boolean(body.quotation_no);
     const hasPoAtt =
-      String(body.document_type || "").toLowerCase() === "po" ||
+      docTypeLower === "po" ||
       rawAttachments.some((a: any) => String(a?.docType || "").toLowerCase() === "po" || /^PO[-_]/i.test(String(a?.filename || "")));
+    if ((hasPoAtt || isErpDocSend) && (auth.user as any).coreExpired) {
+      return NextResponse.json(
+        { error: "Core ERP session locked. Unlock with Passkey or sign in again to send ERP documents.", code: "CORE_SESSION_EXPIRED" },
+        { status: 401 }
+      );
+    }
     if (hasPoAtt) {
       if (!isAdmin && !hasPermission(auth.user, "purchase_order.create") && !hasPermission(auth.user, "purchase_order.view_own")) {
         return NextResponse.json({ error: "Forbidden: Not authorized to attach Purchase Orders." }, { status: 403 });
@@ -1092,6 +1101,8 @@ export async function POST(req: NextRequest) {
       ).catch(() => {});
     }
 
+    await touchCommunicationActivity(auth.user.id).catch(() => false);
+
     await logAudit(
       auth.user.userId,
       isDraft ? "MAIL_DRAFT_SYNCED" : "MAIL_SENT_ZOHO_API",
@@ -1182,6 +1193,7 @@ export async function PUT(req: NextRequest) {
     }
 
     if (["trash", "spam"].includes(op)) {
+      await touchCommunicationActivity(auth.user.id).catch(() => false);
       await logAudit(
         auth.user.userId,
         `MAIL_${op.toUpperCase()}`,

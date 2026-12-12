@@ -58,15 +58,28 @@ export interface ValidatedCloudinaryConfig {
 }
 
 export function getValidatedCloudinaryCredentials(): ValidatedCloudinaryConfig {
-  const rawCloudName = (process.env.CLOUDINARY_CLOUD_NAME || "").trim();
-  const rawApiKey = (process.env.CLOUDINARY_API_KEY || "").trim();
-  const rawApiSecret = (process.env.CLOUDINARY_API_SECRET || "").trim();
+  const stripQuotes = (v?: string) => String(v || "").trim().replace(/^['"]|['"]$/g, "").trim();
+  let rawCloudName = stripQuotes(process.env.CLOUDINARY_CLOUD_NAME);
+  let rawApiKey = stripQuotes(process.env.CLOUDINARY_API_KEY);
+  let rawApiSecret = stripQuotes(process.env.CLOUDINARY_API_SECRET);
 
-  const anyProvided = Boolean(rawCloudName || rawApiKey || rawApiSecret);
+  // Fallback parse CLOUDINARY_URL only if individual vars are absent and URL itself is valid
+  const rawUrl = stripQuotes(process.env.CLOUDINARY_URL);
+  if ((!rawCloudName || !rawApiKey || !rawApiSecret) && rawUrl.startsWith("cloudinary://") && !isPlaceholderCredentialValue(rawUrl)) {
+    try {
+      const parsed = new URL(rawUrl);
+      if (!rawCloudName && parsed.hostname) rawCloudName = parsed.hostname;
+      if (!rawApiKey && parsed.username) rawApiKey = decodeURIComponent(parsed.username);
+      if (!rawApiSecret && parsed.password) rawApiSecret = decodeURIComponent(parsed.password);
+    } catch {}
+  }
+
+  const anyProvided = Boolean(rawCloudName || rawApiKey || rawApiSecret || rawUrl);
   const hasPlaceholder =
     (Boolean(rawCloudName) && isPlaceholderCredentialValue(rawCloudName)) ||
     (Boolean(rawApiKey) && isPlaceholderCredentialValue(rawApiKey)) ||
-    (Boolean(rawApiSecret) && isPlaceholderCredentialValue(rawApiSecret));
+    (Boolean(rawApiSecret) && isPlaceholderCredentialValue(rawApiSecret)) ||
+    (Boolean(rawUrl) && isPlaceholderCredentialValue(rawUrl));
 
   const configured =
     !hasPlaceholder &&

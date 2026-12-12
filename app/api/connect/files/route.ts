@@ -68,6 +68,12 @@ export async function POST(req: NextRequest) {
 
     const sourceModule = String(formData.get("sourceModule") || "connect").toLowerCase();
     const validModule = sourceModule === "report" || sourceModule === "calendar" ? sourceModule : "connect";
+    if (validModule === "report" && (auth.user as any).coreExpired) {
+      return NextResponse.json(
+        { error: "Core ERP session locked. Unlock with Passkey or sign in again.", code: "CORE_SESSION_EXPIRED" },
+        { status: 401 }
+      );
+    }
     const sourceRecordId = formData.get("sourceRecordId") ? String(formData.get("sourceRecordId")) : null;
 
     const stored = await storePrivateFile({

@@ -230,16 +230,24 @@ export async function storePrivateFile(params: {
       });
       const isImage = [".png", ".jpg", ".jpeg", ".webp"].includes(params.ext);
       const resourceType = isImage ? "image" : "raw";
-      const publicId = `${cloudCfg.folder}/${params.workspaceId}/${sha256Hash.slice(0, 24)}_${crypto.randomBytes(4).toString("hex")}`;
-      const dataUri = `data:${params.mimeType};base64,${params.buffer.toString("base64")}`;
-      const res = await cloudinary.uploader.upload(dataUri, {
-        public_id: publicId,
-        resource_type: resourceType,
-        type: "authenticated",
-        access_mode: "authenticated",
+      const publicId = `${cloudCfg.folder}/${params.workspaceId}/${sha256Hash.slice(0, 24)}_${crypto.randomBytes(4).toString("hex")}${isImage ? "" : params.ext}`;
+      const res = await new Promise<any>((resolve, reject) => {
+        const up = cloudinary.uploader.upload_stream(
+          {
+            public_id: publicId,
+            resource_type: resourceType,
+            type: "authenticated",
+            access_mode: "authenticated",
+          },
+          (err, result) => {
+            if (err || !result) reject(err || new Error("Cloudinary upload returned empty result."));
+            else resolve(result);
+          }
+        );
+        up.end(params.buffer);
       });
       storageProvider = `cloudinary_auth_${resourceType}`;
-      storageKey = `${res.public_id}|${res.format || params.ext.replace(".", "")}`;
+      storageKey = `${res.public_id}|${isImage ? res.format || params.ext.replace(".", "") : ""}`;
     } else {
       if (isProduction && process.env.VERCEL === "1") {
         throw new Error(
@@ -316,7 +324,8 @@ export async function readPrivateFileBuffer(file: StoredPrivateFileRecord): Prom
     });
     const resourceType = file.storage_provider === "cloudinary_auth_image" ? "image" : "raw";
     const [publicId, fmt] = file.storage_key.split("|");
-    const signedUrl = cloudinary.utils.private_download_url(publicId, fmt || file.file_ext.replace(".", ""), {
+    const effectiveFmt = resourceType === "image" ? fmt || file.file_ext.replace(".", "") : fmt || "";
+    const signedUrl = cloudinary.utils.private_download_url(publicId, effectiveFmt, {
       resource_type: resourceType,
       type: "authenticated",
       expires_at: Math.floor(Date.now() / 1000) + 120,

@@ -1,11 +1,13 @@
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { authenticateRequest, logAudit } from "@/lib/auth";
+import { authenticateRequest, createSecurityAlert, logAudit } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { isFeatureEnabled } from "@/lib/feature-flags";
 import { resolveAuthorizedWorkspace } from "@/lib/workspace";
 import { createCentralNotification } from "@/lib/notifications";
+import { getSchema017Capabilities } from "@/lib/schema-compat";
+import { touchCommunicationActivity } from "@/lib/adaptive-session";
 
 export const dynamic = "force-dynamic";
 
@@ -84,12 +86,29 @@ export async function GET(req: NextRequest) {
   params.push(limit);
   const limitPlaceholder = `$${params.length}`;
 
+  const caps = await getSchema017Capabilities();
+  const extraCols = caps.connect017
+    ? `m.forwarded_from_id, m.forwarded_preview, COALESCE(m.reported_count, 0) AS reported_count,`
+    : `NULL AS forwarded_from_id, NULL AS forwarded_preview, 0 AS reported_count,`;
+
   const msgRes = await query(
     `SELECT m.id, m.conversation_id, m.sender_id, m.client_msg_id, m.parent_message_id,
             CASE WHEN m.deleted_at IS NOT NULL THEN '[Message deleted]' ELSE m.body_text END AS body_text,
             m.mentions, m.attachments, m.erp_refs, m.reactions, m.is_pinned,
             m.edited_at, m.deleted_at, m.created_at,
+            ${extraCols}
             u.name AS sender_name, u.email AS sender_email, u.role AS sender_role,
+            (
+              SELECT jsonb_build_object(
+                'id', pm.id,
+                'senderName', pu.name,
+                'bodyText', CASE WHEN pm.deleted_at IS NOT NULL THEN '[Message deleted]' ELSE LEFT(pm.body_text, 160) END
+              )
+              FROM connect_messages pm
+              JOIN users pu ON pu.id = pm.sender_id
+              WHERE pm.id = m.parent_message_id
+              LIMIT 1
+            ) AS parent_preview,
             EXISTS (SELECT 1 FROM connect_saved_messages sm WHERE sm.message_id = m.id AND sm.user_id = $2) AS is_saved
      FROM connect_messages m
      JOIN users u ON u.id = m.sender_id
@@ -130,6 +149,7 @@ export async function POST(req: NextRequest) {
   const conversationId = String(body.conversationId || "").trim();
   const clientMsgId = String(body.clientMsgId || "").trim();
   const bodyText = String(body.bodyText || "").trim();
+  const forwardedFromId = body.forwardedFromId ? String(body.forwardedFromId).trim() : null;
   const rawAttachments: any[] = Array.isArray(body.attachments) ? body.attachments : [];
   const rawMentions: string[] = Array.isArray(body.mentions) ? body.mentions.map((x: any) => String(x)) : [];
   const rawErpRefs: any[] = Array.isArray(body.erpRefs) ? body.erpRefs.slice(0, 5) : [];
@@ -137,7 +157,7 @@ export async function POST(req: NextRequest) {
   if (!conversationId || !clientMsgId) {
     return NextResponse.json({ error: "conversationId and clientMsgId are required." }, { status: 400 });
   }
-  if (!bodyText && rawAttachments.length === 0 && rawErpRefs.length === 0) {
+  if (!bodyText && rawAttachments.length === 0 && rawErpRefs.length === 0 && !forwardedFromId) {
     return NextResponse.json({ error: "Message text or attachment is required." }, { status: 400 });
   }
 
@@ -149,18 +169,54 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Announcement permission required to post in Company Announcements." }, { status: 403 });
   }
 
-  // Validate referenced private fileIds actually belong to this user & workspace (prevent arbitrary fileId attachment injection!)
+  // If forwarding, verify participant access to source message conversation so confidential messages cannot be exfiltrated!
+  let forwardedPreview: any = null;
+  let effectiveAttachments = [...rawAttachments];
+  if (forwardedFromId) {
+    const srcRes = await query(
+      `SELECT m.*, u.name AS sender_name, c.name AS conversation_name
+       FROM connect_messages m
+       JOIN users u ON u.id = m.sender_id
+       JOIN connect_conversations c ON c.id = m.conversation_id
+       WHERE m.id = $1 AND m.workspace_id = $2 AND m.deleted_at IS NULL LIMIT 1`,
+      [forwardedFromId, ws.workspaceId]
+    );
+    const src = srcRes?.rows[0];
+    if (!src) {
+      return NextResponse.json({ error: "Forwarded source message not found." }, { status: 404 });
+    }
+    const srcAccess = await assertParticipantAccess(auth.user.userId, src.conversation_id, ws.workspaceId);
+    if (!srcAccess.allowed) {
+      return NextResponse.json({ error: "Forbidden: You do not have access to the original message." }, { status: 403 });
+    }
+    forwardedPreview = {
+      id: src.id,
+      senderName: src.sender_name,
+      conversationName: src.conversation_name,
+      bodyPreview: String(src.body_text || "").slice(0, 320),
+      createdAt: src.created_at,
+    };
+    if (effectiveAttachments.length === 0 && Array.isArray(src.attachments)) {
+      effectiveAttachments = src.attachments;
+    }
+  }
+
+  // Validate referenced private fileIds actually belong to this user & workspace, OR belong to forwarded source message we verified access to!
   const verifiedAttachments: Array<{ fileId: string; name: string; mimeType: string; sizeBytes: number }> = [];
-  for (const att of rawAttachments.slice(0, 5)) {
+  for (const att of effectiveAttachments.slice(0, 5)) {
     const fId = String(att?.fileId || "").trim();
     if (!fId) continue;
     const fRes = await query(
-      `SELECT id, safe_name, mime_type, size_bytes FROM connect_files
-       WHERE id = $1 AND workspace_id = $2 AND owner_user_id = $3 LIMIT 1`,
-      [fId, ws.workspaceId, auth.user.userId]
+      `SELECT id, safe_name, mime_type, size_bytes, owner_user_id FROM connect_files
+       WHERE id = $1 AND workspace_id = $2 LIMIT 1`,
+      [fId, ws.workspaceId]
     );
     const f = fRes?.rows[0];
-    if (!f) {
+    const allowedOwnerOrForward =
+      f &&
+      (f.owner_user_id === auth.user.userId ||
+        Boolean(forwardedFromId));
+    if (!allowedOwnerOrForward) {
       return NextResponse.json({ error: `Unauthorized or unknown attachment (${fId}).` }, { status: 403 });
     }
     verifiedAttachments.push({
@@ -171,28 +227,54 @@ export async function POST(req: NextRequest) {
     });
   }
 
+  const caps = await getSchema017Capabilities();
+  const finalBodyText = bodyText || (forwardedPreview ? `Forwarded from ${forwardedPreview.senderName}: ${forwardedPreview.bodyPreview}` : "");
+
   // Idempotent insert via (conversation_id, client_msg_id)
   const msgId = `cmsg_${Date.now()}_${crypto.randomBytes(5).toString("hex")}`;
-  const insRes = await query(
-    `INSERT INTO connect_messages (
-       id, conversation_id, workspace_id, sender_id, client_msg_id, parent_message_id,
-       body_text, mentions, attachments, erp_refs
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb)
-     ON CONFLICT (conversation_id, client_msg_id) DO NOTHING
-     RETURNING *`,
-    [
-      msgId,
-      conversationId,
-      ws.workspaceId,
-      auth.user.userId,
-      clientMsgId.slice(0, 115),
-      body.parentMessageId ? String(body.parentMessageId) : null,
-      bodyText.slice(0, 8000),
-      JSON.stringify(Array.from(new Set(rawMentions)).slice(0, 20)),
-      JSON.stringify(verifiedAttachments),
-      JSON.stringify(rawErpRefs),
-    ]
-  );
+  const insRes = caps.connect017
+    ? await query(
+        `INSERT INTO connect_messages (
+           id, conversation_id, workspace_id, sender_id, client_msg_id, parent_message_id,
+           body_text, mentions, attachments, erp_refs, forwarded_from_id, forwarded_preview
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb,$11,$12::jsonb)
+         ON CONFLICT (conversation_id, client_msg_id) DO NOTHING
+         RETURNING *`,
+        [
+          msgId,
+          conversationId,
+          ws.workspaceId,
+          auth.user.userId,
+          clientMsgId.slice(0, 115),
+          body.parentMessageId ? String(body.parentMessageId) : null,
+          finalBodyText.slice(0, 8000),
+          JSON.stringify(Array.from(new Set(rawMentions)).slice(0, 20)),
+          JSON.stringify(verifiedAttachments),
+          JSON.stringify(rawErpRefs),
+          forwardedFromId,
+          forwardedPreview ? JSON.stringify(forwardedPreview) : null,
+        ]
+      )
+    : await query(
+        `INSERT INTO connect_messages (
+           id, conversation_id, workspace_id, sender_id, client_msg_id, parent_message_id,
+           body_text, mentions, attachments, erp_refs
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10::jsonb)
+         ON CONFLICT (conversation_id, client_msg_id) DO NOTHING
+         RETURNING *`,
+        [
+          msgId,
+          conversationId,
+          ws.workspaceId,
+          auth.user.userId,
+          clientMsgId.slice(0, 115),
+          body.parentMessageId ? String(body.parentMessageId) : null,
+          finalBodyText.slice(0, 8000),
+          JSON.stringify(Array.from(new Set(rawMentions)).slice(0, 20)),
+          JSON.stringify(verifiedAttachments),
+          JSON.stringify(rawErpRefs),
+        ]
+      );
 
   if (!insRes || insRes.rows.length === 0) {
     // Return previously stored message idempotently
@@ -213,7 +295,7 @@ export async function POST(req: NextRequest) {
     is_saved: false,
   };
 
-  const previewText = (bodyText || verifiedAttachments[0]?.name || "Shared ERP update").slice(0, 160);
+  const previewText = (finalBodyText || verifiedAttachments[0]?.name || "Shared ERP update").slice(0, 160);
   await query(
     `UPDATE connect_conversations
      SET last_message_at = NOW(), last_message_preview = $1, updated_at = NOW()
@@ -221,13 +303,29 @@ export async function POST(req: NextRequest) {
     [previewText, conversationId]
   );
 
-  // Increment unread count for active recipients & push Central Notifications
-  await query(
-    `UPDATE connect_participants
-     SET unread_count = unread_count + 1, updated_at = NOW()
-     WHERE conversation_id = $1 AND user_id <> $2 AND is_active = true`,
-    [conversationId, auth.user.userId]
-  );
+  // Increment unread count & mention count for active recipients & clear sender's saved draft
+  if (caps.connect017) {
+    await query(
+      `UPDATE connect_participants
+       SET unread_count = unread_count + 1,
+           mention_unread_count = mention_unread_count + CASE WHEN user_id = ANY($3::text[]) THEN 1 ELSE 0 END,
+           last_delivered_at = NOW(),
+           updated_at = NOW()
+       WHERE conversation_id = $1 AND user_id <> $2 AND is_active = true`,
+      [conversationId, auth.user.userId, Array.from(new Set(rawMentions))]
+    );
+    await query(
+      `UPDATE connect_participants SET draft_text = '', updated_at = NOW() WHERE conversation_id = $1 AND user_id = $2`,
+      [conversationId, auth.user.userId]
+    ).catch(() => {});
+  } else {
+    await query(
+      `UPDATE connect_participants
+       SET unread_count = unread_count + 1, updated_at = NOW()
+       WHERE conversation_id = $1 AND user_id <> $2 AND is_active = true`,
+      [conversationId, auth.user.userId]
+    );
+  }
 
   const partRes = await query(
     `SELECT user_id FROM connect_participants WHERE conversation_id = $1 AND user_id <> $2 AND is_active = true LIMIT 40`,
@@ -250,6 +348,7 @@ export async function POST(req: NextRequest) {
     });
   }
 
+  await touchCommunicationActivity(auth.user.id);
   return NextResponse.json({ message: createdMsg, deduplicated: false }, { status: 201 });
 }
 
@@ -270,12 +369,23 @@ export async function PATCH(req: NextRequest) {
   if (action === "mark_read") {
     const conversationId = String(body.conversationId || "").trim();
     if (!conversationId) return NextResponse.json({ error: "conversationId required." }, { status: 400 });
-    await query(
-      `UPDATE connect_participants
-       SET unread_count = 0, last_read_message_id = COALESCE($1, last_read_message_id), last_read_at = NOW(), updated_at = NOW()
-       WHERE conversation_id = $2 AND user_id = $3`,
-      [body.lastMessageId || null, conversationId, auth.user.userId]
-    );
+    const caps = await getSchema017Capabilities();
+    if (caps.connect017) {
+      await query(
+        `UPDATE connect_participants
+         SET unread_count = 0, marked_unread = false, mention_unread_count = 0,
+             last_read_message_id = COALESCE($1, last_read_message_id), last_read_at = NOW(), updated_at = NOW()
+         WHERE conversation_id = $2 AND user_id = $3`,
+        [body.lastMessageId || null, conversationId, auth.user.userId]
+      );
+    } else {
+      await query(
+        `UPDATE connect_participants
+         SET unread_count = 0, last_read_message_id = COALESCE($1, last_read_message_id), last_read_at = NOW(), updated_at = NOW()
+         WHERE conversation_id = $2 AND user_id = $3`,
+        [body.lastMessageId || null, conversationId, auth.user.userId]
+      );
+    }
     return NextResponse.json({ success: true });
   }
 
@@ -344,6 +454,65 @@ export async function PATCH(req: NextRequest) {
     await query(`UPDATE connect_messages SET deleted_at = NOW(), deleted_by = $1 WHERE id = $2`, [auth.user.userId, msg.id]);
     await logAudit(auth.user.userId, "CONNECT_MESSAGE_DELETED", { messageId: msg.id }, { actorName: auth.user.name, module: "connect", outcome: "SUCCESS" });
     return NextResponse.json({ success: true });
+  }
+
+  if (action === "report") {
+    const reason = String(body.reason || "Inappropriate content").trim().slice(0, 240);
+    const caps = await getSchema017Capabilities();
+    if (caps.connect017) {
+      const repBy: string[] = Array.isArray(msg.reported_by) ? [...msg.reported_by] : [];
+      if (!repBy.includes(auth.user.userId)) {
+        repBy.push(auth.user.userId);
+        await query(
+          `UPDATE connect_messages SET reported_count = COALESCE(reported_count, 0) + 1, reported_by = $1::jsonb WHERE id = $2`,
+          [JSON.stringify(repBy), msg.id]
+        );
+      }
+    }
+    await logAudit(
+      auth.user.userId,
+      "CONNECT_MESSAGE_REPORTED",
+      { messageId: msg.id, conversationId: msg.conversation_id, reason },
+      { actorName: auth.user.name, module: "connect", outcome: "SUCCESS" }
+    );
+    void createSecurityAlert({
+      severity: "warning",
+      category: "connect_moderation",
+      title: "aConnect Message Reported",
+      message: `${auth.user.email} reported message ${msg.id}: ${reason}`,
+      actorEmail: auth.user.email,
+      targetRef: msg.id,
+    });
+    return NextResponse.json({ success: true, reported: true });
+  }
+
+  if (action === "details") {
+    const readRes = await query(
+      `SELECT u.id AS user_id, u.name, u.role, p.last_read_at
+       FROM connect_participants p
+       JOIN users u ON u.id = p.user_id
+       WHERE p.conversation_id = $1 AND p.is_active = true
+       ORDER BY p.last_read_at DESC NULLS LAST`,
+      [msg.conversation_id]
+    );
+    const msgTime = new Date(msg.created_at).getTime();
+    const readers = (readRes?.rows || []).map((r: any) => ({
+      userId: r.user_id,
+      name: r.name,
+      role: r.role,
+      lastReadAt: r.last_read_at,
+      hasRead: Boolean(r.last_read_at && new Date(r.last_read_at).getTime() >= msgTime),
+    }));
+    return NextResponse.json({
+      success: true,
+      details: {
+        id: msg.id,
+        createdAt: msg.created_at,
+        editedAt: msg.edited_at,
+        isPinned: Boolean(msg.is_pinned),
+        readers,
+      },
+    });
   }
 
   return NextResponse.json({ error: "Unsupported message action." }, { status: 400 });

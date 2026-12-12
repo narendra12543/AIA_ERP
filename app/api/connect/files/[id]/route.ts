@@ -117,6 +117,14 @@ export async function GET(
       return NextResponse.json({ error: "File not found." }, { status: 404 });
     }
 
+    // Block management report private files when only communication window is active
+    if (file.source_module === "report" && (auth.user as any).coreExpired) {
+      return NextResponse.json(
+        { error: "Core ERP session locked. Unlock with Passkey or sign in again.", code: "CORE_SESSION_EXPIRED" },
+        { status: 401 }
+      );
+    }
+
     // Enforce workspace membership + ownership/conversation/report authorization BEFORE any byte read
     const ws = await resolveAuthorizedWorkspace(auth.user, file.workspace_id);
     if (!ws) {

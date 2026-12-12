@@ -264,6 +264,12 @@ export default function Home() {
   const [sessionSecondsLeft, setSessionSecondsLeft] = useState<number>(1200);
   const [showSessionWarning, setShowSessionWarning] = useState<boolean>(false);
   const [showPreExpiryNotice, setShowPreExpiryNotice] = useState<boolean>(false);
+  const [coreSessionLocked, setCoreSessionLocked] = useState<boolean>(false);
+  const [commSessionMode, setCommSessionMode] = useState<"full" | "communication" | "meeting">("full");
+  const [commInactivitySecondsLeft, setCommInactivitySecondsLeft] = useState<number | null>(null);
+  const [unlockingCoreBusy, setUnlockingCoreBusy] = useState<boolean>(false);
+  const coreExpiryTransitionRef = useRef<boolean>(false);
+  const lastCommPingMsRef = useRef<number>(0);
 
   // Automatic Server-Backed Workspace Recovery State
   const [draftSaveStatus, setDraftSaveStatus] = useState<DraftSaveStatus>("idle");
@@ -827,7 +833,9 @@ export default function Home() {
                       : canAccessErpView(data.user, currentView)
                       ? currentView
                       : defaultViewForRole(data.user);
-                    loadPersistentData(tabSession.token, data.user, initialRestoredView);
+                    if (left > 0) {
+                      loadPersistentData(tabSession.token, data.user, initialRestoredView);
+                    }
                     if (canAdminRestored) {
                       setCurrentView("settings");
                     } else if (!canAccessErpView(data.user, currentView)) {
@@ -889,18 +897,129 @@ export default function Home() {
         void recoverySchedulerRef.current?.flushAll({ keepalive: true, timeoutMs: 2500 });
       }
 
-      // Auto-logout on expiry
-      if (left <= 0) {
-        clearInterval(timer);
+      // Auto-lock Core ERP on expiry while safely keeping active Communication / Meeting mode open if eligible
+      if (left <= 0 && !coreExpiryTransitionRef.current) {
+        coreExpiryTransitionRef.current = true;
         setShowPreExpiryNotice(false);
-        handleLogout("Your session has expired. For enterprise security, please sign in again.");
+        void recoverySchedulerRef.current?.flushAll({ keepalive: true, timeoutMs: 2500 });
+        fetch("/api/auth/activity", { cache: "no-store" })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((j) => {
+            const ad = j?.adaptive;
+            if (ad && ad.supported && (ad.tier === "communication" || ad.tier === "meeting")) {
+              setCoreSessionLocked(true);
+              setCommSessionMode(ad.tier);
+              setCommInactivitySecondsLeft(Number(ad.inactivitySecondsRemaining ?? 900));
+            } else {
+              clearInterval(timer);
+              handleLogout("Your session has expired. For enterprise security, please sign in again.");
+            }
+          })
+          .catch(() => {
+            clearInterval(timer);
+            handleLogout("Your session has expired. For enterprise security, please sign in again.");
+          });
+      }
+
+      if (coreSessionLocked) {
+        setCommInactivitySecondsLeft((prev) => {
+          if (prev === null) return prev;
+          const next = Math.max(0, prev - 1);
+          if (next <= 0 && commSessionMode !== "meeting") {
+            clearInterval(timer);
+            handleLogout("Communication session locked due to inactivity.");
+          }
+          return next;
+        });
       }
     }, 1000);
 
     return () => {
       clearInterval(timer);
     };
-  }, [currentUser, sessionExpiresAt]);
+  }, [currentUser, sessionExpiresAt, coreSessionLocked, commSessionMode]);
+
+  // Genuine user interaction heartbeat ONLY while in Communication / Meeting mode (never polling!)
+  useEffect(() => {
+    if (!currentUser || !coreSessionLocked) return;
+    if (currentView !== "mail" && currentView !== "connect") return;
+
+    const recordInteraction = () => {
+      const now = Date.now();
+      if (now - lastCommPingMsRef.current < 45000) return;
+      lastCommPingMsRef.current = now;
+      fetch("/api/auth/activity", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "ping" }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j) => {
+          if (j?.adaptive) {
+            setCommSessionMode(j.adaptive.tier);
+            setCommInactivitySecondsLeft(Number(j.adaptive.inactivitySecondsRemaining ?? 900));
+            if (j.adaptive.tier === "locked") {
+              handleLogout("Communication session expired.");
+            }
+          }
+        })
+        .catch(() => {});
+    };
+
+    window.addEventListener("keydown", recordInteraction, { passive: true });
+    window.addEventListener("pointerdown", recordInteraction, { passive: true });
+    return () => {
+      window.removeEventListener("keydown", recordInteraction);
+      window.removeEventListener("pointerdown", recordInteraction);
+    };
+  }, [currentUser, coreSessionLocked, currentView]);
+
+  async function handleUnlockCoreWithPasskey() {
+    setUnlockingCoreBusy(true);
+    try {
+      const optRes = await fetch("/api/auth/passkey/step-up/options", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ purpose: "core_unlock" }),
+      });
+      const optJson = await optRes.json();
+      if (!optRes.ok || !optJson.options) {
+        notify.error(optJson.error || "Passkey unlock unavailable. Please sign in again.");
+        return;
+      }
+      const { startAuthentication } = await import("@simplewebauthn/browser");
+      const assertion = await startAuthentication({ optionsJSON: optJson.options });
+      const verRes = await fetch("/api/auth/passkey/step-up/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          method: "passkey",
+          purpose: "core_unlock",
+          challengeToken: optJson.challengeToken,
+          assertion,
+        }),
+      });
+      const verJson = await verRes.json();
+      if (!verRes.ok || !verJson.success || !verJson.expiresAt) {
+        notify.error(verJson.error || "Passkey verification failed.");
+        return;
+      }
+      const nextExpMs = new Date(verJson.expiresAt).getTime();
+      coreExpiryTransitionRef.current = false;
+      setCoreSessionLocked(false);
+      setCommSessionMode("full");
+      setCommInactivitySecondsLeft(null);
+      setSessionExpiresAt(nextExpMs);
+      setSessionSecondsLeft(Math.max(0, Math.floor((nextExpMs - Date.now()) / 1000)));
+      notify.success("Core ERP session unlocked with Passkey.");
+    } catch (err: any) {
+      if (err?.name !== "NotAllowedError") {
+        notify.error(err?.message || "Passkey unlock cancelled.");
+      }
+    } finally {
+      setUnlockingCoreBusy(false);
+    }
+  }
 
   // Vendor Management CRUD
   async function handleAddVendor(vendorData: Omit<Vendor, "id" | "created_at">) {
@@ -1714,6 +1833,10 @@ export default function Home() {
     setQuoteConflict(null);
     setCurrentUser(null);
     setSessionExpiresAt(null);
+    setCoreSessionLocked(false);
+    setCommSessionMode("full");
+    setCommInactivitySecondsLeft(null);
+    coreExpiryTransitionRef.current = false;
     setMustChangePassword(false);
     setOnboardingRequired(false);
     setPasswordExpiresAt(null);
@@ -2294,12 +2417,15 @@ export default function Home() {
             onToggleMobileMenu={() => setMobileMenuOpen((prev) => !prev)}
             onLogout={handleLogout}
             onNavigateView={(v) => navigateWithUnsavedGuard(v as AppView)}
+            commSessionMode={commSessionMode}
+            commInactivitySecondsLeft={commInactivitySecondsLeft}
+            onUnlockCoreSession={handleUnlockCoreWithPasskey}
           />
 
           <div
             data-testid="workspace-scroll-container"
             className={`flex-1 min-h-0 min-w-0 w-full ${
-              effectiveView === "mail"
+              effectiveView === "mail" || effectiveView === "connect"
                 ? "flex flex-col overflow-y-auto lg:overflow-hidden"
                 : "overflow-y-auto overscroll-y-contain touch-pan-y"
             }`}
@@ -2537,7 +2663,35 @@ export default function Home() {
             </div>
           )}
 
-          {effectiveView === "overview" ? (
+          {coreSessionLocked && effectiveView !== "mail" && effectiveView !== "connect" ? (
+            <div className="flex-1 flex items-center justify-center p-6">
+              <div className={`max-w-md w-full border rounded-[8px] p-6 space-y-4 text-center ${
+                theme === "dark" ? "bg-[#101010] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]"
+              }`}>
+                <h3 className="text-[16px] font-semibold">Core ERP Session Expired</h3>
+                <p className="text-[12px] text-[#525252] dark:text-[#B5B5B5]">
+                  Your fixed Core ERP security timer has ended. Unsaved drafts are preserved. You may continue using aMail &amp; aConnect during your active communication window, or re-authenticate to unlock Core ERP modules.
+                </p>
+                <div className="flex flex-col sm:flex-row gap-2 justify-center pt-1">
+                  <button
+                    type="button"
+                    disabled={unlockingCoreBusy}
+                    onClick={() => void handleUnlockCoreWithPasskey()}
+                    className="h-9 px-4 rounded-[5px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                  >
+                    {unlockingCoreBusy ? "Verifying Passkey…" : "Unlock Core ERP with Passkey"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleLogout("Core ERP session expired. Please sign in again.")}
+                    className="h-9 px-4 rounded-[5px] border border-[#DADADA] dark:border-[#363636] text-[12px] font-medium cursor-pointer"
+                  >
+                    Sign In Again
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : effectiveView === "overview" ? (
             <div className="w-full min-w-0 max-w-full flex-1">
               <Overview
                 quotations={quotations}

@@ -81,6 +81,11 @@ export default function ReportExportShareDialog({
 
   const [assignedRequests, setAssignedRequests] = useState<any[]>([]);
   const [targetRequestId, setTargetRequestId] = useState("");
+  const [dlpEmail, setDlpEmail] = useState("");
+  const [dlpClassification, setDlpClassification] = useState<"Internal" | "Confidential" | "Restricted">("Confidential");
+  const [dlpExpiryHours, setDlpExpiryHours] = useState(24);
+  const [generatedShareUrl, setGeneratedShareUrl] = useState<string | null>(null);
+  const [generatedRequiresApproval, setGeneratedRequiresApproval] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -431,6 +436,97 @@ export default function ReportExportShareDialog({
                   {busyExport === "share" ? "Sharing..." : "Share to aConnect"}
                 </button>
               </div>
+            </div>
+          )}
+
+          {/* DLP Expiring & Revocable Share Link */}
+          {canShare && previewData && (
+            <div className={`p-3 rounded-[6px] border space-y-2 ${subCls}`}>
+              <h4 className="text-[12px] font-semibold">Protected Expiring Share Link (DLP Governed)</h4>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-[12px]">
+                <select
+                  value={dlpClassification}
+                  onChange={(e) => setDlpClassification(e.target.value as any)}
+                  className={`h-8 px-2 rounded border ${inputCls}`}
+                >
+                  <option value="Internal">Internal</option>
+                  <option value="Confidential">Confidential (Watermarked)</option>
+                  <option value="Restricted">Restricted (Watermarked + Approval)</option>
+                </select>
+                <input
+                  type="email"
+                  value={dlpEmail}
+                  onChange={(e) => setDlpEmail(e.target.value)}
+                  placeholder="Recipient email (optional)"
+                  className={`h-8 px-2 rounded border ${inputCls}`}
+                />
+                <select
+                  value={dlpExpiryHours}
+                  onChange={(e) => setDlpExpiryHours(Number(e.target.value))}
+                  className={`h-8 px-2 rounded border ${inputCls}`}
+                >
+                  <option value={24}>Expires in 24 hours</option>
+                  <option value={72}>Expires in 72 hours</option>
+                  <option value={168}>Expires in 7 days</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={Boolean(busyExport)}
+                  onClick={async () => {
+                    setBusyExport("dlp_link");
+                    try {
+                      const res = await fetch("/api/share-links", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          action: "create_link",
+                          resourceType: "management_report",
+                          resourceId: `${module}:${reportType}`,
+                          resourceRef: previewData.reportRef,
+                          title: previewData.title,
+                          classification: dlpClassification,
+                          recipientEmail: dlpEmail.trim(),
+                          expiryHours: dlpExpiryHours,
+                          maxDownloads: 10,
+                        }),
+                      });
+                      const j = await res.json();
+                      if (!res.ok) {
+                        notify.error(j.error || "Could not issue share link.");
+                      } else {
+                        setGeneratedShareUrl(j.shareUrl);
+                        setGeneratedRequiresApproval(Boolean(j.requiresApproval));
+                        notify.success(
+                          j.requiresApproval
+                            ? "Share link queued for Admin DLP approval."
+                            : "Protected share link generated."
+                        );
+                      }
+                    } finally {
+                      setBusyExport(null);
+                    }
+                  }}
+                  className="h-8 px-3 rounded bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium cursor-pointer"
+                >
+                  {busyExport === "dlp_link" ? "Issuing..." : "Generate Share Link"}
+                </button>
+              </div>
+              {generatedShareUrl && (
+                <div className={`p-2 rounded border text-[11px] flex flex-wrap items-center justify-between gap-2 ${cardCls}`}>
+                  <span className="font-mono truncate flex-1">{generatedShareUrl}</span>
+                  {generatedRequiresApproval && <span className="text-amber-500 font-medium">Awaiting Admin Approval</span>}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(generatedShareUrl);
+                      notify.info("Copied protected share URL.");
+                    }}
+                    className="underline cursor-pointer"
+                  >
+                    Copy Link
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

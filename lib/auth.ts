@@ -4,6 +4,11 @@ import { query, initDb, isProduction, isDbConfigured, getDbPool } from "./db";
 import { User } from "./types";
 import { isTrustedAppOrigin } from "./app-origin";
 import {
+  AdaptiveSessionSnapshot,
+  ensureAdaptiveSessionInitialized,
+  evaluateAdaptiveWindowForSession,
+} from "./adaptive-session";
+import {
   CanonicalRole,
   ConfidentialFieldPolicy,
   PermissionKey,
@@ -571,9 +576,16 @@ export async function verifySession(token: string): Promise<SessionData | null> 
         }
       }
 
+      let coreExpiredAdaptive: AdaptiveSessionSnapshot | null = null;
       if (expiresAt.getTime() <= Date.now()) {
-        await revokeSession(token);
-        return null;
+        const adaptive = await evaluateAdaptiveWindowForSession(row.id);
+        if (!adaptive || adaptive.tier === "locked") {
+          await revokeSession(token);
+          return null;
+        }
+        coreExpiredAdaptive = adaptive;
+      } else if (!row.sess_must_change && !row.user_must_change && !row.user_onboarding_required) {
+        void ensureAdaptiveSessionInitialized(row.id);
       }
 
       const canonicalRole = normalizeRole(row.user_role || row.role);
@@ -637,6 +649,10 @@ export async function verifySession(token: string): Promise<SessionData | null> 
         expiresAt,
         token: row.token,
       };
+      if (coreExpiredAdaptive) {
+        (sessionData as any).coreExpired = true;
+        (sessionData as any).adaptiveSession = coreExpiredAdaptive;
+      }
       return sessionData;
     }
     return null;
@@ -742,6 +758,22 @@ export interface AuthGuardOptions {
   requiredPermission?: PermissionKey;
   allowPasswordChangeOnly?: boolean;
   allowOnboardingOnly?: boolean;
+  allowCommunicationWindow?: boolean;
+}
+
+function isCommunicationWindowPath(req: NextRequest): boolean {
+  const p = req.nextUrl.pathname;
+  const m = req.method.toUpperCase();
+  if (p.startsWith("/api/connect/") || p.startsWith("/api/calendar") || p.startsWith("/api/notifications") || p.startsWith("/api/auth/activity")) {
+    return true;
+  }
+  if (p.startsWith("/api/mail/")) {
+    if (p.startsWith("/api/mail/accounts") && m !== "GET") return false;
+    if (p.startsWith("/api/mail/campaigns")) return false;
+    if (p.startsWith("/api/mail/client-history")) return false;
+    return true;
+  }
+  return false;
 }
 
 export async function authenticateRequest(
@@ -795,6 +827,17 @@ export async function authenticateRequest(
     typeof roleOrOptions === "string"
       ? { requiredRole: roleOrOptions === "Admin" ? "Admin" : "Staff" }
       : roleOrOptions || {};
+
+  if ((session as any).coreExpired) {
+    const commEligible = opts.allowCommunicationWindow ?? isCommunicationWindowPath(req);
+    if (!commEligible) {
+      return {
+        error: "Unauthorized: Core ERP session expired. Please re-authenticate to access ERP modules.",
+        status: 401,
+        code: "CORE_SESSION_EXPIRED",
+      };
+    }
+  }
 
   if (session.onboardingRequired && !opts.allowOnboardingOnly) {
     return {

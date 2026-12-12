@@ -429,6 +429,25 @@ export default function CalendarWorkspace({
             </button>
           </div>
 
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className={mutedCls}>Quick Presets:</span>
+            {[
+              "Quotation Technical Review",
+              "Payment Milestone Follow-Up",
+              "Dispatch & Store Inspection",
+              "Weekly Management Review",
+            ].map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => setTitle(preset)}
+                className={`h-6 px-2 rounded border text-[10px] cursor-pointer ${subCls}`}
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-[12px]">
             <label className="sm:col-span-2 space-y-1">
               <span className={`text-[11px] ${mutedCls}`}>Meeting Title *</span>

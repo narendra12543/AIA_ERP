@@ -16,10 +16,15 @@ const ALLOWED_STEPUP_PURPOSES = new Set([
   "verify_credential",
   "security_admin",
   "sensitive_op",
+  "core_unlock",
 ]);
 
 export async function POST(req: NextRequest) {
-  const auth = await authenticateRequest(req, { allowPasswordChangeOnly: false, allowOnboardingOnly: true });
+  const auth = await authenticateRequest(req, {
+    allowPasswordChangeOnly: false,
+    allowOnboardingOnly: true,
+    allowCommunicationWindow: true,
+  });
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }

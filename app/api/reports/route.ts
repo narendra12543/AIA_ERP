@@ -14,6 +14,7 @@ import {
 import { renderManagementReportPdf } from "@/lib/management-report-pdf";
 import { storePrivateFile } from "@/lib/private-files";
 import { createCentralNotification } from "@/lib/notifications";
+import { checkDlpAnomalyAndAlert, getDlpPolicy } from "@/lib/dlp";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -63,7 +64,8 @@ export async function POST(req: NextRequest) {
 
     if (mode === "export_csv") {
       const csv = buildReportCsv(report);
-      await logAudit(auth.user.userId, "MANAGEMENT_REPORT_EXPORTED", { module, reportType: report.reportType, format: "csv", rows: report.rows.length }, { actorName: auth.user.name, module: "reports", recordRef: report.reportRef, outcome: "SUCCESS" });
+      await logAudit(auth.user.userId, "REPORT_EXPORTED", { module, reportType: report.reportType, format: "csv", rows: report.rows.length }, { actorName: auth.user.name, module: "reports", recordRef: report.reportRef, outcome: "SUCCESS" });
+      void checkDlpAnomalyAndAlert({ userId: auth.user.userId, email: auth.user.email, workspaceId: ws.workspaceId, actionType: "export", detailRef: report.reportRef });
       return new NextResponse(csv, {
         status: 200,
         headers: {
@@ -75,7 +77,8 @@ export async function POST(req: NextRequest) {
 
     if (mode === "export_xlsx") {
       const buf = await buildReportXlsxBuffer(report);
-      await logAudit(auth.user.userId, "MANAGEMENT_REPORT_EXPORTED", { module, reportType: report.reportType, format: "xlsx", rows: report.rows.length }, { actorName: auth.user.name, module: "reports", recordRef: report.reportRef, outcome: "SUCCESS" });
+      await logAudit(auth.user.userId, "REPORT_EXPORTED", { module, reportType: report.reportType, format: "xlsx", rows: report.rows.length }, { actorName: auth.user.name, module: "reports", recordRef: report.reportRef, outcome: "SUCCESS" });
+      void checkDlpAnomalyAndAlert({ userId: auth.user.userId, email: auth.user.email, workspaceId: ws.workspaceId, actionType: "export", detailRef: report.reportRef });
       return new NextResponse(new Uint8Array(buf), {
         status: 200,
         headers: {
@@ -86,6 +89,10 @@ export async function POST(req: NextRequest) {
     }
 
     if (mode === "export_pdf" || mode === "submit_request") {
+      const dlpPolicy = await getDlpPolicy();
+      if (!dlpPolicy.watermarkInternalReports && !report.isConfidential) {
+        report.confidentialityLevel = "Internal";
+      }
       const pdfBuf = await renderManagementReportPdf(report);
 
       if (mode === "submit_request") {
@@ -168,7 +175,8 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ success: true, reportId: repId, reportRef: report.reportRef, fileId: storedFile.id });
       }
 
-      await logAudit(auth.user.userId, "MANAGEMENT_REPORT_EXPORTED", { module, reportType: report.reportType, format: "pdf", rows: report.rows.length }, { actorName: auth.user.name, module: "reports", recordRef: report.reportRef, outcome: "SUCCESS" });
+      await logAudit(auth.user.userId, "REPORT_EXPORTED", { module, reportType: report.reportType, format: "pdf", rows: report.rows.length }, { actorName: auth.user.name, module: "reports", recordRef: report.reportRef, outcome: "SUCCESS" });
+      void checkDlpAnomalyAndAlert({ userId: auth.user.userId, email: auth.user.email, workspaceId: ws.workspaceId, actionType: "export", detailRef: report.reportRef });
       return new NextResponse(new Uint8Array(pdfBuf), {
         status: 200,
         headers: {
