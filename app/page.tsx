@@ -55,6 +55,7 @@ const ConnectWorkspace = dynamic(() => import("../components/ConnectWorkspace"),
 const AdminSettingsView = dynamic(() => import("../components/AdminSettingsView"), { loading: WorkspaceFallback });
 const PersonalSettingsWorkspace = dynamic(() => import("../components/PersonalSettingsWorkspace"), { loading: WorkspaceFallback });
 const HelpWorkspace = dynamic(() => import("../components/HelpWorkspace"), { loading: WorkspaceFallback });
+import MobileNavCapsule from "../components/MobileNavCapsule";
 const UserManagementModal = dynamic(() => import("../components/UserManagementModal"), { ssr: false });
 const VendorManagementModal = dynamic(() => import("../components/VendorManagementModal"), { ssr: false });
 const PasswordChangeModal = dynamic(() => import("../components/PasswordChangeModal"), { ssr: false });
@@ -2307,7 +2308,7 @@ export default function Home() {
       <div
         id="screen_app_root"
         className={`h-dvh overflow-hidden flex transition-colors duration-150 ${
-          theme === "dark" ? "bg-[#080808] text-[#FFFFFF]" : "bg-[#FFFFFF] text-[#080808]"
+          theme === "dark" ? "text-[#FFFFFF]" : "text-[#080808]"
         }`}
       >
         {/* Left Sidebar */}
@@ -2446,6 +2447,7 @@ export default function Home() {
 
           <div
             data-testid="workspace-scroll-container"
+            data-view={effectiveView}
             className={`flex-1 min-h-0 min-w-0 w-full ${
               effectiveView === "mail" || effectiveView === "connect"
                 ? "flex flex-col overflow-y-auto lg:overflow-hidden"
@@ -3300,6 +3302,22 @@ export default function Home() {
             theme={theme}
           />
         </main>
+        <MobileNavCapsule
+          currentView={effectiveView}
+          currentUser={currentUser}
+          theme={theme}
+          enableConnect={featureFlags.aconnect}
+          onSelectView={navigateWithUnsavedGuard}
+          forceHidden={
+            mobileMenuOpen ||
+            isUserModalOpen ||
+            isVendorModalOpen ||
+            isChangePasswordOpen ||
+            isAuditLogsOpen ||
+            quoteReportDialogOpen ||
+            Boolean(quoteShareDocKind)
+          }
+        />
       </div>
 
       {/* ============================================================ */}

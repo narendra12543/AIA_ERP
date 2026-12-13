@@ -33,7 +33,7 @@ export function MetricGroup({
     <div
       className={cn(
         AVEN_SURFACES.card,
-        "grid grid-cols-2 lg:grid-cols-4 divide-x divide-y lg:divide-y-0 divide-[#DADADA] dark:divide-[#363636] overflow-hidden",
+        "grid grid-cols-2 lg:grid-cols-4 divide-x divide-y lg:divide-y-0 divide-[#E2E4EA] dark:divide-[#2C2C32] overflow-hidden",
         className
       )}
     >

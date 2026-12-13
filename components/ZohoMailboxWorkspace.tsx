@@ -720,16 +720,16 @@ export default function ZohoMailboxWorkspace({
   const activeFolderName = activeFolderObj?.folderName || "Inbox";
 
   const cardCls = isDark
-    ? "bg-[#101010] border-[#363636] text-[#FFFFFF]"
-    : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]";
+    ? "bg-[rgba(18,18,22,0.78)] backdrop-blur-xl border-[#2C2C32] text-[#FFFFFF]"
+    : "bg-[rgba(255,255,255,0.84)] backdrop-blur-xl border-[#E2E4EA] text-[#080808]";
   const subCls = isDark
-    ? "bg-[#181818] border-[#363636] text-[#FFFFFF]"
-    : "bg-[#F5F5F5] border-[#DADADA] text-[#080808]";
+    ? "bg-[rgba(28,28,34,0.82)] border-[#34343C] text-[#FFFFFF]"
+    : "bg-[rgba(244,245,248,0.88)] border-[#E2E4EA] text-[#080808]";
   const inputCls = isDark
-    ? "bg-[#080808] border-[#363636] text-[#FFFFFF] placeholder:text-[#B5B5B5]"
-    : "bg-[#FFFFFF] border-[#DADADA] text-[#080808] placeholder:text-[#525252]";
-  const mutedCls = isDark ? "text-[#B5B5B5]" : "text-[#525252]";
-  const dividerCls = isDark ? "divide-[#363636]/70" : "divide-[#DADADA]";
+    ? "bg-[rgba(12,12,16,0.88)] border-[#34343C] text-[#FFFFFF] placeholder:text-[#8E8E98]"
+    : "bg-[rgba(255,255,255,0.92)] border-[#DCDFE6] text-[#080808] placeholder:text-[#6B7280]";
+  const mutedCls = isDark ? "text-[#A1A1AA]" : "text-[#52525B]";
+  const dividerCls = isDark ? "divide-[#2C2C32]" : "divide-[#E5E7EB]";
 
   if (!accountsLoaded && mailboxes.length === 0) {
     return (

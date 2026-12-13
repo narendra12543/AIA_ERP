@@ -153,12 +153,16 @@ export default function MailCampaignsView({
   onOpenHelpGuide,
 }: MailCampaignsViewProps) {
   const isDark = theme === "dark";
-  const cardCls = isDark ? "bg-[#101010] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]";
-  const subCls = isDark ? "bg-[#181818] border-[#363636]" : "bg-[#F5F5F5] border-[#DADADA]";
+  const cardCls = isDark
+    ? "bg-[rgba(18,18,22,0.78)] backdrop-blur-xl border-[#2C2C32] text-[#FFFFFF] shadow-[0_8px_28px_rgba(0,0,0,0.34)]"
+    : "bg-[rgba(255,255,255,0.82)] backdrop-blur-xl border-white/85 text-[#080808] shadow-[0_8px_24px_rgba(15,23,42,0.06)]";
+  const subCls = isDark
+    ? "bg-[rgba(28,28,34,0.82)] border-[#34343C]"
+    : "bg-[rgba(244,245,248,0.88)] border-[#E2E4EA]";
   const inputCls = isDark
-    ? "bg-[#141414] border-[#363636] text-[#FFFFFF] placeholder:text-[#737373]"
-    : "bg-[#FFFFFF] border-[#CFCFCF] text-[#080808] placeholder:text-[#737373]";
-  const mutedCls = isDark ? "text-[#B5B5B5]" : "text-[#525252]";
+    ? "bg-[rgba(14,14,18,0.88)] border-[#34343C] text-[#FFFFFF] placeholder:text-[#737373]"
+    : "bg-[rgba(255,255,255,0.94)] border-[#DCDFE6] text-[#080808] placeholder:text-[#737373]";
+  const mutedCls = isDark ? "text-[#A1A1AA]" : "text-[#52525B]";
   const primaryBtnCls = isDark
     ? "bg-[#FFFFFF] text-[#080808] hover:bg-[#E5E5E5]"
     : "bg-[#080808] text-[#FFFFFF] hover:bg-[#242424]";

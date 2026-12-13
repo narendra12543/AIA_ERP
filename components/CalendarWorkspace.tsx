@@ -391,19 +391,10 @@ export default function CalendarWorkspace({
           <button
             type="button"
             onClick={() => void loadMeetings()}
-            className={`h-[30px] px-2.5 rounded-[5px] border text-[12px] inline-flex items-center gap-1 cursor-pointer ${subCls}`}
+            className={`h-[30px] px-2.5 rounded-[8px] border text-[12px] inline-flex items-center gap-1 cursor-pointer ${subCls}`}
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
           </button>
-          {(hasPermission(currentUser, "reports.view") || hasPermission(currentUser, "reports.export")) && (
-            <button
-              type="button"
-              onClick={() => setReportDialogOpen(true)}
-              className={`h-[30px] px-2.5 rounded-[5px] border text-[12px] inline-flex items-center gap-1 cursor-pointer ${subCls}`}
-            >
-              <Share2 className="w-3.5 h-3.5" /> Export &amp; Share
-            </button>
-          )}
           {canCreate && (
             <button
               type="button"

@@ -131,9 +131,9 @@ export default function Sidebar({
     isCollapsed: boolean;
     testId?: string;
   }) {
-    // Inverted Signature Monochrome Sidebar:
-    // Light workspace => #080808 sidebar with #FFFFFF text & #FFFFFF/#080808 active pill
-    // Dark  workspace => #FFFFFF sidebar with #080808 text & #080808/#FFFFFF active pill
+    // Adaptive Liquid Glass Monochrome Sidebar:
+    // Light workspace => Platinum frosted glass (#080808 ink, #080808 active pill with #FFFFFF ink)
+    // Dark  workspace => Obsidian frosted glass (#FFFFFF ink, #FFFFFF active pill with #080808 ink)
     const btn = (
       <button
         type="button"
@@ -142,14 +142,14 @@ export default function Sidebar({
         onClick={onClick}
         className={`group relative w-full flex items-center ${
           isCollapsed ? "justify-center px-2" : "gap-2.5 px-3"
-        } py-1.5 min-h-[36px] md:min-h-[34px] rounded-[6px] text-[13px] leading-[18px] font-medium transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#71717A] ${
+        } py-1.5 min-h-[36px] md:min-h-[34px] rounded-[10px] text-[13px] leading-[18px] font-medium transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#71717A] ${
           active
             ? isDark
-              ? "bg-[#080808] text-[#FFFFFF]"
-              : "bg-[#FFFFFF] text-[#080808]"
+              ? "bg-[#FFFFFF] text-[#080808] shadow-sm"
+              : "bg-[#080808] text-[#FFFFFF] shadow-sm"
             : isDark
-            ? "text-[#080808]/80 hover:text-[#080808] hover:bg-black/[0.06]"
-            : "text-[#FFFFFF]/80 hover:text-[#FFFFFF] hover:bg-white/[0.10]"
+            ? "text-[#FFFFFF]/78 hover:text-[#FFFFFF] hover:bg-white/[0.08]"
+            : "text-[#080808]/75 hover:text-[#080808] hover:bg-black/[0.06]"
         }`}
       >
         <span className="shrink-0">{icon}</span>
@@ -179,17 +179,17 @@ export default function Sidebar({
             isMobileSheet
               ? "border-b border-transparent"
               : isDark
-              ? "border-b border-[#E5E5E5]"
-              : "border-b border-[#1F1F1F]"
+              ? "border-b border-white/[0.08]"
+              : "border-b border-black/[0.07]"
           } flex items-center gap-2.5 shrink-0`}
         >
           <div className="flex items-center gap-2.5 min-w-0">
             {!isMobileSheet && (
               <div
-                className={`w-7 h-7 rounded-[6px] border flex items-center justify-center font-semibold text-[13px] tracking-tight shrink-0 ${
+                className={`w-7 h-7 rounded-[9px] border flex items-center justify-center font-semibold text-[13px] tracking-tight shrink-0 ${
                   isDark
-                    ? "bg-black/[0.06] text-[#080808] border-black/15"
-                    : "bg-white/[0.12] text-[#FFFFFF] border-white/20"
+                    ? "bg-white/[0.12] text-[#FFFFFF] border-white/20"
+                    : "bg-[#080808] text-[#FFFFFF] border-black/15"
                 }`}
               >
                 A
@@ -199,7 +199,7 @@ export default function Sidebar({
               <div className="flex-1 min-w-0">
                 <span
                   className={`block ${isMobileSheet ? "text-[18px] leading-[24px]" : "text-[15px] leading-[20px]"} font-semibold tracking-tight truncate ${
-                    isDark ? "text-[#080808]" : "text-[#FFFFFF]"
+                    isDark ? "text-[#FFFFFF]" : "text-[#080808]"
                   }`}
                 >
                   Aven360
@@ -214,10 +214,10 @@ export default function Sidebar({
               data-testid="sidebar-mobile-close"
               onClick={onClose}
               aria-label="Close navigation drawer"
-              className={`min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-[6px] transition-colors cursor-pointer ${
+              className={`min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-full transition-colors cursor-pointer ${
                 isDark
-                  ? "text-[#080808]/75 hover:text-[#080808] hover:bg-black/[0.08]"
-                  : "text-[#FFFFFF]/80 hover:text-[#FFFFFF] hover:bg-white/[0.12]"
+                  ? "text-[#FFFFFF]/80 hover:text-[#FFFFFF] hover:bg-white/[0.12]"
+                  : "text-[#080808]/75 hover:text-[#080808] hover:bg-black/[0.08]"
               }`}
             >
               <X className="w-4 h-4" />
@@ -228,10 +228,10 @@ export default function Sidebar({
                 <button
                   type="button"
                   onClick={onToggleCollapse}
-                  className={`hidden md:inline-flex p-1.5 rounded-[6px] transition-colors duration-150 cursor-pointer ${
+                  className={`hidden md:inline-flex p-1.5 rounded-[8px] transition-colors duration-150 cursor-pointer ${
                     isDark
-                      ? "text-[#080808]/70 hover:text-[#080808] hover:bg-black/[0.08]"
-                      : "text-[#FFFFFF]/70 hover:text-[#FFFFFF] hover:bg-white/[0.12]"
+                      ? "text-[#FFFFFF]/70 hover:text-[#FFFFFF] hover:bg-white/[0.12]"
+                      : "text-[#080808]/70 hover:text-[#080808] hover:bg-black/[0.08]"
                   }`}
                   aria-label="Collapse sidebar"
                 >
@@ -252,10 +252,10 @@ export default function Sidebar({
                   <button
                     type="button"
                     onClick={onToggleCollapse}
-                    className={`p-2 rounded-[6px] transition-colors duration-150 cursor-pointer ${
+                    className={`p-2 rounded-[8px] transition-colors duration-150 cursor-pointer ${
                       isDark
-                        ? "text-[#080808]/70 hover:text-[#080808] hover:bg-black/[0.08]"
-                        : "text-[#FFFFFF]/70 hover:text-[#FFFFFF] hover:bg-white/[0.12]"
+                        ? "text-[#FFFFFF]/70 hover:text-[#FFFFFF] hover:bg-white/[0.12]"
+                        : "text-[#080808]/70 hover:text-[#080808] hover:bg-black/[0.08]"
                     }`}
                     aria-label="Expand sidebar"
                   >
@@ -272,7 +272,7 @@ export default function Sidebar({
             {!isCollapsed && (
               <p
                 className={`px-3 text-[11px] leading-[16px] font-medium tracking-wider uppercase mb-1.5 ${
-                  isDark ? "text-[#080808]/55" : "text-[#FFFFFF]/55"
+                  isDark ? "text-[#FFFFFF]/55" : "text-[#080808]/55"
                 }`}
               >
                 {isStaffOnly ? (canonicalRole === "Store" ? "Store Portal" : "Staff Portal") : "Workspace"}
@@ -435,14 +435,14 @@ export default function Sidebar({
                 aria-current={mailActive ? "page" : undefined}
                 className={`w-full flex items-center ${
                   isCollapsed ? "justify-center px-2" : "justify-between px-3"
-                } py-1.5 min-h-[34px] rounded-[6px] text-[13px] leading-[18px] font-medium transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#71717A] ${
+                } py-1.5 min-h-[34px] rounded-[10px] text-[13px] leading-[18px] font-medium transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#71717A] ${
                   mailActive
                     ? isDark
-                      ? "bg-[#080808] text-[#FFFFFF]"
-                      : "bg-[#FFFFFF] text-[#080808]"
+                      ? "bg-[#FFFFFF] text-[#080808] shadow-sm"
+                      : "bg-[#080808] text-[#FFFFFF] shadow-sm"
                     : isDark
-                    ? "text-[#080808]/80 hover:text-[#080808] hover:bg-black/[0.06]"
-                    : "text-[#FFFFFF]/80 hover:text-[#FFFFFF] hover:bg-white/[0.10]"
+                    ? "text-[#FFFFFF]/78 hover:text-[#FFFFFF] hover:bg-white/[0.08]"
+                    : "text-[#080808]/75 hover:text-[#080808] hover:bg-black/[0.06]"
                 }`}
               >
                 <span className="flex items-center gap-2.5 min-w-0">
@@ -454,11 +454,11 @@ export default function Sidebar({
                     className={`text-[10px] leading-[14px] font-medium px-1.5 py-0.5 rounded-[4px] border ${
                       mailActive
                         ? isDark
-                          ? "bg-white/15 border-white/25 text-[#FFFFFF]"
-                          : "bg-black/[0.08] border-black/15 text-[#080808]"
+                          ? "bg-black/[0.08] border-black/15 text-[#080808]"
+                          : "bg-white/15 border-white/25 text-[#FFFFFF]"
                         : isDark
-                        ? "bg-black/[0.06] border-black/12 text-[#080808]/75"
-                        : "bg-white/[0.10] border-white/15 text-[#FFFFFF]/80"
+                        ? "bg-white/[0.08] border-white/15 text-[#FFFFFF]/80"
+                        : "bg-black/[0.06] border-black/12 text-[#080808]/75"
                     }`}
                   >
                     Mail
@@ -517,11 +517,11 @@ export default function Sidebar({
               className={`mt-1.5 p-2.5 ${
                 isMobileSheet
                   ? isDark
-                    ? "rounded-[12px] bg-black/[0.05]"
-                    : "rounded-[12px] bg-white/[0.07]"
+                    ? "rounded-[14px] bg-white/[0.06]"
+                    : "rounded-[14px] bg-black/[0.04]"
                   : isDark
-                  ? "rounded-[8px] border bg-black/[0.04] border-black/12"
-                  : "rounded-[8px] border bg-white/[0.07] border-white/14"
+                  ? "rounded-[12px] border bg-white/[0.05] border-white/12"
+                  : "rounded-[12px] border bg-black/[0.04] border-black/10"
               }`}
             >
               <div className="flex items-center justify-between gap-2 mb-1.5">
@@ -529,8 +529,8 @@ export default function Sidebar({
                   <div
                     className={`w-7 h-7 rounded-full border flex items-center justify-center font-semibold text-[11px] uppercase shrink-0 ${
                       isDark
-                        ? "bg-black/[0.08] border-black/15 text-[#080808]"
-                        : "bg-white/[0.14] border-white/20 text-[#FFFFFF]"
+                        ? "bg-white/[0.12] border-white/20 text-[#FFFFFF]"
+                        : "bg-black/[0.08] border-black/15 text-[#080808]"
                     }`}
                   >
                     {currentUser?.name?.slice(0, 2) || "NK"}
@@ -538,14 +538,14 @@ export default function Sidebar({
                   <div className="min-w-0">
                     <p
                       className={`text-[12px] leading-[16px] font-medium truncate ${
-                        isDark ? "text-[#080808]" : "text-[#FFFFFF]"
+                        isDark ? "text-[#FFFFFF]" : "text-[#080808]"
                       }`}
                     >
                       {currentUser?.name || "Super Admin"}
                     </p>
                     <p
                       className={`text-[11px] leading-[15px] truncate ${
-                        isDark ? "text-[#080808]/65" : "text-[#FFFFFF]/65"
+                        isDark ? "text-[#FFFFFF]/65" : "text-[#080808]/65"
                       }`}
                     >
                       {currentUser?.email || "sales@avenautomation.in"}
@@ -555,15 +555,15 @@ export default function Sidebar({
                 <span
                   className={`shrink-0 text-[10px] leading-[14px] font-medium px-1.5 py-0.5 rounded-[5px] border ${
                     isDark
-                      ? "bg-[#080808] text-[#FFFFFF] border-[#080808]"
-                      : "bg-[#FFFFFF] text-[#080808] border-[#FFFFFF]"
+                      ? "bg-[#FFFFFF] text-[#080808] border-[#FFFFFF]"
+                      : "bg-[#080808] text-[#FFFFFF] border-[#080808]"
                   }`}
                 >
                   {currentUser?.role || "Admin"}
                 </span>
               </div>
 
-              <div className={`my-1.5 h-px ${isDark ? "bg-black/10" : "bg-white/12"}`} />
+              <div className={`my-1.5 h-px ${isDark ? "bg-white/10" : "bg-black/10"}`} />
 
               <div className="flex flex-wrap items-center gap-1.5">
                 {canManageUsers && (
@@ -573,10 +573,10 @@ export default function Sidebar({
                       onOpenUserManagement();
                       if (onClose) onClose();
                     }}
-                    className={`flex-1 flex items-center justify-center gap-1.5 py-1 text-[11px] font-medium rounded-[5px] border transition-colors cursor-pointer ${
+                    className={`flex-1 flex items-center justify-center gap-1.5 py-1 text-[11px] font-medium rounded-[6px] border transition-colors cursor-pointer ${
                       isDark
-                        ? "text-[#080808] hover:bg-black/[0.08] bg-transparent border-black/15"
-                        : "text-[#FFFFFF] hover:bg-white/[0.12] bg-transparent border-white/20"
+                        ? "text-[#FFFFFF] hover:bg-white/[0.10] bg-transparent border-white/20"
+                        : "text-[#080808] hover:bg-black/[0.06] bg-transparent border-black/15"
                     }`}
                     title="Manage Users & Roles"
                   >
@@ -596,10 +596,10 @@ export default function Sidebar({
                       }
                       if (onClose) onClose();
                     }}
-                    className={`flex items-center justify-center gap-1 py-1 px-2 text-[11px] font-medium rounded-[5px] border transition-colors cursor-pointer ${
+                    className={`flex items-center justify-center gap-1 py-1 px-2 text-[11px] font-medium rounded-[6px] border transition-colors cursor-pointer ${
                       isDark
-                        ? "text-[#080808] hover:bg-black/[0.08] bg-transparent border-black/15"
-                        : "text-[#FFFFFF] hover:bg-white/[0.12] bg-transparent border-white/20"
+                        ? "text-[#FFFFFF] hover:bg-white/[0.10] bg-transparent border-white/20"
+                        : "text-[#080808] hover:bg-black/[0.06] bg-transparent border-black/15"
                     }`}
                     title="Personal Security & Password"
                     aria-label="Personal Security & Password"
@@ -611,10 +611,10 @@ export default function Sidebar({
                 <button
                   type="button"
                   onClick={() => onLogout()}
-                  className={`flex items-center justify-center gap-1 py-1 px-2 text-[11px] font-medium rounded-[5px] border transition-colors cursor-pointer ${
+                  className={`flex items-center justify-center gap-1 py-1 px-2 text-[11px] font-medium rounded-[6px] border transition-colors cursor-pointer ${
                     isDark
-                      ? "text-rose-700 hover:bg-rose-500/10 border-rose-500/35"
-                      : "text-rose-300 hover:bg-rose-500/15 border-rose-400/35"
+                      ? "text-rose-300 hover:bg-rose-500/15 border-rose-400/35"
+                      : "text-rose-700 hover:bg-rose-500/10 border-rose-500/35"
                   }`}
                   title="Sign Out"
                 >
@@ -745,11 +745,15 @@ export default function Sidebar({
 
   return (
     <TooltipProvider delayDuration={150}>
-      {/* Desktop Persistent Collapsible Sidebar (Inverted Signature Monochrome) */}
+      {/* Desktop Persistent Collapsible Sidebar (Adaptive Liquid Glass Monochrome) */}
       <aside
-        className={`hidden md:flex flex-col h-[100dvh] fixed left-0 top-0 z-40 select-none border-r transition-[width,background-color,color] duration-200 ease-out overflow-hidden no-print ${
+        className={`hidden md:flex flex-col h-[100dvh] fixed left-0 top-0 z-40 select-none border-r transition-[width,background-color,color] duration-200 ease-out overflow-hidden no-print backdrop-blur-xl ${
           collapsed ? "w-[68px]" : "w-64"
-        } ${isDark ? "bg-[#FFFFFF] border-[#E5E5E5] text-[#080808]" : "bg-[#080808] border-[#1F1F1F] text-[#FFFFFF]"}`}
+        } ${
+          isDark
+            ? "bg-[#101013]/85 border-white/[0.09] text-[#FFFFFF]"
+            : "bg-white/75 border-black/[0.08] text-[#080808]"
+        }`}
       >
         {renderSidebarBody(collapsed, false)}
       </aside>
@@ -776,7 +780,7 @@ export default function Sidebar({
           <div
             ref={scrimRef}
             onClick={() => onClose && onClose()}
-            className="fixed inset-0 bg-black/15 transition-opacity duration-200"
+            className="fixed inset-0 bg-black/25 transition-opacity duration-200"
           />
           <div
             ref={drawerRef}
@@ -786,7 +790,7 @@ export default function Sidebar({
             onTouchEnd={handleDrawerTouchEnd}
             style={{ transform: "translate3d(0, 0, 0)" }}
             className={`relative z-10 w-[80vw] max-w-[292px] h-full rounded-r-[24px] border-r flex flex-col overflow-hidden shadow-[12px_0_32px_rgba(0,0,0,0.22)] will-change-transform aven-slide-in-left ${
-              isDark ? "aven-glass-drawer-dark" : "aven-glass-drawer-light"
+              isDark ? "aven-glass-capsule-dark text-[#FFFFFF]" : "aven-glass-capsule-light text-[#080808]"
             }`}
           >
             {renderSidebarBody(false, true)}

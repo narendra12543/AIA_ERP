@@ -343,15 +343,15 @@ export default function PersonalSettingsWorkspace({
   }, [effectivePerms]);
 
   const cardBg = isDark
-    ? "bg-[#101010] border border-[#363636] text-[#FFFFFF]"
-    : "bg-[#FFFFFF] border border-[#DADADA] text-[#080808]";
+    ? "bg-[rgba(18,18,22,0.78)] backdrop-blur-xl border border-[#2C2C32] text-[#FFFFFF] shadow-[0_8px_24px_rgba(0,0,0,0.34)]"
+    : "bg-[rgba(255,255,255,0.82)] backdrop-blur-xl border border-white/85 text-[#080808] shadow-[0_8px_24px_rgba(15,23,42,0.05)]";
   const subCardBg = isDark
-    ? "bg-[#080808] border border-[#262626]"
-    : "bg-[#F9F9F9] border border-[#E5E5E5]";
-  const mutedCls = isDark ? "text-[#A3A3A3]" : "text-[#525252]";
+    ? "bg-[rgba(24,24,28,0.82)] border border-[#2C2C32]"
+    : "bg-[rgba(248,249,252,0.88)] border border-[#E2E4EA]";
+  const mutedCls = isDark ? "text-[#A1A1AA]" : "text-[#52525B]";
   const pillCls = isDark
-    ? "bg-[#181818] border-[#363636] text-[#E5E5E5]"
-    : "bg-[#F4F4F5] border-[#D4D4D8] text-[#18181B]";
+    ? "bg-[rgba(28,28,34,0.86)] border-[#34343C] text-[#E5E5E5]"
+    : "bg-[rgba(244,245,248,0.92)] border-[#DCDFE6] text-[#18181B]";
 
   const account = personalData?.account;
   const initials = (account?.name || currentUser.name || "AV")

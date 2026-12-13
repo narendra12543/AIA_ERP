@@ -1783,11 +1783,11 @@ export default function MailCenter({
   }
 
   const cardCls = isDark
-    ? "bg-[#101010] border border-[#363636] text-[#FFFFFF]"
-    : "bg-[#FFFFFF] border border-[#DADADA] text-[#080808]";
+    ? "bg-[rgba(18,18,22,0.78)] backdrop-blur-xl border border-[#2C2C32] text-[#FFFFFF] shadow-[0_8px_28px_rgba(0,0,0,0.34)]"
+    : "bg-[rgba(255,255,255,0.82)] backdrop-blur-xl border border-white/85 text-[#080808] shadow-[0_8px_24px_rgba(15,23,42,0.06)]";
   const inputCls = isDark
-    ? "bg-[#080808] border-[#363636] text-[#FFFFFF] placeholder-[#B5B5B5]"
-    : "bg-[#FFFFFF] border-[#DADADA] text-[#080808] placeholder-[#525252]";
+    ? "bg-[rgba(12,12,16,0.88)] border-[#34343C] text-[#FFFFFF] placeholder-[#8E8E98]"
+    : "bg-[rgba(255,255,255,0.92)] border-[#DCDFE6] text-[#080808] placeholder-[#6B7280]";
 
   const shortMbx = activeMailbox?.email_address
     ? String(activeMailbox.email_address).split("@")[0]
@@ -1840,11 +1840,11 @@ export default function MailCenter({
       className={`${
         fullscreen
           ? `fixed inset-0 z-50 overflow-y-auto p-2 sm:p-4 ${isDark ? "bg-[#080808] text-[#FFFFFF]" : "bg-[#FFFFFF] text-[#080808]"}`
-          : "p-2 sm:p-3 lg:p-4 max-w-[1600px] mx-auto w-full min-w-0 lg:flex-1 lg:min-h-0 lg:overflow-hidden"
+          : "p-2 pb-24 sm:p-3 sm:pb-24 lg:p-4 lg:pb-4 max-w-[1600px] mx-auto w-full min-w-0 lg:flex-1 lg:min-h-0 lg:overflow-hidden"
       } space-y-2.5 flex flex-col`}
     >
       {/* UNIFIED COMPACT MAIL HEADER (Desktop & Mobile — zero duplicate controls) */}
-      <div className={`${cardCls} rounded-xl px-2.5 sm:px-3 py-2 space-y-2 relative`}>
+      <div className={`${cardCls} rounded-xl px-2.5 sm:px-3 py-2 space-y-2 relative z-20`}>
         <div className="flex items-center justify-between gap-2 min-w-0">
           {/* Left: Sidebar Toggle + Title + Single Desktop Mailbox Dropdown */}
           <div className="flex items-center gap-2 min-w-0">

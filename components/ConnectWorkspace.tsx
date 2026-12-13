@@ -52,8 +52,8 @@ import {
   RotateCcw,
   Search,
   Send,
-  Share2,
   Shield,
+  SlidersHorizontal,
   Smile,
   Star,
   Trash2,
@@ -129,10 +129,19 @@ export default function ConnectWorkspace({
   onOpenHelpGuide,
 }: ConnectWorkspaceProps) {
   const isDark = theme === "dark";
-  const cardCls = isDark ? "bg-[#101010] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]";
-  const subCls = isDark ? "bg-[#181818] border-[#363636]" : "bg-[#F5F5F5] border-[#DADADA]";
-  const inputCls = isDark ? "bg-[#080808] border-[#363636] text-[#FFFFFF] placeholder-[#B5B5B5]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808] placeholder-[#525252]";
-  const mutedCls = isDark ? "text-[#B5B5B5]" : "text-[#525252]";
+  const cardCls = isDark
+    ? "bg-[rgba(18,18,22,0.78)] backdrop-blur-xl border-[#2C2C32] text-[#FFFFFF]"
+    : "bg-[rgba(255,255,255,0.80)] backdrop-blur-xl border-[#E4E6EC] text-[#080808]";
+  const subCls = isDark
+    ? "bg-[rgba(28,28,34,0.82)] border-[#34343C] text-[#E4E4E7]"
+    : "bg-[rgba(244,245,248,0.88)] border-[#E2E4EA] text-[#18181B]";
+  const popoverCls = isDark
+    ? "bg-[rgba(20,20,24,0.95)] backdrop-blur-2xl border-[#34343C] text-[#FFFFFF] shadow-[0_18px_40px_rgba(0,0,0,0.58)]"
+    : "bg-[rgba(255,255,255,0.94)] backdrop-blur-2xl border-[#E2E4EA] text-[#080808] shadow-[0_18px_40px_rgba(15,23,42,0.12)]";
+  const inputCls = isDark
+    ? "bg-[rgba(12,12,16,0.85)] border-[#34343C] text-[#FFFFFF] placeholder-[#8E8E98]"
+    : "bg-[rgba(255,255,255,0.9)] border-[#DCDFE6] text-[#080808] placeholder-[#6B7280]";
+  const mutedCls = isDark ? "text-[#A1A1AA]" : "text-[#52525B]";
 
   const canMessage = hasPermission(currentUser, "connect.message");
   const canAnnouncements = hasPermission(currentUser, "connect.announcements");
@@ -162,8 +171,9 @@ export default function ConnectWorkspace({
   const [convMenuId, setConvMenuId] = useState<string | null>(null);
   const [newMenuOpen, setNewMenuOpen] = useState(false);
   const [threadHeaderMenuOpen, setThreadHeaderMenuOpen] = useState(false);
-  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
-  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [listSearchOpen, setListSearchOpen] = useState(false);
+  const [filterPopoverOpen, setFilterPopoverOpen] = useState(false);
+  const [headerMoreOpen, setHeaderMoreOpen] = useState(false);
   const [threadSearchOpen, setThreadSearchOpen] = useState(false);
   const [threadSearchQ, setThreadSearchQ] = useState("");
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
@@ -287,7 +297,7 @@ export default function ConnectWorkspace({
     const sections: Array<{ key: string; title: string; items: any[] }> = [];
     if (favs.length) sections.push({ key: "fav", title: "Favourites", items: favs });
     if (announcements.length) sections.push({ key: "ann", title: "Announcements", items: announcements });
-    if (dms.length) sections.push({ key: "dm", title: "Direct Chats", items: dms });
+    if (dms.length) sections.push({ key: "dm", title: "Recent Chats", items: dms });
     if (groups.length) sections.push({ key: "grp", title: "Groups & Departments", items: groups });
     if (channels.length) sections.push({ key: "ch", title: "Channels", items: channels });
     if (hiddenArch.length) sections.push({ key: "hid", title: "Hidden & Archived", items: hiddenArch });
@@ -330,12 +340,8 @@ export default function ConnectWorkspace({
           if (typeof j.layoutPrefs.connectPanelWidth === "number") {
             setListWidth(j.layoutPrefs.connectPanelWidth);
           }
-          // Default Details Panel collapsed unless explicitly saved open on xl screens
-          if (j.layoutPrefs.connectDetailsOpen === true && typeof window !== "undefined" && window.innerWidth >= 1280) {
-            setDetailsOpen(true);
-          } else {
-            setDetailsOpen(false);
-          }
+          // Keep Conversation Details collapsed by default unless explicitly toggled open during session
+          setDetailsOpen(false);
         }
       }
       if (dRes.ok) {
@@ -531,17 +537,18 @@ export default function ConnectWorkspace({
 
   // Close menus on outside click
   useEffect(() => {
-    if (!convMenuId && !newMenuOpen && !threadHeaderMenuOpen && !mobileMoreOpen && !emojiPickerOpen) return;
+    if (!convMenuId && !newMenuOpen && !threadHeaderMenuOpen && !filterPopoverOpen && !headerMoreOpen && !emojiPickerOpen) return;
     const h = () => {
       setConvMenuId(null);
       setNewMenuOpen(false);
       setThreadHeaderMenuOpen(false);
-      setMobileMoreOpen(false);
+      setFilterPopoverOpen(false);
+      setHeaderMoreOpen(false);
       setEmojiPickerOpen(false);
     };
     window.addEventListener("click", h);
     return () => window.removeEventListener("click", h);
-  }, [convMenuId, newMenuOpen, threadHeaderMenuOpen, mobileMoreOpen, emojiPickerOpen]);
+  }, [convMenuId, newMenuOpen, threadHeaderMenuOpen, filterPopoverOpen, headerMoreOpen, emojiPickerOpen]);
 
   // Restore server/session draft when changing conversations
   useEffect(() => {
@@ -967,14 +974,162 @@ export default function ConnectWorkspace({
 
   const navItems: Array<{ id: ConnectSection; label: string; shortLabel: string; icon: any; badge?: number }> = [
     { id: "messages", label: "Chats", shortLabel: "Chats", icon: MessageSquare, badge: totalUnread },
-    { id: "channels", label: "Channels & Groups", shortLabel: "Teams", icon: Hash },
-    { id: "announcements", label: "Announcements", shortLabel: "News", icon: Megaphone },
-    ...(canViewCalendar ? [{ id: "calendar" as ConnectSection, label: "aCalendar & Meet", shortLabel: "Calendar", icon: Calendar }] : []),
-    { id: "files", label: "Files Vault", shortLabel: "Files", icon: FolderOpen },
-    { id: "saved", label: "Saved Messages", shortLabel: "Saved", icon: Bookmark },
+    { id: "channels", label: "Channels & Groups", shortLabel: "Teams", icon: Users },
+    ...(canViewCalendar ? [{ id: "calendar" as ConnectSection, label: "aCalendar & Meet", shortLabel: "Meet", icon: Calendar }] : []),
     { id: "activity", label: "Activity & Mentions", shortLabel: "Activity", icon: Bell },
-    { id: "requests", label: "Report Requests", shortLabel: "Reports", icon: ClipboardList },
   ];
+
+  const sectionHeadingMap: Record<ConnectSection, string> = {
+    messages: "Chats",
+    channels: "Teams",
+    calendar: "Meet",
+    activity: "Activity",
+    files: "Files Vault",
+    saved: "Saved Messages",
+    announcements: "Announcements",
+    requests: "Report Requests",
+  };
+
+  const quickFilterOptions: Array<{ id: ConvQuickFilter; label: string }> = [
+    { id: "all", label: "All Conversations" },
+    { id: "unread", label: "Unread" },
+    { id: "favorites", label: "Favourites" },
+    { id: "groups", label: "Groups & Teams" },
+    { id: "mentions", label: "Mentions (@)" },
+    { id: "meetings", label: "Meetings" },
+  ];
+
+  const renderFilterPopover = (alignClass = "right-0") => (
+    <div
+      onClick={(e) => e.stopPropagation()}
+      className={`absolute ${alignClass} mt-1.5 z-50 w-52 border rounded-[12px] py-1.5 text-[11.5px] ${popoverCls}`}
+    >
+      <div className={`px-3 py-1 text-[10px] font-semibold uppercase tracking-wider ${mutedCls}`}>
+        Filter Chats
+      </div>
+      {quickFilterOptions.map((f) => (
+        <button
+          key={f.id}
+          type="button"
+          onClick={() => {
+            setQuickFilter(f.id);
+            setFilterPopoverOpen(false);
+          }}
+          className="w-full px-3 py-1.5 text-left flex items-center justify-between hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+        >
+          <span>{f.label}</span>
+          {quickFilter === f.id && <Check className="w-3.5 h-3.5" />}
+        </button>
+      ))}
+      <div className="my-1 border-t border-black/10 dark:border-white/10" />
+      <button
+        type="button"
+        onClick={() => {
+          setShowHiddenOrArchived((v) => !v);
+          setFilterPopoverOpen(false);
+        }}
+        className="w-full px-3 py-1.5 text-left flex items-center justify-between hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+      >
+        <span>Show Hidden / Archived</span>
+        {showHiddenOrArchived && <Check className="w-3.5 h-3.5" />}
+      </button>
+    </div>
+  );
+
+  const renderMoreMenu = (alignClass = "right-0") => (
+    <div
+      onClick={(e) => e.stopPropagation()}
+      className={`absolute ${alignClass} mt-1.5 z-50 w-56 border rounded-[12px] py-1.5 text-[11.5px] ${popoverCls}`}
+    >
+      <div className={`px-3 py-1 text-[10px] font-semibold uppercase tracking-wider ${mutedCls}`}>
+        Availability
+      </div>
+      {(
+        [
+          { id: "online", label: "Available", dot: "bg-emerald-500" },
+          { id: "busy", label: "Busy", dot: "bg-rose-500" },
+          { id: "dnd", label: "Do Not Disturb", dot: "bg-rose-500" },
+        ] as const
+      ).map((st) => (
+        <button
+          key={st.id}
+          type="button"
+          onClick={() => {
+            setPresenceStatus(st.id);
+            setHeaderMoreOpen(false);
+            void handleConvPostAction("heartbeat_presence", { status: st.id });
+          }}
+          className="w-full px-3 py-1.5 text-left flex items-center justify-between hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+        >
+          <span className="inline-flex items-center gap-2">
+            <span className={`w-2 h-2 rounded-full ${st.dot}`} />
+            {st.label}
+          </span>
+          {presenceStatus === st.id && <Check className="w-3.5 h-3.5" />}
+        </button>
+      ))}
+
+      <div className="my-1 border-t border-black/10 dark:border-white/10" />
+      <div className={`px-3 py-1 text-[10px] font-semibold uppercase tracking-wider ${mutedCls}`}>
+        More Spaces
+      </div>
+      {(
+        [
+          { id: "files", label: "Files Vault", icon: FolderOpen },
+          { id: "saved", label: "Saved Messages", icon: Bookmark },
+          { id: "announcements", label: "Announcements", icon: Megaphone },
+          { id: "requests", label: "Report Requests", icon: ClipboardList },
+        ] as const
+      ).map((item) => {
+        const ItemIcon = item.icon;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            data-testid={`aconnect-tab-${item.id}`}
+            onClick={() => {
+              setSection(item.id);
+              setMobileShowThread(false);
+              setHeaderMoreOpen(false);
+            }}
+            className="w-full px-3 py-1.5 text-left flex items-center justify-between hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+          >
+            <span className="inline-flex items-center gap-2">
+              <ItemIcon className="w-3.5 h-3.5" />
+              {item.label}
+            </span>
+            {section === item.id && <Check className="w-3.5 h-3.5" />}
+          </button>
+        );
+      })}
+
+      <div className="my-1 border-t border-black/10 dark:border-white/10" />
+      {canSyncOrg && (
+        <button
+          type="button"
+          onClick={() => {
+            setHeaderMoreOpen(false);
+            void handleConvPostAction("sync_org_groups", {}).then((j) => {
+              if (j?.success) notify.success(`Synced ${j.syncedDepartments || 0} org groups.`);
+            });
+          }}
+          className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+        >
+          <RefreshCw className="w-3.5 h-3.5" /> Sync Org Groups
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={() => {
+          setHeaderMoreOpen(false);
+          setHelpSheetOpen(true);
+        }}
+        className="w-full px-3 py-1.5 text-left flex items-center gap-2 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+      >
+        <HelpCircle className="w-3.5 h-3.5" /> aConnect Quick Guide
+      </button>
+    </div>
+  );
 
   const isChatWorkspace = section === "messages" || section === "channels" || section === "announcements" || section === "saved";
 
@@ -986,47 +1141,94 @@ export default function ConnectWorkspace({
   };
 
   return (
-    <div className="h-[calc(100dvh-56px)] flex flex-col w-full min-w-0 overflow-hidden">
-      {/* Compact Desktop Workspace Top Utility Strip + Mobile Native Header */}
-      <div className={`px-2.5 sm:px-3 py-2 border-b flex items-center justify-between gap-1.5 sm:gap-2 shrink-0 ${cardCls} ${mobileShowThread && isChatWorkspace ? "hidden md:flex" : "flex"}`}>
-        <div className="flex items-center gap-2 min-w-0 shrink-0">
-          <div className="w-6 h-6 rounded-[6px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] flex items-center justify-center text-[10px] font-bold tracking-tight shrink-0">
+    <div className="h-[calc(100dvh-56px)] flex flex-col w-full min-w-0 overflow-hidden relative">
+      {/* Compact Desktop Utility Strip + Clean Mobile Native Header */}
+      <div className={`relative z-30 px-3 sm:px-4 py-2 border-b items-center justify-between gap-2 shrink-0 ${cardCls} ${mobileShowThread && isChatWorkspace ? "hidden md:flex" : "flex"}`}>
+        {/* Desktop Brand / Mobile Dynamic Section Heading */}
+        <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+          <div className="hidden md:flex w-7 h-7 rounded-[9px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] items-center justify-center text-[11px] font-bold tracking-tight shadow-sm shrink-0">
             A
           </div>
-          <span className="text-[13px] font-semibold tracking-tight whitespace-nowrap">aConnect</span>
-          <span className={`hidden sm:inline text-[11px] ${mutedCls}`}>Signature Collaboration</span>
+          <span className="hidden md:inline text-[13.5px] font-semibold tracking-tight whitespace-nowrap">aConnect</span>
+          <span className={`hidden md:inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium border ${subCls}`}>
+            {sectionHeadingMap[section]}
+          </span>
+          <span className="md:hidden text-[18px] font-semibold tracking-tight whitespace-nowrap">
+            {sectionHeadingMap[section]}
+          </span>
         </div>
 
-        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-          <select
-            value={presenceStatus}
-            onChange={(e) => {
-              const next = e.target.value as any;
-              setPresenceStatus(next);
-              void handleConvPostAction("heartbeat_presence", { status: next });
-            }}
-            className={`h-[28px] max-w-[92px] sm:max-w-none px-1.5 sm:px-2 rounded-[5px] border text-[11px] ${inputCls}`}
-            aria-label="Availability status"
-          >
-            <option value="online">Online</option>
-            <option value="busy">Busy</option>
-            <option value="dnd">Do Not Disturb</option>
-          </select>
+        {/* Mobile Compact Actions: Search icon + Filter icon + Three-dot overflow */}
+        <div className="flex md:hidden items-center gap-1.5 shrink-0">
+          {isChatWorkspace && (
+            <>
+              <button
+                type="button"
+                onClick={() => setListSearchOpen((v) => !v)}
+                className={`h-8 w-8 rounded-full border inline-flex items-center justify-center cursor-pointer transition-colors ${
+                  listSearchOpen || searchQuery ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] border-transparent" : subCls
+                }`}
+                aria-label="Search conversations"
+                title="Search conversations"
+              >
+                <Search className="w-3.5 h-3.5" />
+              </button>
+              <div className="relative" onClick={(e) => e.stopPropagation()}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHeaderMoreOpen(false);
+                    setFilterPopoverOpen((v) => !v);
+                  }}
+                  className={`relative h-8 w-8 rounded-full border inline-flex items-center justify-center cursor-pointer transition-colors ${
+                    quickFilter !== "all" || showHiddenOrArchived ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] border-transparent" : subCls
+                  }`}
+                  aria-label="Filter conversations"
+                  title="Filter conversations"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                </button>
+                {filterPopoverOpen && renderFilterPopover("right-0")}
+              </div>
+            </>
+          )}
+          <div className="relative" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              onClick={() => {
+                setFilterPopoverOpen(false);
+                setHeaderMoreOpen((v) => !v);
+              }}
+              className={`relative h-8 w-8 rounded-full border inline-flex items-center justify-center cursor-pointer ${subCls}`}
+              aria-label="More aConnect options"
+              title="More options & status"
+            >
+              <MoreHorizontal className="w-4 h-4" />
+              <span className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${presenceDot(presenceStatus)}`} />
+            </button>
+            {headerMoreOpen && renderMoreMenu("right-0")}
+          </div>
+        </div>
 
+        {/* Desktop Compact Actions: Single + New + Overflow (...) */}
+        <div className="hidden md:flex items-center gap-1.5 shrink-0">
           {canMessage && (
             <div className="relative" onClick={(e) => e.stopPropagation()}>
               <button
                 type="button"
-                onClick={() => setNewMenuOpen((v) => !v)}
-                className="h-[28px] px-2.5 rounded-[5px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                onClick={() => {
+                  setHeaderMoreOpen(false);
+                  setNewMenuOpen((v) => !v);
+                }}
+                className="h-[30px] px-3 rounded-[9px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-sm"
                 title="Start chat, group, or channel"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">New</span>
+                <span>New</span>
                 <ChevronDown className="w-3 h-3 opacity-80" />
               </button>
               {newMenuOpen && (
-                <div className={`absolute right-0 mt-1 z-40 w-48 border rounded-[6px] shadow-lg py-1 text-[11px] ${cardCls}`}>
+                <div className={`absolute right-0 mt-1.5 z-50 w-48 border rounded-[12px] py-1 text-[11.5px] ${popoverCls}`}>
                   <button
                     type="button"
                     onClick={() => { setNewMenuOpen(false); setNewModalType("dm"); }}
@@ -1050,45 +1252,27 @@ export default function ConnectWorkspace({
                       <Hash className="w-3.5 h-3.5" /> Create Channel
                     </button>
                   )}
-                  {canSyncOrg && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setNewMenuOpen(false);
-                        void handleConvPostAction("sync_org_groups", {}).then((j) => {
-                          if (j?.success) notify.success(`Synced ${j.syncedDepartments || 0} org groups.`);
-                        });
-                      }}
-                      className="w-full px-3 py-1.5 text-left flex items-center gap-2 border-t border-[#DADADA] dark:border-[#363636] mt-1 pt-1.5 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" /> Sync Org Groups
-                    </button>
-                  )}
                 </div>
               )}
             </div>
           )}
 
-          {(hasPermission(currentUser, "reports.view") || hasPermission(currentUser, "reports.export")) && (
+          <div className="relative" onClick={(e) => e.stopPropagation()}>
             <button
               type="button"
-              onClick={() => setReportDialogOpen(true)}
-              className={`h-[28px] px-2 rounded-[5px] border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${subCls}`}
-              title="Export or securely share collaboration reports"
+              onClick={() => {
+                setNewMenuOpen(false);
+                setHeaderMoreOpen((v) => !v);
+              }}
+              className={`relative h-[30px] px-2.5 rounded-[9px] border inline-flex items-center gap-1.5 cursor-pointer text-[11.5px] font-medium ${subCls}`}
+              title="Status, secondary spaces & settings"
+              aria-label="More aConnect options"
             >
-              <Share2 className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">Export &amp; Share</span>
+              <span className={`w-2 h-2 rounded-full ${presenceDot(presenceStatus)}`} />
+              <MoreHorizontal className="w-3.5 h-3.5" />
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setHelpSheetOpen(true)}
-            className={`h-[28px] w-[28px] rounded-[5px] border inline-flex items-center justify-center cursor-pointer ${subCls}`}
-            title="aConnect Quick Guide"
-            aria-label="aConnect Quick Guide"
-          >
-            <HelpCircle className="w-3.5 h-3.5" />
-          </button>
+            {headerMoreOpen && renderMoreMenu("right-0")}
+          </div>
         </div>
       </div>
 
@@ -1446,13 +1630,59 @@ export default function ConnectWorkspace({
                 style={{ width: typeof window !== "undefined" && window.innerWidth >= 768 ? `${listWidth}px` : undefined }}
                 className={`${mobileShowThread ? "hidden md:flex" : "flex w-full"} md:shrink-0 flex-col border-r border-[#DADADA] dark:border-[#363636] min-h-0 ${cardCls}`}
               >
-                {/* List Search + Filters (Flat Linear/WhatsApp Precision) */}
-                <div className="p-2.5 border-b border-[#DADADA] dark:border-[#363636] space-y-2 shrink-0">
-                  <div className="flex items-center gap-1.5">
-                    <div className="relative flex-1">
+                {/* Desktop List Toolbar + Shared Collapsible Search */}
+                <div className={`relative z-20 border-b border-black/8 dark:border-white/10 shrink-0 ${listSearchOpen ? "p-2.5 space-y-2" : "hidden md:block p-2.5"}`}>
+                  <div className="hidden md:flex items-center justify-between gap-2">
+                    <span className="text-[13px] font-semibold tracking-tight px-1 truncate">
+                      {sectionHeadingMap[section]}
+                    </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setListSearchOpen((v) => !v)}
+                        className={`h-7 w-7 rounded-[8px] border inline-flex items-center justify-center cursor-pointer transition-colors ${
+                          listSearchOpen || searchQuery ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] border-transparent" : subCls
+                        }`}
+                        title="Search chats & messages"
+                        aria-label="Search chats & messages"
+                      >
+                        <Search className="w-3.5 h-3.5" />
+                      </button>
+                      <div className="relative" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHeaderMoreOpen(false);
+                            setFilterPopoverOpen((v) => !v);
+                          }}
+                          className={`relative h-7 w-7 rounded-[8px] border inline-flex items-center justify-center cursor-pointer transition-colors ${
+                            quickFilter !== "all" || showHiddenOrArchived ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] border-transparent" : subCls
+                          }`}
+                          title="Filter chats"
+                          aria-label="Filter chats"
+                        >
+                          <SlidersHorizontal className="w-3.5 h-3.5" />
+                        </button>
+                        {filterPopoverOpen && renderFilterPopover("right-0")}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setListCollapsed(true)}
+                        className={`h-7 w-7 rounded-[8px] border inline-flex items-center justify-center cursor-pointer ${subCls}`}
+                        title="Collapse conversation list"
+                        aria-label="Collapse conversation list"
+                      >
+                        <PanelLeftClose className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {listSearchOpen && (
+                    <div className="relative">
                       <Search className={`w-3.5 h-3.5 absolute left-2.5 top-2.5 ${mutedCls}`} />
                       <input
                         type="text"
+                        autoFocus
                         value={searchQuery}
                         onChange={(e) => {
                           const q = e.target.value;
@@ -1467,61 +1697,22 @@ export default function ConnectWorkspace({
                           }
                         }}
                         placeholder="Search chats & messages..."
-                        className={`w-full h-8 pl-8 pr-7 rounded-[6px] border text-[12px] ${inputCls}`}
+                        className={`w-full h-8 pl-8 pr-8 rounded-[10px] border text-[12px] ${inputCls}`}
                       />
-                      {searchQuery && (
-                        <button
-                          type="button"
-                          onClick={() => { setSearchQuery(""); setSearchResults(null); }}
-                          className={`absolute right-2 top-2 p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer ${mutedCls}`}
-                          aria-label="Clear search"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => { setSearchQuery(""); setSearchResults(null); setListSearchOpen(false); }}
+                        className={`absolute right-2 top-2 p-0.5 rounded-full hover:bg-black/10 dark:hover:bg-white/10 cursor-pointer ${mutedCls}`}
+                        aria-label="Close search"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setListCollapsed(true)}
-                      className={`hidden md:inline-flex h-8 w-8 items-center justify-center rounded-[6px] border cursor-pointer ${subCls}`}
-                      title="Collapse conversation list"
-                    >
-                      <PanelLeftClose className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  {/* Compact Non-Clipped Filter Pills */}
-                  <div className="flex flex-wrap items-center gap-1">
-                    {(
-                      [
-                        { id: "all", label: "All" },
-                        { id: "unread", label: "Unread" },
-                        { id: "favourites", key: "favorites", label: "Favourites" },
-                        { id: "groups", label: "Groups" },
-                        { id: "mentions", label: "@" },
-                      ] as const
-                    ).map((f) => {
-                      const fId = ("key" in f ? f.key : f.id) as ConvQuickFilter;
-                      return (
-                        <button
-                          key={f.id}
-                          type="button"
-                          onClick={() => setQuickFilter(fId)}
-                          className={`h-[24px] px-2 rounded-full border text-[10px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
-                            quickFilter === fId
-                              ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] border-[#080808] dark:border-[#FFFFFF]"
-                              : `${subCls} ${mutedCls}`
-                          }`}
-                        >
-                          {f.label}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  )}
                 </div>
 
                 {/* Conversation Scroll Feed */}
-                <div ref={listScrollRef} className="flex-1 overflow-y-auto p-1.5 space-y-3 min-h-0">
+                <div ref={listScrollRef} className="flex-1 overflow-y-auto p-1.5 pb-24 md:pb-2 space-y-2.5 min-h-0">
                   {searchResults ? (
                     <div className="p-1.5 space-y-1.5">
                       <div className="flex items-center justify-between text-[11px]">
@@ -1837,24 +2028,12 @@ export default function ConnectWorkspace({
                   )}
                 </div>
 
-                {/* Hidden/Archived Toggle Footer */}
-                <div className="px-2.5 py-1.5 border-t border-[#DADADA] dark:border-[#363636] flex items-center justify-between text-[11px] shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setShowHiddenOrArchived((v) => !v)}
-                    className={`hover:underline cursor-pointer ${mutedCls}`}
-                  >
-                    {showHiddenOrArchived ? "Hide Archived/Hidden" : "Show Hidden / Archived"}
-                  </button>
-                  <span className={mutedCls}>{filteredConversations.length} threads</span>
-                </div>
-
-                {/* Mobile Floating New Chat Button */}
-                {canMessage && !mobileShowThread && (
+                {/* Mobile Floating Circular Compose FAB (hidden inside opened thread) */}
+                {canMessage && !mobileShowThread && isChatWorkspace && (
                   <button
                     type="button"
                     onClick={() => setNewModalType("dm")}
-                    className="md:hidden fixed right-4 bottom-20 z-30 w-12 h-12 rounded-full bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] shadow-xl flex items-center justify-center cursor-pointer"
+                    className="md:hidden fixed right-4 bottom-[calc(4.9rem+env(safe-area-inset-bottom))] z-30 w-12 h-12 rounded-full bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] shadow-[0_12px_28px_rgba(0,0,0,0.28)] ring-1 ring-black/10 dark:ring-white/25 flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
                     aria-label="New Chat"
                     title="Start New Chat"
                   >
@@ -1881,7 +2060,7 @@ export default function ConnectWorkspace({
               {selectedConv ? (
                 <>
                   {/* Premium Signature Thread Header */}
-                  <div className="px-3 py-2 border-b border-[#DADADA] dark:border-[#363636] space-y-1.5 shrink-0">
+                  <div className="relative z-20 px-3 py-2 border-b border-[#DADADA] dark:border-[#363636] space-y-1.5 shrink-0">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2.5 min-w-0">
                         {listCollapsed && (
@@ -2256,20 +2435,20 @@ export default function ConnectWorkspace({
                                   onTouchEnd={() => {
                                     if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
                                   }}
-                                  className={`px-3 py-2 space-y-1 transition-colors ${
+                                  className={`px-3.5 py-2 space-y-1 transition-colors backdrop-blur-md ${
                                     groupedWithPrev
                                       ? isMine
-                                        ? "rounded-2xl rounded-tr-md"
-                                        : "rounded-2xl rounded-tl-md"
-                                      : "rounded-2xl"
+                                        ? "rounded-[18px] rounded-tr-[6px]"
+                                        : "rounded-[18px] rounded-tl-[6px]"
+                                      : "rounded-[18px]"
                                   } ${
                                     m.deleted_at
                                       ? `border border-dashed ${subCls} opacity-65 italic`
                                       : m.is_pinned
-                                      ? `border-2 border-[#080808] dark:border-[#FFFFFF] ${isMine ? "bg-[#080808] text-[#FFFFFF] dark:bg-[#F4F4F5] dark:text-[#080808]" : "bg-[#F3F3F5] dark:bg-[#1C1C1F]"}`
+                                      ? `border-2 border-[#080808] dark:border-[#FFFFFF] ${isMine ? "bg-[rgba(14,14,18,0.92)] text-[#FFFFFF] dark:bg-[rgba(244,244,248,0.94)] dark:text-[#080808]" : "bg-[rgba(255,255,255,0.84)] dark:bg-[rgba(30,30,36,0.86)]"}`
                                       : isMine
-                                      ? "bg-[#080808] text-[#FFFFFF] dark:bg-[#F4F4F5] dark:text-[#080808]"
-                                      : "bg-[#F3F3F5] text-[#080808] dark:bg-[#1C1C1F] dark:text-[#FFFFFF] border border-[#E5E5EA] dark:border-[#2C2C30]"
+                                      ? "bg-[rgba(14,14,18,0.92)] text-[#FFFFFF] dark:bg-[rgba(244,244,248,0.94)] dark:text-[#080808] shadow-[0_6px_18px_rgba(0,0,0,0.08)]"
+                                      : "bg-[rgba(255,255,255,0.82)] text-[#080808] dark:bg-[rgba(30,30,36,0.84)] dark:text-[#FFFFFF] border border-white/80 dark:border-[#32323A] shadow-[0_4px_14px_rgba(15,23,42,0.05)]"
                                   }`}
                                 >
                                   {!groupedWithPrev && (
@@ -2712,7 +2891,7 @@ export default function ConnectWorkspace({
                         </div>
                       )}
                       <div className="flex items-end gap-1 sm:gap-1.5 pb-[env(safe-area-inset-bottom)]">
-                        <label className={`w-8 h-8 sm:min-w-[36px] sm:min-h-[36px] md:w-8 md:h-8 rounded-[5px] border inline-flex items-center justify-center cursor-pointer shrink-0 ${subCls}`} title="Attach private file or drag & drop">
+                        <label className={`w-8 h-8 sm:min-w-[36px] sm:min-h-[36px] md:w-8 md:h-8 rounded-[9px] border inline-flex items-center justify-center cursor-pointer shrink-0 ${subCls}`} title="Attach private file or drag & drop">
                           {uploadingFile ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Paperclip className="w-3.5 h-3.5" />}
                           <input
                             type="file"
@@ -2731,7 +2910,7 @@ export default function ConnectWorkspace({
                             e.stopPropagation();
                             setEmojiPickerOpen((v) => !v);
                           }}
-                          className={`w-8 h-8 sm:min-w-[36px] sm:min-h-[36px] md:w-8 md:h-8 rounded-[5px] border inline-flex items-center justify-center cursor-pointer shrink-0 ${subCls}`}
+                          className={`w-8 h-8 sm:min-w-[36px] sm:min-h-[36px] md:w-8 md:h-8 rounded-[9px] border inline-flex items-center justify-center cursor-pointer shrink-0 ${subCls}`}
                           title="Insert Emoji"
                           aria-label="Insert Emoji"
                         >
@@ -2740,7 +2919,7 @@ export default function ConnectWorkspace({
                         <button
                           type="button"
                           onClick={() => setMentionPickerOpen((v) => !v)}
-                          className={`w-8 h-8 sm:min-w-[36px] sm:min-h-[36px] md:w-8 md:h-8 rounded-[5px] border inline-flex items-center justify-center cursor-pointer shrink-0 ${subCls}`}
+                          className={`w-8 h-8 sm:min-w-[36px] sm:min-h-[36px] md:w-8 md:h-8 rounded-[9px] border inline-flex items-center justify-center cursor-pointer shrink-0 ${subCls}`}
                           title="Mention teammate (@)"
                         >
                           <AtSign className="w-3.5 h-3.5" />
@@ -2754,7 +2933,7 @@ export default function ConnectWorkspace({
                               .then((j) => setErpRecordResults(j?.records || []))
                               .catch(() => {});
                           }}
-                          className={`w-8 h-8 sm:min-w-[36px] sm:min-h-[36px] md:w-8 md:h-8 rounded-[5px] border inline-flex items-center justify-center cursor-pointer shrink-0 ${subCls}`}
+                          className={`w-8 h-8 sm:min-w-[36px] sm:min-h-[36px] md:w-8 md:h-8 rounded-[9px] border inline-flex items-center justify-center cursor-pointer shrink-0 ${subCls}`}
                           title="Share authorized ERP record"
                         >
                           <Briefcase className="w-3.5 h-3.5" />
@@ -2781,12 +2960,12 @@ export default function ConnectWorkspace({
                             }
                           }}
                           placeholder="Write a message..."
-                          className={`flex-1 min-w-0 min-h-[34px] max-h-28 py-1.5 px-2.5 rounded-[5px] border text-[13px] resize-none leading-snug ${inputCls}`}
+                          className={`flex-1 min-w-0 min-h-[34px] max-h-28 py-1.5 px-3 rounded-[10px] border text-[13px] resize-none leading-snug ${inputCls}`}
                         />
                         <button
                           type="submit"
                           disabled={!composerText.trim() && stagedAttachments.length === 0 && stagedErpRefs.length === 0}
-                          className="min-h-[38px] px-3 rounded-[5px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 shrink-0"
+                          className="min-h-[36px] px-3.5 rounded-full bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 shrink-0 shadow-sm"
                         >
                           <Send className="w-3.5 h-3.5" />
                           <span className="hidden sm:inline">Send</span>
@@ -2837,20 +3016,15 @@ export default function ConnectWorkspace({
         )}
       </div>
 
-      {/* Native-Style Mobile Bottom Navigation Bar (hidden when inside active full-screen thread) */}
+      {/* Floating 4-Tab Translucent Liquid Glass Capsule (hidden inside active full-screen thread) */}
       {!(mobileShowThread && isChatWorkspace) && (
         <nav
           aria-label="aConnect mobile navigation"
-          className={`md:hidden border-t px-1 py-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] flex items-center justify-around shrink-0 relative ${cardCls}`}
+          className={`md:hidden fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-30 w-[calc(100%-2rem)] max-w-[336px] rounded-full px-2 py-1.5 flex items-center justify-around ${
+            isDark ? "aven-glass-capsule-dark" : "aven-glass-capsule-light"
+          }`}
         >
-          {(
-            [
-              { id: "messages", label: "Chats", icon: MessageSquare, badge: totalUnread },
-              { id: "channels", label: "Teams", icon: Users },
-              ...(canViewCalendar ? [{ id: "calendar" as ConnectSection, label: "Meet", icon: Calendar }] : []),
-              { id: "activity", label: "Activity", icon: Bell },
-            ] as Array<{ id: ConnectSection; label: string; icon: any; badge?: number }>
-          ).map((item) => {
+          {navItems.map((item) => {
             const Icon = item.icon;
             const active = section === item.id;
             return (
@@ -2861,48 +3035,30 @@ export default function ConnectWorkspace({
                   setSection(item.id);
                   setMobileShowThread(false);
                 }}
-                className={`relative min-w-[54px] py-1 px-2 rounded-[6px] flex flex-col items-center gap-0.5 text-[10px] font-medium cursor-pointer ${
-                  active ? "font-semibold" : mutedCls
+                className={`relative min-w-[64px] py-1.5 px-2.5 rounded-full flex flex-col items-center gap-0.5 text-[10px] transition-all cursor-pointer ${
+                  active
+                    ? isDark
+                      ? "bg-[#FFFFFF]/16 text-[#FFFFFF] font-semibold"
+                      : "bg-[#080808] text-[#FFFFFF] font-semibold shadow-sm"
+                    : mutedCls
                 }`}
               >
                 <Icon className="w-4 h-4" />
-                <span>{item.label}</span>
+                <span>{item.shortLabel}</span>
                 {Number(item.badge || 0) > 0 && (
-                  <span className="absolute top-0.5 right-2 min-w-[14px] h-[14px] px-1 rounded-full bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[9px] font-bold flex items-center justify-center tabular-nums">
+                  <span
+                    className={`absolute top-1 right-2.5 min-w-[14px] h-[14px] px-1 rounded-full text-[9px] font-bold flex items-center justify-center tabular-nums ${
+                      active
+                        ? "bg-[#FFFFFF] text-[#080808]"
+                        : "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808]"
+                    }`}
+                  >
                     {item.badge}
                   </span>
                 )}
               </button>
             );
           })}
-          <div className="relative" onClick={(e) => e.stopPropagation()}>
-            <button
-              type="button"
-              onClick={() => setMobileMoreOpen((v) => !v)}
-              className={`min-w-[54px] py-1 px-2 rounded-[6px] flex flex-col items-center gap-0.5 text-[10px] font-medium cursor-pointer ${
-                ["files", "saved", "announcements", "requests"].includes(section) ? "font-semibold" : mutedCls
-              }`}
-            >
-              <MoreHorizontal className="w-4 h-4" />
-              <span>More</span>
-            </button>
-            {mobileMoreOpen && (
-              <div className={`absolute right-0 bottom-12 z-40 w-44 border rounded-[8px] shadow-xl py-1 text-[12px] ${cardCls}`}>
-                <button type="button" onClick={() => { setSection("files"); setMobileMoreOpen(false); }} className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer">
-                  <FolderOpen className="w-3.5 h-3.5" /> Files Vault
-                </button>
-                <button type="button" onClick={() => { setSection("saved"); setMobileMoreOpen(false); }} className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer">
-                  <Bookmark className="w-3.5 h-3.5" /> Saved Messages
-                </button>
-                <button type="button" onClick={() => { setSection("announcements"); setMobileMoreOpen(false); }} className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer">
-                  <Megaphone className="w-3.5 h-3.5" /> Announcements
-                </button>
-                <button type="button" onClick={() => { setSection("requests"); setMobileMoreOpen(false); }} className="w-full px-3 py-2 text-left flex items-center gap-2 hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer">
-                  <ClipboardList className="w-3.5 h-3.5" /> Report Requests
-                </button>
-              </div>
-            )}
-          </div>
         </nav>
       )}
 

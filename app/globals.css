@@ -4,38 +4,42 @@
 
 :root,
 html.light {
-  --background: #FFFFFF;
+  --background: #ECEEF2;
   --foreground: #080808;
-  --card: #FFFFFF;
+  --card: rgba(255, 255, 255, 0.84);
   --card-foreground: #080808;
-  --surface: #FFFFFF;
-  --surface-secondary: #F5F5F5;
-  --surface-hover: #F5F5F5;
-  --surface-elevated: #FFFFFF;
-  --sidebar-bg: #080808;
-  --sidebar-fg: #FFFFFF;
-  --sidebar-active-bg: #FFFFFF;
-  --sidebar-active-fg: #080808;
-  --sidebar-border: #1F1F1F;
-  --header-bg: #FFFFFF;
-  --popover: #FFFFFF;
+  --surface: rgba(255, 255, 255, 0.82);
+  --surface-secondary: rgba(244, 245, 248, 0.88);
+  --surface-hover: rgba(236, 238, 242, 0.9);
+  --surface-elevated: rgba(255, 255, 255, 0.92);
+  --sidebar-bg: rgba(255, 255, 255, 0.78);
+  --sidebar-fg: #080808;
+  --sidebar-active-bg: #080808;
+  --sidebar-active-fg: #FFFFFF;
+  --sidebar-border: rgba(15, 23, 42, 0.08);
+  --header-bg: rgba(255, 255, 255, 0.76);
+  --popover: rgba(255, 255, 255, 0.94);
   --popover-foreground: #080808;
   --primary: #080808;
   --primary-foreground: #FFFFFF;
-  --secondary: #F5F5F5;
+  --secondary: #F3F4F6;
   --secondary-foreground: #080808;
-  --muted: #F5F5F5;
-  --muted-foreground: #525252;
-  --accent: #F5F5F5;
+  --muted: #F3F4F6;
+  --muted-foreground: #52525B;
+  --accent: #F3F4F6;
   --accent-foreground: #080808;
   --destructive: #dc2626;
-  --border: #DADADA;
-  --border-interactive: #D4D4D8;
-  --input: #DADADA;
-  --input-bg: #FFFFFF;
+  --border: rgba(15, 23, 42, 0.1);
+  --border-interactive: rgba(15, 23, 42, 0.14);
+  --input: rgba(15, 23, 42, 0.14);
+  --input-bg: rgba(255, 255, 255, 0.92);
   --ring: #525252;
   --tab-active-bg: #080808;
   --tab-active-fg: #FFFFFF;
+  --aven-glass-surface: rgba(255, 255, 255, 0.78);
+  --aven-glass-border: rgba(255, 255, 255, 0.85);
+  --aven-glass-outline: rgba(15, 23, 42, 0.08);
+  --aven-glass-shadow: 0 8px 28px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.75);
 
   /* AVEN360 Monochrome Enterprise Design System Tokens */
   --aven-font-sans: var(--font-geist-sans), Geist, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -44,44 +48,48 @@ html.light {
   --aven-control-h: 32px;
   --aven-control-h-sm: 30px;
   --aven-touch-target: 44px;
-  --aven-radius: 6px;
-  --aven-radius-card: 8px;
-  --aven-radius-dialog: 10px;
+  --aven-radius: 10px;
+  --aven-radius-card: 14px;
+  --aven-radius-dialog: 16px;
 }
 
 html.dark {
-  --background: #080808;
+  --background: #08080A;
   --foreground: #FFFFFF;
-  --card: #101010;
+  --card: rgba(20, 20, 23, 0.84);
   --card-foreground: #FFFFFF;
-  --surface: #101010;
-  --surface-secondary: #181818;
-  --surface-hover: #181818;
-  --surface-elevated: #141414;
-  --sidebar-bg: #FFFFFF;
-  --sidebar-fg: #080808;
-  --sidebar-active-bg: #080808;
-  --sidebar-active-fg: #FFFFFF;
-  --sidebar-border: #E5E5E5;
-  --header-bg: #080808;
-  --popover: #101010;
+  --surface: rgba(20, 20, 23, 0.82);
+  --surface-secondary: rgba(28, 28, 32, 0.88);
+  --surface-hover: rgba(36, 36, 40, 0.92);
+  --surface-elevated: rgba(26, 26, 30, 0.94);
+  --sidebar-bg: rgba(16, 16, 19, 0.82);
+  --sidebar-fg: #FFFFFF;
+  --sidebar-active-bg: #FFFFFF;
+  --sidebar-active-fg: #080808;
+  --sidebar-border: rgba(255, 255, 255, 0.09);
+  --header-bg: rgba(14, 14, 17, 0.78);
+  --popover: rgba(22, 22, 26, 0.96);
   --popover-foreground: #FFFFFF;
   --primary: #FFFFFF;
   --primary-foreground: #080808;
-  --secondary: #181818;
+  --secondary: #18181B;
   --secondary-foreground: #FFFFFF;
-  --muted: #181818;
-  --muted-foreground: #B5B5B5;
-  --accent: #181818;
+  --muted: #18181B;
+  --muted-foreground: #A1A1AA;
+  --accent: #18181B;
   --accent-foreground: #FFFFFF;
   --destructive: #ef4444;
-  --border: #363636;
-  --border-interactive: #363636;
-  --input: #363636;
-  --input-bg: #080808;
-  --ring: #B5B5B5;
+  --border: rgba(255, 255, 255, 0.1);
+  --border-interactive: rgba(255, 255, 255, 0.16);
+  --input: rgba(255, 255, 255, 0.14);
+  --input-bg: rgba(14, 14, 16, 0.92);
+  --ring: #A1A1AA;
   --tab-active-bg: #FFFFFF;
   --tab-active-fg: #080808;
+  --aven-glass-surface: rgba(22, 22, 26, 0.78);
+  --aven-glass-border: rgba(255, 255, 255, 0.12);
+  --aven-glass-outline: rgba(255, 255, 255, 0.08);
+  --aven-glass-shadow: 0 12px 32px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 @keyframes avenFadeUp {
@@ -204,11 +212,66 @@ body {
   -webkit-text-size-adjust: 100%;
 }
 
-/* Application-scoped typography & accessibility (strictly isolated from .a4-sheet and email HTML) */
+/* Application-scoped Adaptive Liquid Glass backdrop & surfaces (strictly isolated from .a4-sheet and @media print) */
 #screen_app_root {
   font-family: var(--aven-font-sans);
   background-color: var(--background);
   color: var(--foreground);
+}
+
+html.light #screen_app_root {
+  background-image:
+    radial-gradient(900px 420px at 15% -10%, rgba(255, 255, 255, 0.85), transparent 65%),
+    radial-gradient(700px 380px at 88% 8%, rgba(226, 229, 236, 0.65), transparent 70%);
+}
+
+html.dark #screen_app_root {
+  background-image:
+    radial-gradient(900px 420px at 18% -12%, rgba(255, 255, 255, 0.05), transparent 65%),
+    radial-gradient(700px 360px at 85% 10%, rgba(255, 255, 255, 0.03), transparent 70%);
+}
+
+.aven-liquid-glass {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.88) 0%, rgba(247, 248, 251, 0.74) 100%);
+  border-color: rgba(255, 255, 255, 0.90);
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+html.dark .aven-liquid-glass {
+  background: linear-gradient(155deg, rgba(30, 30, 36, 0.84) 0%, rgba(16, 16, 20, 0.78) 100%);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .aven-liquid-glass {
+    -webkit-backdrop-filter: blur(20px) saturate(150%);
+    backdrop-filter: blur(20px) saturate(150%);
+  }
+}
+
+.aven-glass-capsule-light {
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  box-shadow: 0 16px 38px rgba(15, 23, 42, 0.15), inset 0 1.5px 0 rgba(255, 255, 255, 0.96);
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .aven-glass-capsule-light {
+    background: linear-gradient(155deg, rgba(255, 255, 255, 0.88) 0%, rgba(242, 244, 249, 0.74) 100%);
+    -webkit-backdrop-filter: blur(24px) saturate(170%);
+    backdrop-filter: blur(24px) saturate(170%);
+  }
+}
+
+.aven-glass-capsule-dark {
+  background: rgba(20, 20, 23, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.58), inset 0 1.5px 0 rgba(255, 255, 255, 0.14);
+}
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .aven-glass-capsule-dark {
+    background: linear-gradient(155deg, rgba(32, 32, 38, 0.86) 0%, rgba(14, 14, 18, 0.78) 100%);
+    -webkit-backdrop-filter: blur(24px) saturate(160%);
+    backdrop-filter: blur(24px) saturate(160%);
+  }
 }
 
 .aven-email-content {
@@ -760,8 +823,8 @@ body {
 
 /* Mobile-First Usability Scoping (Strictly Screen Workspace Only — Never Affects A4 Print) */
 @media screen and (max-width: 767px) {
-  #screen_app_root [data-testid="workspace-scroll-container"] {
-    padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  #screen_app_root [data-testid="workspace-scroll-container"]:not([data-view="connect"]):not([data-view="mail"]) {
+    padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px));
     -webkit-overflow-scrolling: touch;
   }
 
@@ -822,6 +885,10 @@ body {
     padding: 0 !important;
     overflow: visible !important;
     transform: none !important;
+    background-image: none !important;
+    box-shadow: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
   }
 
   /* Hide screen-only interactive chrome */

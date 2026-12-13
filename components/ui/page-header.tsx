@@ -30,7 +30,7 @@ export function PageHeader({
     >
       <div className="flex items-start gap-2.5 min-w-0">
         {icon ? (
-          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-[6px] border border-[#DADADA] dark:border-[#363636] bg-[#F5F5F5] dark:bg-[#181818] text-[#080808] dark:text-[#FFFFFF]">
+          <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-[#E2E4EA] dark:border-[#34343C] bg-[rgba(255,255,255,0.86)] dark:bg-[rgba(24,24,28,0.84)] shadow-sm text-[#080808] dark:text-[#FFFFFF]">
             {icon}
           </div>
         ) : null}

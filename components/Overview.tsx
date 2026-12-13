@@ -201,14 +201,16 @@ export default function Overview({
     }
   });
 
-  // Theme tokens (AVEN360 Signature Monochrome)
+  // Theme tokens (AVEN360 Signature Adaptive Liquid Glass)
   const cardBg = isDark
-    ? "bg-[#101010] border-[#363636] text-[#FFFFFF]"
-    : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]";
-  const subCardBg = isDark ? "bg-[#181818] border-[#363636]" : "bg-[#F5F5F5] border-[#DADADA]";
-  const textMuted = isDark ? "text-[#B5B5B5]" : "text-[#525252]";
+    ? "bg-[rgba(18,18,22,0.78)] backdrop-blur-xl border-[#2C2C32] text-[#FFFFFF] shadow-[0_8px_24px_rgba(0,0,0,0.34)]"
+    : "bg-[rgba(255,255,255,0.82)] backdrop-blur-xl border-white/85 text-[#080808] shadow-[0_8px_24px_rgba(15,23,42,0.05)]";
+  const subCardBg = isDark
+    ? "bg-[rgba(28,28,34,0.82)] border-[#34343C]"
+    : "bg-[rgba(244,245,248,0.88)] border-[#E2E4EA]";
+  const textMuted = isDark ? "text-[#A1A1AA]" : "text-[#52525B]";
   const textHeader = isDark ? "text-[#FFFFFF]" : "text-[#080808]";
-  const rowHover = isDark ? "hover:bg-[#181818]" : "hover:bg-[#F5F5F5]";
+  const rowHover = isDark ? "hover:bg-white/[0.04]" : "hover:bg-black/[0.03]";
 
   const availableFYs = useMemo(() => {
     const dates = quotations.map((q) => q.date || "").filter(Boolean);
@@ -418,14 +420,40 @@ export default function Overview({
     return items.slice(0, 4);
   }, [currentUser?.role, financeData?.kpis?.pendingPoApprovalsCount, financeData?.outstandingOrders, filteredQuotes]);
 
+  const [{ greeting, todayLabel }, setGreetingClock] = useState<{ greeting: string; todayLabel: string }>({
+    greeting: "Welcome",
+    todayLabel: "Business Overview",
+  });
+  useEffect(() => {
+    const updateClock = () => {
+      const now = new Date();
+      const hour = now.getHours();
+      const greet = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
+      const dateStr = now.toLocaleDateString("en-IN", {
+        weekday: "long",
+        day: "numeric",
+        month: "long",
+      });
+      setGreetingClock({ greeting: greet, todayLabel: dateStr });
+    };
+    updateClock();
+  }, []);
+  const firstName = String(currentUser?.name || currentUser?.email || "")
+    .trim()
+    .split(/\s+/)[0]
+    .split("@")[0];
+
   return (
     <div className="px-3 py-3 sm:px-4 sm:py-4 md:px-6 md:py-5 max-w-7xl mx-auto space-y-3 md:space-y-4">
-      {/* 1. Standardized Enterprise Page Header */}
-      <PageHeader
-        title="aDash"
-        description={`Executive summary & quotations • ${formatFYLabel(selectedFY)}`}
-        className={`border-b pb-3 ${isDark ? "border-[#363636]" : "border-[#DADADA]"}`}
-        actions={
+      {/* 1. Standardized Enterprise Greeting & Page Header */}
+      <div className={`space-y-1.5 border-b pb-3.5 ${isDark ? "border-[#2C2C32]" : "border-[#E2E4EA]"}`}>
+        <p className={`text-[11px] font-medium tracking-wide uppercase ${textMuted}`}>
+          {todayLabel} · aDash · {formatFYLabel(selectedFY)}
+        </p>
+        <PageHeader
+          title={firstName ? `${greeting}, ${firstName}` : "Business Overview"}
+          description="Executive summary & live quotation pipeline"
+          actions={
           <>
             <div className={`flex items-center gap-1.5 border rounded-[6px] px-2.5 h-[32px] text-[12px] ${subCardBg} ${textHeader}`}>
               <Calendar className={`w-3.5 h-3.5 ${textMuted}`} />
@@ -477,7 +505,8 @@ export default function Overview({
             </button> */}
           </>
         }
-      />
+        />
+      </div>
 
       {/* 2. Grouped Compact KPI Strip (2x2 on Mobile, 4-col on Desktop) */}
       <MetricGroup>

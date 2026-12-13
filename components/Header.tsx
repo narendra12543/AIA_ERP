@@ -71,9 +71,9 @@ export default function Header({
       <header
         className={`shrink-0 px-2.5 sm:px-6 py-1.5 border-b ${
           isDark
-            ? "bg-[#080808]/95 border-[#363636] text-[#FFFFFF]"
-            : "bg-[#FFFFFF]/95 border-[#DADADA] text-[#080808]"
-        } backdrop-blur-md flex items-center justify-between gap-1.5 sm:gap-3 z-30 no-print select-none`}
+            ? "bg-[#101013]/78 border-white/[0.08] text-[#FFFFFF]"
+            : "bg-white/75 border-black/[0.07] text-[#080808]"
+        } backdrop-blur-xl flex items-center justify-between gap-1.5 sm:gap-3 z-30 no-print select-none`}
       >
         {/* Left: Mobile Hamburger + Compact Quick Actions (Back | Refresh) + Stacked Branding */}
         <div className="flex items-center gap-1.5 sm:gap-3 min-w-0">
@@ -151,7 +151,7 @@ export default function Header({
               Aven360 ERP
             </span>
             <span
-              className={`hidden sm:block text-[11px] leading-[15px] font-normal truncate ${
+              className={`hidden lg:block text-[11px] leading-[15px] font-normal truncate ${
                 isDark ? "text-[#B5B5B5]" : "text-[#525252]"
               }`}
             >
@@ -163,7 +163,7 @@ export default function Header({
         {/* Right: Search, Sliding Theme Toggle, Notification, Password, Session, Profile Menu */}
         <div className="flex items-center gap-1 sm:gap-2.5 lg:gap-3 shrink-0">
           {onSearchChange && (
-            <div className="relative hidden md:block">
+            <div className="relative hidden lg:block">
               <Search
                 className={`w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 ${
                   isDark ? "text-[#B5B5B5]" : "text-[#525252]"
@@ -176,9 +176,9 @@ export default function Header({
                 placeholder="Search records..."
                 className={`${
                   isDark
-                    ? "bg-[#101010] border-[#363636] text-[#FFFFFF] placeholder-[#B5B5B5] focus:border-[#B5B5B5]"
-                    : "bg-[#FFFFFF] border-[#DADADA] text-[#080808] placeholder-[#525252] focus:border-[#525252]"
-                } h-[32px] border rounded-[6px] pl-8 pr-3 text-[12px] leading-[16px] font-normal w-48 lg:w-64 focus:outline-none transition-colors duration-150`}
+                    ? "bg-white/[0.05] border-white/[0.12] text-[#FFFFFF] placeholder-[#A1A1AA] focus:border-white/30"
+                    : "bg-white/80 border-black/[0.08] text-[#080808] placeholder-[#6B7280] focus:border-black/25"
+                } h-[32px] border rounded-full pl-8 pr-3 text-[12px] leading-[16px] font-normal w-48 xl:w-64 focus:outline-none transition-colors duration-150`}
               />
             </div>
           )}
@@ -186,15 +186,15 @@ export default function Header({
           {/* Sliding Theme Toggle Pill */}
           <div
             className={`relative flex items-center ${
-              isDark ? "bg-[#101010] border-[#363636]" : "bg-[#F5F5F5] border-[#DADADA]"
-            } border rounded-[6px] p-0.5 text-[12px] leading-[16px]`}
+              isDark ? "bg-white/[0.06] border-white/[0.12]" : "bg-black/[0.04] border-black/[0.08]"
+            } border rounded-full p-0.5 text-[12px] leading-[16px]`}
           >
             <button
               type="button"
               onClick={() => onToggleTheme("dark")}
-              className={`relative z-10 flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-[5px] transition-colors duration-150 font-medium cursor-pointer ${
+              className={`relative z-10 flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-full transition-colors duration-150 font-medium cursor-pointer ${
                 theme === "dark"
-                  ? "bg-[#FFFFFF] text-[#080808]"
+                  ? "bg-[#FFFFFF] text-[#080808] shadow-sm"
                   : isDark
                   ? "text-[#B5B5B5] hover:text-[#FFFFFF]"
                   : "text-[#525252] hover:text-[#080808]"
@@ -207,9 +207,9 @@ export default function Header({
             <button
               type="button"
               onClick={() => onToggleTheme("light")}
-              className={`relative z-10 flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-[5px] transition-colors duration-150 font-medium cursor-pointer ${
+              className={`relative z-10 flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1 rounded-full transition-colors duration-150 font-medium cursor-pointer ${
                 theme === "light"
-                  ? "bg-[#080808] text-[#FFFFFF]"
+                  ? "bg-[#080808] text-[#FFFFFF] shadow-sm"
                   : isDark
                   ? "text-[#B5B5B5] hover:text-[#FFFFFF]"
                   : "text-[#525252] hover:text-[#080808]"

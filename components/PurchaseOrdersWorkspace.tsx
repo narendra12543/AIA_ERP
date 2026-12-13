@@ -147,12 +147,12 @@ export default function PurchaseOrdersWorkspace({
   );
 
   const cardBg = isDark
-    ? "bg-[#101010] border-[#363636] text-[#FFFFFF]"
-    : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]";
+    ? "bg-[rgba(18,18,22,0.78)] backdrop-blur-xl border-[#2C2C32] text-[#FFFFFF] shadow-[0_8px_24px_rgba(0,0,0,0.34)]"
+    : "bg-[rgba(255,255,255,0.82)] backdrop-blur-xl border-white/85 text-[#080808] shadow-[0_8px_24px_rgba(15,23,42,0.05)]";
   const subCardBg = isDark
-    ? "bg-[#181818] border-[#363636] text-[#FFFFFF]"
-    : "bg-[#F5F5F5] border-[#DADADA] text-[#080808]";
-  const textMuted = isDark ? "text-[#B5B5B5]" : "text-[#525252]";
+    ? "bg-[rgba(28,28,34,0.82)] border-[#34343C] text-[#FFFFFF]"
+    : "bg-[rgba(244,245,248,0.88)] border-[#E2E4EA] text-[#080808]";
+  const textMuted = isDark ? "text-[#A1A1AA]" : "text-[#52525B]";
 
   const handleSubmitForApproval = async () => {
     if (busyAction) return;

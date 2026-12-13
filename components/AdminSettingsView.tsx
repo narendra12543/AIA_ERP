@@ -400,11 +400,11 @@ export default function AdminSettingsView({
   }
 
   const cardCls = isDark
-    ? "bg-[#101010] border border-[#363636] text-[#FFFFFF]"
-    : "bg-[#FFFFFF] border border-[#DADADA] text-[#080808]";
+    ? "bg-[rgba(18,18,22,0.78)] backdrop-blur-xl border border-[#2C2C32] text-[#FFFFFF] shadow-[0_8px_24px_rgba(0,0,0,0.34)]"
+    : "bg-[rgba(255,255,255,0.82)] backdrop-blur-xl border border-white/85 text-[#080808] shadow-[0_8px_24px_rgba(15,23,42,0.05)]";
   const inputCls = isDark
-    ? "bg-[#080808] border-[#363636] text-[#FFFFFF] placeholder-[#B5B5B5]"
-    : "bg-[#FFFFFF] border-[#DADADA] text-[#080808] placeholder-[#525252]";
+    ? "bg-[rgba(12,12,16,0.88)] border-[#34343C] text-[#FFFFFF] placeholder-[#8E8E98]"
+    : "bg-[rgba(255,255,255,0.92)] border-[#DCDFE6] text-[#080808] placeholder-[#6B7280]";
 
   if (authorizedSections.length === 0) {
     return (
