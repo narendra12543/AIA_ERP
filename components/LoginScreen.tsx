@@ -697,7 +697,7 @@ export default function LoginScreen({
             Management System
           </h1>
           <div className="mt-2 sm:mt-3 w-10 sm:w-14 h-[2.5px] sm:h-[3px] rounded-full bg-gradient-to-r from-[#FFFFFF] via-[#E5E5E5] to-[#A8A8A8]" />
-          <p className="mt-2 sm:mt-2.5 text-[11.5px] sm:text-[12.5px] leading-relaxed text-[#B8B8B8] max-w-[430px]">
+          {/* <p className="mt-2 sm:mt-2.5 text-[11.5px] sm:text-[12.5px] leading-relaxed text-[#B8B8B8] max-w-[430px]">
             Authorized internal ERP workspace for{" "}
             <span className="text-[#E5E5E5]">Aven Industrial Automation</span> managing
             quotations, procurement, finance, inventory, CRM, and optional Google Contacts &amp;
@@ -709,7 +709,7 @@ export default function LoginScreen({
               Privacy Policy
             </Link>
             .
-          </p>
+          </p> */}
 
           {/* Mobile Compact Shield + Pedestal sitting cleanly above upper card rim */}
           <div className="lg:hidden w-full flex justify-center -mb-2 sm:-mb-3 mt-1.5 z-0">
