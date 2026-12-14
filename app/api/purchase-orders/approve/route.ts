@@ -11,11 +11,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }
 
-  const canApprove =
-    normalizeRole(auth.user.role) === "Admin" || hasPermission(auth.user, "purchase_order.approve");
+  // V3 Mandatory Admin PO Approval: Strictly canonical Admin only (cannot be delegated).
+  const canApprove = normalizeRole(auth.user.role) === "Admin";
   if (!canApprove) {
     return NextResponse.json(
-      { error: "Forbidden: Administrator approval permission required.", code: "FORBIDDEN" },
+      { error: "Forbidden: Only a canonical Administrator may approve or reject Purchase Orders.", code: "ADMIN_ONLY_PO_APPROVAL" },
       { status: 403 }
     );
   }
@@ -32,6 +32,10 @@ export async function POST(req: NextRequest) {
     const id = String(body.id || "").trim();
     const action = String(body.action || "").trim().toLowerCase();
     const remarks = String(body.remarks || "").trim();
+    const expectedVersion =
+      body.expectedVersion !== undefined && body.expectedVersion !== null
+        ? Number(body.expectedVersion)
+        : null;
 
     if (!id || !["approve", "reject", "request_changes"].includes(action)) {
       return NextResponse.json(
@@ -68,6 +72,33 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const currentVersion = Number(row.current_version || row.data?.current_version || 1);
+    const prevApprovedVersion = Number(row.data?.approved_version || 0);
+    if (expectedVersion !== null && expectedVersion !== currentVersion) {
+      await client.query("ROLLBACK");
+      return NextResponse.json(
+        {
+          error: `Purchase Order was updated elsewhere (expected v${expectedVersion}, current v${currentVersion}). Refresh and review before approving.`,
+          code: "VERSION_CONFLICT",
+        },
+        { status: 409 }
+      );
+    }
+    if (action === "approve" && row.approval_status === "Draft") {
+      await client.query("ROLLBACK");
+      return NextResponse.json(
+        { error: "Purchase Order is still in Draft. Submit for Approval before approving.", code: "NOT_SUBMITTED" },
+        { status: 400 }
+      );
+    }
+    if (action === "approve" && row.approval_status === "Approved" && prevApprovedVersion >= currentVersion) {
+      await client.query("ROLLBACK");
+      return NextResponse.json(
+        { error: "This Purchase Order version is already approved.", code: "ALREADY_APPROVED" },
+        { status: 409 }
+      );
+    }
+
     const nextStatus =
       action === "approve"
         ? "Approved"
@@ -75,7 +106,6 @@ export async function POST(req: NextRequest) {
         ? "Rejected"
         : "Changes Requested";
 
-    const currentVersion = Number(row.current_version || row.data?.current_version || 1);
     const approvedVersion = action === "approve" ? currentVersion : Number(row.data?.approved_version || 0);
     const nowIso = new Date().toISOString();
 

@@ -109,7 +109,43 @@ export type PermissionKey =
   | "expenses.review"
   | "expenses.approve"
   | "expenses.reimburse"
-  | "expenses.export";
+  | "expenses.export"
+  | "crm.view"
+  | "crm.manage"
+  | "crm.assign"
+  | "marketing.view"
+  | "marketing.manage"
+  | "marketing.approve"
+  | "marketing.send"
+  | "whatsapp.manual"
+  | "whatsapp.api_send"
+  | "projects.view"
+  | "projects.manage"
+  | "drawings.manage"
+  | "drawings.approve"
+  | "store.view"
+  | "store.manage"
+  | "store.adjust"
+  | "store.adjust_approve"
+  | "manufacture.view"
+  | "manufacture.manage"
+  | "manufacture.cost_view"
+  | "quality.inspect"
+  | "dispatch.manage"
+  | "service.view"
+  | "service.manage"
+  | "amc.manage"
+  | "tasks.view"
+  | "tasks.manage"
+  | "approvals.view"
+  | "finance.ledger_post"
+  | "people.leave_manage"
+  | "people.leave_approve"
+  | "portals.manage"
+  | "workflows.manage"
+  | "contacts.google_sync"
+  | "contacts.google_write"
+  | "contacts.shared_manage";
 
 export interface PermissionGroup {
   category: string;
@@ -250,6 +286,47 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
       { key: "security.manage", label: "Security Policies", description: "Configure password expiry and AI policies" },
     ],
   },
+  {
+    category: "V3 CRM, Marketing & Operations",
+    items: [
+      { key: "crm.view", label: "View aCRM", description: "View leads, enquiries, pipeline & Customer 360" },
+      { key: "crm.manage", label: "Manage aCRM", description: "Create and update leads, follow-ups & site visits" },
+      { key: "crm.assign", label: "Assign CRM Leads", description: "Reassign enquiries & targets across Sales" },
+      { key: "marketing.view", label: "View aMarketing", description: "Access unified Email & WhatsApp marketing workspace" },
+      { key: "marketing.manage", label: "Prepare Marketing", description: "Build multi-channel campaigns & segments" },
+      { key: "marketing.approve", label: "Approve Marketing", description: "Approve marketing campaigns & budgets" },
+      { key: "marketing.send", label: "Launch Marketing", description: "Schedule and launch approved campaigns" },
+      { key: "whatsapp.manual", label: "Manual WhatsApp Prep", description: "Prepare manual prefilled WhatsApp links" },
+      { key: "whatsapp.api_send", label: "WhatsApp Cloud API", description: "Send approved Meta WhatsApp Cloud templates" },
+      { key: "projects.view", label: "View aProject", description: "View project execution & milestones" },
+      { key: "projects.manage", label: "Manage aProject", description: "Manage projects, tasks & site handovers" },
+      { key: "drawings.manage", label: "Manage Drawings", description: "Upload engineering drawing revisions" },
+      { key: "drawings.approve", label: "Approve Drawings", description: "Approve GA & production drawings" },
+      { key: "store.view", label: "View aStore", description: "View warehouses, stock levels & ledger" },
+      { key: "store.manage", label: "Store GRN & Issues", description: "Process GRNs, material issues & transfers" },
+      { key: "store.adjust", label: "Propose Stock Adjustments", description: "Create stock adjustment requests" },
+      { key: "store.adjust_approve", label: "Approve Stock Adjustments", description: "Approve physical stock adjustments" },
+      { key: "manufacture.view", label: "View aManufacture", description: "View BOMs, MRP & work orders" },
+      { key: "manufacture.manage", label: "Manage Production", description: "Manage BOMs, work orders & job cards" },
+      { key: "manufacture.cost_view", label: "View Mfg Costing", description: "View BOM & work order cost breakdowns" },
+      { key: "quality.inspect", label: "Quality Inspection", description: "Perform QC checklists & defect reporting" },
+      { key: "dispatch.manage", label: "Dispatch & Delivery", description: "Generate challans & record site dispatches" },
+      { key: "service.view", label: "View aService", description: "View installed equipment, warranties & tickets" },
+      { key: "service.manage", label: "Manage Service Tickets", description: "Assign technicians & close service visits" },
+      { key: "amc.manage", label: "Manage AMC Contracts", description: "Create and renew customer AMC contracts" },
+      { key: "tasks.view", label: "View Shared Tasks", description: "View assigned cross-module tasks" },
+      { key: "tasks.manage", label: "Manage Shared Tasks", description: "Create, assign & close shared tasks" },
+      { key: "approvals.view", label: "Access Approval Centre", description: "View authorized pending business approvals" },
+      { key: "finance.ledger_post", label: "Post Ledger Entries", description: "Manage chart of accounts & double-entry journals" },
+      { key: "people.leave_manage", label: "Manage Leave & Assets", description: "Request leave & view employee workspace" },
+      { key: "people.leave_approve", label: "Approve Leave Requests", description: "Approve department employee leave" },
+      { key: "portals.manage", label: "Manage External Portals", description: "Manage customer/vendor portal invites" },
+      { key: "workflows.manage", label: "Workflow Automation", description: "Configure background automation rules" },
+      { key: "contacts.google_sync", label: "Sync Personal Google Contacts", description: "Connect and sync own Google Contacts (read-only)" },
+      { key: "contacts.google_write", label: "Write Back to Google Contacts", description: "Explicit opt-in permission to create/update own Google Contacts" },
+      { key: "contacts.shared_manage", label: "Manage Shared Business Contacts", description: "Mark synced contacts as shared company directory contacts" },
+    ],
+  },
 ];
 
 export const ALL_PERMISSIONS: PermissionKey[] = PERMISSION_GROUPS.flatMap((g) => g.items.map((i) => i.key));
@@ -277,6 +354,8 @@ export const DEFAULT_SALES_PERMISSIONS: PermissionKey[] = [
   "calendar.view",
   "calendar.create",
   "reports.submit",
+  "whatsapp.manual",
+  "contacts.google_sync",
 ];
 
 export const DEFAULT_ACCOUNTS_PERMISSIONS: PermissionKey[] = [
@@ -303,6 +382,7 @@ export const DEFAULT_ACCOUNTS_PERMISSIONS: PermissionKey[] = [
   "calendar.view",
   "calendar.create",
   "reports.submit",
+  "contacts.google_sync",
 ];
 
 export const DEFAULT_PURCHASE_PERMISSIONS: PermissionKey[] = [
@@ -325,6 +405,7 @@ export const DEFAULT_PURCHASE_PERMISSIONS: PermissionKey[] = [
   "calendar.view",
   "calendar.create",
   "reports.submit",
+  "contacts.google_sync",
 ];
 
 export const DEFAULT_STORE_PERMISSIONS: PermissionKey[] = [
@@ -340,6 +421,7 @@ export const DEFAULT_STORE_PERMISSIONS: PermissionKey[] = [
   "calendar.view",
   "calendar.create",
   "reports.submit",
+  "contacts.google_sync",
 ];
 
 export const DEFAULT_STAFF_PERMISSIONS: PermissionKey[] = [
@@ -355,6 +437,7 @@ export const DEFAULT_STAFF_PERMISSIONS: PermissionKey[] = [
   "calendar.view",
   "calendar.create",
   "reports.submit",
+  "contacts.google_sync",
 ];
 
 export function normalizeRole(role?: string | null): CanonicalRole {
@@ -533,12 +616,21 @@ export type AdminSectionId = "smtp" | "ai" | "infra" | "integrations" | "company
 
 export type NavigableAppView =
   | "overview"
+  | "crm"
   | "quotation"
+  | "marketing"
+  | "projects"
   | "purchase_orders"
+  | "store"
+  | "manufacture"
+  | "service"
   | "finance"
   | "staff_portal"
+  | "people"
   | "mail"
   | "connect"
+  | "approvals"
+  | "tasks"
   | "settings"
   | "personal_settings"
   | "help";
@@ -808,6 +900,78 @@ export function isStaffPortalOnlyUser(user: PermissionSubject): boolean {
   );
 }
 
+export function canAccessCrm(user: PermissionSubject): boolean {
+  return hasPermission(user, "crm.view") || hasPermission(user, "crm.manage") || hasPermission(user, "crm.assign");
+}
+
+export function canAccessMarketing(user: PermissionSubject): boolean {
+  return (
+    canAccessCampaigns(user) ||
+    hasPermission(user, "marketing.view") ||
+    hasPermission(user, "marketing.manage") ||
+    hasPermission(user, "marketing.approve") ||
+    hasPermission(user, "marketing.send")
+  );
+}
+
+export function canAccessProjects(user: PermissionSubject): boolean {
+  return (
+    hasPermission(user, "projects.view") ||
+    hasPermission(user, "projects.manage") ||
+    hasPermission(user, "drawings.manage") ||
+    hasPermission(user, "drawings.approve")
+  );
+}
+
+export function canAccessStore(user: PermissionSubject): boolean {
+  return (
+    hasPermission(user, "store.view") ||
+    hasPermission(user, "store.manage") ||
+    hasPermission(user, "store.adjust") ||
+    hasPermission(user, "store.adjust_approve")
+  );
+}
+
+export function canAccessManufacture(user: PermissionSubject): boolean {
+  return (
+    hasPermission(user, "manufacture.view") ||
+    hasPermission(user, "manufacture.manage") ||
+    hasPermission(user, "quality.inspect") ||
+    hasPermission(user, "dispatch.manage")
+  );
+}
+
+export function canAccessService(user: PermissionSubject): boolean {
+  return hasPermission(user, "service.view") || hasPermission(user, "service.manage") || hasPermission(user, "amc.manage");
+}
+
+export function canAccessPeople(user: PermissionSubject): boolean {
+  return (
+    hasPermission(user, "employees.manage") ||
+    hasPermission(user, "people.leave_manage") ||
+    hasPermission(user, "people.leave_approve")
+  );
+}
+
+export function canAccessApprovals(user: PermissionSubject): boolean {
+  return (
+    hasPermission(user, "approvals.view") ||
+    isCanonicalAdminSubject(user) ||
+    hasPermission(user, "expenses.approve") ||
+    hasPermission(user, "mail.campaigns_approve") ||
+    hasPermission(user, "marketing.approve") ||
+    hasPermission(user, "drawings.approve") ||
+    hasPermission(user, "store.adjust_approve") ||
+    hasPermission(user, "people.leave_approve") ||
+    hasPermission(user, "vendors.approve") ||
+    hasPermission(user, "security.manage")
+  );
+}
+
+export function canAccessTasks(user: PermissionSubject): boolean {
+  return hasPermission(user, "tasks.view") || hasPermission(user, "tasks.manage") || isCanonicalAdminSubject(user);
+}
+
 export function canAccessPersonalSettings(user: PermissionSubject): boolean {
   if (!user) return false;
   if (user.must_change_password || user.onboarding_required) return false;
@@ -820,18 +984,36 @@ export function canAccessErpView(user: PermissionSubject, view: NavigableAppView
   switch (view) {
     case "overview":
       return canAccessOverview(user);
+    case "crm":
+      return canAccessCrm(user);
     case "quotation":
       return canAccessQuotations(user);
+    case "marketing":
+      return canAccessMarketing(user);
+    case "projects":
+      return canAccessProjects(user);
     case "purchase_orders":
       return canAccessPurchaseOrders(user);
+    case "store":
+      return canAccessStore(user);
+    case "manufacture":
+      return canAccessManufacture(user);
+    case "service":
+      return canAccessService(user);
     case "finance":
       return canAccessFinance(user);
     case "staff_portal":
       return canAccessOwnExpenses(user) || isStaffPortalOnlyUser(user);
+    case "people":
+      return canAccessPeople(user);
     case "mail":
       return canAccessMail(user);
     case "connect":
       return canAccessConnect(user);
+    case "approvals":
+      return canAccessApprovals(user);
+    case "tasks":
+      return canAccessTasks(user);
     case "settings":
       return canAccessAdminWorkspace(user);
     case "personal_settings":

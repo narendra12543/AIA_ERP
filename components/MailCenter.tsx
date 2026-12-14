@@ -83,7 +83,9 @@ import {
   FileEdit,
   Megaphone,
   HelpCircle,
+  UsersRound,
 } from "lucide-react";
+import UnifiedContactPickerModal, { PickedUnifiedContact } from "./UnifiedContactPickerModal";
 import { useRegisterModuleRefresh, useSystemRefresh } from "../contexts/SystemRefreshContext";
 
 function getZohoFolderIcon(folder: any) {
@@ -443,6 +445,7 @@ export default function MailCenter({
   }, []);
   const [recipientSearch, setRecipientSearch] = useState("");
   const [showRecipientPicker, setShowRecipientPicker] = useState(false);
+  const [unifiedPickerOpen, setUnifiedPickerOpen] = useState(false);
 
   // AI Assistant state
   const [aiLoading, setAiLoading] = useState(false);
@@ -3074,6 +3077,21 @@ export default function MailCenter({
                       </button>
                       <button
                         type="button"
+                        title="Pick email from Unified Directory & Google Contacts"
+                        aria-label="Pick from Google Contacts or Unified Directory"
+                        data-testid="mail-pick-unified-contact-btn"
+                        onClick={() => setUnifiedPickerOpen(true)}
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-[6px] border text-[11px] font-medium cursor-pointer ${
+                          isDark
+                            ? "border-[#363636] bg-[#101010] hover:bg-[#181818] text-[#FFFFFF]"
+                            : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
+                        }`}
+                      >
+                        <UsersRound className="w-3 h-3" />
+                        <span className="hidden sm:inline">Google/Dir</span>
+                      </button>
+                      <button
+                        type="button"
                         onClick={() =>
                           updateComposeTab(activeComposeTab.tabId, (t) => ({ ...t, showCc: !t.showCc }))
                         }
@@ -4034,6 +4052,23 @@ export default function MailCenter({
             </div>
           </div>
         </div>
+      )}
+      {unifiedPickerOpen && activeComposeTab && (
+        <UnifiedContactPickerModal
+          isOpen={unifiedPickerOpen}
+          onClose={() => setUnifiedPickerOpen(false)}
+          theme={theme}
+          mode="email"
+          title="Pick Email Recipient (Directory & Google Contacts)"
+          onSelect={(c: PickedUnifiedContact) => {
+            if (!c.email) return;
+            const nextEmail = c.email.trim().toLowerCase();
+            updateComposeTab(activeComposeTab.tabId, (t) => ({
+              ...t,
+              toChips: t.toChips.includes(nextEmail) ? t.toChips : [...t.toChips, nextEmail],
+            }));
+          }}
+        />
       )}
     </div>
   );

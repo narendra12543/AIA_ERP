@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { Quotation, Vendor, User } from "../lib/types";
 import { hasPermission } from "../lib/permissions";
+import { resolveAuthorizedNavItems } from "../lib/navigation-registry";
 import { useRegisterModuleRefresh } from "../contexts/SystemRefreshContext";
 import { inr, formatIsoToDdMmYyyy } from "../lib/vba-engine";
 import { Badge } from "./ui/badge";
@@ -57,6 +58,7 @@ interface OverviewProps {
   onOpenVendorModal?: () => void;
   onNavigateFinance?: () => void;
   onOpenPurchaseOrders?: () => void;
+  onNavigateView?: (view: any) => void;
   onPrintQuotation?: (q: Quotation) => void;
   onSendEmail?: (q: Quotation) => void;
   onSendWhatsApp?: (q: Quotation) => void;
@@ -82,6 +84,7 @@ export default function Overview({
   onOpenVendorModal,
   onNavigateFinance,
   onOpenPurchaseOrders,
+  onNavigateView,
   onPrintQuotation,
   onSendEmail,
   onSendWhatsApp,
@@ -632,6 +635,36 @@ export default function Overview({
           </div>
         </div>
       )}
+
+      {/* Role-Based Authorized V3 Workspace Quick Access */}
+      {currentUser && onNavigateView && (() => {
+        const quickMods = resolveAuthorizedNavItems(currentUser).filter(
+          (m) => m.view !== "overview" && !m.subTarget
+        );
+        if (quickMods.length === 0) return null;
+        return (
+          <div className={`border rounded-xl p-4 ${cardBg} space-y-2.5`}>
+            <div className="flex items-center justify-between">
+              <span className={`text-[12px] font-semibold uppercase tracking-[0.06em] ${textMuted}`}>
+                Authorized Workspaces ({quickMods.length})
+              </span>
+              <span className={`text-[11px] ${textMuted}`}>{currentUser.role}</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {quickMods.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => onNavigateView(m.view)}
+                  className={`h-8 px-3 rounded-[8px] border text-[12px] font-medium transition-colors cursor-pointer ${subCardBg} ${rowHover} ${textHeader}`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* 3. Balanced Two-Column Row: Business Performance Chart & Action Required */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

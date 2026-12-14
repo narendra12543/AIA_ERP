@@ -21,6 +21,7 @@ interface HeaderProps {
   onToggleTheme: (theme: "dark" | "light") => void;
   searchTerm?: string;
   onSearchChange?: (val: string) => void;
+  onOpenGlobalSearch?: () => void;
   currentUser?: User | null;
   sessionSecondsLeft?: number;
   onOpenUserModal?: () => void;
@@ -45,6 +46,7 @@ export default function Header({
   onToggleTheme,
   searchTerm = "",
   onSearchChange,
+  onOpenGlobalSearch,
   currentUser,
   sessionSecondsLeft,
   onOpenUserModal,
@@ -128,7 +130,7 @@ export default function Header({
                     disabled={effectiveIsRefreshing}
                     aria-label="Quick Refresh"
                     aria-busy={effectiveIsRefreshing}
-                    className={`inline-flex items-center justify-center min-w-[30px] min-h-[30px] md:min-w-[28px] md:min-h-[28px] p-1 rounded-[6px] transition-colors duration-150 disabled:opacity-60 cursor-pointer ${
+                    className={`hidden min-[360px]:inline-flex items-center justify-center min-w-[30px] min-h-[30px] md:min-w-[28px] md:min-h-[28px] p-1 rounded-[6px] transition-colors duration-150 disabled:opacity-60 cursor-pointer ${
                       isDark
                         ? "text-[#B5B5B5] hover:text-[#FFFFFF] hover:bg-[#181818]"
                         : "text-[#525252] hover:text-[#080808] hover:bg-[#F5F5F5]"
@@ -160,8 +162,32 @@ export default function Header({
           </div>
         </div>
 
-        {/* Right: Search, Sliding Theme Toggle, Notification, Password, Session, Profile Menu */}
+        {/* Right: Global Search, Record Filter, Sliding Theme Toggle, Password, Session, Profile Menu */}
         <div className="flex items-center gap-1 sm:gap-2.5 lg:gap-3 shrink-0">
+          {onOpenGlobalSearch && (
+            <button
+              type="button"
+              onClick={onOpenGlobalSearch}
+              data-testid="header-global-search-btn"
+              title="Global ERP Search (Ctrl+K)"
+              aria-label="Global ERP Search"
+              className={`inline-flex items-center gap-2 h-8 px-2.5 rounded-[10px] border text-[12px] transition-all cursor-pointer ${
+                isDark
+                  ? "bg-white/[0.06] border-white/15 text-[#D8D8E0] hover:bg-white/[0.12]"
+                  : "bg-white/75 border-black/10 text-[#33333A] hover:bg-black/[0.05]"
+              }`}
+            >
+              <Search className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden md:inline">Global search...</span>
+              <kbd
+                className={`hidden xl:inline-flex items-center px-1.5 py-0.5 text-[10px] rounded-[5px] border font-mono ${
+                  isDark ? "border-white/15 bg-white/[0.06]" : "border-black/10 bg-black/[0.04]"
+                }`}
+              >
+                ⌘K
+              </kbd>
+            </button>
+          )}
           {onSearchChange && (
             <div className="relative hidden lg:block">
               <Search

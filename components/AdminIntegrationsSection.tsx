@@ -1,5 +1,7 @@
 "use client";
 
+import GoogleContactsSyncCard from "./GoogleContactsSyncCard";
+
 import React, { useEffect, useState } from "react";
 import { notify } from "../lib/notify";
 import {
@@ -265,6 +267,9 @@ export default function AdminIntegrationsSection({
           </div>
         </div>
       )}
+
+      {/* 1b. Google Contacts Live Sync (Per-User OAuth + Incremental Sync + Directory Isolation) */}
+      <GoogleContactsSyncCard theme={theme} />
 
       {/* 2. Marketing Email Provider Adapter */}
       {canManageMarketing && (

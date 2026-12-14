@@ -40,6 +40,7 @@ import { AVEN_SURFACES } from "../lib/design-system";
 
 const LazyIntegrationsSection = dynamic(() => import("./AdminIntegrationsSection"), { ssr: false });
 const LazyReportDialog = dynamic(() => import("./ReportExportShareDialog"), { ssr: false });
+const LazyEnterpriseGovernance = dynamic(() => import("./EnterpriseGovernancePanel"), { ssr: false });
 
 interface AdminSettingsViewProps {
   theme: "dark" | "light";
@@ -717,6 +718,7 @@ export default function AdminSettingsView({
             </div>
           </div>
           <SecurityCenterSection theme={theme} onOpenUserManagement={onOpenUserManagement} />
+          <LazyEnterpriseGovernance isDark={isDark} />
         </div>
       )}
 

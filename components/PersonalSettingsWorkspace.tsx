@@ -8,6 +8,7 @@ import {
   Clock,
   KeyRound,
   Laptop,
+  Link2,
   Lock,
   Mail,
   Moon,
@@ -32,6 +33,7 @@ import { AVEN_SURFACES } from "../lib/design-system";
 import { PageHeader } from "./ui/page-header";
 import PersonalSecurityPanel from "./PersonalSecurityPanel";
 import StepUpVerificationModal from "./StepUpVerificationModal";
+import GoogleContactsSyncCard from "./GoogleContactsSyncCard";
 import { notify } from "../lib/notify";
 import {
   bindLocalDeviceKey,
@@ -45,6 +47,7 @@ export type PersonalSettingsSection =
   | "security"
   | "devices"
   | "access"
+  | "integrations"
   | "preferences"
   | "activity";
 
@@ -139,6 +142,13 @@ const SECTION_ITEMS: Array<{
     shortLabel: "Access",
     icon: Lock,
     description: "Read-only effective modules, scopes & mailboxes",
+  },
+  {
+    id: "integrations",
+    label: "Connected Integrations",
+    shortLabel: "Contacts",
+    icon: Link2,
+    description: "Personal Google Contacts live sync & directory preferences",
   },
   {
     id: "preferences",
@@ -778,6 +788,13 @@ export default function PersonalSettingsWorkspace({
                   Viewing personal settings or changing appearance never extends active session timers. Unsaved document drafts continue auto-saving every 2 minutes before session expiry.
                 </p>
               </div>
+            </div>
+          )}
+
+          {/* E0. CONNECTED PERSONAL INTEGRATIONS (GOOGLE CONTACTS LIVE SYNC) */}
+          {activeSection === "integrations" && (
+            <div data-testid="asettings-section-integrations" className="space-y-4">
+              <GoogleContactsSyncCard theme={theme} onDirectoryUpdated={onStatusChange} />
             </div>
           )}
 

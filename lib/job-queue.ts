@@ -5,7 +5,8 @@ import { DEFAULT_WORKSPACE_ID } from "./workspace";
 export type BackgroundJobType =
   | "campaign_dispatch_batch"
   | "calendar_reminder_dispatch"
-  | "google_calendar_sync";
+  | "google_calendar_sync"
+  | "google_contacts_sync";
 
 export interface EnqueueJobParams {
   workspaceId?: string;

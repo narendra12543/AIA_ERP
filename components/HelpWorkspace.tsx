@@ -15,9 +15,31 @@ import {
   XCircle,
 } from "lucide-react";
 import type { User } from "../lib/types";
-import { canAccessCampaigns, canAccessConnect, canAccessMail } from "../lib/permissions";
+import {
+  canAccessCampaigns,
+  canAccessConnect,
+  canAccessCrm,
+  canAccessFinance,
+  canAccessMail,
+  canAccessManufacture,
+  canAccessProjects,
+  canAccessPurchaseOrders,
+  canAccessService,
+  canAccessStore,
+} from "../lib/permissions";
 
-export type HelpSectionId = "all" | "connect" | "mail" | "campaigns" | "security";
+export type HelpSectionId =
+  | "all"
+  | "crm"
+  | "procurement"
+  | "projects"
+  | "store"
+  | "service"
+  | "finance"
+  | "connect"
+  | "mail"
+  | "campaigns"
+  | "security";
 
 interface HelpWorkspaceProps {
   theme: "dark" | "light";
@@ -124,6 +146,69 @@ const GUIDE_ARTICLES: GuideArticle[] = [
       "Communication-only sessions cannot access Quotations, Finance, Purchase Orders, or Payroll unless unlocked.",
     ],
   },
+  {
+    id: "v3_crm_pipeline",
+    section: "crm",
+    title: "aCRM Leads, Site Visits & Quotation Conversion",
+    audience: "Sales, Presales & Admin",
+    summary: "Capture enquiries once with automatic GSTIN/email/phone duplicate detection, log site visits, and convert to aQuote without retyping.",
+    steps: [
+      "Open Sales -> aCRM -> New Enquiry. Review any duplicate warning before confirming.",
+      "Move stages from New Enquiry -> Qualified -> Requirement Confirmed -> Quotation Sent -> Negotiation -> Won/Lost.",
+      "Click Quote on any enquiry to launch aQuote with prefilled customer details.",
+    ],
+    tips: ["Customer 360 aggregates quotations, projects, and service tickets in one view."],
+  },
+  {
+    id: "v3_po_mandatory_approval",
+    section: "procurement",
+    title: "aPurchase & Mandatory Admin PO Approval Workflow",
+    audience: "Purchase, Store, Accounts & Admin",
+    summary: "Create PRs, compare supplier RFQs, route every PO (including Admin-created POs) through explicit Admin review, and record GRN + 3-Way Match.",
+    steps: [
+      "Every new or materially edited PO starts as Draft. Click Submit for Approval.",
+      "An Administrator explicitly reviews and approves the PO via Approval Centre or aPurchase.",
+      "Final supplier PO PDF export and email dispatch unlock only after explicit Admin approval on the current version.",
+    ],
+    tips: ["3-Way Match verifies PO amount, Accepted GRN, and Supplier Invoice to prevent duplicate vendor billing."],
+  },
+  {
+    id: "v3_store_and_mfg",
+    section: "projects",
+    title: "aProject, Locked Drawings, aStore & aManufacture",
+    audience: "Project Engineers, Production & Store",
+    summary: "Manage project milestones, lock approved production drawings, check BOM shortages via MRP, and track multi-warehouse stock movements.",
+    steps: [
+      "Register GA/production drawings in aProject -> Engineering Drawings and approve to lock for production.",
+      "Build BOMs in aManufacture and run MRP Check to auto-detect Store shortages.",
+      "Issue raw materials atomically to Work Orders and record QC & Installation Handover.",
+    ],
+    tips: ["Completed installation handovers automatically seed Equipment & Warranty records in aService."],
+  },
+  {
+    id: "v3_service_amc",
+    section: "service",
+    title: "aService — Warranty, Service Tickets & AMC Contracts",
+    audience: "Service Engineers & Admin",
+    summary: "Log service complaints against serialized machinery with automatic warranty checking and track recurring AMC contracts.",
+    steps: [
+      "Select Installed Equipment when opening a ticket so warranty coverage is verified automatically.",
+      "Track AMC renewal end dates and preventive maintenance schedules under AMC Contracts.",
+    ],
+    tips: ["Under-warranty breakdowns are flagged automatically before dispatch."],
+  },
+  {
+    id: "v3_double_entry",
+    section: "finance",
+    title: "aFinance — Double-Entry Ledgers, Statements & Tally Export",
+    audience: "Accounts & Admin",
+    summary: "Maintain Chart of Accounts, post paise-balanced journals, view Trial Balance/P&L/Balance Sheet, and export Tally XML vouchers.",
+    steps: [
+      "Keep Ledgers in staging until opening balances are verified, then Admin clicks Activate Ledgers.",
+      "Post balanced Debit = Credit vouchers and export Tally XML anytime.",
+    ],
+    tips: ["Unbalanced entries are rejected automatically at the API boundary."],
+  },
 ];
 
 export default function HelpWorkspace({
@@ -158,6 +243,11 @@ export default function HelpWorkspace({
   const canConnect = canAccessConnect(currentUser);
   const canMail = canAccessMail(currentUser);
   const canCampaign = canAccessCampaigns(currentUser);
+  const canCrm = canAccessCrm(currentUser);
+  const canPo = canAccessPurchaseOrders(currentUser);
+  const canProj = canAccessProjects(currentUser) || canAccessManufacture(currentUser) || canAccessStore(currentUser);
+  const canService = canAccessService(currentUser);
+  const canFin = canAccessFinance(currentUser);
 
   const filteredGuides = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -165,6 +255,11 @@ export default function HelpWorkspace({
       if (g.section === "campaigns" && !canCampaign) return false;
       if (g.section === "mail" && !canMail) return false;
       if (g.section === "connect" && !canConnect) return false;
+      if (g.section === "crm" && !canCrm) return false;
+      if (g.section === "procurement" && !canPo) return false;
+      if (g.section === "projects" && !canProj) return false;
+      if (g.section === "service" && !canService) return false;
+      if (g.section === "finance" && !canFin) return false;
       if (section !== "all" && g.section !== section) return false;
       if (!q) return true;
       return (
@@ -174,7 +269,7 @@ export default function HelpWorkspace({
         g.tips.some((t) => t.toLowerCase().includes(q))
       );
     });
-  }, [section, searchQuery, canCampaign, canMail, canConnect]);
+  }, [section, searchQuery, canCampaign, canMail, canConnect, canCrm, canPo, canProj, canService, canFin]);
 
   const reopenWalkthroughs = () => {
     try {

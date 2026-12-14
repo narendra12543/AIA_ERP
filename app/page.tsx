@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import dynamic from "next/dynamic";
-import { AlertTriangle, Share2 } from "lucide-react";
+import { AlertTriangle, MessageSquare, Share2 } from "lucide-react";
 import { notify } from "../lib/notify";
 import Sidebar, { AppView } from "../components/Sidebar";
 import Header from "../components/Header";
@@ -55,6 +55,16 @@ const ConnectWorkspace = dynamic(() => import("../components/ConnectWorkspace"),
 const AdminSettingsView = dynamic(() => import("../components/AdminSettingsView"), { loading: WorkspaceFallback });
 const PersonalSettingsWorkspace = dynamic(() => import("../components/PersonalSettingsWorkspace"), { loading: WorkspaceFallback });
 const HelpWorkspace = dynamic(() => import("../components/HelpWorkspace"), { loading: WorkspaceFallback });
+const ApprovalCentreView = dynamic(() => import("../components/ApprovalCentreView"), { loading: WorkspaceFallback });
+const SharedTasksPanel = dynamic(() => import("../components/SharedTasksPanel"), { loading: WorkspaceFallback });
+const StoreInventoryWorkspace = dynamic(() => import("../components/StoreInventoryWorkspace"), { loading: WorkspaceFallback });
+const CrmWorkspace = dynamic(() => import("../components/CrmWorkspace"), { loading: WorkspaceFallback });
+const MarketingWorkspace = dynamic(() => import("../components/MarketingWorkspace"), { loading: WorkspaceFallback });
+const ProjectsWorkspace = dynamic(() => import("../components/ProjectsWorkspace"), { loading: WorkspaceFallback });
+const ManufactureWorkspace = dynamic(() => import("../components/ManufactureWorkspace"), { loading: WorkspaceFallback });
+const ServiceWorkspace = dynamic(() => import("../components/ServiceWorkspace"), { loading: WorkspaceFallback });
+const PeopleWorkspace = dynamic(() => import("../components/PeopleWorkspace"), { loading: WorkspaceFallback });
+const GlobalSearchModal = dynamic(() => import("../components/GlobalSearchModal"), { ssr: false });
 import MobileNavCapsule from "../components/MobileNavCapsule";
 const UserManagementModal = dynamic(() => import("../components/UserManagementModal"), { ssr: false });
 const VendorManagementModal = dynamic(() => import("../components/VendorManagementModal"), { ssr: false });
@@ -63,10 +73,12 @@ const AuditLogsModal = dynamic(() => import("../components/AuditLogsModal"), { s
 const OnboardingSecurityWizard = dynamic(() => import("../components/OnboardingSecurityWizard"), { ssr: false });
 const ReportExportShareDialog = dynamic(() => import("../components/ReportExportShareDialog"), { ssr: false });
 const DocShareToConnectModal = dynamic(() => import("../components/DocShareToConnectModal"), { ssr: false });
+const WhatsAppQuickShareModal = dynamic(() => import("../components/WhatsAppQuickShareModal"), { ssr: false });
 import { CompanyInfo, CompanyProfile, PurchaseOrder as POType, Quotation, SpecProfile, User, Vendor } from "../lib/types";
 import type { EnterpriseFeatureFlags } from "../lib/feature-flags";
 import {
   canAccessAdminWorkspace,
+  canAccessApprovals,
   canAccessConnect,
   canAccessErpView,
   canAccessFinance,
@@ -80,6 +92,7 @@ import {
   normalizeRole,
   resolveRoleWorkspaceLabel,
 } from "../lib/permissions";
+import { resolveAuthorizedNavItems } from "../lib/navigation-registry";
 import { initialData } from "../lib/mock-data";
 import { initialVendors } from "../lib/sample-data";
 import {
@@ -178,14 +191,23 @@ export default function Home() {
     acalendar: false,
     managementReporting: false,
     backgroundJobs: false,
+    whatsappCloudApi: false,
+    customerPortal: false,
+    vendorPortal: false,
+    doubleEntryAutoPost: false,
+    externalAiAssist: false,
   });
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState<boolean>(false);
   const [personalSettingsSection, setPersonalSettingsSection] = useState<PersonalSettingsSection>("profile");
   const [helpSection, setHelpSection] = useState<"all" | "connect" | "mail" | "campaigns" | "security">("all");
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
   const [isAuditLogsOpen, setIsAuditLogsOpen] = useState(false);
+  const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
+  const [activeSubTarget, setActiveSubTarget] = useState<string | undefined>(undefined);
+  const [pendingApprovalCount, setPendingApprovalCount] = useState<number>(0);
   const [quoteReportDialogOpen, setQuoteReportDialogOpen] = useState(false);
   const [quoteShareDocKind, setQuoteShareDocKind] = useState<"quotation" | "pi" | "ti" | null>(null);
+  const [quoteWaDocKind, setQuoteWaDocKind] = useState<"quote" | "pi" | "ti" | null>(null);
   const [users, setUsers] = useState<User[]>(initialData.users);
   const [mailSeed, setMailSeed] = useState<MailComposeSeed | null>(null);
   const [mailOauthFeedback, setMailOauthFeedback] = useState<{ status: string; message: string } | null>(null);
@@ -246,6 +268,41 @@ export default function Home() {
       setCurrentView(getDefaultAuthorizedView(currentUser));
     }
   }, [currentUser, currentView, mustChangePassword, onboardingRequired]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !currentUser || mustChangePassword || onboardingRequired) return;
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setIsGlobalSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onGlobalKey);
+    return () => window.removeEventListener("keydown", onGlobalKey);
+  }, [currentUser, mustChangePassword, onboardingRequired]);
+
+  useEffect(() => {
+    if (!currentUser || mustChangePassword || onboardingRequired) {
+      setPendingApprovalCount(0);
+      return;
+    }
+    if (!canAccessApprovals(currentUser)) {
+      setPendingApprovalCount(0);
+      return;
+    }
+    let cancelled = false;
+    fetch("/api/approvals?summary=1")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!cancelled && d && typeof d.pendingCount === "number") {
+          setPendingApprovalCount(d.pendingCount);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser, mustChangePassword, onboardingRequired, currentView]);
 
   // Compact once-per-session 3-second password expiry reminder (respecting verified Passkey exemption)
   useEffect(() => {
@@ -2122,9 +2179,31 @@ export default function Home() {
   // Neutral authorization verification screen (No protected data exposed before authentication)
   if (isAuthChecking) {
     return (
-      <div className="min-h-[100dvh] bg-[#050505] flex flex-col items-center justify-center text-[#FFFFFF]">
-        <div className="w-8 h-8 border-2 border-[#E5E5E5] border-t-transparent rounded-full animate-spin mb-4" />
-        <p className="text-[#A8A8A8] text-xs font-medium tracking-wide">Verifying authorization...</p>
+      <div className="min-h-[100dvh] bg-[#050505] flex flex-col justify-between items-center text-[#FFFFFF] px-4 py-6">
+        <div />
+        <div className="flex flex-col items-center text-center max-w-md">
+          <div className="w-8 h-8 border-2 border-[#E5E5E5] border-t-transparent rounded-full animate-spin mb-4" />
+          <p className="text-[#E5E5E5] text-sm font-semibold tracking-tight">AVEN360 ERP</p>
+          <p className="text-[#A8A8A8] text-xs mt-1 leading-relaxed">
+            Enterprise Management System for Aven Industrial Automation covering quotations,
+            procurement, finance, CRM, inventory, and optional Google Contacts &amp; Calendar
+            integrations.
+          </p>
+          <p className="text-[#737373] text-[11px] font-medium tracking-wide mt-3">
+            Verifying authorization...
+          </p>
+        </div>
+        <footer className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-[#A8A8A8]">
+          <span>AVEN360 – Aven Industrial Automation</span>
+          <span aria-hidden="true">•</span>
+          <a href="/privacy-policy" className="hover:text-[#FFFFFF] underline underline-offset-4">
+            Privacy Policy
+          </a>
+          <span aria-hidden="true">•</span>
+          <a href="/terms-of-service" className="hover:text-[#FFFFFF] underline underline-offset-4">
+            Terms of Service
+          </a>
+        </footer>
       </div>
     );
   }
@@ -2315,6 +2394,9 @@ export default function Home() {
         <Sidebar
           currentView={effectiveView}
           onSelectView={navigateWithUnsavedGuard}
+          activeSubTarget={activeSubTarget}
+          onSelectSubTarget={setActiveSubTarget}
+          pendingApprovalCount={pendingApprovalCount}
           staffTab={staffTab}
           onSelectStaffTab={(t) => setStaffTab(t)}
           currentUser={currentUser}
@@ -2399,15 +2481,33 @@ export default function Home() {
                 ? "aSettings"
                 : effectiveView === "help"
                 ? "aHelp"
+                : effectiveView === "approvals"
+                ? "Approval Centre"
+                : effectiveView === "tasks"
+                ? "Shared Tasks"
+                : effectiveView === "crm"
+                ? "aCRM"
+                : effectiveView === "marketing"
+                ? "aMarketing"
+                : effectiveView === "projects"
+                ? "aProject"
+                : effectiveView === "store"
+                ? "aStore"
+                : effectiveView === "manufacture"
+                ? "aManufacture"
+                : effectiveView === "service"
+                ? "aService"
+                : effectiveView === "people"
+                ? "aPeople"
                 : "aQuote"
             }
             subtitle={
               effectiveView === "overview"
                 ? "Executive summary & all quotations"
                 : effectiveView === "purchase_orders"
-                ? "Supplier Purchase Orders, drafts & Admin approval workflow"
+                ? "RFQs, Purchase Orders, GRN & Admin approval workflow"
                 : effectiveView === "finance"
-                ? "Orders, receivables, expenses, reimbursements & reports"
+                ? "Orders, receivables, ledgers, expenses & reports"
                 : effectiveView === "staff_portal"
                 ? "Quick expense claims, approvals & reimbursements"
                 : effectiveView === "mail"
@@ -2420,12 +2520,31 @@ export default function Home() {
                 ? "Personal profile, security, devices & preferences"
                 : effectiveView === "help"
                 ? "Plain-language workspace guides, tips & walkthroughs"
+                : effectiveView === "approvals"
+                ? "Centralized pending approvals & Admin Purchase Order authorization"
+                : effectiveView === "tasks"
+                ? "Enterprise follow-ups, milestones & employee handovers"
+                : effectiveView === "crm"
+                ? "Leads, enquiries, pipeline & Customer 360"
+                : effectiveView === "marketing"
+                ? "Consented Brevo email & WhatsApp campaigns"
+                : effectiveView === "projects"
+                ? "Order execution, milestones & drawing revisions"
+                : effectiveView === "store"
+                ? "Multi-warehouse stock ledger, receipts & issues"
+                : effectiveView === "manufacture"
+                ? "BOM, MRP, work orders, QC & dispatch"
+                : effectiveView === "service"
+                ? "Warranty, installed equipment, tickets & AMC"
+                : effectiveView === "people"
+                ? "Directory, leave requests, assets & offboarding handover"
                 : "Proposals and scope estimates"
             }
             theme={theme}
             onToggleTheme={handleToggleTheme}
             searchTerm={searchTerm}
             onSearchChange={(s) => setSearchTerm(s)}
+            onOpenGlobalSearch={() => setIsGlobalSearchOpen(true)}
             currentUser={currentUser}
             sessionSecondsLeft={sessionSecondsLeft}
             onOpenUserModal={() => {
@@ -2752,6 +2871,7 @@ export default function Home() {
                 onOpenVendorModal={() => setIsVendorModalOpen(true)}
                 onNavigateFinance={canViewFinance ? () => setCurrentView("finance") : undefined}
                 onOpenPurchaseOrders={canViewPurchaseOrders ? () => setCurrentView("purchase_orders") : undefined}
+                onNavigateView={(v) => navigateWithUnsavedGuard(v)}
                 onPrintQuotation={async (q) => {
                   const full = (await ensureFullQuote(q)) || q;
                   setCurrentQuote(full);
@@ -2928,6 +3048,71 @@ export default function Home() {
                 onSectionChange={setPersonalSettingsSection}
                 onOpenChangePassword={() => setIsChangePasswordOpen(true)}
               />
+            </div>
+          ) : effectiveView === "approvals" && canAccessApprovals(currentUser) ? (
+            <div className="w-full min-w-0 max-w-full flex-1">
+              <ApprovalCentreView
+                isDark={theme === "dark"}
+                userRole={currentUser.role}
+                onPendingCountChange={(c) => setPendingApprovalCount(c)}
+                onNavigateView={(v) => navigateWithUnsavedGuard(v)}
+              />
+            </div>
+          ) : effectiveView === "tasks" ? (
+            <div className="w-full min-w-0 max-w-full flex-1">
+              <SharedTasksPanel isDark={theme === "dark"} />
+            </div>
+          ) : effectiveView === "store" ? (
+            <div className="w-full min-w-0 max-w-full flex-1">
+              <StoreInventoryWorkspace theme={theme} currentUser={currentUser} />
+            </div>
+          ) : effectiveView === "crm" ? (
+            <div className="w-full min-w-0 max-w-full flex-1">
+              <CrmWorkspace
+                theme={theme}
+                currentUser={currentUser}
+                onCreateQuotationFromLead={(prefill) => {
+                  handleNewQuotation();
+                  applyCurrentQuote((prev) => ({
+                    ...prev,
+                    client_name: prefill.client_name,
+                    client_gstin: prefill.client_gstin,
+                    client_contact: prefill.client_contact,
+                    client_email: prefill.client_email,
+                    client_address: prefill.client_address,
+                    subject: prefill.subject || prev.subject,
+                  }));
+                  setCurrentView("quotation");
+                }}
+              />
+            </div>
+          ) : effectiveView === "marketing" ? (
+            <div className="w-full min-w-0 max-w-full flex-1">
+              <MarketingWorkspace
+                theme={theme}
+                currentUser={currentUser}
+                onEmailReport={openMailForReport}
+                onOpenHelpGuide={(topic) => {
+                  setHelpSection(topic);
+                  navigateWithUnsavedGuard("help");
+                }}
+              />
+            </div>
+          ) : effectiveView === "projects" ? (
+            <div className="w-full min-w-0 max-w-full flex-1">
+              <ProjectsWorkspace theme={theme} currentUser={currentUser} />
+            </div>
+          ) : effectiveView === "manufacture" ? (
+            <div className="w-full min-w-0 max-w-full flex-1">
+              <ManufactureWorkspace theme={theme} currentUser={currentUser} />
+            </div>
+          ) : effectiveView === "service" ? (
+            <div className="w-full min-w-0 max-w-full flex-1">
+              <ServiceWorkspace theme={theme} currentUser={currentUser} />
+            </div>
+          ) : effectiveView === "people" ? (
+            <div className="w-full min-w-0 max-w-full flex-1">
+              <PeopleWorkspace theme={theme} currentUser={currentUser} />
             </div>
           ) : effectiveView === "help" ? (
             <div className="w-full min-w-0 max-w-full flex-1 flex flex-col">
@@ -3176,6 +3361,23 @@ export default function Home() {
                         </button>
                       </>
                     )}
+                  {(hasPermission(currentUser, "whatsapp.manual") || hasPermission(currentUser, "quotations.export")) && (
+                    <button
+                      type="button"
+                      title="Free WhatsApp Quick Share (Quote / PI / TI PDF)"
+                      aria-label="Share Quotation via WhatsApp"
+                      data-testid="share-quote-whatsapp-btn"
+                      onClick={() => setQuoteWaDocKind("quote")}
+                      className={`inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-[6px] border text-[12px] font-medium cursor-pointer ${
+                        theme === "dark"
+                          ? "border-[#363636] bg-[#141414] hover:bg-[#1E1E1E] text-[#FFFFFF]"
+                          : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
+                      }`}
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      <span>WhatsApp</span>
+                    </button>
+                  )}
                   {featureFlags.managementReporting &&
                     (hasPermission(currentUser, "reports.view") ||
                       hasPermission(currentUser, "reports.export") ||
@@ -3225,6 +3427,38 @@ export default function Home() {
                   }
                   moduleName="quotation"
                   recordId={currentQuote.id || currentQuote.quotation_no}
+                />
+              )}
+              {quoteWaDocKind && (
+                <WhatsAppQuickShareModal
+                  isOpen={Boolean(quoteWaDocKind)}
+                  onClose={() => setQuoteWaDocKind(null)}
+                  theme={theme}
+                  docKind={quoteWaDocKind}
+                  refNumber={
+                    quoteWaDocKind === "pi"
+                      ? currentQuote.pi_number || currentQuote.quotation_no
+                      : quoteWaDocKind === "ti"
+                      ? currentQuote.tax_invoice_number || currentQuote.quotation_no
+                      : currentQuote.quotation_no
+                  }
+                  fileName={
+                    quoteWaDocKind === "pi"
+                      ? buildPIPdfName(currentQuote.pi_number, currentQuote.date)
+                      : quoteWaDocKind === "ti"
+                      ? buildTIPdfName(currentQuote.tax_invoice_number, currentQuote.date)
+                      : buildQuotationPdfName(currentQuote.quotation_no, currentQuote.date)
+                  }
+                  defaultRecipientName={currentQuote.client_name || ""}
+                  defaultPhone={currentQuote.client_contact || ""}
+                  companyId={currentQuote.issuing_company_id || "primary"}
+                  getElements={() =>
+                    quoteWaDocKind === "pi"
+                      ? [document.getElementById("export_pi")]
+                      : quoteWaDocKind === "ti"
+                      ? [document.getElementById("export_ti")]
+                      : [document.getElementById("export_page1"), document.getElementById("export_table2")]
+                  }
                 />
               )}
               {quoteReportDialogOpen && (
@@ -3301,6 +3535,13 @@ export default function Home() {
             canViewBank={hasPermission(currentUser, "vendors.bank_view")}
             theme={theme}
           />
+          <GlobalSearchModal
+            isOpen={isGlobalSearchOpen}
+            onClose={() => setIsGlobalSearchOpen(false)}
+            isDark={theme === "dark"}
+            authorizedNavItems={resolveAuthorizedNavItems(currentUser, featureFlags)}
+            onNavigateView={(v) => navigateWithUnsavedGuard(v)}
+          />
         </main>
         <MobileNavCapsule
           currentView={effectiveView}
@@ -3310,12 +3551,14 @@ export default function Home() {
           onSelectView={navigateWithUnsavedGuard}
           forceHidden={
             mobileMenuOpen ||
+            isGlobalSearchOpen ||
             isUserModalOpen ||
             isVendorModalOpen ||
             isChangePasswordOpen ||
             isAuditLogsOpen ||
             quoteReportDialogOpen ||
-            Boolean(quoteShareDocKind)
+            Boolean(quoteShareDocKind) ||
+            Boolean(quoteWaDocKind)
           }
         />
       </div>

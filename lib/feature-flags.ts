@@ -4,6 +4,11 @@ export interface EnterpriseFeatureFlags {
   acalendar: boolean;
   managementReporting: boolean;
   backgroundJobs: boolean;
+  whatsappCloudApi: boolean;
+  customerPortal: boolean;
+  vendorPortal: boolean;
+  doubleEntryAutoPost: boolean;
+  externalAiAssist: boolean;
 }
 
 function readEnvFlag(names: string[], defaultValue: boolean): boolean {
@@ -37,6 +42,11 @@ export function getFeatureFlags(): EnterpriseFeatureFlags {
       fallbackDefault
     ),
     backgroundJobs: readEnvFlag(["ENABLE_BACKGROUND_JOBS", "NEXT_PUBLIC_ENABLE_BACKGROUND_JOBS"], fallbackDefault),
+    whatsappCloudApi: readEnvFlag(["ENABLE_WHATSAPP_CLOUD_API", "NEXT_PUBLIC_ENABLE_WHATSAPP_CLOUD_API"], false),
+    customerPortal: readEnvFlag(["ENABLE_CUSTOMER_PORTAL", "NEXT_PUBLIC_ENABLE_CUSTOMER_PORTAL"], false),
+    vendorPortal: readEnvFlag(["ENABLE_VENDOR_PORTAL", "NEXT_PUBLIC_ENABLE_VENDOR_PORTAL"], false),
+    doubleEntryAutoPost: readEnvFlag(["ENABLE_DOUBLE_ENTRY_AUTO_POST"], false),
+    externalAiAssist: readEnvFlag(["ENABLE_EXTERNAL_AI_ASSIST"], false),
   };
 }
 

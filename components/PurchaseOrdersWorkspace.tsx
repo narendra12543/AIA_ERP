@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  MessageSquare,
   RefreshCw,
   Send,
   Share2,
@@ -27,6 +28,8 @@ import { AVEN_SURFACES } from "../lib/design-system";
 const LazyDelegatedManagement = dynamic(() => import("./AdminSettingsView"), { ssr: false });
 const LazyReportDialog = dynamic(() => import("./ReportExportShareDialog"), { ssr: false });
 const LazyDocShareToConnectModal = dynamic(() => import("./DocShareToConnectModal"), { ssr: false });
+const LazyWhatsAppQuickShareModal = dynamic(() => import("./WhatsAppQuickShareModal"), { ssr: false });
+const LazyProcurementAdvanced = dynamic(() => import("./ProcurementAdvancedPanel"), { ssr: false });
 
 interface PurchaseOrdersWorkspaceProps {
   theme: "dark" | "light";
@@ -69,18 +72,21 @@ export default function PurchaseOrdersWorkspace({
 }: PurchaseOrdersWorkspaceProps) {
   const isDark = theme === "dark";
   const canonRole = normalizeRole(currentUser?.role);
-  const isAdmin = canonRole === "Admin" || hasPermission(currentUser, "purchase_order.approve");
+  const isAdmin = canonRole === "Admin";
   const canCreatePo = isAdmin || hasPermission(currentUser, "purchase_order.create");
-  const canSubmitPo = hasPermission(currentUser, "purchase_order.submit");
+  const canSubmitPo = isAdmin || hasPermission(currentUser, "purchase_order.submit");
   const canSendMailPerm = hasPermission(currentUser, "mail.send");
   const canOpenReports =
     Boolean(enableReporting) &&
     (hasPermission(currentUser, "reports.view") || hasPermission(currentUser, "reports.export"));
   const [reportDialogOpen, setReportDialogOpen] = useState(false);
   const [shareDocOpen, setShareDocOpen] = useState(false);
+  const [waShareOpen, setWaShareOpen] = useState(false);
   const mgmtNav = getManagementWorkspaceNav(currentUser);
   const hasIntegratedManagement = mgmtNav.canAccess && mgmtNav.integratedIntoView === "purchase_orders";
-  const [workspaceSubTab, setWorkspaceSubTab] = useState<"orders" | "management">("orders");
+  const [workspaceSubTab, setWorkspaceSubTab] = useState<
+    "overview" | "procurement" | "receiving" | "vendors" | "reports" | "management"
+  >("overview");
 
   const [poList, setPoList] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
@@ -140,7 +146,10 @@ export default function PurchaseOrdersWorkspace({
   const approvalStatus: string = String(
     activeDbPo?.approval_status || (poData as any)?.approval_status || "Draft"
   );
-  const isApproved = isAdmin || approvalStatus === "Approved";
+  const currentPoVersion = Number(activeDbPo?.current_version ?? (poData as any)?.current_version ?? 1);
+  const approvedPoVersion = Number(activeDbPo?.approved_version ?? (poData as any)?.approved_version ?? 0);
+  const isApproved =
+    approvalStatus === "Approved" && approvedPoVersion >= currentPoVersion;
   const pendingApprovalList = useMemo(
     () => poList.filter((p) => String(p.approval_status || "") === "Pending Approval"),
     [poList]
@@ -212,38 +221,49 @@ export default function PurchaseOrdersWorkspace({
   };
 
   return (
-    <div className="p-3 sm:p-4 md:p-6 max-w-7xl mx-auto space-y-5">
-      {hasIntegratedManagement && currentUser && (
-        <div className="flex items-center gap-1.5 pb-1">
-          <button
-            type="button"
-            onClick={() => setWorkspaceSubTab("orders")}
-            className={`h-[30px] px-3 rounded-[6px] text-[12px] font-medium border cursor-pointer transition-colors ${
-              workspaceSubTab === "orders"
-                ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] border-[#080808] dark:border-[#FFFFFF]"
-                : isDark
-                ? "bg-[#101010] border-[#363636] text-[#B5B5B5] hover:text-[#FFFFFF]"
-                : "bg-[#FFFFFF] border-[#DADADA] text-[#525252] hover:text-[#080808]"
-            }`}
-          >
-            Purchase Orders
-          </button>
-          <button
-            type="button"
-            data-testid="apurchase-management-tab"
-            onClick={() => setWorkspaceSubTab("management")}
-            className={`h-[30px] px-3 rounded-[6px] text-[12px] font-medium border cursor-pointer transition-colors ${
-              workspaceSubTab === "management"
-                ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] border-[#080808] dark:border-[#FFFFFF]"
-                : isDark
-                ? "bg-[#101010] border-[#363636] text-[#B5B5B5] hover:text-[#FFFFFF]"
-                : "bg-[#FFFFFF] border-[#DADADA] text-[#525252] hover:text-[#080808]"
-            }`}
-          >
-            Workspace Management
-          </button>
+    <div className="p-3 sm:p-4 md:p-6 max-w-7xl mx-auto w-full min-w-0 overflow-x-hidden space-y-5">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+          {(
+            [
+              { id: "overview", label: "Overview (Quick PO)" },
+              { id: "procurement", label: "Procurement (PR / RFQ)" },
+              { id: "receiving", label: "Receiving (GRN / 3-Way Match)" },
+              { id: "vendors", label: "Vendor 360" },
+              { id: "reports", label: "Reports" },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setWorkspaceSubTab(t.id)}
+              className={`h-[30px] px-3 rounded-[6px] text-[12px] font-medium border whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                workspaceSubTab === t.id
+                  ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] border-[#080808] dark:border-[#FFFFFF]"
+                  : isDark
+                  ? "bg-[#101010] border-[#363636] text-[#B5B5B5] hover:text-[#FFFFFF]"
+                  : "bg-[#FFFFFF] border-[#DADADA] text-[#525252] hover:text-[#080808]"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+          {hasIntegratedManagement && currentUser && (
+            <button
+              type="button"
+              data-testid="apurchase-management-tab"
+              onClick={() => setWorkspaceSubTab("management")}
+              className={`h-[30px] px-3 rounded-[6px] text-[12px] font-medium border cursor-pointer transition-colors ${
+                workspaceSubTab === "management"
+                  ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] border-[#080808] dark:border-[#FFFFFF]"
+                  : isDark
+                  ? "bg-[#101010] border-[#363636] text-[#B5B5B5] hover:text-[#FFFFFF]"
+                  : "bg-[#FFFFFF] border-[#DADADA] text-[#525252] hover:text-[#080808]"
+              }`}
+            >
+              Workspace Management
+            </button>
+          )}
         </div>
-      )}
 
       {hasIntegratedManagement && workspaceSubTab === "management" && currentUser ? (
         <LazyDelegatedManagement
@@ -253,6 +273,13 @@ export default function PurchaseOrdersWorkspace({
           onCompanyProfilesChanged={onCompanyProfilesChanged}
           onOpenUserManagement={onOpenUserManagement || (() => {})}
           onOpenAuditLogs={onOpenAuditLogs || (() => {})}
+        />
+      ) : workspaceSubTab !== "overview" && workspaceSubTab !== "management" ? (
+        <LazyProcurementAdvanced
+          section={workspaceSubTab}
+          isDark={isDark}
+          vendors={vendors}
+          poList={poList}
         />
       ) : (
       <>
@@ -266,9 +293,7 @@ export default function PurchaseOrdersWorkspace({
               : "Approved for official PO generation, PDF download, and email dispatch."
           }
           badge={
-            <StatusBadge
-              status={isAdmin && approvalStatus === "Draft" ? "Admin Direct Authority" : approvalStatus}
-            />
+            <StatusBadge status={approvalStatus} />
           }
           actions={
             <>
@@ -294,6 +319,19 @@ export default function PurchaseOrdersWorkspace({
                   <span>Share PO PDF &rarr; aConnect</span>
                 </button>
               )}
+              {isApproved && (isAdmin || hasPermission(currentUser, "whatsapp.manual")) && (
+                <button
+                  type="button"
+                  title="Free WhatsApp Quick Share (Approved PO PDF)"
+                  aria-label="Share Approved PO via WhatsApp"
+                  data-testid="po-share-whatsapp-btn"
+                  onClick={() => setWaShareOpen(true)}
+                  className={AVEN_SURFACES.neutralBtn}
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  <span>WhatsApp</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={loadPos}
@@ -304,7 +342,7 @@ export default function PurchaseOrdersWorkspace({
               <span>Refresh</span>
             </button>
 
-            {!isAdmin && canSubmitPo && approvalStatus !== "Approved" && approvalStatus !== "Pending Approval" && (
+            {canSubmitPo && approvalStatus !== "Approved" && approvalStatus !== "Pending Approval" && (
               <button
                 type="button"
                 onClick={handleSubmitForApproval}
@@ -511,6 +549,20 @@ export default function PurchaseOrdersWorkspace({
           getElements={() => [document.getElementById("export_po")]}
           moduleName="purchase_orders"
           recordId={poData.id || poData.po_number}
+        />
+      )}
+      {waShareOpen && isApproved && (
+        <LazyWhatsAppQuickShareModal
+          isOpen={waShareOpen}
+          onClose={() => setWaShareOpen(false)}
+          theme={theme}
+          docKind="po"
+          refNumber={poData.po_number || "PO"}
+          fileName={`${(poData.po_number || "Purchase_Order").replace(/[^a-zA-Z0-9._-]/g, "_")}.pdf`}
+          defaultRecipientName={poData.vendor_name || ""}
+          defaultPhone={poData.vendor_phone || vendors.find((v) => v.name === poData.vendor_name)?.phone || ""}
+          companyId={poData.issuing_company_id || "primary"}
+          getElements={() => [document.getElementById("export_po")]}
         />
       )}
     </div>

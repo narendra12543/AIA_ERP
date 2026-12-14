@@ -20,17 +20,15 @@ import type { User } from "../lib/types";
 import type { AppView } from "./Sidebar";
 import {
   canAccessConnect,
-  canAccessFinance,
   canAccessMail,
   canAccessOverview,
   canAccessOwnExpenses,
   canAccessPersonalSettings,
-  canAccessPurchaseOrders,
   canAccessQuotations,
-  getManagementWorkspaceNav,
   isStaffPortalOnlyUser,
   normalizeRole,
 } from "../lib/permissions";
+import { resolveAuthorizedNavItems } from "../lib/navigation-registry";
 
 interface MobileNavCapsuleProps {
   currentView: AppView;
@@ -64,14 +62,11 @@ export default function MobileNavCapsule({
 
   const canOverview = canAccessOverview(currentUser);
   const canQuotes = canAccessQuotations(currentUser);
-  const canPO = canAccessPurchaseOrders(currentUser);
-  const canFin = canAccessFinance(currentUser);
   const canExp = canAccessOwnExpenses(currentUser);
   const isStaffOnly = isStaffPortalOnlyUser(currentUser);
   const canonicalRole = normalizeRole(currentUser?.role);
   const canConnect = enableConnect && canAccessConnect(currentUser);
   const canMail = canAccessMail(currentUser);
-  const mgmtNav = getManagementWorkspaceNav(currentUser);
   const canPersonal = canAccessPersonalSettings(currentUser);
 
   // Auto-hide floating capsule during virtual keyboard input / document editing / open modal dialogs
@@ -124,109 +119,54 @@ export default function MobileNavCapsule({
   const shouldHideCapsule = forceHidden || keyboardOrDialogHidden || currentView === "connect";
 
   const authorizedApps = useMemo<LauncherAppItem[]>(() => {
-    const items: LauncherAppItem[] = [];
-    if (canOverview && !isStaffOnly) {
-      items.push({
-        id: "overview",
-        label: "aDash",
-        subtitle: "Executive overview & summary",
-        group: "Business",
-        icon: Home,
-      });
-    }
-    if (canQuotes && !isStaffOnly) {
-      items.push({
-        id: "quotation",
-        label: "aQuote",
-        subtitle: "Quotations, PI & Tax Invoices",
-        group: "Business",
-        icon: FileText,
-      });
-    }
-    if (canPO && !isStaffOnly) {
-      items.push({
-        id: "purchase_orders",
-        label: "aPurchase",
-        subtitle: "Supplier purchase orders",
-        group: "Business",
-        icon: ShoppingCart,
-      });
-    }
-    if (canFin && !isStaffOnly) {
-      items.push({
-        id: "finance",
-        label: "aFinance",
-        subtitle: "Orders, receivables & reports",
-        group: "Business",
-        icon: Wallet,
-      });
-    }
-    if (canExp || isStaffOnly) {
-      items.push({
-        id: "staff_portal",
-        label: canonicalRole === "Store" ? "aStore" : "aExpense",
-        subtitle: canonicalRole === "Store" ? "Inventory & reimbursements" : "Expense claims & payouts",
-        group: "Business",
-        icon: Receipt,
-      });
-    }
-    if (canConnect) {
-      items.push({
-        id: "connect",
-        label: "aConnect",
-        subtitle: "Chats, teams & calendar",
-        group: "Communication",
-        icon: MessageSquare,
-      });
-    }
-    if (canMail) {
-      items.push({
-        id: "mail",
-        label: "aMail",
-        subtitle: "Company inbox & campaigns",
-        group: "Communication",
-        icon: Mail,
-      });
-    }
-    if (mgmtNav.canAccess && mgmtNav.showSidebarEntry && !isStaffOnly) {
-      items.push({
-        id: "settings",
-        label: mgmtNav.label,
-        subtitle: "Admin, roles & governance",
-        group: "Account & Help",
-        icon: Shield,
-      });
-    }
+    const iconForKey = (k: string) =>
+      k === "home"
+        ? Home
+        : k === "purchase" || k === "store"
+        ? ShoppingCart
+        : k === "finance"
+        ? Wallet
+        : k === "expense"
+        ? Receipt
+        : k === "connect"
+        ? MessageSquare
+        : k === "mail"
+        ? Mail
+        : k === "admin" || k === "approvals" || k === "health"
+        ? Shield
+        : FileText;
+    const baseItems: LauncherAppItem[] = resolveAuthorizedNavItems(currentUser, { aconnect: enableConnect })
+      .filter((item) => !item.subTarget)
+      .map((item) => ({
+        id: item.view,
+        label: item.label,
+        subtitle: item.subtitle,
+        icon: iconForKey(item.iconKey),
+        group:
+          item.group === "communication"
+            ? "Communication"
+            : item.group === "administration"
+            ? "Account & Help"
+            : "Business",
+      }));
     if (canPersonal) {
-      items.push({
+      baseItems.push({
         id: "personal_settings",
         label: "aSettings",
         subtitle: "Passkeys, devices & profile",
-        group: "Account & Help",
         icon: Settings,
+        group: "Account & Help",
       });
     }
-    items.push({
+    baseItems.push({
       id: "help",
       label: "aHelp",
       subtitle: "Workflow guides & tips",
-      group: "Account & Help",
       icon: HelpCircle,
+      group: "Account & Help",
     });
-    return items;
-  }, [
-    canOverview,
-    canQuotes,
-    canPO,
-    canFin,
-    canExp,
-    isStaffOnly,
-    canonicalRole,
-    canConnect,
-    canMail,
-    mgmtNav,
-    canPersonal,
-  ]);
+    return baseItems;
+  }, [currentUser, enableConnect, canPersonal]);
 
   const filteredApps = useMemo(() => {
     const q = appSearch.trim().toLowerCase();

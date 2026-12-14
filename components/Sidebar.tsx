@@ -44,12 +44,18 @@ import type { StaffPortalTab } from "./StaffPortalView";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/tooltip";
 import { Separator } from "./ui/separator";
 import { Badge } from "./ui/badge";
+import SidebarGroupedNav, { AvenGrowthEmblem } from "./SidebarGroupedNav";
+import { resolveAuthorizedNavGroups, type NavRegistryItem } from "../lib/navigation-registry";
+import type { NavigableAppView } from "../lib/permissions";
 
-export type AppView = "overview" | "quotation" | "purchase_orders" | "mail" | "connect" | "settings" | "personal_settings" | "finance" | "staff_portal" | "help";
+export type AppView = NavigableAppView;
 
 interface SidebarProps {
   currentView: AppView;
   onSelectView: (view: AppView) => void;
+  activeSubTarget?: string;
+  onSelectSubTarget?: (subTarget?: string) => void;
+  pendingApprovalCount?: number;
   staffTab?: StaffPortalTab;
   onSelectStaffTab?: (tab: StaffPortalTab) => void;
   currentUser: User | null;
@@ -71,6 +77,9 @@ interface SidebarProps {
 export default function Sidebar({
   currentView,
   onSelectView,
+  activeSubTarget,
+  onSelectSubTarget,
+  pendingApprovalCount = 0,
   staffTab = "dashboard",
   onSelectStaffTab,
   currentUser,
@@ -104,13 +113,25 @@ export default function Sidebar({
   const canOpenSettings = mgmtNav.canAccess && mgmtNav.showSidebarEntry;
   const canOpenPersonalSettings = canAccessPersonalSettings(currentUser);
   const isStaffOnly = isStaffPortalOnlyUser(currentUser);
+  const navGroups = resolveAuthorizedNavGroups(currentUser, { aconnect: enableConnect });
 
   const handleNav = (v: AppView) => {
+    if (onSelectSubTarget) onSelectSubTarget(undefined);
     onSelectView(v);
     if (onClose) onClose();
   };
 
+  const handleSelectRegistryItem = (item: NavRegistryItem) => {
+    if (onSelectSubTarget) onSelectSubTarget(item.subTarget);
+    if (item.view === "staff_portal" && onSelectStaffTab) {
+      onSelectStaffTab("dashboard");
+    }
+    onSelectView(item.view);
+    if (onClose) onClose();
+  };
+
   const handleStaffNav = (t: StaffPortalTab) => {
+    if (onSelectSubTarget) onSelectSubTarget(undefined);
     onSelectView("staff_portal");
     if (onSelectStaffTab) onSelectStaffTab(t);
     if (onClose) onClose();
@@ -184,17 +205,7 @@ export default function Sidebar({
           } flex items-center gap-2.5 shrink-0`}
         >
           <div className="flex items-center gap-2.5 min-w-0">
-            {!isMobileSheet && (
-              <div
-                className={`w-7 h-7 rounded-[9px] border flex items-center justify-center font-semibold text-[13px] tracking-tight shrink-0 ${
-                  isDark
-                    ? "bg-white/[0.12] text-[#FFFFFF] border-white/20"
-                    : "bg-[#080808] text-[#FFFFFF] border-black/15"
-                }`}
-              >
-                A
-              </div>
-            )}
+            {!isMobileSheet && <AvenGrowthEmblem isDark={isDark} />}
             {!isCollapsed && (
               <div className="flex-1 min-w-0">
                 <span
@@ -280,129 +291,78 @@ export default function Sidebar({
             )}
 
             {isStaffOnly ? (
-              <>
-                <NavItem
-                  label="My Dashboard"
-                  icon={<LayoutDashboard className="w-4 h-4" />}
-                  active={currentView === "staff_portal" && staffTab === "dashboard"}
-                  onClick={() => handleStaffNav("dashboard")}
-                  isCollapsed={isCollapsed}
-                />
-                <NavItem
-                  label="Add Expense"
-                  icon={<PlusCircle className="w-4 h-4" />}
-                  active={currentView === "staff_portal" && staffTab === "add_expense"}
-                  onClick={() => handleStaffNav("add_expense")}
-                  isCollapsed={isCollapsed}
-                />
-                <NavItem
-                  label="aExpense"
-                  icon={<Receipt className="w-4 h-4" />}
-                  active={currentView === "staff_portal" && staffTab === "my_expenses"}
-                  onClick={() => handleStaffNav("my_expenses")}
-                  isCollapsed={isCollapsed}
-                />
-                <NavItem
-                  label="Reimbursements"
-                  icon={<BadgeIndianRupee className="w-4 h-4" />}
-                  active={currentView === "staff_portal" && staffTab === "reimbursements"}
-                  onClick={() => handleStaffNav("reimbursements")}
-                  isCollapsed={isCollapsed}
-                />
-                <NavItem
-                  label="Notifications"
-                  icon={<Bell className="w-4 h-4" />}
-                  active={currentView === "staff_portal" && staffTab === "notifications"}
-                  onClick={() => handleStaffNav("notifications")}
-                  isCollapsed={isCollapsed}
-                />
-                <NavItem
-                  label="My Profile"
-                  icon={<UserCircle className="w-4 h-4" />}
-                  active={currentView === "staff_portal" && staffTab === "profile"}
-                  onClick={() => handleStaffNav("profile")}
-                  isCollapsed={isCollapsed}
-                />
-              </>
-            ) : (
-              <>
-                {canViewOverview && (
+              <div className="space-y-3">
+                <div className="space-y-0.5">
                   <NavItem
-                    label="aDash"
+                    label="My Dashboard"
                     icon={<LayoutDashboard className="w-4 h-4" />}
-                    active={currentView === "overview"}
-                    onClick={() => handleNav("overview")}
-                    isCollapsed={isCollapsed}
-                  />
-                )}
-
-                {canViewQuotations && (
-                  <NavItem
-                    label="aQuote"
-                    icon={<FileText className="w-4 h-4" />}
-                    active={currentView === "quotation"}
-                    onClick={() => handleNav("quotation")}
-                    isCollapsed={isCollapsed}
-                  />
-                )}
-
-                {canViewPurchaseOrders && (
-                  <NavItem
-                    label="aPurchase"
-                    icon={<ShoppingCart className="w-4 h-4" />}
-                    active={currentView === "purchase_orders"}
-                    onClick={() => handleNav("purchase_orders")}
-                    isCollapsed={isCollapsed}
-                  />
-                )}
-
-                {canViewFinance && (
-                  <NavItem
-                    label="aFinance"
-                    icon={<Wallet className="w-4 h-4" />}
-                    active={currentView === "finance"}
-                    onClick={() => handleNav("finance")}
-                    isCollapsed={isCollapsed}
-                  />
-                )}
-
-                {canViewOwnExpenses && (
-                  <NavItem
-                    label="aExpense"
-                    icon={<Receipt className="w-4 h-4" />}
-                    active={currentView === "staff_portal"}
+                    active={currentView === "staff_portal" && staffTab === "dashboard"}
                     onClick={() => handleStaffNav("dashboard")}
                     isCollapsed={isCollapsed}
                   />
-                )}
-
-                {canOpenSettings && (
                   <NavItem
-                    label={mgmtNav.label}
-                    testId="sidebar-aadmin-btn"
-                    icon={<Settings className="w-4 h-4" />}
-                    active={currentView === "settings"}
-                    onClick={() => handleNav("settings")}
+                    label="Add Expense"
+                    icon={<PlusCircle className="w-4 h-4" />}
+                    active={currentView === "staff_portal" && staffTab === "add_expense"}
+                    onClick={() => handleStaffNav("add_expense")}
                     isCollapsed={isCollapsed}
                   />
-                )}
-
-                {canUseConnect && (
                   <NavItem
-                    label="aConnect"
-                    testId="sidebar-aconnect-btn"
-                    icon={<MessageSquare className="w-4 h-4" />}
-                    active={currentView === "connect"}
-                    onClick={() => handleNav("connect")}
+                    label="aExpense"
+                    icon={<Receipt className="w-4 h-4" />}
+                    active={currentView === "staff_portal" && staffTab === "my_expenses"}
+                    onClick={() => handleStaffNav("my_expenses")}
                     isCollapsed={isCollapsed}
                   />
-                )}
-              </>
+                  <NavItem
+                    label="Reimbursements"
+                    icon={<BadgeIndianRupee className="w-4 h-4" />}
+                    active={currentView === "staff_portal" && staffTab === "reimbursements"}
+                    onClick={() => handleStaffNav("reimbursements")}
+                    isCollapsed={isCollapsed}
+                  />
+                  <NavItem
+                    label="Notifications"
+                    icon={<Bell className="w-4 h-4" />}
+                    active={currentView === "staff_portal" && staffTab === "notifications"}
+                    onClick={() => handleStaffNav("notifications")}
+                    isCollapsed={isCollapsed}
+                  />
+                  <NavItem
+                    label="My Profile"
+                    icon={<UserCircle className="w-4 h-4" />}
+                    active={currentView === "staff_portal" && staffTab === "profile"}
+                    onClick={() => handleStaffNav("profile")}
+                    isCollapsed={isCollapsed}
+                  />
+                </div>
+                <SidebarGroupedNav
+                  groups={navGroups.filter((g) => g.id !== "finance")}
+                  currentView={currentView}
+                  activeSubTarget={activeSubTarget}
+                  isCollapsed={isCollapsed}
+                  isMobileSheet={isMobileSheet}
+                  isDark={isDark}
+                  pendingApprovalCount={pendingApprovalCount}
+                  onSelectItem={handleSelectRegistryItem}
+                />
+              </div>
+            ) : (
+              <SidebarGroupedNav
+                groups={navGroups}
+                currentView={currentView}
+                activeSubTarget={activeSubTarget}
+                isCollapsed={isCollapsed}
+                isMobileSheet={isMobileSheet}
+                isDark={isDark}
+                pendingApprovalCount={pendingApprovalCount}
+                onSelectItem={handleSelectRegistryItem}
+              />
             )}
           </nav>
         </div>
 
-        {/* Fixed Bottom Utility, Independent aMail, Help & Profile Section */}
+        {/* Fixed Bottom Utility Footer (aSettings, aHelp & Profile) */}
         <div
           className={`shrink-0 p-2.5 pb-[calc(10px+env(safe-area-inset-bottom,0px))] border-t ${
             isMobileSheet
@@ -414,67 +374,6 @@ export default function Sidebar({
               : "border-[#1F1F1F]"
           } space-y-1`}
         >
-          {isStaffOnly && canUseConnect && (
-            <NavItem
-              label="aConnect"
-              testId="sidebar-aconnect-btn"
-              icon={<MessageSquare className="w-4 h-4" />}
-              active={currentView === "connect"}
-              onClick={() => handleNav("connect")}
-              isCollapsed={isCollapsed}
-            />
-          )}
-          {canUseMail && (() => {
-            const mailActive = currentView === "mail";
-            const mailBtn = (
-              <button
-                type="button"
-                data-testid="sidebar-amail-btn"
-                onClick={() => handleNav("mail")}
-                aria-label="aMail"
-                aria-current={mailActive ? "page" : undefined}
-                className={`w-full flex items-center ${
-                  isCollapsed ? "justify-center px-2" : "justify-between px-3"
-                } py-1.5 min-h-[34px] rounded-[10px] text-[13px] leading-[18px] font-medium transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#71717A] ${
-                  mailActive
-                    ? isDark
-                      ? "bg-[#FFFFFF] text-[#080808] shadow-sm"
-                      : "bg-[#080808] text-[#FFFFFF] shadow-sm"
-                    : isDark
-                    ? "text-[#FFFFFF]/78 hover:text-[#FFFFFF] hover:bg-white/[0.08]"
-                    : "text-[#080808]/75 hover:text-[#080808] hover:bg-black/[0.06]"
-                }`}
-              >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <Mail className="w-4 h-4 shrink-0" />
-                  {!isCollapsed && <span className="truncate">aMail</span>}
-                </span>
-                {!isCollapsed && (
-                  <span
-                    className={`text-[10px] leading-[14px] font-medium px-1.5 py-0.5 rounded-[4px] border ${
-                      mailActive
-                        ? isDark
-                          ? "bg-black/[0.08] border-black/15 text-[#080808]"
-                          : "bg-white/15 border-white/25 text-[#FFFFFF]"
-                        : isDark
-                        ? "bg-white/[0.08] border-white/15 text-[#FFFFFF]/80"
-                        : "bg-black/[0.06] border-black/12 text-[#080808]/75"
-                    }`}
-                  >
-                    Mail
-                  </span>
-                )}
-              </button>
-            );
-            return isCollapsed ? (
-              <Tooltip>
-                <TooltipTrigger asChild>{mailBtn}</TooltipTrigger>
-                <TooltipContent side="right">aMail — Enterprise Mail</TooltipContent>
-              </Tooltip>
-            ) : (
-              mailBtn
-            );
-          })()}
 
           {canOpenPersonalSettings && (
             <NavItem

@@ -29,9 +29,8 @@ export async function POST(req: NextRequest) {
   }
 
   const canonRole = normalizeRole(auth.user.role);
-  if (canonRole === "Admin") {
-    return NextResponse.json({ authorized: true });
-  }
+  // V3 Mandatory Admin PO Approval: NEVER bypass approval_status for Admin or delegated roles.
+  // Supplier-facing PO PDF export/email requires explicit Admin approval on the current version.
 
   let body: any = {};
   try {
@@ -42,8 +41,8 @@ export async function POST(req: NextRequest) {
 
   const html = String(body.html || "");
   const fileName = String(body.fileName || body.title || "");
-  const explicitPoId = String(body.poId || "").trim();
-  const explicitPoNo = String(body.poNumber || "").trim();
+  const explicitPoId = String(body.poId || body.id || "").trim();
+  const explicitPoNo = String(body.poNumber || body.po_number || "").trim();
   const plainText = htmlToPlainText(html);
 
   const hasSalesInvoiceHeader = /\b(?:PROFORMA\s+INVOICE|TAX\s+INVOICE)\b/i.test(plainText);
@@ -120,8 +119,13 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ authorized: true });
   }
 
-  // Purchase role: strictly bound to persisted, Admin-approved PO data
-  if (canonRole === "Purchase") {
+  // Admin role: authorized for non-PO PDFs, but Purchase Orders MUST still pass explicit Admin approval check.
+  if (canonRole === "Admin" && !isPoPayload) {
+    return NextResponse.json({ authorized: true });
+  }
+
+  // Purchase / Admin (for POs) / custom roles with purchase_order export: strictly bound to persisted, Admin-approved PO data
+  if (canonRole === "Purchase" || canonRole === "Admin" || (isPoPayload && hasPermission(auth.user, "purchase_order.create"))) {
     if (!isPoPayload) {
       await logAudit(
         auth.user.userId,
@@ -172,7 +176,7 @@ export async function POST(req: NextRequest) {
     const poCompanyId = String(po.data?.issuing_company_id || "").trim();
     if (poCompanyId && (await companyProfilesTableExists())) {
       const comp = await getCompanyProfileByIdServer(poCompanyId);
-      if (comp && !isProfilePermittedForUser(comp, auth.user.role)) {
+      if (comp && canonRole !== "Admin" && !isProfilePermittedForUser(comp, auth.user.role)) {
         return NextResponse.json(
           { error: "Forbidden: Your role is not permitted to export Purchase Orders for this issuing company.", code: "COMPANY_FORBIDDEN" },
           { status: 403 }
@@ -196,34 +200,36 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Bind HTML payload to approved server-side PO document fields
+    // Bind HTML payload to approved server-side PO document fields whenever HTML is provided (mandatory for non-Admin)
     const dbPoNo = String(po.po_number || po.data?.po_number || "").trim();
-    const dbVendor = String(po.vendor_name || po.data?.vendor_name || "").trim();
-    const dbTotalRounded = Math.round(Number(po.total ?? po.data?.total ?? 0));
-    const expectedTotalFormatted = inr.format(dbTotalRounded);
-    const expectedTotalRaw = inr.format(Number(po.total ?? po.data?.total ?? 0));
-    const dbItems: any[] = Array.isArray(po.data?.items) ? po.data.items : [];
+    if (canonRole !== "Admin" || html.trim().length > 0) {
+      const dbVendor = String(po.vendor_name || po.data?.vendor_name || "").trim();
+      const dbTotalRounded = Math.round(Number(po.total ?? po.data?.total ?? 0));
+      const expectedTotalFormatted = inr.format(dbTotalRounded);
+      const expectedTotalRaw = inr.format(Number(po.total ?? po.data?.total ?? 0));
+      const dbItems: any[] = Array.isArray(po.data?.items) ? po.data.items : [];
 
-    const hasPoNo = dbPoNo ? plainText.includes(dbPoNo) : false;
-    const hasVendor = dbVendor ? plainText.includes(dbVendor) : true;
-    const hasTotal =
-      plainText.includes(expectedTotalFormatted) || plainText.includes(expectedTotalRaw);
-    const hasAllItems = dbItems.every((it) => {
-      const firstLine = String(it?.name || "").split(/\r?\n/)[0]?.trim();
-      return !firstLine || plainText.includes(firstLine);
-    });
+      const hasPoNo = dbPoNo ? plainText.includes(dbPoNo) : false;
+      const hasVendor = dbVendor ? plainText.includes(dbVendor) : true;
+      const hasTotal =
+        plainText.includes(expectedTotalFormatted) || plainText.includes(expectedTotalRaw);
+      const hasAllItems = dbItems.every((it) => {
+        const firstLine = String(it?.name || it?.description || "").split(/\r?\n/)[0]?.trim();
+        return !firstLine || plainText.includes(firstLine);
+      });
 
-    if (!hasPoNo || !hasVendor || !hasTotal || !hasAllItems) {
-      await logAudit(
-        auth.user.userId,
-        "PO_PDF_BLOCKED_PAYLOAD_MISMATCH",
-        { po_number: dbPoNo, hasPoNo, hasVendor, hasTotal, hasAllItems },
-        { actorName: auth.user.name, module: "purchase_order", recordRef: dbPoNo, outcome: "BLOCKED" }
-      );
-      return NextResponse.json(
-        { error: "Forbidden: Export payload does not match the approved server-side Purchase Order.", code: "PO_PAYLOAD_MISMATCH" },
-        { status: 403 }
-      );
+      if (!hasPoNo || !hasVendor || !hasTotal || !hasAllItems) {
+        await logAudit(
+          auth.user.userId,
+          "PO_PDF_BLOCKED_PAYLOAD_MISMATCH",
+          { po_number: dbPoNo, hasPoNo, hasVendor, hasTotal, hasAllItems },
+          { actorName: auth.user.name, module: "purchase_order", recordRef: dbPoNo, outcome: "BLOCKED" }
+        );
+        return NextResponse.json(
+          { error: "Forbidden: Export payload does not match the approved server-side Purchase Order.", code: "PO_PAYLOAD_MISMATCH" },
+          { status: 403 }
+        );
+      }
     }
 
     return NextResponse.json({ authorized: true, po_number: dbPoNo, approved_version: approvedVersion });

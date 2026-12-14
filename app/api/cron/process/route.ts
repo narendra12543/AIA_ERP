@@ -1,9 +1,10 @@
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { isFeatureEnabled } from "@/lib/feature-flags";
-import { claimAndProcessJobs } from "@/lib/job-queue";
+import { claimAndProcessJobs, enqueueJob } from "@/lib/job-queue";
 import { processCampaignBatchJob } from "@/lib/campaign-runner";
 import { processDueCalendarRemindersJob } from "@/lib/calendar-reminders";
+import { processGoogleContactsSyncJob } from "@/lib/google-contacts";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -31,10 +32,20 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Unauthorized cron token." }, { status: 401 });
   }
 
+  // Trigger due Google Contacts sync sweep cleanly; per-connection `next_sync_at` enforces user interval (default 15m)
+  const slotKey = Math.floor(Date.now() / (60 * 1000));
+  await enqueueJob({
+    jobType: "google_contacts_sync",
+    idempotencyKey: `gcontacts_tick:${slotKey}`,
+    payload: { slotKey },
+    maxAttempts: 2,
+  }).catch(() => {});
+
   const result = await claimAndProcessJobs(
     {
       campaign_dispatch_batch: processCampaignBatchJob,
       calendar_reminder_dispatch: processDueCalendarRemindersJob,
+      google_contacts_sync: processGoogleContactsSyncJob,
     },
     { limit: 15 }
   );

@@ -1,0 +1,432 @@
+import crypto from "crypto";
+import { after, NextRequest, NextResponse } from "next/server";
+import { query } from "@/lib/db";
+import { authenticateRequest, checkOriginCsrf, logAudit } from "@/lib/auth";
+import { encryptSecret } from "@/lib/crypto";
+import { getGoogleOAuthEnvConfig } from "@/lib/google-calendar";
+import {
+  buildGoogleContactsOAuthUrl,
+  claimStaleGoogleContactsSync,
+  exchangeGoogleContactsCode,
+  getGoogleContactsRedirectUri,
+  listUnifiedDirectoryForUser,
+  normalizeEmailLower,
+  normalizePhoneE164,
+  syncUserGoogleContacts,
+  writeBackContactToGoogle,
+} from "@/lib/google-contacts";
+import { hasPermission, isCanonicalAdminSubject } from "@/lib/permissions";
+import { DEFAULT_WORKSPACE_ID } from "@/lib/workspace";
+
+export const dynamic = "force-dynamic";
+
+function sanitizeConnectionRow(row: any, includePermissions: { canWrite: boolean; canShare: boolean }) {
+  if (!row) {
+    return {
+      connected: false,
+      status: "disconnected",
+      googleEmail: "",
+      scope: "",
+      hasWriteScope: false,
+      autoSyncEnabled: true,
+      syncIntervalMinutes: 15,
+      allowSharedBusiness: false,
+      allowWriteBack: false,
+      lastSyncAt: null,
+      nextSyncAt: null,
+      contactCount: 0,
+      lastError: "",
+      lastSyncSummary: {},
+      canWrite: includePermissions.canWrite,
+      canShare: includePermissions.canShare,
+    };
+  }
+  return {
+    connected: row.status !== "disconnected" && Boolean(row.refresh_token_enc || row.access_token_enc),
+    status: row.status || "disconnected",
+    googleEmail: row.google_email || "",
+    scope: row.scope || "",
+    hasWriteScope: String(row.scope || "").includes("https://www.googleapis.com/auth/contacts") && !String(row.scope || "").endsWith(".readonly")
+      ? true
+      : String(row.scope || "").split(/\s+/).includes("https://www.googleapis.com/auth/contacts"),
+    autoSyncEnabled: row.auto_sync_enabled !== false,
+    syncIntervalMinutes: Number(row.sync_interval_minutes || 15),
+    allowSharedBusiness: Boolean(row.allow_shared_business),
+    allowWriteBack: Boolean(row.allow_write_back),
+    lastSyncAt: row.last_sync_at ? new Date(row.last_sync_at).toISOString() : null,
+    nextSyncAt: row.next_sync_at ? new Date(row.next_sync_at).toISOString() : null,
+    contactCount: Number(row.contact_count || 0),
+    lastError: row.last_error || "",
+    lastSyncSummary: row.last_sync_summary || {},
+    canWrite: includePermissions.canWrite,
+    canShare: includePermissions.canShare,
+  };
+}
+
+export async function GET(req: NextRequest) {
+  const action = req.nextUrl.searchParams.get("action") || "status";
+
+  if (action === "callback") {
+    const auth = await authenticateRequest(req);
+    if ("error" in auth) {
+      return NextResponse.redirect(new URL("/?gcontacts=auth_required", req.url));
+    }
+    const stateParam = req.nextUrl.searchParams.get("state") || "";
+    const code = req.nextUrl.searchParams.get("code") || "";
+    const errParam = req.nextUrl.searchParams.get("error") || "";
+    const stateCookie = req.cookies.get("gcontacts_oauth_state")?.value || "";
+
+    if (errParam) {
+      const res = NextResponse.redirect(
+        new URL(`/?gcontacts=error&msg=${encodeURIComponent(errParam)}`, req.url)
+      );
+      res.cookies.delete("gcontacts_oauth_state");
+      return res;
+    }
+
+    if (!stateParam || !stateCookie || stateParam !== stateCookie || !stateParam.startsWith(`${auth.user.userId}:`)) {
+      const res = NextResponse.redirect(new URL("/?gcontacts=invalid_state", req.url));
+      res.cookies.delete("gcontacts_oauth_state");
+      return res;
+    }
+
+    if (!code) {
+      return NextResponse.redirect(new URL("/?gcontacts=missing_code", req.url));
+    }
+
+    try {
+      const tokens = await exchangeGoogleContactsCode(code, req.nextUrl.origin);
+      const id = `gcc_${auth.user.userId.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+      await query(
+        `INSERT INTO google_contacts_connections (
+           id, workspace_id, user_id, user_email, google_email,
+           access_token_enc, refresh_token_enc, token_expires_at,
+           scope, status, last_error, updated_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'connected','',CURRENT_TIMESTAMP)
+         ON CONFLICT (user_id) DO UPDATE SET
+           google_email = CASE WHEN EXCLUDED.google_email <> '' THEN EXCLUDED.google_email ELSE google_contacts_connections.google_email END,
+           access_token_enc = EXCLUDED.access_token_enc,
+           refresh_token_enc = COALESCE(NULLIF(EXCLUDED.refresh_token_enc, ''), google_contacts_connections.refresh_token_enc),
+           token_expires_at = EXCLUDED.token_expires_at,
+           scope = EXCLUDED.scope,
+           status = 'connected',
+           last_error = '',
+           updated_at = CURRENT_TIMESTAMP`,
+        [
+          id,
+          DEFAULT_WORKSPACE_ID,
+          auth.user.userId,
+          auth.user.email,
+          tokens.googleEmail,
+          encryptSecret(tokens.accessToken),
+          tokens.refreshToken ? encryptSecret(tokens.refreshToken) : "",
+          tokens.expiresAt,
+          tokens.scope,
+        ]
+      );
+      await syncUserGoogleContacts(auth.user.userId, { forceFull: true, trigger: "manual" });
+      await logAudit(auth.user.email, "GOOGLE_CONTACTS_CONNECTED", { googleEmail: tokens.googleEmail }, { actorName: auth.user.name, module: "contacts" });
+
+      const res = NextResponse.redirect(new URL("/?gcontacts=connected", req.url));
+      res.cookies.delete("gcontacts_oauth_state");
+      return res;
+    } catch (err: any) {
+      const res = NextResponse.redirect(
+        new URL(`/?gcontacts=error&msg=${encodeURIComponent(String(err?.message || "Connection failed"))}`, req.url)
+      );
+      res.cookies.delete("gcontacts_oauth_state");
+      return res;
+    }
+  }
+
+  const auth = await authenticateRequest(req);
+  if ("error" in auth) {
+    return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
+  }
+
+  const isAdmin = isCanonicalAdminSubject(auth.user);
+  const canSync = isAdmin || hasPermission(auth.user, "contacts.google_sync");
+  const canWrite = isAdmin || hasPermission(auth.user, "contacts.google_write");
+  const canShare = isAdmin || hasPermission(auth.user, "contacts.shared_manage");
+
+  const view = req.nextUrl.searchParams.get("view") || action;
+  const search = req.nextUrl.searchParams.get("q") || "";
+  const tab = req.nextUrl.searchParams.get("tab") || "all";
+  const refreshIfStale = req.nextUrl.searchParams.get("refreshIfStale") === "1";
+
+  const oauthCfg = getGoogleOAuthEnvConfig(req.nextUrl.origin);
+  const connRes = await query(
+    `SELECT * FROM google_contacts_connections WHERE user_id = $1 LIMIT 1`,
+    [auth.user.userId]
+  ).catch(() => null);
+  const connection = sanitizeConnectionRow(connRes?.rows[0], { canWrite, canShare });
+
+  if (view === "directory" || view === "contacts") {
+    let staleRefreshTriggered = false;
+    if (refreshIfStale && canSync && oauthCfg.configured) {
+      staleRefreshTriggered = await claimStaleGoogleContactsSync(auth.user.userId);
+      if (staleRefreshTriggered) {
+        const syncUserId = auth.user.userId;
+        after(async () => {
+          await syncUserGoogleContacts(syncUserId, {
+            trigger: "picker_stale_refresh",
+            preclaimed: true,
+          });
+        });
+      }
+    }
+
+    const contacts = await listUnifiedDirectoryForUser({
+      user: auth.user,
+      search,
+      tab,
+    });
+    return NextResponse.json({
+      oauthConfigured: oauthCfg.configured,
+      canSync,
+      redirectUri: getGoogleContactsRedirectUri(req.nextUrl.origin),
+      connection,
+      staleRefreshTriggered,
+      contacts,
+    });
+  }
+
+  return NextResponse.json({
+    oauthConfigured: oauthCfg.configured,
+    canSync,
+    redirectUri: getGoogleContactsRedirectUri(req.nextUrl.origin),
+    connection,
+  });
+}
+
+export async function POST(req: NextRequest) {
+  if (!checkOriginCsrf(req)) {
+    return NextResponse.json({ error: "Invalid origin (CSRF)." }, { status: 403 });
+  }
+
+  const auth = await authenticateRequest(req);
+  if ("error" in auth) {
+    return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
+  }
+
+  let body: any = {};
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
+  }
+
+  const isAdmin = isCanonicalAdminSubject(auth.user);
+  const canSync = isAdmin || hasPermission(auth.user, "contacts.google_sync");
+  const canWrite = isAdmin || hasPermission(auth.user, "contacts.google_write");
+  const canShare = isAdmin || hasPermission(auth.user, "contacts.shared_manage");
+  const action = String(body.action || "").trim();
+
+  if (action === "start_oauth") {
+    if (!canSync) {
+      return NextResponse.json({ error: "Forbidden: contacts.google_sync permission required." }, { status: 403 });
+    }
+    const cfg = getGoogleOAuthEnvConfig(req.nextUrl.origin);
+    if (!cfg.configured) {
+      return NextResponse.json(
+        {
+          error: "Google OAuth environment credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET) are not configured on the server.",
+          code: "OAUTH_NOT_CONFIGURED",
+        },
+        { status: 400 }
+      );
+    }
+    const includeWriteScope = Boolean(body.includeWriteScope) && canWrite;
+    const state = `${auth.user.userId}:${crypto.randomBytes(16).toString("hex")}`;
+    const url = buildGoogleContactsOAuthUrl({
+      state,
+      includeWriteScope,
+      loginHint: auth.user.email,
+      reqOrigin: req.nextUrl.origin,
+    });
+    const res = NextResponse.json({ success: true, url });
+    res.cookies.set("gcontacts_oauth_state", state, {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: process.env.NODE_ENV === "production",
+      maxAge: 600,
+      path: "/",
+    });
+    return res;
+  }
+
+  if (action === "sync_now") {
+    if (!canSync) {
+      return NextResponse.json({ error: "Forbidden: contacts.google_sync permission required." }, { status: 403 });
+    }
+    const result = await syncUserGoogleContacts(auth.user.userId, {
+      forceFull: Boolean(body.forceFull),
+      trigger: "manual",
+    });
+    const connRes = await query(`SELECT * FROM google_contacts_connections WHERE user_id = $1 LIMIT 1`, [auth.user.userId]);
+    await logAudit(
+      auth.user.email,
+      "GOOGLE_CONTACTS_SYNCED",
+      { upserted: result.upserted, fullResync: result.fullResync, recoveredFrom410: result.recoveredFrom410 },
+      { actorName: auth.user.name, module: "contacts" }
+    );
+    return NextResponse.json({
+      ...result,
+      connection: sanitizeConnectionRow(connRes?.rows[0], { canWrite, canShare }),
+    }, { status: result.success ? 200 : 400 });
+  }
+
+  if (action === "update_preferences") {
+    const connRes = await query(`SELECT * FROM google_contacts_connections WHERE user_id = $1 LIMIT 1`, [auth.user.userId]);
+    const conn = connRes?.rows[0];
+    if (!conn) {
+      return NextResponse.json({ error: "Google Contacts is not connected." }, { status: 404 });
+    }
+    const autoSyncEnabled = body.autoSyncEnabled !== undefined ? Boolean(body.autoSyncEnabled) : conn.auto_sync_enabled !== false;
+    const intervalMins = Math.min(1440, Math.max(5, Number(body.syncIntervalMinutes || conn.sync_interval_minutes || 15)));
+    let allowSharedBusiness = Boolean(conn.allow_shared_business);
+    if (body.allowSharedBusiness !== undefined) {
+      if (Boolean(body.allowSharedBusiness) && !canShare) {
+        return NextResponse.json({ error: "Forbidden: contacts.shared_manage permission required to share contacts across the organization." }, { status: 403 });
+      }
+      allowSharedBusiness = Boolean(body.allowSharedBusiness);
+    }
+    let allowWriteBack = Boolean(conn.allow_write_back);
+    if (body.allowWriteBack !== undefined) {
+      if (Boolean(body.allowWriteBack) && !canWrite) {
+        return NextResponse.json({ error: "Forbidden: contacts.google_write permission required." }, { status: 403 });
+      }
+      allowWriteBack = Boolean(body.allowWriteBack);
+    }
+
+    const updated = await query(
+      `UPDATE google_contacts_connections
+       SET auto_sync_enabled = $1,
+           sync_interval_minutes = $2,
+           allow_shared_business = $3,
+           allow_write_back = $4,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE user_id = $5
+       RETURNING *`,
+      [autoSyncEnabled, intervalMins, allowSharedBusiness, allowWriteBack, auth.user.userId]
+    );
+    await query(
+      `UPDATE unified_contacts
+       SET is_private = $1, updated_at = CURRENT_TIMESTAMP
+       WHERE owner_user_id = $2 AND source = 'google'`,
+      [!allowSharedBusiness, auth.user.userId]
+    );
+    return NextResponse.json({
+      success: true,
+      connection: sanitizeConnectionRow(updated?.rows[0], { canWrite, canShare }),
+    });
+  }
+
+  if (action === "disconnect") {
+    await query(
+      `UPDATE google_contacts_connections
+       SET status = 'disconnected',
+           access_token_enc = NULL,
+           refresh_token_enc = NULL,
+           sync_token = '',
+           last_error = '',
+           contact_count = 0,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE user_id = $1`,
+      [auth.user.userId]
+    );
+    await query(
+      `UPDATE unified_contacts
+       SET is_deleted_remote = true, updated_at = CURRENT_TIMESTAMP
+       WHERE owner_user_id = $1 AND source = 'google'`,
+      [auth.user.userId]
+    );
+    await logAudit(auth.user.email, "GOOGLE_CONTACTS_DISCONNECTED", {}, { actorName: auth.user.name, module: "contacts" });
+    return NextResponse.json({ success: true });
+  }
+
+  if (action === "save_manual_contact") {
+    const displayName = String(body.displayName || "").trim();
+    const phoneE164 = normalizePhoneE164(body.phone);
+    const email = normalizeEmailLower(body.email);
+    if (!displayName || (!phoneE164 && !email)) {
+      return NextResponse.json({ error: "Contact name and valid phone or email are required." }, { status: 400 });
+    }
+    const isPrivate = body.isPrivate === false && canShare ? false : true;
+    const id = String(body.id || `uc_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`);
+    const phones = phoneE164 ? [{ value: String(body.phone || phoneE164), e164: phoneE164, type: "mobile" }] : [];
+    const emails = email ? [{ value: email, type: "work" }] : [];
+
+    const res = await query(
+      `INSERT INTO unified_contacts (
+         id, workspace_id, owner_user_id, source, display_name, organization, job_title,
+         emails, phones, primary_phone_e164, primary_email,
+         is_private, is_favourite, marketing_opt_in, notes, updated_at
+       ) VALUES ($1,$2,$3,'manual',$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$11,$12,$13,$14,CURRENT_TIMESTAMP)
+       ON CONFLICT (id) DO UPDATE SET
+         display_name = EXCLUDED.display_name,
+         organization = EXCLUDED.organization,
+         emails = EXCLUDED.emails,
+         phones = EXCLUDED.phones,
+         primary_phone_e164 = EXCLUDED.primary_phone_e164,
+         primary_email = EXCLUDED.primary_email,
+         is_private = EXCLUDED.is_private,
+         updated_at = CURRENT_TIMESTAMP
+       RETURNING *`,
+      [
+        id,
+        DEFAULT_WORKSPACE_ID,
+        auth.user.userId,
+        displayName,
+        String(body.organization || ""),
+        String(body.jobTitle || ""),
+        JSON.stringify(emails),
+        JSON.stringify(phones),
+        phoneE164,
+        email,
+        isPrivate,
+        Boolean(body.isFavourite),
+        Boolean(body.marketingOptIn),
+        String(body.notes || ""),
+      ]
+    );
+    return NextResponse.json({ success: true, contact: res?.rows[0] });
+  }
+
+  if (action === "toggle_favourite" || action === "mark_recent") {
+    const id = String(body.id || "").trim();
+    if (!id) return NextResponse.json({ error: "Contact id required." }, { status: 400 });
+    if (action === "toggle_favourite") {
+      await query(
+        `UPDATE unified_contacts
+         SET is_favourite = NOT is_favourite, updated_at = CURRENT_TIMESTAMP
+         WHERE id = $1 AND (owner_user_id = $2 OR is_private = false)`,
+        [id, auth.user.userId]
+      );
+    } else {
+      await query(
+        `UPDATE unified_contacts
+         SET last_used_at = CURRENT_TIMESTAMP
+         WHERE id = $1 AND (owner_user_id = $2 OR is_private = false)`,
+        [id, auth.user.userId]
+      );
+    }
+    return NextResponse.json({ success: true });
+  }
+
+  if (action === "write_to_google") {
+    const wb = await writeBackContactToGoogle(auth.user, {
+      displayName: String(body.displayName || ""),
+      organization: String(body.organization || ""),
+      phone: String(body.phone || ""),
+      email: String(body.email || ""),
+    });
+    if (!wb.success) {
+      return NextResponse.json({ error: wb.error || "Write-back failed." }, { status: 403 });
+    }
+    await logAudit(auth.user.email, "GOOGLE_CONTACT_CREATED", { resourceName: wb.resourceName }, { actorName: auth.user.name, module: "contacts" });
+    return NextResponse.json({ success: true, resourceName: wb.resourceName });
+  }
+
+  return NextResponse.json({ error: "Unsupported Google Contacts action." }, { status: 400 });
+}

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import Link from "next/link";
 import { startAuthentication } from "@simplewebauthn/browser";
 import { User } from "../lib/types";
 import { hasLocalDeviceKey, signDeviceAuthChallenge } from "../lib/client-device-key";
@@ -696,6 +697,19 @@ export default function LoginScreen({
             Management System
           </h1>
           <div className="mt-2 sm:mt-3 w-10 sm:w-14 h-[2.5px] sm:h-[3px] rounded-full bg-gradient-to-r from-[#FFFFFF] via-[#E5E5E5] to-[#A8A8A8]" />
+          <p className="mt-2 sm:mt-2.5 text-[11.5px] sm:text-[12.5px] leading-relaxed text-[#B8B8B8] max-w-[430px]">
+            Authorized internal ERP workspace for{" "}
+            <span className="text-[#E5E5E5]">Aven Industrial Automation</span> managing
+            quotations, procurement, finance, inventory, CRM, and optional Google Contacts &amp;
+            Calendar workflows.{" "}
+            <Link
+              href="/privacy-policy"
+              className="text-[#E5E5E5] hover:text-[#FFFFFF] underline underline-offset-2 transition-colors"
+            >
+              Privacy Policy
+            </Link>
+            .
+          </p>
 
           {/* Mobile Compact Shield + Pedestal sitting cleanly above upper card rim */}
           <div className="lg:hidden w-full flex justify-center -mb-2 sm:-mb-3 mt-1.5 z-0">
@@ -1288,18 +1302,34 @@ export default function LoginScreen({
         </section>
       </main>
 
-      {/* Bottom enterprise signature with subtle monochrome horizontal rules */}
-      <footer className="relative z-10 w-full max-w-[1260px] mx-auto px-4 sm:px-8 pt-1 pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:pb-1 flex items-center justify-center gap-4">
+      {/* Bottom enterprise signature with subtle monochrome horizontal rules & public legal links */}
+      <footer className="relative z-10 w-full max-w-[1260px] mx-auto px-4 sm:px-8 pt-1.5 pb-[max(0.55rem,env(safe-area-inset-bottom))] lg:pb-1.5 flex items-center justify-center gap-4">
         <span
           aria-hidden="true"
-          className="hidden sm:block h-px flex-1 max-w-[180px] lg:max-w-[230px] bg-gradient-to-r from-transparent via-[#A8A8A8]/70 to-[#FFFFFF]/85"
+          className="hidden sm:block h-px flex-1 max-w-[140px] lg:max-w-[200px] bg-gradient-to-r from-transparent via-[#A8A8A8]/70 to-[#FFFFFF]/85"
         />
-        <span className="text-[11px] sm:text-xs font-normal tracking-wide text-[#E5E5E5] whitespace-nowrap">
-          AVEN360 – Aven Industrial Automation
-        </span>
+        <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[11px] sm:text-xs font-normal tracking-wide text-[#E5E5E5] text-center">
+          <span className="whitespace-nowrap">AVEN360 – Aven Industrial Automation</span>
+          <span aria-hidden="true" className="text-[#737373]">•</span>
+          <nav aria-label="Legal policies" className="inline-flex items-center gap-x-2.5">
+            <Link
+              href="/privacy-policy"
+              className="text-[#B8B8B8] hover:text-[#FFFFFF] underline-offset-4 hover:underline transition-colors whitespace-nowrap"
+            >
+              Privacy Policy
+            </Link>
+            <span aria-hidden="true" className="text-[#737373]">•</span>
+            <Link
+              href="/terms-of-service"
+              className="text-[#B8B8B8] hover:text-[#FFFFFF] underline-offset-4 hover:underline transition-colors whitespace-nowrap"
+            >
+              Terms of Service
+            </Link>
+          </nav>
+        </div>
         <span
           aria-hidden="true"
-          className="hidden sm:block h-px flex-1 max-w-[180px] lg:max-w-[230px] bg-gradient-to-l from-transparent via-[#A8A8A8]/70 to-[#FFFFFF]/85"
+          className="hidden sm:block h-px flex-1 max-w-[140px] lg:max-w-[200px] bg-gradient-to-l from-transparent via-[#A8A8A8]/70 to-[#FFFFFF]/85"
         />
       </footer>
     </div>

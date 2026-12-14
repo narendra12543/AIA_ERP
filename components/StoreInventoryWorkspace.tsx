@@ -1,0 +1,597 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowLeftRight,
+  Boxes,
+  Loader2,
+  PackagePlus,
+  RefreshCw,
+  Warehouse,
+} from "lucide-react";
+import { toast } from "sonner";
+import type { User } from "../lib/types";
+import { hasPermission, isCanonicalAdminSubject } from "../lib/permissions";
+
+interface StoreInventoryWorkspaceProps {
+  theme: "dark" | "light";
+  currentUser: User;
+}
+
+export default function StoreInventoryWorkspace({
+  theme,
+  currentUser,
+}: StoreInventoryWorkspaceProps) {
+  const isDark = theme === "dark";
+  const canManage = isCanonicalAdminSubject(currentUser) || hasPermission(currentUser, "store.manage");
+
+  const [tab, setTab] = useState<"balances" | "items" | "movements" | "warehouses">("balances");
+  const [loading, setLoading] = useState(true);
+  const [warehouses, setWarehouses] = useState<any[]>([]);
+  const [items, setItems] = useState<any[]>([]);
+  const [balances, setBalances] = useState<any[]>([]);
+  const [movements, setMovements] = useState<any[]>([]);
+  const [lowStockAlerts, setLowStockAlerts] = useState<any[]>([]);
+  const [searchQ, setSearchQ] = useState("");
+  const [whFilter, setWhFilter] = useState("");
+
+  // Forms
+  const [showItemForm, setShowItemForm] = useState(false);
+  const [itemForm, setItemForm] = useState({
+    sku: "",
+    name: "",
+    category: "Raw Material",
+    hsnSac: "",
+    uom: "Nos",
+    itemType: "Raw Material",
+    reorderLevel: "5",
+    standardCost: "0",
+  });
+
+  const [showMoveForm, setShowMoveForm] = useState(false);
+  const [moveForm, setMoveForm] = useState({
+    itemId: "",
+    warehouseId: "wh_main",
+    toWarehouseId: "",
+    movementType: "Opening",
+    qty: "1",
+    unitCost: "0",
+    notes: "",
+  });
+
+  const [whForm, setWhForm] = useState({ code: "", name: "", city: "", state: "" });
+  const [saving, setSaving] = useState(false);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const qs = new URLSearchParams();
+      if (searchQ.trim()) qs.set("q", searchQ.trim());
+      if (whFilter) qs.set("warehouseId", whFilter);
+      const res = await fetch(`/api/store?${qs.toString()}`, { cache: "no-store" });
+      if (res.ok) {
+        const d = await res.json();
+        setWarehouses(d.warehouses || []);
+        setItems(d.items || []);
+        setBalances(d.balances || []);
+        setMovements(d.movements || []);
+        setLowStockAlerts(d.lowStockAlerts || []);
+        if (!moveForm.itemId && d.items?.[0]?.id) {
+          setMoveForm((p) => ({ ...p, itemId: d.items[0].id }));
+        }
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [searchQ, whFilter]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  const handleSaveItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      const res = await fetch("/api/store", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "upsert_item", ...itemForm }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(d.error || "Unable to save item.");
+        return;
+      }
+      toast.success(`Item ${d.item?.sku || itemForm.sku} saved.`);
+      setShowItemForm(false);
+      setItemForm({
+        sku: "",
+        name: "",
+        category: "Raw Material",
+        hsnSac: "",
+        uom: "Nos",
+        itemType: "Raw Material",
+        reorderLevel: "5",
+        standardCost: "0",
+      });
+      await loadData();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleMovement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      const res = await fetch("/api/store", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "stock_movement",
+          ...moveForm,
+          qty: Number(moveForm.qty || 0),
+          unitCost: Number(moveForm.unitCost || 0),
+        }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(d.error || "Unable to post stock movement.");
+        return;
+      }
+      toast.success(d.message || "Stock ledger updated.");
+      setShowMoveForm(false);
+      await loadData();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAddWarehouse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      const res = await fetch("/api/store", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "upsert_warehouse", ...whForm }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(d.error || "Unable to save warehouse.");
+        return;
+      }
+      toast.success("Warehouse added.");
+      setWhForm({ code: "", name: "", city: "", state: "" });
+      await loadData();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const surfaceCls = `aven-liquid-glass rounded-[14px] border ${
+    isDark ? "border-white/12 text-[#F5F5F5]" : "border-black/10 text-[#0A0A0A]"
+  }`;
+  const inputCls = `h-8 px-2.5 rounded-[8px] text-[12px] border outline-none ${
+    isDark ? "bg-[#16161A] border-white/15 text-white" : "bg-white border-black/15 text-[#080808]"
+  }`;
+
+  return (
+    <div className="p-3 sm:p-4 md:p-6 max-w-7xl mx-auto space-y-4">
+      <div className={`${surfaceCls} p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3`}>
+        <div>
+          <div className="flex items-center gap-2">
+            <Boxes className="w-5 h-5" />
+            <h2 className="text-[16px] sm:text-[18px] font-semibold tracking-tight">
+              aStore — Multi-Warehouse Inventory & Stock Ledger
+            </h2>
+          </div>
+          <p className="text-[12px] opacity-65 mt-0.5">
+            Track SKUs, multi-warehouse stock balances, atomic transfers, and reorder alerts.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            value={searchQ}
+            onChange={(e) => setSearchQ(e.target.value)}
+            placeholder="Search SKU or item..."
+            className={`${inputCls} w-44`}
+          />
+          {canManage && (
+            <>
+              <button
+                type="button"
+                onClick={() => setShowItemForm((p) => !p)}
+                className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-[8px] text-[12px] font-medium border ${
+                  isDark ? "border-white/15 hover:bg-white/10" : "border-black/15 hover:bg-black/5"
+                }`}
+              >
+                <PackagePlus className="w-3.5 h-3.5" />
+                Add Item
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowMoveForm((p) => !p)}
+                className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-[8px] text-[12px] font-medium ${
+                  isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"
+                }`}
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5" />
+                Stock Entry / Transfer
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={loadData}
+            className={`h-8 px-2.5 rounded-[8px] border ${
+              isDark ? "border-white/15 hover:bg-white/10" : "border-black/15 hover:bg-black/5"
+            }`}
+            title="Refresh"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+          </button>
+        </div>
+      </div>
+
+      {lowStockAlerts.length > 0 && (
+        <div className={`${surfaceCls} p-3 flex items-center gap-2.5 text-[12.5px]`}>
+          <AlertTriangle className="w-4 h-4 shrink-0 text-amber-500" />
+          <span>
+            <strong>{lowStockAlerts.length} low-stock alert(s):</strong>{" "}
+            {lowStockAlerts.slice(0, 4).map((a) => `${a.sku} (${a.total_on_hand}/${a.reorder_level})`).join(", ")}
+          </span>
+        </div>
+      )}
+
+      {showItemForm && canManage && (
+        <form onSubmit={handleSaveItem} className={`${surfaceCls} p-4 grid grid-cols-1 sm:grid-cols-4 gap-2.5`}>
+          <input
+            required
+            placeholder="SKU (e.g. CONV-MTR-2HP)"
+            value={itemForm.sku}
+            onChange={(e) => setItemForm({ ...itemForm, sku: e.target.value })}
+            className={inputCls}
+          />
+          <input
+            required
+            placeholder="Item Name"
+            value={itemForm.name}
+            onChange={(e) => setItemForm({ ...itemForm, name: e.target.value })}
+            className={`${inputCls} sm:col-span-2`}
+          />
+          <select
+            value={itemForm.itemType}
+            onChange={(e) => setItemForm({ ...itemForm, itemType: e.target.value })}
+            className={inputCls}
+          >
+            <option value="Raw Material">Raw Material</option>
+            <option value="Finished Good">Finished Good</option>
+            <option value="Consumable">Consumable</option>
+            <option value="Service">Service</option>
+          </select>
+          <input
+            placeholder="Category"
+            value={itemForm.category}
+            onChange={(e) => setItemForm({ ...itemForm, category: e.target.value })}
+            className={inputCls}
+          />
+          <input
+            placeholder="UoM (Nos, Kg, Mtr)"
+            value={itemForm.uom}
+            onChange={(e) => setItemForm({ ...itemForm, uom: e.target.value })}
+            className={inputCls}
+          />
+          <input
+            type="number"
+            placeholder="Reorder Level"
+            value={itemForm.reorderLevel}
+            onChange={(e) => setItemForm({ ...itemForm, reorderLevel: e.target.value })}
+            className={inputCls}
+          />
+          <div className="flex gap-2">
+            <input
+              type="number"
+              placeholder="Std Cost ₹"
+              value={itemForm.standardCost}
+              onChange={(e) => setItemForm({ ...itemForm, standardCost: e.target.value })}
+              className={`${inputCls} flex-1 min-w-0`}
+            />
+            <button
+              type="submit"
+              disabled={saving}
+              className={`h-8 px-3 rounded-[8px] text-[12px] font-medium shrink-0 ${
+                isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"
+              }`}
+            >
+              {saving ? "..." : "Save"}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {showMoveForm && canManage && (
+        <form onSubmit={handleMovement} className={`${surfaceCls} p-4 grid grid-cols-1 sm:grid-cols-3 gap-2.5`}>
+          <select
+            required
+            value={moveForm.itemId}
+            onChange={(e) => setMoveForm({ ...moveForm, itemId: e.target.value })}
+            className={inputCls}
+          >
+            <option value="">Select Item...</option>
+            {items.map((it) => (
+              <option key={it.id} value={it.id}>
+                {it.sku} — {it.name} ({it.uom})
+              </option>
+            ))}
+          </select>
+          <select
+            value={moveForm.warehouseId}
+            onChange={(e) => setMoveForm({ ...moveForm, warehouseId: e.target.value })}
+            className={inputCls}
+          >
+            {warehouses.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name} ({w.code})
+              </option>
+            ))}
+          </select>
+          <select
+            value={moveForm.movementType}
+            onChange={(e) => setMoveForm({ ...moveForm, movementType: e.target.value })}
+            className={inputCls}
+          >
+            <option value="Opening">Opening Stock</option>
+            <option value="Production Issue">Production Issue (-)</option>
+            <option value="Finished Receipt">Finished Goods Receipt (+)</option>
+            <option value="Transfer Out">Warehouse Transfer</option>
+            <option value="Adjustment">Stock Adjustment (Controlled)</option>
+          </select>
+          {moveForm.movementType === "Transfer Out" && (
+            <select
+              required
+              value={moveForm.toWarehouseId}
+              onChange={(e) => setMoveForm({ ...moveForm, toWarehouseId: e.target.value })}
+              className={inputCls}
+            >
+              <option value="">Destination Warehouse...</option>
+              {warehouses
+                .filter((w) => w.id !== moveForm.warehouseId)
+                .map((w) => (
+                  <option key={w.id} value={w.id}>
+                    {w.name}
+                  </option>
+                ))}
+            </select>
+          )}
+          <input
+            type="number"
+            step="0.001"
+            required
+            placeholder="Quantity"
+            value={moveForm.qty}
+            onChange={(e) => setMoveForm({ ...moveForm, qty: e.target.value })}
+            className={inputCls}
+          />
+          <input
+            type="number"
+            step="0.01"
+            placeholder="Unit Cost ₹"
+            value={moveForm.unitCost}
+            onChange={(e) => setMoveForm({ ...moveForm, unitCost: e.target.value })}
+            className={inputCls}
+          />
+          <div className="flex gap-2">
+            <input
+              placeholder="Notes / Ref"
+              value={moveForm.notes}
+              onChange={(e) => setMoveForm({ ...moveForm, notes: e.target.value })}
+              className={`${inputCls} flex-1 min-w-0`}
+            />
+            <button
+              type="submit"
+              disabled={saving}
+              className={`h-8 px-3 rounded-[8px] text-[12px] font-medium shrink-0 ${
+                isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"
+              }`}
+            >
+              Post
+            </button>
+          </div>
+        </form>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full pb-0.5">
+          {(["balances", "items", "movements", "warehouses"] as const).map((t) => (
+            <button
+              key={t}
+              type="button"
+              onClick={() => setTab(t)}
+              className={`h-8 px-3 rounded-[8px] text-[12px] font-medium capitalize border whitespace-nowrap shrink-0 cursor-pointer ${
+                tab === t
+                  ? isDark
+                    ? "bg-white text-[#080808] border-white"
+                    : "bg-[#080808] text-white border-[#080808]"
+                  : isDark
+                  ? "border-white/12 hover:bg-white/10"
+                  : "border-black/10 hover:bg-black/5"
+              }`}
+            >
+              {t === "balances"
+                ? `Balances (${balances.length})`
+                : t === "items"
+                ? `Items (${items.length})`
+                : t === "movements"
+                ? `Ledger (${movements.length})`
+                : `Warehouses (${warehouses.length})`}
+            </button>
+          ))}
+        </div>
+        {tab === "balances" && warehouses.length > 0 && (
+          <select value={whFilter} onChange={(e) => setWhFilter(e.target.value)} className={inputCls}>
+            <option value="">All Warehouses</option>
+            {warehouses.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+
+      {loading && items.length === 0 ? (
+        <div className="py-10 flex items-center justify-center gap-2 text-[13px] opacity-65">
+          <Loader2 className="w-4 h-4 animate-spin" />
+          Loading store inventory...
+        </div>
+      ) : tab === "balances" ? (
+        <div className={`${surfaceCls} overflow-x-auto`}>
+          <table className="w-full text-[12.5px]">
+            <thead>
+              <tr className="border-b border-black/10 dark:border-white/10 text-left opacity-65">
+                <th className="p-3">SKU</th>
+                <th className="p-3">Item</th>
+                <th className="p-3">Warehouse</th>
+                <th className="p-3 text-right">On Hand</th>
+                <th className="p-3 text-right">Available</th>
+                <th className="p-3 text-right">Avg Cost</th>
+              </tr>
+            </thead>
+            <tbody>
+              {balances.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="p-6 text-center opacity-60">
+                    No stock balances recorded yet.
+                  </td>
+                </tr>
+              ) : (
+                balances.map((b) => (
+                  <tr key={b.id} className="border-b border-black/5 dark:border-white/5">
+                    <td className="p-3 font-mono text-[11.5px]">{b.sku}</td>
+                    <td className="p-3 font-medium">{b.item_name}</td>
+                    <td className="p-3">{b.warehouse_name}</td>
+                    <td className="p-3 text-right tabular-nums">
+                      {Number(b.quantity_on_hand)} {b.uom}
+                    </td>
+                    <td className="p-3 text-right tabular-nums">{Number(b.available_qty)}</td>
+                    <td className="p-3 text-right tabular-nums">₹{Number(b.avg_unit_cost).toFixed(2)}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      ) : tab === "items" ? (
+        <div className={`${surfaceCls} overflow-x-auto`}>
+          <table className="w-full text-[12.5px]">
+            <thead>
+              <tr className="border-b border-black/10 dark:border-white/10 text-left opacity-65">
+                <th className="p-3">SKU</th>
+                <th className="p-3">Name</th>
+                <th className="p-3">Type</th>
+                <th className="p-3">UoM</th>
+                <th className="p-3 text-right">Reorder</th>
+                <th className="p-3 text-right">Std Cost</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((it) => (
+                <tr key={it.id} className="border-b border-black/5 dark:border-white/5">
+                  <td className="p-3 font-mono text-[11.5px]">{it.sku}</td>
+                  <td className="p-3 font-medium">{it.name}</td>
+                  <td className="p-3">{it.item_type}</td>
+                  <td className="p-3">{it.uom}</td>
+                  <td className="p-3 text-right tabular-nums">{Number(it.reorder_level)}</td>
+                  <td className="p-3 text-right tabular-nums">₹{Number(it.standard_cost).toFixed(2)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : tab === "movements" ? (
+        <div className={`${surfaceCls} overflow-x-auto`}>
+          <table className="w-full text-[12.5px]">
+            <thead>
+              <tr className="border-b border-black/10 dark:border-white/10 text-left opacity-65">
+                <th className="p-3">Type</th>
+                <th className="p-3">Item</th>
+                <th className="p-3">Warehouse</th>
+                <th className="p-3 text-right">Qty Delta</th>
+                <th className="p-3">Reference</th>
+                <th className="p-3">Date</th>
+              </tr>
+            </thead>
+            <tbody>
+              {movements.map((m) => (
+                <tr key={m.id} className="border-b border-black/5 dark:border-white/5">
+                  <td className="p-3 font-medium">{m.movement_type}</td>
+                  <td className="p-3">{m.sku} — {m.item_name}</td>
+                  <td className="p-3">{m.warehouse_name}</td>
+                  <td className="p-3 text-right font-mono tabular-nums">
+                    {Number(m.qty_delta) > 0 ? `+${Number(m.qty_delta)}` : Number(m.qty_delta)} {m.uom}
+                  </td>
+                  <td className="p-3">{m.reference_no || m.notes || "-"}</td>
+                  <td className="p-3 text-[11px] opacity-65">{new Date(m.created_at).toLocaleString("en-IN")}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {canManage && (
+            <form onSubmit={handleAddWarehouse} className={`${surfaceCls} p-4 grid grid-cols-1 sm:grid-cols-5 gap-2`}>
+              <input
+                required
+                placeholder="Code (e.g. SITE-WH)"
+                value={whForm.code}
+                onChange={(e) => setWhForm({ ...whForm, code: e.target.value })}
+                className={inputCls}
+              />
+              <input
+                required
+                placeholder="Warehouse Name"
+                value={whForm.name}
+                onChange={(e) => setWhForm({ ...whForm, name: e.target.value })}
+                className={`${inputCls} sm:col-span-2`}
+              />
+              <input
+                placeholder="City"
+                value={whForm.city}
+                onChange={(e) => setWhForm({ ...whForm, city: e.target.value })}
+                className={inputCls}
+              />
+              <button
+                type="submit"
+                disabled={saving}
+                className={`h-8 px-3 rounded-[8px] text-[12px] font-medium ${
+                  isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"
+                }`}
+              >
+                Add Warehouse
+              </button>
+            </form>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {warehouses.map((w) => (
+              <div key={w.id} className={`${surfaceCls} p-4 space-y-1`}>
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-[13.5px] flex items-center gap-1.5">
+                    <Warehouse className="w-4 h-4" />
+                    {w.name}
+                  </span>
+                  <span className="text-[10.5px] font-mono opacity-65">{w.code}</span>
+                </div>
+                <div className="text-[12px] opacity-65">{[w.address, w.city, w.state].filter(Boolean).join(", ") || "Active Warehouse"}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

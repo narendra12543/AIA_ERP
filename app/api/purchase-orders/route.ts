@@ -252,32 +252,27 @@ export async function POST(req: NextRequest) {
     let submittedBy = prevData?.submitted_by || null;
     let submittedAt = prevData?.submitted_at || null;
 
-    if (isAdmin) {
-      if (materialChanged && existingRecord) currentVersion = prevVersion + 1;
-      approvalStatus = "Approved";
-      approvedBy = auth.user.email;
-      approvedAt = nowIso;
-      approvedVersion = currentVersion;
-    } else {
-      if (prevApprovalStatus === "Approved" && materialChanged) {
-        currentVersion = prevVersion + 1;
-        approvalStatus = "Draft";
-        approvedBy = null;
-        approvedAt = null;
-        approvedVersion = 0;
-      } else if (!existingRecord) {
-        approvalStatus = "Draft";
-      }
-
-      if (submitForApproval) {
-        approvalStatus = "Pending Approval";
-        submittedBy = auth.user.email;
-        submittedAt = nowIso;
-      }
+    // V3 Mandatory Admin PO Approval: EVERY created/modified PO (including Admin-created POs)
+    // begins in Draft and must be explicitly submitted and approved by Admin before dispatch.
+    if (prevApprovalStatus === "Approved" && materialChanged) {
+      currentVersion = prevVersion + 1;
+      approvalStatus = "Draft";
+      approvedBy = null;
+      approvedAt = null;
+      approvedVersion = 0;
+    } else if (!existingRecord) {
+      approvalStatus = "Draft";
     }
 
+    if (submitForApproval) {
+      approvalStatus = "Pending Approval";
+      submittedBy = auth.user.email;
+      submittedAt = nowIso;
+    }
+
+    const { submitForApproval: _discardSubmitFlag, ...cleanBody } = body;
     const poRecord = {
-      ...body,
+      ...cleanBody,
       id,
       po_number: poNo,
       issuing_company_id: issuingCompanyId,
@@ -376,7 +371,7 @@ export async function POST(req: NextRequest) {
       );
     });
 
-    if (submitForApproval && !isAdmin) {
+    if (submitForApproval) {
       await query(
         `INSERT INTO erp_notifications (id, target_user_id, target_role, title, message, module, record_ref)
          VALUES ($1, NULL, 'Admin', $2, $3, 'purchase_order', $4)`,
@@ -391,7 +386,7 @@ export async function POST(req: NextRequest) {
 
     await logAudit(
       auth.user.userId,
-      submitForApproval && !isAdmin ? "PO_SUBMITTED_FOR_APPROVAL" : isAdmin ? "PO_SAVED_DIRECT_ADMIN" : "PO_SAVED",
+      submitForApproval ? "PO_SUBMITTED_FOR_APPROVAL" : "PO_SAVED",
       { po_number: poNo, vendor_name: body.vendor_name || "", total: Number(body.total) || 0, approval_status: approvalStatus },
       { actorName: auth.user.name, module: "purchase_order", recordRef: poNo, outcome: "SUCCESS" }
     );

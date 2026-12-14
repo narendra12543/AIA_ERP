@@ -48,6 +48,7 @@ import { MetricCard, MetricGroup } from "./ui/metric-card";
 import { formatINR } from "../lib/format";
 
 const ReportExportShareDialog = dynamic(() => import("./ReportExportShareDialog"), { ssr: false });
+const AccountingLedgerPanel = dynamic(() => import("./AccountingLedgerPanel"), { ssr: false });
 
 export type FinanceTab =
   | "dashboard"
@@ -56,6 +57,7 @@ export type FinanceTab =
   | "expenses"
   | "reimbursements"
   | "accounts"
+  | "accounting"
   | "employees"
   | "reports";
 
@@ -1195,6 +1197,7 @@ export default function FinanceOperationsView({
     { id: "expenses", label: "Expenses", icon: <Receipt className="w-3.5 h-3.5" /> },
     { id: "reimbursements", label: "Reimbursements", icon: <BadgeIndianRupee className="w-3.5 h-3.5" /> },
     { id: "accounts", label: "Accounts", icon: <Landmark className="w-3.5 h-3.5" /> },
+    { id: "accounting", label: "Ledgers & CoA", icon: <FileText className="w-3.5 h-3.5" /> },
     { id: "employees", label: "Employees", icon: <Users className="w-3.5 h-3.5" /> },
     { id: "reports", label: "Reports", icon: <FileSpreadsheet className="w-3.5 h-3.5" /> },
   ];
@@ -2061,6 +2064,11 @@ export default function FinanceOperationsView({
             </div>
           )}
         </div>
+      )}
+
+      {/* 7B. DOUBLE-ENTRY ACCOUNTING & STATEMENTS (CONTROLLED GATE) */}
+      {activeTab === "accounting" && (
+        <AccountingLedgerPanel isDark={isDark} currentUser={currentUser} />
       )}
 
       {/* 8. FINANCIAL REPORTS */}

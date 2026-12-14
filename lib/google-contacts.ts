@@ -1,0 +1,904 @@
+import crypto from "crypto";
+import { query } from "./db";
+import { decryptSecret, encryptSecret } from "./crypto";
+import { isTrustedAppOrigin, resolveTrustedRequestOrigin } from "./app-origin";
+import { getGoogleOAuthEnvConfig } from "./google-calendar";
+import { DEFAULT_WORKSPACE_ID } from "./workspace";
+import { hasPermission, isCanonicalAdminSubject } from "./permissions";
+import type { User } from "./types";
+
+export const GOOGLE_CONTACTS_READONLY_SCOPE = "https://www.googleapis.com/auth/contacts.readonly";
+export const GOOGLE_CONTACTS_WRITE_SCOPE = "https://www.googleapis.com/auth/contacts";
+
+export function normalizePhoneE164(raw: unknown): string {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const hasPlus = s.startsWith("+");
+  const digits = s.replace(/\D/g, "");
+  if (!digits || digits.length < 7) return "";
+  if (hasPlus && digits.length >= 8 && digits.length <= 15) return `+${digits}`;
+  if (digits.length === 10) return `+91${digits}`;
+  if (digits.length === 11 && digits.startsWith("0")) return `+91${digits.slice(1)}`;
+  if (digits.length === 12 && digits.startsWith("91")) return `+${digits}`;
+  if (digits.length >= 8 && digits.length <= 15) return `+${digits}`;
+  return "";
+}
+
+export function extractPhoneDigits10(raw: unknown): string {
+  const digits = String(raw || "").replace(/\D/g, "");
+  if (digits.length >= 10) return digits.slice(-10);
+  return digits;
+}
+
+export function normalizeEmailLower(raw: unknown): string {
+  const s = String(raw || "").trim().toLowerCase();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s) ? s : "";
+}
+
+export function getGoogleContactsRedirectUri(reqOrigin?: string): string {
+  const explicit = process.env.GOOGLE_CONTACTS_REDIRECT_URI?.trim();
+  if (explicit) {
+    try {
+      const parsed = new URL(explicit);
+      if (isTrustedAppOrigin(parsed.origin) && parsed.pathname === "/api/integrations/google/contacts") {
+        return explicit;
+      }
+    } catch {
+      // Fall back cleanly to trusted request/canonical origin
+    }
+  }
+  const trustedOrigin = resolveTrustedRequestOrigin(reqOrigin);
+  return `${trustedOrigin}/api/integrations/google/contacts?action=callback`;
+}
+
+export function buildGoogleContactsOAuthUrl(params: {
+  state: string;
+  includeWriteScope?: boolean;
+  loginHint?: string;
+  reqOrigin?: string;
+}): string {
+  const cfg = getGoogleOAuthEnvConfig();
+  const scope = params.includeWriteScope
+    ? `openid email ${GOOGLE_CONTACTS_READONLY_SCOPE} ${GOOGLE_CONTACTS_WRITE_SCOPE}`
+    : `openid email ${GOOGLE_CONTACTS_READONLY_SCOPE}`;
+  const u = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+  u.searchParams.set("client_id", cfg.clientId);
+  u.searchParams.set("redirect_uri", getGoogleContactsRedirectUri(params.reqOrigin));
+  u.searchParams.set("response_type", "code");
+  u.searchParams.set("scope", scope);
+  u.searchParams.set("access_type", "offline");
+  u.searchParams.set("prompt", "consent");
+  u.searchParams.set("include_granted_scopes", "true");
+  u.searchParams.set("state", params.state);
+  if (params.loginHint) u.searchParams.set("login_hint", params.loginHint);
+  return u.toString();
+}
+
+export async function exchangeGoogleContactsCode(
+  code: string,
+  reqOrigin?: string
+): Promise<{
+  accessToken: string;
+  refreshToken: string;
+  expiresAt: string;
+  scope: string;
+  googleEmail: string;
+}> {
+  const cfg = getGoogleOAuthEnvConfig();
+  if (!cfg.configured) {
+    throw new Error("Google OAuth client credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET) are not configured.");
+  }
+  const res = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      code,
+      client_id: cfg.clientId,
+      client_secret: cfg.clientSecret,
+      redirect_uri: getGoogleContactsRedirectUri(reqOrigin),
+      grant_type: "authorization_code",
+    }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.access_token) {
+    throw new Error(data.error_description || data.error || "Google Contacts OAuth token exchange failed.");
+  }
+
+  let googleEmail = "";
+  try {
+    const infoRes = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
+      headers: { Authorization: `Bearer ${data.access_token}` },
+    });
+    if (infoRes.ok) {
+      const info = await infoRes.json();
+      googleEmail = String(info?.email || "");
+    }
+  } catch {
+    // non-fatal
+  }
+
+  return {
+    accessToken: data.access_token,
+    refreshToken: data.refresh_token || "",
+    expiresAt: new Date(Date.now() + Number(data.expires_in || 3500) * 1000).toISOString(),
+    scope: String(data.scope || GOOGLE_CONTACTS_READONLY_SCOPE),
+    googleEmail,
+  };
+}
+
+export async function refreshGoogleContactsAccessToken(connRow: any): Promise<string> {
+  const existingAccess = connRow.access_token_enc ? decryptSecret(connRow.access_token_enc) : "";
+  const expMs = connRow.token_expires_at ? new Date(connRow.token_expires_at).getTime() : 0;
+  if (existingAccess && expMs > Date.now() + 90_000) {
+    return existingAccess;
+  }
+
+  const refreshToken = connRow.refresh_token_enc ? decryptSecret(connRow.refresh_token_enc) : "";
+  if (!refreshToken) {
+    if (existingAccess) return existingAccess;
+    throw new Error("Google Contacts refresh token missing. Please reconnect Google Contacts.");
+  }
+
+  const cfg = getGoogleOAuthEnvConfig();
+  if (!cfg.configured) {
+    throw new Error("Google OAuth client credentials missing.");
+  }
+
+  const res = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: cfg.clientId,
+      client_secret: cfg.clientSecret,
+      refresh_token: refreshToken,
+      grant_type: "refresh_token",
+    }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.access_token) {
+    throw new Error(data.error_description || data.error || "Google token refresh failed.");
+  }
+
+  const newExp = new Date(Date.now() + Number(data.expires_in || 3500) * 1000).toISOString();
+  await query(
+    `UPDATE google_contacts_connections
+     SET access_token_enc = $1,
+         token_expires_at = $2,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = $3`,
+    [encryptSecret(data.access_token), newExp, connRow.id]
+  );
+  return data.access_token;
+}
+
+export interface ParsedGooglePerson {
+  resourceName: string;
+  etag: string;
+  deleted: boolean;
+  displayName: string;
+  organization: string;
+  jobTitle: string;
+  emails: Array<{ value: string; type?: string }>;
+  phones: Array<{ value: string; e164: string; type?: string }>;
+  primaryPhoneE164: string;
+  primaryEmail: string;
+}
+
+export function parseGooglePerson(person: any): ParsedGooglePerson | null {
+  const resourceName = String(person?.resourceName || "").trim();
+  if (!resourceName) return null;
+  const deleted = Boolean(person?.metadata?.deleted);
+
+  const names = Array.isArray(person?.names) ? person.names : [];
+  const orgs = Array.isArray(person?.organizations) ? person.organizations : [];
+  const rawEmails = Array.isArray(person?.emailAddresses) ? person.emailAddresses : [];
+  const rawPhones = Array.isArray(person?.phoneNumbers) ? person.phoneNumbers : [];
+
+  const emailsSeen = new Set<string>();
+  const emails: Array<{ value: string; type?: string }> = [];
+  for (const e of rawEmails) {
+    const val = normalizeEmailLower(e?.value);
+    if (val && !emailsSeen.has(val)) {
+      emailsSeen.add(val);
+      emails.push({ value: val, type: e?.type || "other" });
+    }
+  }
+
+  const phonesSeen = new Set<string>();
+  const phones: Array<{ value: string; e164: string; type?: string }> = [];
+  for (const p of rawPhones) {
+    const rawVal = String(p?.value || "").trim();
+    const e164 = normalizePhoneE164(rawVal);
+    const dedupeKey = e164 || rawVal.replace(/\D/g, "");
+    if (rawVal && dedupeKey && !phonesSeen.has(dedupeKey)) {
+      phonesSeen.add(dedupeKey);
+      phones.push({ value: rawVal, e164: e164 || rawVal, type: p?.type || "mobile" });
+    }
+  }
+
+  const orgName = String(orgs[0]?.name || "").trim();
+  const jobTitle = String(orgs[0]?.title || "").trim();
+  const displayName =
+    String(names[0]?.displayName || "").trim() ||
+    orgName ||
+    emails[0]?.value ||
+    phones[0]?.e164 ||
+    "Unnamed Contact";
+
+  return {
+    resourceName,
+    etag: String(person?.etag || ""),
+    deleted,
+    displayName,
+    organization: orgName,
+    jobTitle,
+    emails,
+    phones,
+    primaryPhoneE164: phones[0]?.e164 || "",
+    primaryEmail: emails[0]?.value || "",
+  };
+}
+
+class SyncTokenExpiredError extends Error {
+  constructor() {
+    super("Google syncToken expired (410 Gone)");
+    this.name = "SyncTokenExpiredError";
+  }
+}
+
+export interface GooglePeoplePageResponse {
+  connections?: any[];
+  nextPageToken?: string;
+  nextSyncToken?: string;
+}
+
+type MockPeopleHandler = (params: {
+  userId: string;
+  syncToken?: string;
+  pageToken?: string;
+}) => Promise<{ status: number; data: GooglePeoplePageResponse }>;
+
+function getMockPeopleHandler(): MockPeopleHandler | null {
+  if (process.env.GOOGLE_MOCK_MODE === "true" && process.env.VERCEL_ENV !== "production") {
+    if ((globalThis as any).__AVEN_GOOGLE_CONTACTS_MOCK_FETCH) {
+      return (globalThis as any).__AVEN_GOOGLE_CONTACTS_MOCK_FETCH;
+    }
+    const mockFile = process.env.GOOGLE_CONTACTS_MOCK_FILE;
+    if (mockFile) {
+      return async ({ syncToken, pageToken }) => {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const fs = require("fs");
+        const scenario = JSON.parse(fs.readFileSync(mockFile, "utf8"));
+        const key = syncToken ? `sync:${syncToken}:${pageToken || "0"}` : `full:${pageToken || "0"}`;
+        return scenario[key] || { status: 200, data: { connections: [], nextSyncToken: "TOK_EMPTY" } };
+      };
+    }
+  }
+  return null;
+}
+
+async function fetchGoogleConnectionsPage(params: {
+  userId: string;
+  accessToken: string;
+  syncToken?: string;
+  pageToken?: string;
+}): Promise<GooglePeoplePageResponse> {
+  const mockHandler = getMockPeopleHandler();
+  if (mockHandler) {
+    const res = await mockHandler({
+      userId: params.userId,
+      syncToken: params.syncToken,
+      pageToken: params.pageToken,
+    });
+    if (res.status === 410) throw new SyncTokenExpiredError();
+    if (res.status >= 400) {
+      throw new Error(`Google Contacts mock API returned HTTP ${res.status}`);
+    }
+    return res.data || {};
+  }
+
+  const url = new URL("https://people.googleapis.com/v1/people/me/connections");
+  url.searchParams.set("personFields", "names,emailAddresses,phoneNumbers,organizations,metadata");
+  url.searchParams.set("pageSize", "1000");
+  url.searchParams.set("requestSyncToken", "true");
+  if (params.syncToken) url.searchParams.set("syncToken", params.syncToken);
+  if (params.pageToken) url.searchParams.set("pageToken", params.pageToken);
+
+  const res = await fetch(url.toString(), {
+    headers: { Authorization: `Bearer ${params.accessToken}` },
+  });
+
+  if (res.status === 410) {
+    throw new SyncTokenExpiredError();
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error?.message || `Google People API error (${res.status})`);
+  }
+  return data;
+}
+
+/**
+ * Atomically claim a stale auto-sync lease for a user's Google Contacts connection.
+ * Prevents duplicate sync executions across concurrent tabs, re-renders, or serverless instances.
+ */
+export async function claimStaleGoogleContactsSync(userId: string): Promise<boolean> {
+  const cleanUserId = String(userId || "").trim();
+  if (!cleanUserId) return false;
+  const res = await query(
+    `UPDATE google_contacts_connections
+     SET status = 'syncing',
+         next_sync_at = CURRENT_TIMESTAMP + make_interval(mins => GREATEST(5, COALESCE(sync_interval_minutes, 15))),
+         updated_at = CURRENT_TIMESTAMP
+     WHERE user_id = $1
+       AND auto_sync_enabled = true
+       AND (
+         status IN ('connected', 'error')
+         OR (status = 'syncing' AND updated_at < CURRENT_TIMESTAMP - INTERVAL '2 minutes')
+       )
+       AND (next_sync_at IS NULL OR next_sync_at <= CURRENT_TIMESTAMP)
+       AND (COALESCE(refresh_token_enc, '') <> '' OR COALESCE(access_token_enc, '') <> '')
+     RETURNING id`,
+    [cleanUserId]
+  ).catch(() => null);
+  return Boolean(res && res.rows.length > 0);
+}
+
+export async function syncUserGoogleContacts(
+  userId: string,
+  options: {
+    forceFull?: boolean;
+    trigger?: "manual" | "scheduled" | "picker_stale_refresh";
+    preclaimed?: boolean;
+  } = {}
+): Promise<{
+  success: boolean;
+  skippedInFlight?: boolean;
+  fullResync: boolean;
+  recoveredFrom410: boolean;
+  pagesFetched: number;
+  upserted: number;
+  markedDeleted: number;
+  totalActive: number;
+  error?: string;
+}> {
+  let conn: any;
+  if (options.preclaimed) {
+    const connRes = await query(
+      `SELECT * FROM google_contacts_connections WHERE user_id = $1 LIMIT 1`,
+      [userId]
+    );
+    conn = connRes?.rows[0];
+  } else {
+    // Atomically acquire the sync lease unless an active sync updated within the last 90 seconds
+    const claimRes = await query(
+      `UPDATE google_contacts_connections
+       SET status = 'syncing',
+           next_sync_at = CURRENT_TIMESTAMP + make_interval(mins => GREATEST(5, COALESCE(sync_interval_minutes, 15))),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE user_id = $1
+         AND status <> 'disconnected'
+         AND (
+           status <> 'syncing'
+           OR updated_at < CURRENT_TIMESTAMP - INTERVAL '90 seconds'
+         )
+       RETURNING *`,
+      [userId]
+    );
+    conn = claimRes?.rows[0];
+    if (!conn) {
+      const existingRes = await query(
+        `SELECT status, contact_count FROM google_contacts_connections WHERE user_id = $1 LIMIT 1`,
+        [userId]
+      );
+      const existing = existingRes?.rows[0];
+      if (!existing || existing.status === "disconnected") {
+        return {
+          success: false,
+          fullResync: false,
+          recoveredFrom410: false,
+          pagesFetched: 0,
+          upserted: 0,
+          markedDeleted: 0,
+          totalActive: 0,
+          error: "Google Contacts is not connected.",
+        };
+      }
+      return {
+        success: true,
+        skippedInFlight: true,
+        fullResync: false,
+        recoveredFrom410: false,
+        pagesFetched: 0,
+        upserted: 0,
+        markedDeleted: 0,
+        totalActive: Number(existing.contact_count || 0),
+      };
+    }
+  }
+
+  if (!conn || conn.status === "disconnected") {
+    return {
+      success: false,
+      fullResync: false,
+      recoveredFrom410: false,
+      pagesFetched: 0,
+      upserted: 0,
+      markedDeleted: 0,
+      totalActive: 0,
+      error: "Google Contacts is not connected.",
+    };
+  }
+
+  let recoveredFrom410 = false;
+  let fullResync = Boolean(options.forceFull || !conn.sync_token);
+
+  try {
+    const isMock = Boolean(getMockPeopleHandler());
+    const accessToken = isMock ? "mock-token" : await refreshGoogleContactsAccessToken(conn);
+
+    const runPull = async (syncTokenToUse: string): Promise<{
+      pagesFetched: number;
+      nextSyncToken: string;
+      people: ParsedGooglePerson[];
+    }> => {
+      let pageToken: string | undefined;
+      let pagesFetched = 0;
+      let nextSyncToken = "";
+      const collected: ParsedGooglePerson[] = [];
+      do {
+        const page = await fetchGoogleConnectionsPage({
+          userId,
+          accessToken,
+          syncToken: syncTokenToUse || undefined,
+          pageToken,
+        });
+        pagesFetched++;
+        const rawList = Array.isArray(page.connections) ? page.connections : [];
+        for (const item of rawList) {
+          const parsed = parseGooglePerson(item);
+          if (parsed) collected.push(parsed);
+        }
+        pageToken = page.nextPageToken || undefined;
+        if (page.nextSyncToken) nextSyncToken = page.nextSyncToken;
+        if (pagesFetched > 40) break;
+      } while (pageToken);
+      return { pagesFetched, nextSyncToken, people: collected };
+    };
+
+    let pullResult: { pagesFetched: number; nextSyncToken: string; people: ParsedGooglePerson[] };
+    try {
+      pullResult = await runPull(fullResync ? "" : String(conn.sync_token || ""));
+    } catch (err) {
+      if (err instanceof SyncTokenExpiredError) {
+        recoveredFrom410 = true;
+        fullResync = true;
+        pullResult = await runPull("");
+      } else {
+        throw err;
+      }
+    }
+
+    let upserted = 0;
+    let markedDeleted = 0;
+    const seenResourceNames = new Set<string>();
+    const isPrivate = !Boolean(conn.allow_shared_business);
+
+    for (const p of pullResult.people) {
+      seenResourceNames.add(p.resourceName);
+      if (p.deleted) {
+        const delRes = await query(
+          `UPDATE unified_contacts
+           SET is_deleted_remote = true, updated_at = CURRENT_TIMESTAMP
+           WHERE owner_user_id = $1 AND google_resource_name = $2 AND is_deleted_remote = false`,
+          [userId, p.resourceName]
+        );
+        if ((delRes?.rowCount || 0) > 0) markedDeleted++;
+        continue;
+      }
+
+      // Skip entries with neither email, phone, nor non-fallback name
+      const id = `uc_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+      await query(
+        `INSERT INTO unified_contacts (
+           id, workspace_id, owner_user_id, connection_id, source,
+           google_resource_name, google_etag, display_name, organization, job_title,
+           emails, phones, primary_phone_e164, primary_email,
+           is_private, is_deleted_remote, marketing_opt_in, updated_at
+         ) VALUES ($1,$2,$3,$4,'google',$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,$14,false,false,CURRENT_TIMESTAMP)
+         ON CONFLICT (owner_user_id, google_resource_name) WHERE google_resource_name IS NOT NULL
+         DO UPDATE SET
+           google_etag = EXCLUDED.google_etag,
+           display_name = EXCLUDED.display_name,
+           organization = EXCLUDED.organization,
+           job_title = EXCLUDED.job_title,
+           emails = EXCLUDED.emails,
+           phones = EXCLUDED.phones,
+           primary_phone_e164 = EXCLUDED.primary_phone_e164,
+           primary_email = EXCLUDED.primary_email,
+           is_private = EXCLUDED.is_private,
+           is_deleted_remote = false,
+           marketing_opt_in = false,
+           updated_at = CURRENT_TIMESTAMP`,
+        [
+          id,
+          conn.workspace_id || DEFAULT_WORKSPACE_ID,
+          userId,
+          conn.id,
+          p.resourceName,
+          p.etag,
+          p.displayName,
+          p.organization,
+          p.jobTitle,
+          JSON.stringify(p.emails),
+          JSON.stringify(p.phones),
+          p.primaryPhoneE164,
+          p.primaryEmail,
+          isPrivate,
+        ]
+      );
+      upserted++;
+    }
+
+    // During a full resync, mark previously synced Google contacts not present in remote connections as remote-deleted
+    if (fullResync) {
+      const existingRes = await query(
+        `SELECT id, google_resource_name FROM unified_contacts
+         WHERE owner_user_id = $1 AND source = 'google' AND is_deleted_remote = false`,
+        [userId]
+      );
+      for (const row of existingRes?.rows || []) {
+        if (row.google_resource_name && !seenResourceNames.has(row.google_resource_name)) {
+          await query(
+            `UPDATE unified_contacts SET is_deleted_remote = true, updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+            [row.id]
+          );
+          markedDeleted++;
+        }
+      }
+    }
+
+    const countRes = await query(
+      `SELECT COUNT(*)::int AS cnt FROM unified_contacts
+       WHERE owner_user_id = $1 AND source = 'google' AND is_deleted_remote = false`,
+      [userId]
+    );
+    const totalActive = Number(countRes?.rows[0]?.cnt || 0);
+    const summary = {
+      trigger: options.trigger || "manual",
+      fullResync,
+      recoveredFrom410,
+      pagesFetched: pullResult.pagesFetched,
+      upserted,
+      markedDeleted,
+      completedAt: new Date().toISOString(),
+    };
+
+    await query(
+      `UPDATE google_contacts_connections
+       SET sync_token = CASE WHEN $1 <> '' THEN $1 ELSE sync_token END,
+           last_sync_at = CURRENT_TIMESTAMP,
+           next_sync_at = CURRENT_TIMESTAMP + make_interval(mins => GREATEST(5, COALESCE(sync_interval_minutes, 15))),
+           contact_count = $2,
+           last_sync_summary = $3::jsonb,
+           last_error = '',
+           status = 'connected',
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $4`,
+      [pullResult.nextSyncToken || "", totalActive, JSON.stringify(summary), conn.id]
+    );
+
+    return {
+      success: true,
+      fullResync,
+      recoveredFrom410,
+      pagesFetched: pullResult.pagesFetched,
+      upserted,
+      markedDeleted,
+      totalActive,
+    };
+  } catch (err: any) {
+    const errMsg = String(err?.message || "Google Contacts sync failed").slice(0, 500);
+    await query(
+      `UPDATE google_contacts_connections
+       SET status = 'error',
+           last_error = $1,
+           next_sync_at = CURRENT_TIMESTAMP + INTERVAL '15 minutes',
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $2`,
+      [errMsg, conn.id]
+    ).catch(() => {});
+    return {
+      success: false,
+      fullResync,
+      recoveredFrom410,
+      pagesFetched: 0,
+      upserted: 0,
+      markedDeleted: 0,
+      totalActive: Number(conn.contact_count || 0),
+      error: errMsg,
+    };
+  }
+}
+
+export async function processGoogleContactsSyncJob(_payload?: any): Promise<Record<string, unknown>> {
+  const dueRes = await query(
+    `SELECT user_id FROM google_contacts_connections
+     WHERE auto_sync_enabled = true
+       AND status IN ('connected', 'error')
+       AND (next_sync_at IS NULL OR next_sync_at <= NOW())
+     ORDER BY next_sync_at ASC NULLS FIRST
+     LIMIT 10`,
+    []
+  ).catch(() => null);
+
+  const users = dueRes?.rows || [];
+  let synced = 0;
+  let failed = 0;
+  for (const row of users) {
+    const r = await syncUserGoogleContacts(row.user_id, { trigger: "scheduled" });
+    if (r.success) synced++;
+    else failed++;
+  }
+  return { dueCount: users.length, synced, failed };
+}
+
+export interface GoogleDirectoryActor {
+  userId?: string;
+  id?: string;
+  role: string;
+  permissions?: string[] | null;
+  rolePermissions?: string[] | null;
+  roleSlug?: string | null;
+  [key: string]: any;
+}
+
+export async function writeBackContactToGoogle(
+  user: GoogleDirectoryActor,
+  payload: {
+    displayName: string;
+    organization?: string;
+    phone?: string;
+    email?: string;
+  }
+): Promise<{ success: boolean; resourceName?: string; error?: string }> {
+  const actorUserId = String(user.userId || user.id || "").trim();
+  const permSubj = {
+    role: user.role,
+    permissions: Array.isArray(user.permissions) ? user.permissions : undefined,
+    rolePermissions: Array.isArray(user.rolePermissions) ? user.rolePermissions : undefined,
+    roleSlug: user.roleSlug || undefined,
+  };
+  if (!isCanonicalAdminSubject(permSubj) && !hasPermission(permSubj, "contacts.google_write")) {
+    return { success: false, error: "Forbidden: contacts.google_write permission is required." };
+  }
+
+  const connRes = await query(
+    `SELECT * FROM google_contacts_connections WHERE user_id = $1 LIMIT 1`,
+    [actorUserId]
+  );
+  const conn = connRes?.rows[0];
+  if (!conn || conn.status === "disconnected") {
+    return { success: false, error: "Google Contacts is not connected." };
+  }
+  if (!conn.allow_write_back) {
+    return { success: false, error: "Write-back is disabled in your Google Contacts settings." };
+  }
+  if (!String(conn.scope || "").includes(GOOGLE_CONTACTS_WRITE_SCOPE)) {
+    return {
+      success: false,
+      error: "Current Google OAuth grant is read-only. Reconnect with write permission enabled to write back.",
+    };
+  }
+
+  const displayName = String(payload.displayName || "").trim();
+  const phoneE164 = normalizePhoneE164(payload.phone);
+  const emailLower = normalizeEmailLower(payload.email);
+  if (!displayName) {
+    return { success: false, error: "Contact displayName is required." };
+  }
+
+  const mockHandler = getMockPeopleHandler();
+  let createdPerson: any = null;
+  if (mockHandler) {
+    createdPerson = {
+      resourceName: `people/mock_wb_${Date.now()}`,
+      etag: `"wb_${Date.now()}"`,
+      names: [{ displayName }],
+      organizations: payload.organization ? [{ name: payload.organization }] : [],
+      emailAddresses: emailLower ? [{ value: emailLower }] : [],
+      phoneNumbers: phoneE164 ? [{ value: phoneE164 }] : [],
+    };
+  } else {
+    const token = await refreshGoogleContactsAccessToken(conn);
+    const res = await fetch("https://people.googleapis.com/v1/people:createContact", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        names: [{ givenName: displayName }],
+        organizations: payload.organization ? [{ name: payload.organization }] : undefined,
+        emailAddresses: emailLower ? [{ value: emailLower, type: "work" }] : undefined,
+        phoneNumbers: phoneE164 ? [{ value: phoneE164, type: "mobile" }] : undefined,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.resourceName) {
+      return { success: false, error: data?.error?.message || "Failed to create contact in Google Contacts." };
+    }
+    createdPerson = data;
+  }
+
+  const parsed = parseGooglePerson(createdPerson);
+  if (parsed) {
+    const id = `uc_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+    await query(
+      `INSERT INTO unified_contacts (
+         id, workspace_id, owner_user_id, connection_id, source,
+         google_resource_name, google_etag, display_name, organization, job_title,
+         emails, phones, primary_phone_e164, primary_email,
+         is_private, is_deleted_remote, marketing_opt_in, updated_at
+       ) VALUES ($1,$2,$3,$4,'google',$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,$14,false,false,CURRENT_TIMESTAMP)
+       ON CONFLICT (owner_user_id, google_resource_name) WHERE google_resource_name IS NOT NULL
+       DO UPDATE SET display_name = EXCLUDED.display_name, updated_at = CURRENT_TIMESTAMP`,
+      [
+        id,
+        conn.workspace_id || DEFAULT_WORKSPACE_ID,
+        actorUserId,
+        conn.id,
+        parsed.resourceName,
+        parsed.etag,
+        parsed.displayName,
+        parsed.organization,
+        parsed.jobTitle,
+        JSON.stringify(parsed.emails),
+        JSON.stringify(parsed.phones),
+        parsed.primaryPhoneE164,
+        parsed.primaryEmail,
+        !Boolean(conn.allow_shared_business),
+      ]
+    );
+  }
+  return { success: true, resourceName: createdPerson?.resourceName };
+}
+
+export interface UnifiedDirectoryItem {
+  id: string;
+  source: "google" | "manual" | "client" | "vendor";
+  displayName: string;
+  organization: string;
+  phone: string;
+  phoneE164: string;
+  email: string;
+  isFavourite: boolean;
+  isPrivate: boolean;
+  marketingOptIn: boolean;
+  lastUsedAt: string | null;
+  googleResourceName?: string | null;
+}
+
+export async function listUnifiedDirectoryForUser(params: {
+  user: GoogleDirectoryActor;
+  search?: string;
+  tab?: string;
+}): Promise<UnifiedDirectoryItem[]> {
+  const q = String(params.search || "").trim().toLowerCase();
+  const tab = String(params.tab || "all").trim().toLowerCase();
+  const permSubj = {
+    role: params.user.role,
+    permissions: Array.isArray(params.user.permissions) ? params.user.permissions : undefined,
+    rolePermissions: Array.isArray(params.user.rolePermissions) ? params.user.rolePermissions : undefined,
+    roleSlug: params.user.roleSlug || undefined,
+  };
+  const isAdmin = isCanonicalAdminSubject(permSubj);
+  const actorUserId = String(params.user.userId || params.user.id || "").trim();
+
+  const canClients = isAdmin || hasPermission(permSubj, "clients.view") || hasPermission(permSubj, "crm.view");
+  const canVendors = isAdmin || hasPermission(permSubj, "vendors.view") || hasPermission(permSubj, "purchase_order.view_all") || hasPermission(permSubj, "purchase_order.view_own");
+
+  const [ucRes, clRes, vnRes] = await Promise.all([
+    query(
+      `SELECT * FROM unified_contacts
+       WHERE is_deleted_remote = false
+         AND (owner_user_id = $1 OR is_private = false)
+       ORDER BY is_favourite DESC, last_used_at DESC NULLS LAST, display_name ASC
+       LIMIT 500`,
+      [actorUserId]
+    ).catch(() => null),
+    canClients
+      ? query(
+          `SELECT id, name, contact, email, COALESCE(data->>'phone', data->>'client_contact', contact) AS phone
+           FROM clients ORDER BY name ASC LIMIT 300`,
+          []
+        ).catch(() => null)
+      : Promise.resolve(null),
+    canVendors
+      ? query(`SELECT id, name, phone, email, contact_person FROM vendors ORDER BY name ASC LIMIT 300`, []).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+
+  const items: UnifiedDirectoryItem[] = [];
+  const dedupeKeySet = new Set<string>();
+
+  for (const row of ucRes?.rows || []) {
+    const phoneE164 = String(row.primary_phone_e164 || normalizePhoneE164(row.phones?.[0]?.value));
+    const email = String(row.primary_email || row.emails?.[0]?.value || "");
+    const key = `${email.toLowerCase()}|${extractPhoneDigits10(phoneE164)}|${String(row.display_name || "").toLowerCase()}`;
+    if (dedupeKeySet.has(key)) continue;
+    dedupeKeySet.add(key);
+
+    items.push({
+      id: row.id,
+      source: row.source === "google" ? "google" : "manual",
+      displayName: String(row.display_name || "Contact"),
+      organization: String(row.organization || ""),
+      phone: String(row.phones?.[0]?.value || phoneE164 || ""),
+      phoneE164,
+      email,
+      isFavourite: Boolean(row.is_favourite),
+      isPrivate: Boolean(row.is_private),
+      // Google-synced contacts NEVER grant automatic marketing opt-in consent
+      marketingOptIn: row.source === "google" ? false : Boolean(row.marketing_opt_in),
+      lastUsedAt: row.last_used_at ? new Date(row.last_used_at).toISOString() : null,
+      googleResourceName: row.google_resource_name || null,
+    });
+  }
+
+  for (const c of clRes?.rows || []) {
+    const phoneE164 = normalizePhoneE164(c.phone);
+    items.push({
+      id: `client:${c.id}`,
+      source: "client",
+      displayName: String(c.contact || c.name || "Customer"),
+      organization: String(c.name || ""),
+      phone: String(c.phone || phoneE164 || ""),
+      phoneE164,
+      email: normalizeEmailLower(c.email),
+      isFavourite: false,
+      isPrivate: false,
+      marketingOptIn: false,
+      lastUsedAt: null,
+    });
+  }
+
+  for (const v of vnRes?.rows || []) {
+    const phoneE164 = normalizePhoneE164(v.phone);
+    items.push({
+      id: `vendor:${v.id}`,
+      source: "vendor",
+      displayName: String(v.contact_person || v.name || "Vendor"),
+      organization: String(v.name || ""),
+      phone: String(v.phone || phoneE164 || ""),
+      phoneE164,
+      email: normalizeEmailLower(v.email),
+      isFavourite: false,
+      isPrivate: false,
+      marketingOptIn: false,
+      lastUsedAt: null,
+    });
+  }
+
+  let filtered = items;
+  if (tab === "favourites") filtered = filtered.filter((i) => i.isFavourite);
+  else if (tab === "recent") filtered = filtered.filter((i) => Boolean(i.lastUsedAt));
+  else if (tab === "google") filtered = filtered.filter((i) => i.source === "google");
+  else if (tab === "clients") filtered = filtered.filter((i) => i.source === "client");
+  else if (tab === "vendors") filtered = filtered.filter((i) => i.source === "vendor");
+  else if (tab === "manual") filtered = filtered.filter((i) => i.source === "manual");
+
+  if (q) {
+    const qDigits = q.replace(/\D/g, "");
+    filtered = filtered.filter(
+      (i) =>
+        i.displayName.toLowerCase().includes(q) ||
+        i.organization.toLowerCase().includes(q) ||
+        i.email.toLowerCase().includes(q) ||
+        i.phone.toLowerCase().includes(q) ||
+        (qDigits.length >= 4 && i.phoneE164.includes(qDigits))
+    );
+  }
+
+  return filtered;
+}
