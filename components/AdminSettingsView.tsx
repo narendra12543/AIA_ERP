@@ -53,6 +53,7 @@ interface AdminSettingsViewProps {
   onOpenAuditLogs: () => void;
   oauthFeedback?: { status: string; message: string } | null;
   onClearOAuthFeedback?: () => void;
+  initialSection?: AdminSectionId;
   recoveredAdminPayload?: any;
   onAdminRecoveryChange?: (payload: any | null) => void;
   onClearRecoveredAdmin?: () => void;
@@ -83,6 +84,7 @@ export default function AdminSettingsView({
   onOpenAuditLogs,
   oauthFeedback,
   onClearOAuthFeedback,
+  initialSection,
   recoveredAdminPayload,
   onAdminRecoveryChange,
   onClearRecoveredAdmin,
@@ -101,8 +103,16 @@ export default function AdminSettingsView({
   );
   const canReadSettingsApi = hasPermission(currentUser, "security.manage");
   const [activeSection, setActiveSection] = useState<AdminSectionId>(
-    authorizedSections[0] || "smtp"
+    initialSection && authorizedSections.includes(initialSection)
+      ? initialSection
+      : authorizedSections[0] || "smtp"
   );
+
+  useEffect(() => {
+    if (initialSection && authorizedSections.includes(initialSection)) {
+      setActiveSection(initialSection);
+    }
+  }, [initialSection, authorizedSections]);
 
   useEffect(() => {
     if (authorizedSections.length > 0 && !authorizedSections.includes(activeSection)) {

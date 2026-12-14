@@ -2,7 +2,16 @@ import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { authenticateRequest, logAudit, verifyStepUpAuthorization } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
-import { resolveTrustedRequestOrigin } from "@/lib/app-origin";
+import { isTrustedAppOrigin, resolveTrustedRequestOrigin } from "@/lib/app-origin";
+import {
+  attachGoogleOAuthContextCookie,
+  clearGoogleOAuthContextCookie,
+  consumeGoogleOAuthTransactionOnCallback,
+  createGoogleOAuthTransaction,
+  GOOGLE_OAUTH_COOKIE_PATH,
+  GOOGLE_ORGANIZER_CTX_COOKIE,
+  shouldUseSecureOAuthCookie,
+} from "@/lib/google-oauth-tx";
 import {
   buildGoogleOAuthUrl,
   createPkcePair,
@@ -20,6 +29,21 @@ const isProduction = process.env.NODE_ENV === "production";
 
 export const dynamic = "force-dynamic";
 
+function redirectOrganizerOAuth(origin: string, pathAndQuery: string, req: NextRequest) {
+  const res = NextResponse.redirect(`${origin}${pathAndQuery}`);
+  clearGoogleOAuthContextCookie(
+    res,
+    GOOGLE_ORGANIZER_CTX_COOKIE,
+    GOOGLE_OAUTH_COOKIE_PATH.google_organizer,
+    req
+  );
+  const secure = shouldUseSecureOAuthCookie(req);
+  res.cookies.set("aven_gcal_state", "", { httpOnly: true, secure, sameSite: "lax", path: "/", maxAge: 0 });
+  res.cookies.set("aven_gcal_actor", "", { httpOnly: true, secure, sameSite: "lax", path: "/", maxAge: 0 });
+  res.cookies.set("aven_gcal_meta", "", { httpOnly: true, secure, sameSite: "lax", path: "/", maxAge: 0 });
+  return res;
+}
+
 export async function GET(req: NextRequest) {
   const action = (req.nextUrl.searchParams.get("action") || "status").toLowerCase();
 
@@ -31,44 +55,72 @@ export async function GET(req: NextRequest) {
     const origin = resolveTrustedRequestOrigin(req.nextUrl.origin);
 
     if (oauthErr) {
-      return NextResponse.redirect(`${origin}/?google_oauth=error&msg=${encodeURIComponent(oauthErr)}`);
+      return redirectOrganizerOAuth(
+        origin,
+        `/?google_oauth=error&msg=${encodeURIComponent(oauthErr.slice(0, 140))}`,
+        req
+      );
     }
 
-    const expectedState = req.cookies.get("aven_gcal_state")?.value || "";
-    const actorEmail = req.cookies.get("aven_gcal_actor")?.value || "admin";
-    const metaRaw = req.cookies.get("aven_gcal_meta")?.value || "";
-    let meta: { codeVerifier?: string; redirectUri?: string } = {};
-    try {
-      if (metaRaw) meta = JSON.parse(metaRaw);
-    } catch {}
+    if (!state) {
+      return redirectOrganizerOAuth(origin, "/?google_oauth=error&code=invalid_state&msg=invalid_state", req);
+    }
 
-    if (!state || !expectedState || state !== expectedState || !code) {
-      return NextResponse.redirect(`${origin}/?google_oauth=error&msg=invalid_state`);
+    if (!code) {
+      return redirectOrganizerOAuth(origin, "/?google_oauth=error&code=missing_code&msg=missing_code", req);
+    }
+
+    const tx = await consumeGoogleOAuthTransactionOnCallback({
+      req,
+      provider: "google_organizer",
+      cookieName: GOOGLE_ORGANIZER_CTX_COOKIE,
+      expectedPathname: GOOGLE_OAUTH_COOKIE_PATH.google_organizer,
+      state,
+      code,
+    });
+    if (!("session" in tx)) {
+      return redirectOrganizerOAuth(
+        tx.appOrigin,
+        `/?google_oauth=error&code=${encodeURIComponent(tx.errorCode)}&msg=${encodeURIComponent(tx.errorMessage.slice(0, 140))}`,
+        req
+      );
+    }
+
+    const canAdminCallback =
+      hasPermission(tx.session, "calendar.google_admin") ||
+      hasPermission(tx.session, "security.manage");
+    if (!canAdminCallback) {
+      return redirectOrganizerOAuth(
+        tx.appOrigin,
+        `/?google_oauth=error&code=forbidden&msg=${encodeURIComponent("Google Calendar & Meet organizer permission is no longer granted.")}`,
+        req
+      );
     }
 
     try {
-      const env = getGoogleOAuthEnvConfig(origin);
-      const effectiveRedirectUri = meta.redirectUri || env.redirectUri;
       await exchangeGoogleAuthCode({
         code,
-        redirectUri: effectiveRedirectUri,
-        connectedByEmail: actorEmail,
-        codeVerifier: meta.codeVerifier,
+        redirectUri: tx.redirectUri,
+        connectedByEmail: tx.session.email,
+        codeVerifier: tx.codeVerifier,
       });
-      await logAudit(null, "GOOGLE_ORGANIZER_CONNECTED", { actorEmail }, { module: "calendar", outcome: "SUCCESS" });
-      const resp = NextResponse.redirect(`${origin}/?google_oauth=connected`);
-      resp.cookies.delete("aven_gcal_state");
-      resp.cookies.delete("aven_gcal_actor");
-      resp.cookies.delete("aven_gcal_meta");
-      return resp;
-    } catch (err: any) {
-      const resp = NextResponse.redirect(
-        `${origin}/?google_oauth=error&msg=${encodeURIComponent(String(err?.message || "oauth_failed").slice(0, 140))}`
+      await logAudit(
+        tx.session.userId,
+        "GOOGLE_ORGANIZER_CONNECTED",
+        { actorEmail: tx.session.email },
+        { module: "calendar", outcome: "SUCCESS" }
       );
-      resp.cookies.delete("aven_gcal_state");
-      resp.cookies.delete("aven_gcal_actor");
-      resp.cookies.delete("aven_gcal_meta");
-      return resp;
+      return redirectOrganizerOAuth(tx.appOrigin, "/?google_oauth=connected", req);
+    } catch (err: any) {
+      const safeMsg =
+        err instanceof GoogleOAuthConfigError
+          ? err.message
+          : "Google organizer token exchange failed. Please try connecting again.";
+      return redirectOrganizerOAuth(
+        tx.appOrigin,
+        `/?google_oauth=error&code=oauth_failed&msg=${encodeURIComponent(safeMsg.slice(0, 140))}`,
+        req
+      );
     }
   }
 
@@ -157,6 +209,15 @@ export async function POST(req: NextRequest) {
   const action = String(body.action || "").toLowerCase();
 
   if (action === "start_oauth") {
+    if ((auth.user as any).coreExpired || auth.user.mustChangePassword || auth.user.onboardingRequired) {
+      return NextResponse.json(
+        { error: "Active core ERP session and completed security setup required before linking Google Organizer.", code: "RESTRICTED_SESSION" },
+        { status: 403 }
+      );
+    }
+    if (!isTrustedAppOrigin(req.nextUrl.origin)) {
+      return NextResponse.json({ error: "Untrusted application origin for Google OAuth." }, { status: 403 });
+    }
     try {
       const envCfg = getGoogleOAuthEnvConfig(req.nextUrl.origin);
       if (!envCfg.configured) {
@@ -168,41 +229,42 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
-      const state = crypto.randomBytes(24).toString("hex");
+      const appOrigin = resolveTrustedRequestOrigin(req.nextUrl.origin);
+      const state = crypto.randomBytes(32).toString("hex");
       const pkce = createPkcePair();
+      const txMeta = await createGoogleOAuthTransaction({
+        provider: "google_organizer",
+        userId: auth.user.userId,
+        sessionId: auth.user.id,
+        state,
+        codeVerifier: pkce.codeVerifier,
+        redirectUri: envCfg.redirectUri,
+      });
       const url = buildGoogleOAuthUrl({
         state,
         redirectUri: envCfg.redirectUri,
-        loginHint: typeof body.loginHint === "string" ? body.loginHint.trim() : undefined,
+        loginHint: typeof body.loginHint === "string" ? body.loginHint.trim() : auth.user.email,
         codeChallenge: pkce.codeChallenge,
         includeMeetScopes: body.includeMeetScopes !== false,
       });
       const res = NextResponse.json({ authUrl: url, redirectUri: envCfg.redirectUri });
-      res.cookies.set("aven_gcal_state", state, {
-        httpOnly: true,
-        secure: isProduction,
-        sameSite: "lax",
-        path: "/",
-        maxAge: 600,
+      attachGoogleOAuthContextCookie(res, {
+        req,
+        cookieName: GOOGLE_ORGANIZER_CTX_COOKIE,
+        cookiePath: GOOGLE_OAUTH_COOKIE_PATH.google_organizer,
+        provider: "google_organizer",
+        state,
+        sessionId: auth.user.id,
+        sessionToken: auth.user.token,
+        userId: auth.user.userId,
+        appOrigin,
+        redirectUri: envCfg.redirectUri,
+        expiresAtMs: txMeta.expiresAtMs,
       });
-      res.cookies.set("aven_gcal_actor", auth.user.email, {
-        httpOnly: true,
-        secure: isProduction,
-        sameSite: "lax",
-        path: "/",
-        maxAge: 600,
-      });
-      res.cookies.set(
-        "aven_gcal_meta",
-        JSON.stringify({ codeVerifier: pkce.codeVerifier, redirectUri: envCfg.redirectUri }),
-        {
-          httpOnly: true,
-          secure: isProduction,
-          sameSite: "lax",
-          path: "/",
-          maxAge: 600,
-        }
-      );
+      const secure = shouldUseSecureOAuthCookie(req);
+      res.cookies.set("aven_gcal_state", "", { httpOnly: true, secure, sameSite: "lax", path: "/", maxAge: 0 });
+      res.cookies.set("aven_gcal_actor", "", { httpOnly: true, secure, sameSite: "lax", path: "/", maxAge: 0 });
+      res.cookies.set("aven_gcal_meta", "", { httpOnly: true, secure, sameSite: "lax", path: "/", maxAge: 0 });
       return res;
     } catch (err: any) {
       const status = err instanceof GoogleOAuthConfigError ? 400 : 500;

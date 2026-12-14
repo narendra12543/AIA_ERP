@@ -91,6 +91,7 @@ import {
   hasPermission,
   normalizeRole,
   resolveRoleWorkspaceLabel,
+  type AdminSectionId,
 } from "../lib/permissions";
 import { resolveAuthorizedNavItems } from "../lib/navigation-registry";
 import { initialData } from "../lib/mock-data";
@@ -199,6 +200,7 @@ export default function Home() {
   });
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState<boolean>(false);
   const [personalSettingsSection, setPersonalSettingsSection] = useState<PersonalSettingsSection>("profile");
+  const [adminInitialSection, setAdminInitialSection] = useState<AdminSectionId | undefined>(undefined);
   const [helpSection, setHelpSection] = useState<"all" | "connect" | "mail" | "campaigns" | "security">("all");
   const [isUserModalOpen, setIsUserModalOpen] = useState(false);
   const [isAuditLogsOpen, setIsAuditLogsOpen] = useState(false);
@@ -854,15 +856,36 @@ export default function Home() {
       // Clear legacy localStorage user token so new tabs cannot bypass login
       localStorage.removeItem("aven_current_user");
 
-      // Capture Zoho OAuth callback feedback parameters if redirected back from Zoho
+      // Capture OAuth callback feedback parameters (Zoho Mail, Google Contacts, Google Calendar/Meet Organizer)
       let hadMailOauth = false;
+      let gContactsStatus = "";
+      let gContactsMsg = "";
+      let googleOrganizerStatus = "";
+      let googleOrganizerMsg = "";
       try {
         const sp = new URLSearchParams(window.location.search);
         const mailOauth = sp.get("mail_oauth");
         const mailMsg = sp.get("mail_msg");
+        const gcontacts = sp.get("gcontacts");
+        const googleOauth = sp.get("google_oauth");
+        const oauthMsg = sp.get("msg") || "";
+        let shouldCleanUrl = false;
         if (mailOauth && mailMsg) {
           hadMailOauth = true;
           setMailOauthFeedback({ status: mailOauth, message: mailMsg });
+          shouldCleanUrl = true;
+        }
+        if (gcontacts) {
+          gContactsStatus = gcontacts;
+          gContactsMsg = oauthMsg;
+          shouldCleanUrl = true;
+        }
+        if (googleOauth) {
+          googleOrganizerStatus = googleOauth;
+          googleOrganizerMsg = oauthMsg;
+          shouldCleanUrl = true;
+        }
+        if (shouldCleanUrl) {
           window.history.replaceState({}, "", window.location.pathname);
         }
       } catch {}
@@ -892,18 +915,51 @@ export default function Home() {
                   setSessionExpiresAt(serverExpiresMs);
                   const left = Math.max(0, Math.floor((serverExpiresMs - Date.now()) / 1000));
                   setSessionSecondsLeft(left);
+                  if (gContactsStatus === "connected") {
+                    notify.success("Google Contacts connected and synchronized.", {
+                      dedupeKey: "gcontacts_oauth_connected",
+                    });
+                  } else if (gContactsStatus) {
+                    notify.error(
+                      gContactsMsg || "Google Contacts authorization failed. Please try connecting again.",
+                      { dedupeKey: "gcontacts_oauth_error" }
+                    );
+                  }
+                  if (googleOrganizerStatus === "connected") {
+                    notify.success("Google Calendar & Meet organizer connected.", {
+                      dedupeKey: "google_organizer_oauth_connected",
+                    });
+                  } else if (googleOrganizerStatus) {
+                    notify.error(
+                      googleOrganizerMsg || "Google Organizer authorization failed. Please try again.",
+                      { dedupeKey: "google_organizer_oauth_error" }
+                    );
+                  }
                   if (!data.mustChangePassword && !needsOnb) {
-                    const canAdminRestored = hadMailOauth && canAccessAdminWorkspace(data.user);
-                    const initialRestoredView = canAdminRestored
+                    const canAdminOauth =
+                      (hadMailOauth || Boolean(googleOrganizerStatus)) && canAccessAdminWorkspace(data.user);
+                    const openPersonalIntegrations =
+                      Boolean(gContactsStatus) && canAccessPersonalSettings(data.user);
+                    if (googleOrganizerStatus && canAccessAdminWorkspace(data.user)) {
+                      setAdminInitialSection("integrations");
+                    }
+                    if (openPersonalIntegrations) {
+                      setPersonalSettingsSection("integrations");
+                    }
+                    const initialRestoredView = canAdminOauth
                       ? "settings"
+                      : openPersonalIntegrations
+                      ? "personal_settings"
                       : canAccessErpView(data.user, currentView)
                       ? currentView
                       : defaultViewForRole(data.user);
                     if (left > 0) {
                       loadPersistentData(tabSession.token, data.user, initialRestoredView);
                     }
-                    if (canAdminRestored) {
+                    if (canAdminOauth) {
                       setCurrentView("settings");
+                    } else if (openPersonalIntegrations) {
+                      setCurrentView("personal_settings");
                     } else if (!canAccessErpView(data.user, currentView)) {
                       setCurrentView(initialRestoredView);
                     }
@@ -911,6 +967,16 @@ export default function Home() {
                 } else {
                   sessionStorage.removeItem("aven_tab_session");
                   setCurrentUser(null);
+                  if (gContactsStatus && gContactsStatus !== "connected") {
+                    notify.error(gContactsMsg || "Please sign in to connect Google Contacts.", {
+                      dedupeKey: "gcontacts_oauth_login_needed",
+                    });
+                  }
+                  if (googleOrganizerStatus && googleOrganizerStatus !== "connected") {
+                    notify.error(googleOrganizerMsg || "Please sign in to connect Google Organizer.", {
+                      dedupeKey: "google_organizer_oauth_login_needed",
+                    });
+                  }
                 }
               })
               .catch(() => {
@@ -927,6 +993,16 @@ export default function Home() {
         } catch (e) {
           sessionStorage.removeItem("aven_tab_session");
         }
+      }
+
+      if (gContactsStatus && gContactsStatus !== "connected") {
+        notify.error(gContactsMsg || "Please sign in to connect Google Contacts.", {
+          dedupeKey: "gcontacts_oauth_unauth",
+        });
+      } else if (googleOrganizerStatus && googleOrganizerStatus !== "connected") {
+        notify.error(googleOrganizerMsg || "Please sign in to connect Google Organizer.", {
+          dedupeKey: "google_organizer_oauth_unauth",
+        });
       }
 
       // Genuinely New Tab: No active tab session, prompt login
@@ -3038,6 +3114,7 @@ export default function Home() {
                 onOpenAuditLogs={() => setIsAuditLogsOpen(true)}
                 oauthFeedback={mailOauthFeedback}
                 onClearOAuthFeedback={() => setMailOauthFeedback(null)}
+                initialSection={adminInitialSection}
               />
             </div>
           ) : effectiveView === "personal_settings" && canOpenPersonalSettings ? (
