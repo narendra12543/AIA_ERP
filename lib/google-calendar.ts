@@ -1,19 +1,51 @@
 import crypto from "crypto";
 import { query } from "./db";
 import { decryptSecret, encryptSecret } from "./crypto";
-import { isTrustedAppOrigin, isTrustedOAuthRedirectUri, resolveTrustedRequestOrigin } from "./app-origin";
+import { isTrustedAppOrigin, isTrustedOAuthCallbackUrl, resolveTrustedRequestOrigin } from "./app-origin";
 import { writeSettingJson } from "./settings-store";
 
+export const GOOGLE_CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.events";
+export const GOOGLE_MEET_CREATE_SCOPE = "https://www.googleapis.com/auth/meetings.space.created";
+export const GOOGLE_MEET_READ_SCOPE = "https://www.googleapis.com/auth/meetings.space.readonly";
+
 export const GOOGLE_CALENDAR_SCOPES = [
-  "https://www.googleapis.com/auth/calendar.events",
+  GOOGLE_CALENDAR_SCOPE,
+  GOOGLE_MEET_CREATE_SCOPE,
+  GOOGLE_MEET_READ_SCOPE,
   "openid",
   "email",
 ] as const;
+
+export class GoogleOAuthConfigError extends Error {
+  readonly code: string;
+  constructor(message: string, code = "OAUTH_CONFIG_ERROR") {
+    super(message);
+    this.name = "GoogleOAuthConfigError";
+    this.code = code;
+  }
+}
+
+export function createPkcePair(): { codeVerifier: string; codeChallenge: string } {
+  const codeVerifier = crypto.randomBytes(32).toString("base64url");
+  const codeChallenge = crypto.createHash("sha256").update(codeVerifier).digest("base64url");
+  return { codeVerifier, codeChallenge };
+}
+
+export function getGoogleClientCredentials() {
+  const clientId = (process.env.GOOGLE_CLIENT_ID || "").trim();
+  const clientSecret = (process.env.GOOGLE_CLIENT_SECRET || "").trim();
+  return {
+    configured: Boolean(clientId && clientSecret),
+    clientId,
+    clientSecret,
+  };
+}
 
 export interface StoredGoogleOrganizerConfig {
   connected: boolean;
   organizerEmail: string;
   calendarId: string;
+  scope?: string;
   refreshTokenEnc: string;
   accessTokenEnc?: string;
   accessExpiresAt?: string | null;
@@ -24,25 +56,28 @@ export interface StoredGoogleOrganizerConfig {
 }
 
 export function getGoogleOAuthEnvConfig(requestOrigin?: string | null) {
-  const clientId = (process.env.GOOGLE_CLIENT_ID || "").trim();
-  const clientSecret = (process.env.GOOGLE_CLIENT_SECRET || "").trim();
+  const creds = getGoogleClientCredentials();
   const appUrl = resolveTrustedRequestOrigin(requestOrigin);
   const envRedirect = (process.env.GOOGLE_REDIRECT_URI || "").trim();
 
+  if (envRedirect && !isTrustedOAuthCallbackUrl(envRedirect, "/api/integrations/google")) {
+    throw new GoogleOAuthConfigError(
+      "GOOGLE_REDIRECT_URI is not allowlisted. Expected https://aven360.avenautomation.in/api/integrations/google?action=callback",
+      "UNTRUSTED_GOOGLE_REDIRECT_URI"
+    );
+  }
+
   let redirectUri = `${appUrl}/api/integrations/google?action=callback`;
-  if (requestOrigin && isTrustedAppOrigin(requestOrigin)) {
+  if (requestOrigin && isTrustedAppOrigin(requestOrigin) && (!process.env.VERCEL || !envRedirect)) {
     redirectUri = `${appUrl}/api/integrations/google?action=callback`;
   } else if (envRedirect) {
-    if (!isTrustedOAuthRedirectUri(envRedirect)) {
-      throw new Error("Blocked non-allowlisted GOOGLE_REDIRECT_URI.");
-    }
     redirectUri = envRedirect;
   }
 
   return {
-    configured: Boolean(clientId && clientSecret),
-    clientId,
-    clientSecret,
+    configured: creds.configured,
+    clientId: creds.clientId,
+    clientSecret: creds.clientSecret,
     redirectUri,
   };
 }
@@ -52,7 +87,10 @@ export async function getStoredGoogleConfig(): Promise<StoredGoogleOrganizerConf
     const res = await query(`SELECT value FROM system_settings WHERE key = 'google_organizer_oauth' LIMIT 1`, []);
     const raw = res?.rows[0]?.value;
     if (!raw) return null;
-    return JSON.parse(raw) as StoredGoogleOrganizerConfig;
+    if (typeof raw === "string") {
+      return JSON.parse(raw) as StoredGoogleOrganizerConfig;
+    }
+    return raw as StoredGoogleOrganizerConfig;
   } catch {
     return null;
   }
@@ -62,19 +100,39 @@ export function buildGoogleOAuthUrl(params: {
   state: string;
   redirectUri: string;
   loginHint?: string;
+  codeChallenge?: string;
+  includeMeetScopes?: boolean;
 }): string {
-  const env = getGoogleOAuthEnvConfig();
-  if (!env.configured) {
-    throw new Error("GOOGLE_OAUTH_NOT_CONFIGURED");
+  const creds = getGoogleClientCredentials();
+  if (!creds.configured) {
+    throw new GoogleOAuthConfigError(
+      "Google OAuth credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET) are not configured on the server.",
+      "GOOGLE_OAUTH_NOT_CONFIGURED"
+    );
   }
+  if (!isTrustedOAuthCallbackUrl(params.redirectUri, "/api/integrations/google")) {
+    throw new GoogleOAuthConfigError(
+      "Untrusted Google Calendar OAuth redirect URI.",
+      "UNTRUSTED_GOOGLE_REDIRECT_URI"
+    );
+  }
+  const scopes =
+    params.includeMeetScopes === false
+      ? [GOOGLE_CALENDAR_SCOPE, "openid", "email"]
+      : [...GOOGLE_CALENDAR_SCOPES];
   const u = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-  u.searchParams.set("client_id", env.clientId);
-  u.searchParams.set("redirect_uri", params.redirectUri || env.redirectUri);
+  u.searchParams.set("client_id", creds.clientId);
+  u.searchParams.set("redirect_uri", params.redirectUri);
   u.searchParams.set("response_type", "code");
-  u.searchParams.set("scope", GOOGLE_CALENDAR_SCOPES.join(" "));
+  u.searchParams.set("scope", scopes.join(" "));
   u.searchParams.set("access_type", "offline");
   u.searchParams.set("prompt", "consent");
+  u.searchParams.set("include_granted_scopes", "true");
   u.searchParams.set("state", params.state);
+  if (params.codeChallenge) {
+    u.searchParams.set("code_challenge", params.codeChallenge);
+    u.searchParams.set("code_challenge_method", "S256");
+  }
   if (params.loginHint) {
     u.searchParams.set("login_hint", params.loginHint);
   }
@@ -85,20 +143,37 @@ export async function exchangeGoogleAuthCode(params: {
   code: string;
   redirectUri: string;
   connectedByEmail: string;
+  codeVerifier?: string;
 }): Promise<StoredGoogleOrganizerConfig> {
-  const env = getGoogleOAuthEnvConfig();
-  if (!env.configured) throw new Error("GOOGLE_OAUTH_NOT_CONFIGURED");
+  const creds = getGoogleClientCredentials();
+  if (!creds.configured) {
+    throw new GoogleOAuthConfigError(
+      "Google OAuth credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET) are not configured.",
+      "GOOGLE_OAUTH_NOT_CONFIGURED"
+    );
+  }
+  if (!isTrustedOAuthCallbackUrl(params.redirectUri, "/api/integrations/google")) {
+    throw new GoogleOAuthConfigError(
+      "Untrusted Google Calendar OAuth redirect URI.",
+      "UNTRUSTED_GOOGLE_REDIRECT_URI"
+    );
+  }
+
+  const formParams = new URLSearchParams({
+    code: params.code,
+    client_id: creds.clientId,
+    client_secret: creds.clientSecret,
+    redirect_uri: params.redirectUri,
+    grant_type: "authorization_code",
+  });
+  if (params.codeVerifier) {
+    formParams.set("code_verifier", params.codeVerifier);
+  }
 
   const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      code: params.code,
-      client_id: env.clientId,
-      client_secret: env.clientSecret,
-      redirect_uri: params.redirectUri,
-      grant_type: "authorization_code",
-    }),
+    body: formParams,
     signal: AbortSignal.timeout(12000),
   });
   const tokJson = await tokenRes.json().catch(() => null);
@@ -125,10 +200,12 @@ export async function exchangeGoogleAuthCode(params: {
     throw new Error("Google did not issue a refresh token. Ensure consent prompt is granted.");
   }
 
+  const grantedScope = String(tokJson.scope || existing?.scope || GOOGLE_CALENDAR_SCOPES.join(" "));
   const nextCfg: StoredGoogleOrganizerConfig = {
     connected: true,
     organizerEmail: organizerEmail || existing?.organizerEmail || "organizer",
     calendarId: "primary",
+    scope: grantedScope,
     refreshTokenEnc,
     accessTokenEnc: encryptSecret(tokJson.access_token),
     accessExpiresAt: new Date(Date.now() + Math.max(60, Number(tokJson.expires_in || 3600) - 60) * 1000).toISOString(),
@@ -140,7 +217,7 @@ export async function exchangeGoogleAuthCode(params: {
   return nextCfg;
 }
 
-async function getValidGoogleAccessToken(updatedBy: string): Promise<string> {
+export async function getValidGoogleAccessToken(updatedBy: string): Promise<string> {
   const cfg = await getStoredGoogleConfig();
   if (!cfg?.connected || !cfg.refreshTokenEnc) {
     throw new Error("GOOGLE_ORGANIZER_DISCONNECTED");
@@ -154,8 +231,8 @@ async function getValidGoogleAccessToken(updatedBy: string): Promise<string> {
     }
   }
 
-  const env = getGoogleOAuthEnvConfig();
-  if (!env.configured) throw new Error("GOOGLE_OAUTH_NOT_CONFIGURED");
+  const creds = getGoogleClientCredentials();
+  if (!creds.configured) throw new Error("GOOGLE_OAUTH_NOT_CONFIGURED");
   const refreshToken = decryptSecret(cfg.refreshTokenEnc);
   if (!refreshToken) throw new Error("GOOGLE_REFRESH_TOKEN_UNREADABLE");
 
@@ -163,8 +240,8 @@ async function getValidGoogleAccessToken(updatedBy: string): Promise<string> {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
-      client_id: env.clientId,
-      client_secret: env.clientSecret,
+      client_id: creds.clientId,
+      client_secret: creds.clientSecret,
       refresh_token: refreshToken,
       grant_type: "refresh_token",
     }),
@@ -326,13 +403,38 @@ export async function syncMeetingWithGoogleCalendar(params: {
       body: JSON.stringify(bodyPayload),
       signal: AbortSignal.timeout(12000),
     });
-    const ev = await res.json().catch(() => null);
+    let ev = await res.json().catch(() => null);
     if (!res.ok || !ev?.id) {
       return {
         synced: false,
         status: "sync_failed",
         error: String(ev?.error?.message || `Google Calendar API HTTP ${res.status}`).slice(0, 250),
       };
+    }
+
+    // Handle asynchronous Google Meet conference provisioning when Google returns statusCode === 'pending'
+    const wantsConference = params.meeting.meetingType !== "physical";
+    if (
+      wantsConference &&
+      ev?.conferenceData?.createRequest?.status?.statusCode === "pending" &&
+      !ev.hangoutLink
+    ) {
+      for (const delayMs of [600, 1000]) {
+        await new Promise((r) => setTimeout(r, delayMs));
+        const pollRes = await fetch(
+          `https://www.googleapis.com/calendar/v3/calendars/${calId}/events/${encodeURIComponent(ev.id)}?conferenceDataVersion=1`,
+          {
+            headers: { Authorization: `Bearer ${accessToken}` },
+            signal: AbortSignal.timeout(6000),
+          }
+        ).catch(() => null);
+        if (pollRes?.ok) {
+          const polled = await pollRes.json().catch(() => null);
+          if (polled?.id) ev = polled;
+          const st = ev?.conferenceData?.createRequest?.status?.statusCode;
+          if (st && st !== "pending") break;
+        }
+      }
     }
 
     const meetEntry = Array.isArray(ev?.conferenceData?.entryPoints)
@@ -351,6 +453,95 @@ export async function syncMeetingWithGoogleCalendar(params: {
       synced: false,
       status: "sync_failed",
       error: String(err?.message || "Google sync unavailable").slice(0, 250),
+    };
+  }
+}
+
+export async function listUpcomingGoogleCalendarEvents(params: {
+  actorEmail: string;
+  timeMin?: string;
+  timeMax?: string;
+  maxResults?: number;
+}): Promise<{
+  synced: boolean;
+  events: Array<{
+    googleEventId: string;
+    title: string;
+    description: string;
+    location: string;
+    startAt: string;
+    endAt: string;
+    timezone: string;
+    status: string;
+    meetLink: string;
+    googleConferenceId: string;
+    attendeeEmails: string[];
+    organizerEmail: string;
+  }>;
+  error?: string;
+}> {
+  if (process.env.GOOGLE_MOCK_MODE === "true" && process.env.VERCEL_ENV !== "production") {
+    return { synced: true, events: [] };
+  }
+  const cfg = await getStoredGoogleConfig();
+  if (!cfg?.connected) {
+    return { synced: false, events: [], error: "Google Organizer is not connected." };
+  }
+  try {
+    const accessToken = await getValidGoogleAccessToken(params.actorEmail);
+    const calId = encodeURIComponent(cfg.calendarId || "primary");
+    const u = new URL(`https://www.googleapis.com/calendar/v3/calendars/${calId}/events`);
+    u.searchParams.set("singleEvents", "true");
+    u.searchParams.set("orderBy", "startTime");
+    u.searchParams.set("maxResults", String(Math.min(50, Math.max(5, params.maxResults ?? 25))));
+    u.searchParams.set("timeMin", params.timeMin || new Date(Date.now() - 24 * 3600 * 1000).toISOString());
+    if (params.timeMax) u.searchParams.set("timeMax", params.timeMax);
+
+    const res = await fetch(u.toString(), {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(10000),
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok) {
+      return {
+        synced: false,
+        events: [],
+        error: String(json?.error?.message || `Google Calendar events HTTP ${res.status}`).slice(0, 250),
+      };
+    }
+
+    const mapped = (Array.isArray(json?.items) ? json.items : [])
+      .filter((it: any) => it?.id && (it?.start?.dateTime || it?.start?.date))
+      .map((it: any) => {
+        const startAt = String(it.start?.dateTime || `${it.start?.date}T09:00:00+05:30`);
+        const endAt = String(it.end?.dateTime || `${it.end?.date}T10:00:00+05:30`);
+        const meetEntry = Array.isArray(it?.conferenceData?.entryPoints)
+          ? it.conferenceData.entryPoints.find((e: any) => e.entryPointType === "video")
+          : null;
+        return {
+          googleEventId: String(it.id),
+          title: String(it.summary || "Google Calendar Event"),
+          description: String(it.description || ""),
+          location: String(it.location || ""),
+          startAt,
+          endAt,
+          timezone: String(it.start?.timeZone || "Asia/Kolkata"),
+          status: it.status === "cancelled" ? "cancelled" : "scheduled",
+          meetLink: String(meetEntry?.uri || it.hangoutLink || ""),
+          googleConferenceId: String(it?.conferenceData?.conferenceId || ""),
+          attendeeEmails: Array.isArray(it.attendees)
+            ? it.attendees.map((a: any) => String(a?.email || "").trim().toLowerCase()).filter(Boolean)
+            : [],
+          organizerEmail: String(it.organizer?.email || cfg.organizerEmail || ""),
+        };
+      });
+
+    return { synced: true, events: mapped };
+  } catch (err: any) {
+    return {
+      synced: false,
+      events: [],
+      error: String(err?.message || "Could not fetch Google Calendar events").slice(0, 250),
     };
   }
 }

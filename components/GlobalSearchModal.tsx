@@ -21,6 +21,9 @@ interface GlobalSearchModalProps {
   isDark?: boolean;
   authorizedNavItems: NavRegistryItem[];
   onNavigateView: (view: NavigableAppView, recordContext?: { entityType?: string; id?: string; refNo?: string }) => void;
+  currentViewLabel?: string;
+  workspaceFilterTerm?: string;
+  onWorkspaceFilterChange?: (val: string) => void;
 }
 
 const ENTITY_FILTER_TABS = [
@@ -42,6 +45,9 @@ export default function GlobalSearchModal({
   isDark = false,
   authorizedNavItems,
   onNavigateView,
+  currentViewLabel,
+  workspaceFilterTerm = "",
+  onWorkspaceFilterChange,
 }: GlobalSearchModalProps) {
   const [queryText, setQueryText] = useState("");
   const [entityFilter, setEntityFilter] = useState("ALL");
@@ -55,6 +61,9 @@ export default function GlobalSearchModal({
 
   useEffect(() => {
     if (isOpen) {
+      if (workspaceFilterTerm && !queryText) {
+        setQueryText(workspaceFilterTerm);
+      }
       setTimeout(() => inputRef.current?.focus(), 40);
       setSelectedIndex(0);
     } else {
@@ -64,7 +73,7 @@ export default function GlobalSearchModal({
       setHasMore(false);
       setOffset(0);
     }
-  }, [isOpen]);
+  }, [isOpen, workspaceFilterTerm]);
 
   const matchingModules = useMemo(() => {
     const q = queryText.trim().toLowerCase();
@@ -249,11 +258,56 @@ export default function GlobalSearchModal({
         </div>
 
         <div className="flex-1 overflow-y-auto p-3 space-y-4">
+          {onWorkspaceFilterChange && (queryText.trim() || workspaceFilterTerm.trim()) && (
+            <div
+              className={`flex items-center justify-between gap-2 px-3 py-2 rounded-[10px] border text-[12px] ${
+                isDark ? "border-white/15 bg-white/[0.04]" : "border-black/10 bg-black/[0.03]"
+              }`}
+            >
+              <span className="truncate opacity-80">
+                Current workspace ({currentViewLabel || "View"}):{" "}
+                <strong className="opacity-100">
+                  {queryText.trim() ? `Filter "${queryText.trim()}"` : "Clear active filter"}
+                </strong>
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {workspaceFilterTerm.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onWorkspaceFilterChange("");
+                      setQueryText("");
+                    }}
+                    className={`h-7 px-2.5 rounded-[7px] border text-[11px] font-medium cursor-pointer ${
+                      isDark ? "border-white/15 hover:bg-white/10" : "border-black/15 hover:bg-black/5"
+                    }`}
+                  >
+                    Clear
+                  </button>
+                )}
+                {queryText.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onWorkspaceFilterChange(queryText.trim());
+                      onClose();
+                    }}
+                    className={`h-7 px-2.5 rounded-[7px] text-[11px] font-medium cursor-pointer ${
+                      isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"
+                    }`}
+                  >
+                    Filter Records
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {matchingModules.length > 0 && (
             <div>
               <div className="flex items-center gap-1.5 px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] opacity-55">
                 <Compass className="w-3 h-3" />
-                Authorized Workspaces
+                Workspaces &amp; Modules
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                 {matchingModules.map((mod, idx) => {

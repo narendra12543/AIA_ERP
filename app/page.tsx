@@ -2503,7 +2503,7 @@ export default function Home() {
             }
             subtitle={
               effectiveView === "overview"
-                ? "Executive summary & all quotations"
+                ? "Quotation pipeline, billing & recent activity"
                 : effectiveView === "purchase_orders"
                 ? "RFQs, Purchase Orders, GRN & Admin approval workflow"
                 : effectiveView === "finance"
@@ -2850,6 +2850,8 @@ export default function Home() {
                 canSendEmail={canSendEmail}
                 canDeleteQuotation={canDeleteQuotation}
                 canCreateQuotation={canCreateQuotation}
+                externalSearchTerm={searchTerm}
+                enableCalendar={featureFlags.acalendar}
                 onOpenQuotation={(q) => {
                   const cached = hydratedQuoteCacheRef.current.get(q.id);
                   const authVer = authoritativeQuoteVersionRef.current.get(q.id) || 0;
@@ -3541,6 +3543,9 @@ export default function Home() {
             isDark={theme === "dark"}
             authorizedNavItems={resolveAuthorizedNavItems(currentUser, featureFlags)}
             onNavigateView={(v) => navigateWithUnsavedGuard(v)}
+            currentViewLabel={effectiveView}
+            workspaceFilterTerm={searchTerm}
+            onWorkspaceFilterChange={(val) => setSearchTerm(val)}
           />
         </main>
         <MobileNavCapsule

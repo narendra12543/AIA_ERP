@@ -7,18 +7,23 @@ import {
   Calendar as CalendarIcon,
   Check,
   Clock,
+  Copy,
   ExternalLink,
+  Link2,
   MapPin,
   Plus,
   RefreshCw,
   Repeat,
   Share2,
+  Shield,
   Users,
+  UsersRound,
   Video,
   X,
 } from "lucide-react";
 import type { User } from "../lib/types";
 import { hasPermission } from "../lib/permissions";
+import UnifiedContactPickerModal, { PickedUnifiedContact } from "./UnifiedContactPickerModal";
 
 const LazyReportDialog = dynamic(() => import("./ReportExportShareDialog"), { ssr: false });
 
@@ -97,17 +102,33 @@ export default function CalendarWorkspace({
   const [reschedStart, setReschedStart] = useState("11:00");
   const [reschedEnd, setReschedEnd] = useState("11:45");
   const [reportDialogOpen, setReportDialogOpen] = useState(false);
+  const [contactPickerOpen, setContactPickerOpen] = useState(false);
+  const [joinLinkOpen, setJoinLinkOpen] = useState(false);
+  const [joinLinkInput, setJoinLinkInput] = useState("");
+  const [joinTitleInput, setJoinTitleInput] = useState("");
+  const [meetStatus, setMeetStatus] = useState<any | null>(null);
+  const [meetStatusLoading, setMeetStatusLoading] = useState(false);
 
-  const loadMeetings = useCallback(async () => {
+  const loadMeetings = useCallback(async (withGooglePull = false) => {
     setLoading(true);
     try {
       const [mRes, tRes] = await Promise.all([
-        fetch(`/api/calendar?scope=${encodeURIComponent(scope)}`, { cache: "no-store" }),
+        fetch(`/api/calendar?scope=${encodeURIComponent(scope)}${withGooglePull ? "&syncGoogle=1" : ""}`, { cache: "no-store" }),
         fetch(`/api/calendar?mode=invite_targets`, { cache: "no-store" }),
       ]);
       if (mRes.ok) {
         const json = await mRes.json();
         setMeetings(Array.isArray(json.meetings) ? json.meetings : []);
+        if (withGooglePull && json.googleSyncResult) {
+          if (json.googleSyncResult.synced) {
+            setBanner({
+              type: "ok",
+              text: `Google Calendar synced (${json.googleSyncResult.importedCount || 0} new event(s) imported).`,
+            });
+          } else {
+            setBanner({ type: "err", text: json.googleSyncResult.error || "Google Calendar sync skipped." });
+          }
+        }
       }
       if (tRes.ok) {
         const tj = await tRes.json();
@@ -120,6 +141,21 @@ export default function CalendarWorkspace({
       setLoading(false);
     }
   }, [scope]);
+
+  const loadMeetStatus = useCallback(async (meetingId: string) => {
+    setMeetStatusLoading(true);
+    try {
+      const r = await fetch(`/api/calendar?mode=meet_status&meetingId=${encodeURIComponent(meetingId)}`, { cache: "no-store" });
+      if (r.ok) {
+        const j = await r.json();
+        setMeetStatus(j.status || null);
+      } else {
+        setMeetStatus(null);
+      }
+    } finally {
+      setMeetStatusLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     void loadMeetings();
@@ -334,6 +370,90 @@ export default function CalendarWorkspace({
     }
   }
 
+  async function handleMeetNow() {
+    setBusy(true);
+    setBanner(null);
+    try {
+      const res = await fetch("/api/calendar", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "meet_now",
+          title: `Instant Google Meet — ${currentUser.name}`,
+          durationMinutes: 45,
+          timezone: "Asia/Kolkata",
+          idempotencyKey: `meet_now_${currentUser.id}_${Math.floor(Date.now() / 15000)}`,
+        }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setBanner({ type: "err", text: j.error || "Unable to create Google Meet space." });
+        return;
+      }
+      if (j.meeting) {
+        setSelectedMeeting(j.meeting);
+        void loadMeetStatus(j.meeting.id);
+      }
+      setBanner({ type: "ok", text: "Google Meet space created and ready to join." });
+      await loadMeetings();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleJoinExistingLink(e: React.FormEvent) {
+    e.preventDefault();
+    if (!joinLinkInput.trim()) return;
+    setBusy(true);
+    setBanner(null);
+    try {
+      const res = await fetch("/api/calendar", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "join_existing_link",
+          title: joinTitleInput.trim() || "Joined Google Meet",
+          manualMeetLink: joinLinkInput.trim(),
+          idempotencyKey: `join_link_${currentUser.id}_${Math.floor(Date.now() / 15000)}`,
+        }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setBanner({ type: "err", text: j.error || "Invalid Google Meet link." });
+        return;
+      }
+      setJoinLinkOpen(false);
+      setJoinLinkInput("");
+      setJoinTitleInput("");
+      if (j.meeting?.meet_link && typeof window !== "undefined") {
+        window.open(j.meeting.meet_link, "_blank", "noopener,noreferrer");
+      }
+      await loadMeetings();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleUpdateHostAccess(meetingId: string, accessType: "OPEN" | "TRUSTED" | "RESTRICTED") {
+    setBusy(true);
+    try {
+      const res = await fetch("/api/calendar", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "host_controls", meetingId, accessType }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setBanner({ type: "err", text: j.error || "Host access update unsupported or failed." });
+      } else {
+        setBanner({ type: "ok", text: `Room access updated to ${j.accessType}.` });
+        void loadMeetStatus(meetingId);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleCancelMeeting(meetingId: string) {
     setBusy(true);
     try {
@@ -387,26 +507,87 @@ export default function CalendarWorkspace({
           />
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            onClick={() => void loadMeetings()}
+            onClick={() => void loadMeetings(false)}
             className={`h-[30px] px-2.5 rounded-[8px] border text-[12px] inline-flex items-center gap-1 cursor-pointer ${subCls}`}
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
           </button>
-          {canCreate && (
+          {canManageAll && (
             <button
               type="button"
-              data-testid="calendar-new-meeting-btn"
-              onClick={() => setCreateOpen((v) => !v)}
-              className="h-[30px] px-3 rounded-[5px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
+              onClick={() => void loadMeetings(true)}
+              disabled={loading}
+              className={`h-[30px] px-2.5 rounded-[8px] border text-[12px] inline-flex items-center gap-1 cursor-pointer ${subCls}`}
+              title="Pull and synchronize events from connected Google Calendar"
             >
-              <Plus className="w-3.5 h-3.5" /> Schedule Meeting
+              <CalendarIcon className="w-3.5 h-3.5" /> Sync Google
             </button>
+          )}
+          {canCreate && (
+            <>
+              <button
+                type="button"
+                onClick={() => setJoinLinkOpen((v) => !v)}
+                className={`h-[30px] px-2.5 rounded-[8px] border text-[12px] inline-flex items-center gap-1 cursor-pointer ${subCls}`}
+                title="Join using an existing Google Meet link"
+              >
+                <Link2 className="w-3.5 h-3.5" /> Join Link
+              </button>
+              <button
+                type="button"
+                data-testid="calendar-meet-now-btn"
+                onClick={() => void handleMeetNow()}
+                disabled={busy}
+                className={`h-[30px] px-3 rounded-[5px] border text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer ${subCls}`}
+                title="Create an instant Google Meet space via Meet REST API"
+              >
+                <Video className="w-3.5 h-3.5" /> Meet Now
+              </button>
+              <button
+                type="button"
+                data-testid="calendar-new-meeting-btn"
+                onClick={() => setCreateOpen((v) => !v)}
+                className="h-[30px] px-3 rounded-[5px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" /> Schedule Meeting
+              </button>
+            </>
           )}
         </div>
       </div>
+
+      {joinLinkOpen && (
+        <form onSubmit={handleJoinExistingLink} className={`border rounded-[6px] p-3 flex flex-wrap items-center gap-2 ${cardCls}`}>
+          <input
+            type="text"
+            value={joinTitleInput}
+            onChange={(e) => setJoinTitleInput(e.target.value)}
+            placeholder="Meeting title (optional)"
+            className={`h-8 px-2.5 rounded-[5px] border text-[12px] w-48 ${inputCls}`}
+          />
+          <input
+            type="url"
+            required
+            value={joinLinkInput}
+            onChange={(e) => setJoinLinkInput(e.target.value)}
+            placeholder="https://meet.google.com/xxx-yyyy-zzz"
+            className={`h-8 px-2.5 rounded-[5px] border text-[12px] flex-1 min-w-[220px] ${inputCls}`}
+          />
+          <button
+            type="submit"
+            disabled={busy || !joinLinkInput.trim()}
+            className="h-8 px-3 rounded-[5px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium cursor-pointer"
+          >
+            Open &amp; Log Meet
+          </button>
+          <button type="button" onClick={() => setJoinLinkOpen(false)} className={`h-8 px-2.5 rounded-[5px] border text-[12px] cursor-pointer ${subCls}`}>
+            Cancel
+          </button>
+        </form>
+      )}
 
       {/* Schedule Form */}
       {createOpen && (
@@ -498,10 +679,19 @@ export default function CalendarWorkspace({
               <span className={`text-[11px] ${mutedCls}`}>Manual Google Meet Link Fallback (Optional)</span>
               <input type="url" value={manualMeetLink} onChange={(e) => setManualMeetLink(e.target.value)} placeholder="https://meet.google.com/..." className={`w-full h-8 px-2.5 rounded-[5px] border text-[12px] ${inputCls}`} />
             </label>
-            <label className="space-y-1">
-              <span className={`text-[11px] ${mutedCls}`}>External Invitees (comma separated)</span>
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className={`text-[11px] ${mutedCls}`}>External Invitees (comma separated)</span>
+                <button
+                  type="button"
+                  onClick={() => setContactPickerOpen(true)}
+                  className={`text-[10.5px] inline-flex items-center gap-1 px-2 py-0.5 rounded border cursor-pointer ${subCls}`}
+                >
+                  <UsersRound className="w-3 h-3" /> Pick from Google / Directory
+                </button>
+              </div>
               <input type="text" value={externalEmails} onChange={(e) => setExternalEmails(e.target.value)} placeholder="client@example.com" className={`w-full h-8 px-2.5 rounded-[5px] border text-[12px] ${inputCls}`} />
-            </label>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[12px]">
@@ -637,6 +827,11 @@ export default function CalendarWorkspace({
                     setFollowUpsDraft(Array.isArray(baseMtg.follow_up_actions) ? baseMtg.follow_up_actions : []);
                     setRescheduleOpen(false);
                     setReschedDate(new Date(baseMtg.start_at).toISOString().slice(0, 10));
+                    if (baseMtg.meet_link || baseMtg.google_conference_id) {
+                      void loadMeetStatus(baseMtg.id);
+                    } else {
+                      setMeetStatus(null);
+                    }
                   }}
                   className={`border rounded-[6px] p-3 space-y-2 cursor-pointer transition-colors ${
                     selectedMeeting?.id === m.id ? "border-[#080808] dark:border-[#FFFFFF]" : ""
@@ -652,7 +847,7 @@ export default function CalendarWorkspace({
                           </span>
                         )}
                         <span className={`text-[10px] px-1.5 py-0.5 rounded border uppercase ${subCls}`}>
-                          {m.status}
+                          {new Date(m.end_at).getTime() < Date.now() && m.status === "scheduled" ? "past" : m.status}
                         </span>
                       </div>
                       <div className={`text-[11px] mt-0.5 flex flex-wrap items-center gap-3 ${mutedCls}`}>
@@ -662,15 +857,29 @@ export default function CalendarWorkspace({
                       </div>
                     </div>
                     {meetHref && m.status !== "cancelled" && (
-                      <a
-                        href={meetHref}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={(e) => e.stopPropagation()}
-                        className="h-[28px] px-2.5 rounded-[5px] border border-[#D4D4D8] dark:border-[#38383D] text-[11px] font-medium inline-flex items-center gap-1 shrink-0"
-                      >
-                        <Video className="w-3 h-3" /> Join Meet <ExternalLink className="w-3 h-3" />
-                      </a>
+                      <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (typeof navigator !== "undefined" && navigator.clipboard) {
+                              void navigator.clipboard.writeText(meetHref);
+                              setBanner({ type: "ok", text: "Google Meet link copied." });
+                            }
+                          }}
+                          className={`h-[28px] px-2 rounded-[5px] border text-[11px] inline-flex items-center gap-1 cursor-pointer ${subCls}`}
+                          title="Copy Google Meet link"
+                        >
+                          <Copy className="w-3 h-3" /> Copy
+                        </button>
+                        <a
+                          href={meetHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="h-[28px] px-2.5 rounded-[5px] border border-[#D4D4D8] dark:border-[#38383D] text-[11px] font-medium inline-flex items-center gap-1 shrink-0"
+                        >
+                          <Video className="w-3 h-3" /> Join Meet <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
                     )}
                   </div>
 
@@ -712,6 +921,69 @@ export default function CalendarWorkspace({
               {selectedMeeting.agenda && (
                 <div className={`p-2 rounded border text-[11px] whitespace-pre-wrap ${subCls}`}>
                   <strong>Agenda:</strong> {selectedMeeting.agenda}
+                </div>
+              )}
+              {(selectedMeeting.meet_link || selectedMeeting.manual_meet_link) && (
+                <div className={`p-2.5 rounded border space-y-2 text-[11px] ${subCls}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold inline-flex items-center gap-1">
+                      <Video className="w-3.5 h-3.5" /> Google Meet Conference
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void loadMeetStatus(selectedMeeting.id)}
+                      disabled={meetStatusLoading}
+                      className="underline cursor-pointer text-[10.5px]"
+                    >
+                      {meetStatusLoading ? "Checking..." : "Refresh Status"}
+                    </button>
+                  </div>
+                  <div className="font-mono text-[10.5px] break-all opacity-80">
+                    {selectedMeeting.meet_link || selectedMeeting.manual_meet_link}
+                  </div>
+                  {meetStatus && (
+                    <div className="space-y-1 pt-1 border-t border-black/10 dark:border-white/10">
+                      <div className="flex items-center justify-between">
+                        <span>State: <strong>{meetStatus.active ? "Active Now" : "Ready / Ended"}</strong></span>
+                        {meetStatus.accessType && <span>Access: {meetStatus.accessType}</span>}
+                      </div>
+                      <p className={`text-[10.5px] ${mutedCls}`}>{meetStatus.note}</p>
+                      {Array.isArray(meetStatus.participants) && meetStatus.participants.length > 0 && (
+                        <div className="space-y-0.5 pt-1">
+                          <span className="font-semibold">Attendance ({meetStatus.participants.length}):</span>
+                          {meetStatus.participants.slice(0, 8).map((p: any, i: number) => (
+                            <div key={i} className="text-[10.5px] flex justify-between">
+                              <span>{p.displayName}</span>
+                              <span className={mutedCls}>{p.role}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {(selectedMeeting.organizer_user_id === currentUser.id || canManageAll) &&
+                    selectedMeeting.google_conference_id && (
+                      <div className="flex flex-wrap items-center gap-1 pt-1">
+                        <span className={`text-[10px] inline-flex items-center gap-1 mr-1 ${mutedCls}`}>
+                          <Shield className="w-3 h-3" /> Host Access:
+                        </span>
+                        {(["TRUSTED", "OPEN", "RESTRICTED"] as const).map((lvl) => (
+                          <button
+                            key={lvl}
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleUpdateHostAccess(selectedMeeting.id, lvl)}
+                            className={`h-6 px-2 rounded border text-[10px] cursor-pointer ${
+                              meetStatus?.accessType === lvl
+                                ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808]"
+                                : cardCls
+                            }`}
+                          >
+                            {lvl}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                 </div>
               )}
               <div className="space-y-1.5">
@@ -879,6 +1151,25 @@ export default function CalendarWorkspace({
           onEmailReport={onEmailReport}
         />
       )}
+
+      <UnifiedContactPickerModal
+        isOpen={contactPickerOpen}
+        onClose={() => setContactPickerOpen(false)}
+        theme={theme}
+        mode="email"
+        title="Add Meeting Participant (Google Contacts & Directory)"
+        onSelect={(c: PickedUnifiedContact) => {
+          if (!c.email) return;
+          setExternalEmails((prev) => {
+            const list = prev
+              .split(/[,;\s]+/)
+              .map((s) => s.trim())
+              .filter(Boolean);
+            if (!list.includes(c.email)) list.push(c.email);
+            return list.join(", ");
+          });
+        }}
+      />
     </div>
   );
 }

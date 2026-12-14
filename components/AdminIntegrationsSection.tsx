@@ -15,6 +15,7 @@ import {
   RefreshCw,
   ShieldAlert,
   Unlink,
+  Video,
 } from "lucide-react";
 
 interface AdminIntegrationsSectionProps {
@@ -254,15 +255,59 @@ export default function AdminIntegrationsSection({
 
           {googleData?.lastError && (
             <div className="p-2 rounded border border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-500">
-              Sync Notice: {googleData.lastError}
+              Configuration / Sync Notice: {googleData.lastError}
             </div>
           )}
+
+          {/* Independent Google Calendar & Google Meet REST API Status Grid */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[11.5px]">
+            <div className={`p-3 rounded-lg border space-y-1.5 ${subCls}`}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold flex items-center gap-1.5">
+                  <Calendar className="w-3.5 h-3.5" /> Google Calendar API
+                </span>
+                <span className={`text-[10px] px-1.5 py-0.5 rounded border uppercase ${cardCls}`}>
+                  {googleData?.calendar?.status || (googleData?.connected ? "connected" : "disconnected")}
+                </span>
+              </div>
+              <p className={mutedCls}>
+                {googleData?.calendar?.connected
+                  ? `Account: ${googleData.calendar.organizerEmail} · Scope: calendar.events`
+                  : "Scope required: calendar.events (schedule, reschedule, cancel & attendee invites)."}
+              </p>
+            </div>
+
+            <div className={`p-3 rounded-lg border space-y-1.5 ${subCls}`}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold flex items-center gap-1.5">
+                  <Video className="w-3.5 h-3.5" /> Google Meet REST API
+                </span>
+                <span className={`text-[10px] px-1.5 py-0.5 rounded border uppercase ${cardCls}`}>
+                  {googleData?.meet?.status || (googleData?.connected ? "connected" : "disconnected")}
+                </span>
+              </div>
+              <p className={mutedCls}>
+                {googleData?.meet?.note ||
+                  "Direct instant Meet space creation (meetings.space.created & meetings.space.readonly)."}
+              </p>
+              {googleData?.connected && !googleData?.meet?.spaceCreateGranted && (
+                <button
+                  type="button"
+                  onClick={handleStartGoogleOAuth}
+                  disabled={busy}
+                  className="text-[11px] underline underline-offset-2 font-medium cursor-pointer"
+                >
+                  Reconnect to grant Google Meet REST API scopes
+                </button>
+              )}
+            </div>
+          </div>
 
           <div className={`p-2.5 rounded border text-[11px] space-y-1 ${subCls} ${mutedCls}`}>
             <p>{googleData?.notes?.quotaNote}</p>
             <p>{googleData?.notes?.consentWarning}</p>
             {googleData?.redirectUri && (
-              <p className="font-mono text-[10px]">Authorized Redirect URI: {googleData.redirectUri}</p>
+              <p className="font-mono text-[10px] break-all">Authorized Redirect URI: {googleData.redirectUri}</p>
             )}
           </div>
         </div>

@@ -27,10 +27,11 @@ import {
   Trash2,
   Wallet,
   Share2,
+  Video,
+  ExternalLink,
 } from "lucide-react";
 import { Quotation, Vendor, User } from "../lib/types";
 import { hasPermission } from "../lib/permissions";
-import { resolveAuthorizedNavItems } from "../lib/navigation-registry";
 import { useRegisterModuleRefresh } from "../contexts/SystemRefreshContext";
 import { inr, formatIsoToDdMmYyyy } from "../lib/vba-engine";
 import { Badge } from "./ui/badge";
@@ -67,6 +68,8 @@ interface OverviewProps {
   canSendEmail?: boolean;
   canDeleteQuotation?: boolean;
   canCreateQuotation?: boolean;
+  externalSearchTerm?: string;
+  enableCalendar?: boolean;
 }
 
 export default function Overview({
@@ -93,6 +96,8 @@ export default function Overview({
   canSendEmail = true,
   canDeleteQuotation = false,
   canCreateQuotation = true,
+  externalSearchTerm,
+  enableCalendar = false,
 }: OverviewProps) {
   const isDark = theme === "dark";
   const [reportDialogOpen, setReportDialogOpen] = useState(false);
@@ -103,6 +108,33 @@ export default function Overview({
       hasPermission(currentUser, "quotations.export"));
   const { selectedFY, setSelectedFY, currentFY, resetToCurrentFY } = useFinancialYear();
   const [searchQuery, setSearchQuery] = useState<string>("");
+  const [upcomingMeetings, setUpcomingMeetings] = useState<any[]>([]);
+
+  useEffect(() => {
+    if (externalSearchTerm !== undefined) {
+      setSearchQuery(externalSearchTerm);
+      setCurrentPage(1);
+    }
+  }, [externalSearchTerm]);
+
+  useEffect(() => {
+    if (!enableCalendar || !currentUser || !hasPermission(currentUser, "calendar.view")) {
+      setUpcomingMeetings([]);
+      return;
+    }
+    let cancelled = false;
+    fetch("/api/calendar?mode=upcoming&limit=3", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (!cancelled && Array.isArray(j?.meetings)) {
+          setUpcomingMeetings(j.meetings);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [enableCalendar, currentUser]);
   const [revisionFilter, setRevisionFilter] = useState<string>("all");
   const [sortBy, setSortBy] = useState<"date_desc" | "date_asc" | "amount_desc" | "amount_asc">("date_desc");
   const [pageSize, setPageSize] = useState<number>(25);
@@ -423,39 +455,13 @@ export default function Overview({
     return items.slice(0, 4);
   }, [currentUser?.role, financeData?.kpis?.pendingPoApprovalsCount, financeData?.outstandingOrders, filteredQuotes]);
 
-  const [{ greeting, todayLabel }, setGreetingClock] = useState<{ greeting: string; todayLabel: string }>({
-    greeting: "Welcome",
-    todayLabel: "Business Overview",
-  });
-  useEffect(() => {
-    const updateClock = () => {
-      const now = new Date();
-      const hour = now.getHours();
-      const greet = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
-      const dateStr = now.toLocaleDateString("en-IN", {
-        weekday: "long",
-        day: "numeric",
-        month: "long",
-      });
-      setGreetingClock({ greeting: greet, todayLabel: dateStr });
-    };
-    updateClock();
-  }, []);
-  const firstName = String(currentUser?.name || currentUser?.email || "")
-    .trim()
-    .split(/\s+/)[0]
-    .split("@")[0];
-
   return (
     <div className="px-3 py-3 sm:px-4 sm:py-4 md:px-6 md:py-5 max-w-7xl mx-auto space-y-3 md:space-y-4">
-      {/* 1. Standardized Enterprise Greeting & Page Header */}
-      <div className={`space-y-1.5 border-b pb-3.5 ${isDark ? "border-[#2C2C32]" : "border-[#E2E4EA]"}`}>
-        <p className={`text-[11px] font-medium tracking-wide uppercase ${textMuted}`}>
-          {todayLabel} · aDash · {formatFYLabel(selectedFY)}
-        </p>
+      {/* 1. Functional Business Overview Page Header (no greeting banners) */}
+      <div className={`border-b pb-3.5 ${isDark ? "border-[#2C2C32]" : "border-[#E2E4EA]"}`}>
         <PageHeader
-          title={firstName ? `${greeting}, ${firstName}` : "Business Overview"}
-          description="Executive summary & live quotation pipeline"
+          title="Business Overview"
+          description={`Live quotation pipeline, revenue & actions · ${formatFYLabel(selectedFY)}`}
           actions={
           <>
             <div className={`flex items-center gap-1.5 border rounded-[6px] px-2.5 h-[32px] text-[12px] ${subCardBg} ${textHeader}`}>
@@ -636,36 +642,6 @@ export default function Overview({
         </div>
       )}
 
-      {/* Role-Based Authorized V3 Workspace Quick Access */}
-      {currentUser && onNavigateView && (() => {
-        const quickMods = resolveAuthorizedNavItems(currentUser).filter(
-          (m) => m.view !== "overview" && !m.subTarget
-        );
-        if (quickMods.length === 0) return null;
-        return (
-          <div className={`border rounded-xl p-4 ${cardBg} space-y-2.5`}>
-            <div className="flex items-center justify-between">
-              <span className={`text-[12px] font-semibold uppercase tracking-[0.06em] ${textMuted}`}>
-                Authorized Workspaces ({quickMods.length})
-              </span>
-              <span className={`text-[11px] ${textMuted}`}>{currentUser.role}</span>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              {quickMods.map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => onNavigateView(m.view)}
-                  className={`h-8 px-3 rounded-[8px] border text-[12px] font-medium transition-colors cursor-pointer ${subCardBg} ${rowHover} ${textHeader}`}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        );
-      })()}
-
       {/* 3. Balanced Two-Column Row: Business Performance Chart & Action Required */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left Column (2/3 width): Business Performance Monthly Trend Chart */}
@@ -822,6 +798,58 @@ export default function Overview({
           )}
         </div>
       </div>
+
+      {upcomingMeetings.length > 0 && (
+        <div className={`border rounded-xl p-4 space-y-2.5 ${cardBg}`}>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className={`text-xs font-semibold uppercase tracking-[0.06em] flex items-center gap-1.5 ${textMuted}`}>
+              <Video className="w-3.5 h-3.5" />
+              <span>Upcoming Meetings</span>
+            </h2>
+            {onNavigateView && (
+              <button
+                type="button"
+                onClick={() => onNavigateView("connect")}
+                className={`text-[11px] font-medium underline underline-offset-2 cursor-pointer ${textMuted}`}
+              >
+                Open aCalendar
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+            {upcomingMeetings.map((m) => {
+              const meetHref = m.meet_link || m.manual_meet_link;
+              return (
+                <div key={m.id} className={`p-2.5 rounded-lg border flex items-center justify-between gap-2 ${subCardBg}`}>
+                  <div className="min-w-0">
+                    <div className={`text-xs font-semibold truncate ${textHeader}`}>{m.title}</div>
+                    <div className={`text-[10.5px] ${textMuted}`}>
+                      {new Date(m.start_at).toLocaleString("en-IN", {
+                        timeZone: "Asia/Kolkata",
+                        day: "2-digit",
+                        month: "short",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}{" "}
+                      IST
+                    </div>
+                  </div>
+                  {meetHref && (
+                    <a
+                      href={meetHref}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`h-7 px-2 rounded border text-[11px] font-medium inline-flex items-center gap-1 shrink-0 ${cardBg}`}
+                    >
+                      Join <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* 4. All Quotations & Commercial Transactions */}
       <div className={`border rounded-xl p-4 sm:p-5 ${cardBg} space-y-3`}>

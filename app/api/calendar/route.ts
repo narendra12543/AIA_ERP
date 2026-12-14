@@ -1,15 +1,70 @@
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { authenticateRequest, logAudit } from "@/lib/auth";
+import { authenticateRequest, checkOriginCsrf, logAudit } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { hasPermission } from "@/lib/permissions";
 import { isFeatureEnabled } from "@/lib/feature-flags";
 import { resolveAuthorizedWorkspace, verifyWorkspaceMembershipForUsers } from "@/lib/workspace";
-import { syncMeetingWithGoogleCalendar } from "@/lib/google-calendar";
+import { listUpcomingGoogleCalendarEvents, syncMeetingWithGoogleCalendar } from "@/lib/google-calendar";
+import {
+  createGoogleMeetSpace,
+  extractMeetCodeFromUrl,
+  getGoogleMeetSpaceAndConferenceStatus,
+  isValidGoogleMeetUrl,
+  updateGoogleMeetHostControls,
+} from "@/lib/google-meet";
 import { createCentralNotification } from "@/lib/notifications";
 import { enqueueJob } from "@/lib/job-queue";
 
 export const dynamic = "force-dynamic";
+
+async function postMeetingCardToConversation(params: {
+  workspaceId: string;
+  conversationId: string;
+  senderId: string;
+  bodyText: string;
+  meetingCardRef: Record<string, unknown>;
+  idempotencySeed: string;
+}) {
+  const partRes = await query(
+    `SELECT 1 FROM connect_participants p
+     JOIN connect_conversations c ON c.id = p.conversation_id
+     WHERE p.conversation_id = $1 AND c.workspace_id = $2 AND p.user_id = $3 AND p.is_active = true
+     LIMIT 1`,
+    [params.conversationId, params.workspaceId, params.senderId]
+  ).catch(() => null);
+  if (!partRes || partRes.rows.length === 0) return null;
+
+  const msgId = `cmsg_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+  const clientMsgId = `meet_card_${params.idempotencySeed}`.slice(0, 115);
+  const ins = await query(
+    `INSERT INTO connect_messages (
+       id, conversation_id, workspace_id, sender_id, client_msg_id,
+       body_text, mentions, attachments, erp_refs
+     ) VALUES ($1,$2,$3,$4,$5,$6,'[]'::jsonb,'[]'::jsonb,$7::jsonb)
+     ON CONFLICT (conversation_id, client_msg_id) DO NOTHING
+     RETURNING id`,
+    [
+      msgId,
+      params.conversationId,
+      params.workspaceId,
+      params.senderId,
+      clientMsgId,
+      params.bodyText,
+      JSON.stringify([params.meetingCardRef]),
+    ]
+  ).catch(() => null);
+
+  if (ins && ins.rows.length > 0) {
+    await query(
+      `UPDATE connect_conversations
+       SET last_message_at = NOW(), last_message_preview = $1, updated_at = NOW()
+       WHERE id = $2`,
+      [params.bodyText.slice(0, 160), params.conversationId]
+    ).catch(() => {});
+  }
+  return ins?.rows[0]?.id || null;
+}
 
 export async function GET(req: NextRequest) {
   if (!isFeatureEnabled("acalendar")) {
@@ -30,6 +85,39 @@ export async function GET(req: NextRequest) {
   if (!ws) return NextResponse.json({ error: "Forbidden workspace." }, { status: 403 });
 
   const mode = (req.nextUrl.searchParams.get("mode") || "list").toLowerCase();
+
+  if (mode === "meet_status") {
+    const meetingId = String(req.nextUrl.searchParams.get("meetingId") || "").trim();
+    if (!meetingId) {
+      return NextResponse.json({ error: "meetingId is required." }, { status: 400 });
+    }
+    const mtgRes = await query(
+      `SELECT m.* FROM calendar_meetings m
+       WHERE m.id = $1 AND m.workspace_id = $2
+         AND (
+           m.organizer_user_id = $3
+           OR EXISTS (SELECT 1 FROM calendar_participants p WHERE p.meeting_id = m.id AND p.user_id = $3)
+           OR $4 = true
+         )
+       LIMIT 1`,
+      [
+        meetingId,
+        ws.workspaceId,
+        auth.user.userId,
+        hasPermission(auth.user, "calendar.manage") || hasPermission(auth.user, "connect.manage"),
+      ]
+    );
+    const mtg = mtgRes?.rows[0];
+    if (!mtg) {
+      return NextResponse.json({ error: "Meeting not found or unauthorized." }, { status: 404 });
+    }
+    const status = await getGoogleMeetSpaceAndConferenceStatus({
+      actorEmail: auth.user.email,
+      spaceNameOrCode: mtg.google_conference_id || null,
+      meetUrl: mtg.meet_link || mtg.manual_meet_link || null,
+    });
+    return NextResponse.json({ status });
+  }
 
   if (mode === "invite_targets") {
     const [deptRes, grpRes] = await Promise.all([
@@ -78,6 +166,80 @@ export async function GET(req: NextRequest) {
 
   const scope = (req.nextUrl.searchParams.get("scope") || "personal").toLowerCase();
   const canSeeCompany = hasPermission(auth.user, "calendar.manage") || hasPermission(auth.user, "connect.manage");
+  const syncGoogle = req.nextUrl.searchParams.get("syncGoogle") === "1";
+
+  let googleSyncResult: { synced: boolean; importedCount: number; error?: string } | null = null;
+  if (syncGoogle && canSeeCompany) {
+    const gEvents = await listUpcomingGoogleCalendarEvents({ actorEmail: auth.user.email });
+    if (gEvents.synced) {
+      let importedCount = 0;
+      for (const ev of gEvents.events) {
+        const existingRes = await query(
+          `SELECT id FROM calendar_meetings WHERE workspace_id = $1 AND google_event_id = $2 LIMIT 1`,
+          [ws.workspaceId, ev.googleEventId]
+        ).catch(() => null);
+        if (existingRes && existingRes.rows.length > 0) {
+          await query(
+            `UPDATE calendar_meetings
+             SET title = $1,
+                 location = CASE WHEN $2 <> '' THEN $2 ELSE location END,
+                 start_at = $3,
+                 end_at = $4,
+                 status = $5,
+                 meet_link = CASE WHEN $6 <> '' THEN $6 ELSE meet_link END,
+                 google_conference_id = CASE WHEN $7 <> '' THEN $7 ELSE google_conference_id END,
+                 google_sync_status = 'synced',
+                 google_sync_error = NULL,
+                 updated_at = NOW()
+             WHERE id = $8`,
+            [
+              ev.title.slice(0, 240),
+              ev.location.slice(0, 240),
+              ev.startAt,
+              ev.endAt,
+              ev.status,
+              ev.meetLink,
+              ev.googleConferenceId,
+              existingRes.rows[0].id,
+            ]
+          ).catch(() => {});
+        } else if (ev.status !== "cancelled") {
+          const mtgId = `mtg_gcal_${crypto.createHash("sha256").update(ev.googleEventId).digest("hex").slice(0, 14)}`;
+          const insG = await query(
+            `INSERT INTO calendar_meetings (
+               id, workspace_id, title, description, agenda, meeting_type, location,
+               start_at, end_at, timezone, status, meet_link, manual_meet_link,
+               google_event_id, google_conference_id, google_sync_status,
+               external_invites, organizer_user_id, idempotency_key
+             ) VALUES ($1,$2,$3,$4,'',$5,$6,$7,$8,$9,'scheduled',$10,'',$11,$12,'synced',$13::jsonb,$14,$15)
+             ON CONFLICT (id) DO NOTHING
+             RETURNING id`,
+            [
+              mtgId,
+              ws.workspaceId,
+              ev.title.slice(0, 240),
+              ev.description.slice(0, 2000),
+              ev.meetLink ? "online" : "physical",
+              ev.location.slice(0, 240),
+              ev.startAt,
+              ev.endAt,
+              ev.timezone || "Asia/Kolkata",
+              ev.meetLink,
+              ev.googleEventId,
+              ev.googleConferenceId || null,
+              JSON.stringify(ev.attendeeEmails),
+              auth.user.userId,
+              `gcal_pull:${ev.googleEventId}`.slice(0, 115),
+            ]
+          ).catch(() => null);
+          if (insG && insG.rows.length > 0) importedCount++;
+        }
+      }
+      googleSyncResult = { synced: true, importedCount };
+    } else {
+      googleSyncResult = { synced: false, importedCount: 0, error: gEvents.error };
+    }
+  }
 
   let scopeSql = `(
     m.organizer_user_id = $2
@@ -94,10 +256,15 @@ export async function GET(req: NextRequest) {
   const startRange = req.nextUrl.searchParams.get("start");
   const endRange = req.nextUrl.searchParams.get("end");
   let dateCond = "";
-  if (startRange && endRange) {
+  if (mode === "upcoming") {
+    dateCond = `AND m.status = 'scheduled' AND m.end_at >= NOW()`;
+  } else if (startRange && endRange) {
     params.push(startRange, endRange);
     dateCond = `AND m.end_at >= $${params.length - 1}::timestamptz AND m.start_at <= $${params.length}::timestamptz`;
   }
+
+  const rowLimit = mode === "upcoming" ? Math.min(10, Math.max(1, Number(req.nextUrl.searchParams.get("limit") || 5))) : 150;
+  params.push(rowLimit);
 
   const res = await query(
     `SELECT m.*,
@@ -119,16 +286,19 @@ export async function GET(req: NextRequest) {
      JOIN users u ON u.id = m.organizer_user_id
      WHERE m.workspace_id = $1 AND ${scopeSql} ${dateCond}
      ORDER BY m.start_at ASC
-     LIMIT 150`,
+     LIMIT $${params.length}`,
     params
   );
 
-  return NextResponse.json({ meetings: res?.rows || [] });
+  return NextResponse.json({ meetings: res?.rows || [], googleSyncResult });
 }
 
 export async function POST(req: NextRequest) {
   if (!isFeatureEnabled("acalendar")) {
     return NextResponse.json({ error: "aCalendar disabled." }, { status: 403 });
+  }
+  if (!checkOriginCsrf(req)) {
+    return NextResponse.json({ error: "Invalid origin (CSRF)." }, { status: 403 });
   }
   const auth = await authenticateRequest(req);
   if ("error" in auth) {
@@ -141,9 +311,21 @@ export async function POST(req: NextRequest) {
   if (!ws) return NextResponse.json({ error: "Forbidden workspace." }, { status: 403 });
 
   const body = await req.json().catch(() => ({}));
-  const title = String(body.title || "").trim();
-  const startAt = String(body.startAt || "").trim();
-  const endAt = String(body.endAt || "").trim();
+  const action = String(body.action || "schedule").toLowerCase();
+  const isMeetNow = action === "meet_now";
+  const isJoinExisting = action === "join_existing_link";
+
+  const now = new Date();
+  const durationMins = Math.min(480, Math.max(15, Number(body.durationMinutes || 45)));
+  const title = String(
+    body.title || (isMeetNow ? `Instant Google Meet — ${auth.user.name}` : isJoinExisting ? "Joined Google Meet" : "")
+  ).trim();
+  const startAt = String(body.startAt || (isMeetNow || isJoinExisting ? now.toISOString() : "")).trim();
+  const endAt = String(
+    body.endAt ||
+      (isMeetNow || isJoinExisting ? new Date(now.getTime() + durationMins * 60 * 1000).toISOString() : "")
+  ).trim();
+
   if (!title || !startAt || !endAt) {
     return NextResponse.json({ error: "Title, start time, and end time are required." }, { status: 400 });
   }
@@ -164,6 +346,8 @@ export async function POST(req: NextRequest) {
   let participantIds: string[] = Array.isArray(body.participantIds)
     ? body.participantIds.map((x: any) => String(x))
     : [];
+  const conversationId = typeof body.conversationId === "string" && body.conversationId.trim() ? body.conversationId.trim() : null;
+
   if (body.inviteDepartmentId) {
     const dUsers = await query(
       `SELECT u.id FROM users u
@@ -175,7 +359,8 @@ export async function POST(req: NextRequest) {
     ).catch(() => null);
     for (const r of dUsers?.rows || []) participantIds.push(String(r.id));
   }
-  if (body.inviteGroupId) {
+  const groupOrConvToInvite = body.inviteGroupId ? String(body.inviteGroupId) : conversationId;
+  if (groupOrConvToInvite) {
     const gUsers = await query(
       `SELECT cp.user_id
        FROM connect_participants cp
@@ -183,10 +368,11 @@ export async function POST(req: NextRequest) {
        WHERE cp.conversation_id = $1 AND c.workspace_id = $2 AND cp.is_active = true
          AND EXISTS (SELECT 1 FROM connect_participants me WHERE me.conversation_id = c.id AND me.user_id = $3 AND me.is_active = true)
        LIMIT 100`,
-      [String(body.inviteGroupId), ws.workspaceId, auth.user.userId]
+      [groupOrConvToInvite, ws.workspaceId, auth.user.userId]
     ).catch(() => null);
     for (const r of gUsers?.rows || []) participantIds.push(String(r.user_id));
   }
+
   participantIds = Array.from(new Set(participantIds.filter(Boolean)));
   const memCheck = await verifyWorkspaceMembershipForUsers(ws.workspaceId, participantIds);
   if (!memCheck.valid) {
@@ -204,27 +390,98 @@ export async function POST(req: NextRequest) {
     new Set([...(attendeeEmailRes?.rows || []).map((r: any) => r.email), ...externalInvites])
   );
 
-  const syncRes =
-    body.useGoogleMeet !== false && meetingType !== "physical"
-      ? await syncMeetingWithGoogleCalendar({
-          action: "upsert",
-          meeting: {
-            id: meetingId,
-            title,
-            description: String(body.description || ""),
-            agenda: String(body.agenda || ""),
-            location: String(body.location || ""),
-            meetingType,
-            startAt: startDate.toISOString(),
-            endAt: endDate.toISOString(),
-            timezone: String(body.timezone || "Asia/Kolkata"),
-            attendeeEmails,
-          },
-          actorEmail: auth.user.email,
-        })
-      : { synced: false, status: "local_only" as const, meetLink: null, googleEventId: null, googleConferenceId: null };
+  let manualMeetLink = String(body.manualMeetLink || "").trim();
+  let syncRes: {
+    synced: boolean;
+    status: "synced" | "local_only" | "sync_failed";
+    meetLink?: string | null;
+    googleEventId?: string | null;
+    googleConferenceId?: string | null;
+    error?: string;
+    meetSpaceName?: string;
+    accessType?: string;
+  } = { synced: false, status: "local_only", meetLink: null, googleEventId: null, googleConferenceId: null };
 
-  const manualMeetLink = String(body.manualMeetLink || "").trim();
+  if (isJoinExisting) {
+    if (!isValidGoogleMeetUrl(manualMeetLink)) {
+      return NextResponse.json(
+        { error: "Please enter a valid Google Meet link (https://meet.google.com/...)." },
+        { status: 400 }
+      );
+    }
+    syncRes = {
+      synced: false,
+      status: "local_only",
+      meetLink: manualMeetLink,
+      googleConferenceId: extractMeetCodeFromUrl(manualMeetLink),
+    };
+  } else if (isMeetNow) {
+    const spaceRes = await createGoogleMeetSpace({
+      actorEmail: auth.user.email,
+      accessType: externalInvites.length > 0 || body.accessType === "OPEN" ? "OPEN" : "TRUSTED",
+      moderation: body.moderation === "ON" ? "ON" : undefined,
+      referenceId: meetingId,
+    });
+    if (spaceRes.success && spaceRes.meetingUri) {
+      syncRes = {
+        synced: true,
+        status: "synced",
+        meetLink: spaceRes.meetingUri,
+        googleConferenceId: spaceRes.spaceName || spaceRes.meetingCode || null,
+        meetSpaceName: spaceRes.spaceName,
+        accessType: spaceRes.accessType,
+      };
+    } else if (spaceRes.scopeMissing) {
+      // If Organizer has Calendar scope but not direct Meet REST scope yet, try genuine Calendar conference creation
+      const calFallback = await syncMeetingWithGoogleCalendar({
+        action: "upsert",
+        meeting: {
+          id: meetingId,
+          title,
+          description: String(body.description || ""),
+          agenda: String(body.agenda || ""),
+          location: String(body.location || ""),
+          meetingType: "online",
+          startAt: startDate.toISOString(),
+          endAt: endDate.toISOString(),
+          timezone: String(body.timezone || "Asia/Kolkata"),
+          attendeeEmails,
+        },
+        actorEmail: auth.user.email,
+      });
+      if (calFallback.synced && calFallback.meetLink) {
+        syncRes = calFallback;
+      } else {
+        return NextResponse.json(
+          { error: spaceRes.error || calFallback.error || "Unable to create Google Meet space." },
+          { status: 400 }
+        );
+      }
+    } else {
+      return NextResponse.json(
+        { error: spaceRes.error || "Google Meet space creation failed. Check Organizer connection in Integrations." },
+        { status: 400 }
+      );
+    }
+  } else if (body.useGoogleMeet !== false && meetingType !== "physical") {
+    syncRes = await syncMeetingWithGoogleCalendar({
+      action: "upsert",
+      meeting: {
+        id: meetingId,
+        title,
+        description: String(body.description || ""),
+        agenda: String(body.agenda || ""),
+        location: String(body.location || ""),
+        meetingType,
+        startAt: startDate.toISOString(),
+        endAt: endDate.toISOString(),
+        timezone: String(body.timezone || "Asia/Kolkata"),
+        attendeeEmails,
+      },
+      actorEmail: auth.user.email,
+    });
+  }
+
   const effectiveMeetLink = syncRes.meetLink || manualMeetLink || "";
 
   const ins = await query(
@@ -232,8 +489,8 @@ export async function POST(req: NextRequest) {
        id, workspace_id, title, description, agenda, meeting_type, location,
        start_at, end_at, timezone, recurrence_rule, status,
        meet_link, manual_meet_link, google_event_id, google_conference_id, google_sync_status, google_sync_error,
-       reminder_minutes, external_invites, organizer_user_id, department_id, idempotency_key
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'scheduled',$12,$13,$14,$15,$16,$17,$18::jsonb,$19::jsonb,$20,$21,$22)
+       reminder_minutes, external_invites, organizer_user_id, department_id, conversation_id, idempotency_key
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'scheduled',$12,$13,$14,$15,$16,$17,$18::jsonb,$19::jsonb,$20,$21,$22,$23)
      RETURNING *`,
     [
       meetingId,
@@ -257,6 +514,7 @@ export async function POST(req: NextRequest) {
       JSON.stringify(externalInvites),
       auth.user.userId,
       body.departmentId || auth.user.departmentId || null,
+      conversationId,
       idemKey,
     ]
   );
@@ -271,7 +529,7 @@ export async function POST(req: NextRequest) {
       await createCentralNotification({
         workspaceId: ws.workspaceId,
         targetUserId: uid,
-        title: `Meeting Invite: ${title}`,
+        title: isMeetNow ? `Instant Google Meet: ${title}` : `Meeting Invite: ${title}`,
         message: `${auth.user.name} invited you on ${startDate.toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}.`,
         module: "calendar",
         category: "meeting_invite",
@@ -283,23 +541,54 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  const reminderMinutesList: number[] =
-    Array.isArray(body.reminderMinutes) && body.reminderMinutes.length > 0
-      ? body.reminderMinutes.map((x: any) => Math.max(5, Math.min(1440, Number(x) || 15)))
-      : [15];
-  const maxRemOffset = Math.max(...reminderMinutesList);
-  const reminderTime = new Date(Math.max(Date.now(), startDate.getTime() - maxRemOffset * 60 * 1000));
-  await enqueueJob({
-    workspaceId: ws.workspaceId,
-    jobType: "calendar_reminder_dispatch",
-    idempotencyKey: `mtg_rem:${meetingId}`,
-    payload: { meetingId },
-    runAfter: reminderTime,
-    createdBy: auth.user.userId,
-  }).catch(() => {});
+  let connectMessageId: string | null = null;
+  if (conversationId && effectiveMeetLink && hasPermission(auth.user, "connect.message")) {
+    connectMessageId = await postMeetingCardToConversation({
+      workspaceId: ws.workspaceId,
+      conversationId,
+      senderId: auth.user.userId,
+      bodyText: `${isMeetNow ? "Started Google Meet" : "Scheduled Meeting"}: ${title}`,
+      meetingCardRef: {
+        type: "google_meet",
+        meetingId,
+        title,
+        meetLink: effectiveMeetLink,
+        meetingCode: extractMeetCodeFromUrl(effectiveMeetLink) || "",
+        spaceName: syncRes.meetSpaceName || syncRes.googleConferenceId || "",
+        startAt: startDate.toISOString(),
+        endAt: endDate.toISOString(),
+        timezone: String(body.timezone || "Asia/Kolkata"),
+        organizerName: auth.user.name,
+        accessType: syncRes.accessType || "TRUSTED",
+      },
+      idempotencySeed: meetingId,
+    });
+  }
 
-  await logAudit(auth.user.userId, "CALENDAR_MEETING_CREATED", { meetingId, title, googleSync: syncRes.status }, { actorName: auth.user.name, module: "calendar", outcome: "SUCCESS" });
-  return NextResponse.json({ meeting: ins?.rows[0], sync: syncRes }, { status: 201 });
+  if (!isMeetNow && !isJoinExisting) {
+    const reminderMinutesList: number[] =
+      Array.isArray(body.reminderMinutes) && body.reminderMinutes.length > 0
+        ? body.reminderMinutes.map((x: any) => Math.max(5, Math.min(1440, Number(x) || 15)))
+        : [15];
+    const maxRemOffset = Math.max(...reminderMinutesList);
+    const reminderTime = new Date(Math.max(Date.now(), startDate.getTime() - maxRemOffset * 60 * 1000));
+    await enqueueJob({
+      workspaceId: ws.workspaceId,
+      jobType: "calendar_reminder_dispatch",
+      idempotencyKey: `mtg_rem:${meetingId}`,
+      payload: { meetingId },
+      runAfter: reminderTime,
+      createdBy: auth.user.userId,
+    }).catch(() => {});
+  }
+
+  await logAudit(
+    auth.user.userId,
+    isMeetNow ? "GOOGLE_MEET_SPACE_CREATED" : "CALENDAR_MEETING_CREATED",
+    { meetingId, title, googleSync: syncRes.status, conversationId },
+    { actorName: auth.user.name, module: "calendar", outcome: "SUCCESS" }
+  );
+  return NextResponse.json({ meeting: ins?.rows[0], sync: syncRes, connectMessageId }, { status: 201 });
 }
 
 export async function PATCH(req: NextRequest) {
@@ -490,6 +779,27 @@ export async function PATCH(req: NextRequest) {
       [s.status, s.error || null, s.googleEventId || null, s.googleConferenceId || null, s.meetLink || null, meetingId]
     );
     return NextResponse.json({ success: s.synced, sync: s });
+  }
+
+  if (action === "host_controls") {
+    const spaceName = String(mtg.google_conference_id || extractMeetCodeFromUrl(mtg.meet_link) || "").trim();
+    if (!spaceName) {
+      return NextResponse.json(
+        { error: "This meeting does not have a Google Meet space ID to update host access controls." },
+        { status: 400 }
+      );
+    }
+    const accessType: "OPEN" | "TRUSTED" | "RESTRICTED" =
+      body.accessType === "OPEN" || body.accessType === "RESTRICTED" ? body.accessType : "TRUSTED";
+    const ctrlRes = await updateGoogleMeetHostControls({
+      actorEmail: auth.user.email,
+      spaceName,
+      accessType,
+    });
+    if (!ctrlRes.success) {
+      return NextResponse.json({ error: ctrlRes.error || "Host control update failed." }, { status: 400 });
+    }
+    return NextResponse.json({ success: true, accessType: ctrlRes.accessType });
   }
 
   return NextResponse.json({ error: "Unsupported calendar action." }, { status: 400 });

@@ -59,6 +59,7 @@ import {
   Trash2,
   UserPlus,
   Users,
+  Video,
   X,
 } from "lucide-react";
 import type { User } from "../lib/types";
@@ -199,6 +200,7 @@ export default function ConnectWorkspace({
   const [failedUploadFile, setFailedUploadFile] = useState<File | null>(null);
   const [uploadErrorMsg, setUploadErrorMsg] = useState<string>("");
   const [isDragOver, setIsDragOver] = useState(false);
+  const [startingConvMeet, setStartingConvMeet] = useState(false);
 
   // Search / directory / vault / activity + paginated file history
   const [searchQuery, setSearchQuery] = useState("");
@@ -686,6 +688,35 @@ export default function ConnectWorkspace({
       setQueuedMsgs((prev) =>
         prev.map((q) => (q.clientMsgId === clientMsgId ? { ...q, status: "failed", error: "Network error" } : q))
       );
+    }
+  }
+
+  async function handleStartConversationMeet() {
+    if (!selectedConv || startingConvMeet) return;
+    setStartingConvMeet(true);
+    try {
+      const convTitle = getConvTitle(selectedConv);
+      const res = await fetch("/api/calendar", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "meet_now",
+          title: `${convTitle} — Google Meet`,
+          conversationId: selectedConv.id,
+          durationMinutes: 45,
+          timezone: "Asia/Kolkata",
+          idempotencyKey: `conv_meet_${selectedConv.id}_${currentUser.id}_${Math.floor(Date.now() / 12000)}`,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        notify.error(json.error || "Unable to launch Google Meet for this conversation.");
+        return;
+      }
+      notify.success("Google Meet created and shared in conversation.");
+      await loadMessages(selectedConv.id);
+    } finally {
+      setStartingConvMeet(false);
     }
   }
 
@@ -2151,6 +2182,38 @@ export default function ConnectWorkspace({
                           ))}
                         </div>
 
+                        {canViewCalendar &&
+                          hasPermission(currentUser, "calendar.create") &&
+                          selectedConv.conv_type !== "announcement" && (
+                            <>
+                              <button
+                                type="button"
+                                data-testid="connect-meet-now-btn"
+                                onClick={() => void handleStartConversationMeet()}
+                                disabled={startingConvMeet}
+                                className={`h-[28px] px-2 rounded-[6px] border inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer disabled:opacity-50 ${subCls}`}
+                                title="Start instant Google Meet & share link in this conversation"
+                                aria-label="Start Google Meet"
+                              >
+                                {startingConvMeet ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Video className="w-3.5 h-3.5" />
+                                )}
+                                <span className="hidden lg:inline">Meet</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSection("calendar")}
+                                className={`hidden sm:inline-flex h-[28px] w-[28px] rounded-[6px] border items-center justify-center cursor-pointer ${subCls}`}
+                                title="Open aCalendar & Meetings"
+                                aria-label="Open aCalendar & Meetings"
+                              >
+                                <Calendar className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
+
                         <button
                           type="button"
                           onClick={() => setThreadSearchOpen((v) => !v)}
@@ -2554,43 +2617,102 @@ export default function ConnectWorkspace({
                                     </div>
                                   )}
 
-                                  {/* Shared ERP Report/Record Cards */}
+                                  {/* Shared ERP Report/Record & Google Meet Cards */}
                                   {Array.isArray(m.erp_refs) && m.erp_refs.length > 0 && !m.deleted_at && (
-                                    <div className="flex flex-wrap gap-1.5 pt-1">
-                                      {m.erp_refs.map((ref: any, rIdx: number) => (
-                                        <div key={rIdx} className={`px-2.5 py-1.5 rounded border text-[11px] flex items-center gap-2 ${cardCls}`}>
-                                          <Lock className="w-3 h-3 shrink-0" />
-                                          <span>
-                                            <strong>{ref.title || ref.module}</strong>
-                                            {ref.subtitle ? ` · ${ref.subtitle}` : ""}
-                                            {ref.confidentiality ? ` (${ref.confidentiality})` : ""}
-                                          </span>
-                                          {ref.fileId && (
-                                            <button
-                                              type="button"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                openFilePreview({ fileId: ref.fileId, name: `${ref.reportRef || "report"}.pdf`, mimeType: "application/pdf" });
-                                              }}
-                                              className="underline cursor-pointer font-medium"
-                                            >
-                                              Open PDF
-                                            </button>
-                                          )}
-                                          {!ref.fileId && ref.module && onNavigateModule && (
-                                            <button
-                                              type="button"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                onNavigateModule(ref.module);
-                                              }}
-                                              className="underline cursor-pointer font-medium"
-                                            >
-                                              Open Record
-                                            </button>
-                                          )}
-                                        </div>
-                                      ))}
+                                    <div className="flex flex-col gap-1.5 pt-1">
+                                      {m.erp_refs.map((ref: any, rIdx: number) =>
+                                        ref.type === "google_meet" ? (
+                                          <div
+                                            key={rIdx}
+                                            data-testid="connect-meet-card"
+                                            className={`p-2.5 rounded-[10px] border text-[11.5px] space-y-1.5 max-w-[320px] ${cardCls}`}
+                                          >
+                                            <div className="flex items-center justify-between gap-2">
+                                              <span className="font-semibold inline-flex items-center gap-1.5 truncate">
+                                                <Video className="w-3.5 h-3.5 shrink-0" />
+                                                <span className="truncate">{ref.title || "Google Meet"}</span>
+                                              </span>
+                                              <span className={`text-[9.5px] px-1.5 py-0.5 rounded border uppercase shrink-0 ${subCls}`}>
+                                                Meet
+                                              </span>
+                                            </div>
+                                            {ref.startAt && (
+                                              <div className={`text-[10.5px] ${mutedCls}`}>
+                                                {new Date(ref.startAt).toLocaleString("en-IN", {
+                                                  timeZone: ref.timezone || "Asia/Kolkata",
+                                                  day: "2-digit",
+                                                  month: "short",
+                                                  hour: "2-digit",
+                                                  minute: "2-digit",
+                                                })}{" "}
+                                                IST
+                                                {ref.meetingCode ? ` · ${ref.meetingCode}` : ""}
+                                              </div>
+                                            )}
+                                            <div className="flex items-center gap-1.5 pt-0.5">
+                                              {ref.meetLink && (
+                                                <a
+                                                  href={ref.meetLink}
+                                                  target="_blank"
+                                                  rel="noopener noreferrer"
+                                                  onClick={(e) => e.stopPropagation()}
+                                                  className="h-7 px-2.5 rounded-[6px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[11px] font-medium inline-flex items-center gap-1"
+                                                >
+                                                  <Video className="w-3 h-3" /> Join Meeting <ExternalLink className="w-3 h-3" />
+                                                </a>
+                                              )}
+                                              {ref.meetLink && (
+                                                <button
+                                                  type="button"
+                                                  onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    if (typeof navigator !== "undefined" && navigator.clipboard) {
+                                                      void navigator.clipboard.writeText(ref.meetLink);
+                                                      notify.success("Meeting link copied.");
+                                                    }
+                                                  }}
+                                                  className={`h-7 px-2 rounded-[6px] border text-[11px] inline-flex items-center gap-1 cursor-pointer ${subCls}`}
+                                                >
+                                                  <Copy className="w-3 h-3" /> Copy
+                                                </button>
+                                              )}
+                                            </div>
+                                          </div>
+                                        ) : (
+                                          <div key={rIdx} className={`px-2.5 py-1.5 rounded border text-[11px] flex items-center gap-2 ${cardCls}`}>
+                                            <Lock className="w-3 h-3 shrink-0" />
+                                            <span>
+                                              <strong>{ref.title || ref.module}</strong>
+                                              {ref.subtitle ? ` · ${ref.subtitle}` : ""}
+                                              {ref.confidentiality ? ` (${ref.confidentiality})` : ""}
+                                            </span>
+                                            {ref.fileId && (
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  openFilePreview({ fileId: ref.fileId, name: `${ref.reportRef || "report"}.pdf`, mimeType: "application/pdf" });
+                                                }}
+                                                className="underline cursor-pointer font-medium"
+                                              >
+                                                Open PDF
+                                              </button>
+                                            )}
+                                            {!ref.fileId && ref.module && onNavigateModule && (
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  onNavigateModule(ref.module);
+                                                }}
+                                                className="underline cursor-pointer font-medium"
+                                              >
+                                                Open Record
+                                              </button>
+                                            )}
+                                          </div>
+                                        )
+                                      )}
                                     </div>
                                   )}
 

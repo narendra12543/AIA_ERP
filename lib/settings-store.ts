@@ -38,7 +38,10 @@ async function readSettingJson<T>(key: string): Promise<T | null> {
     const res = await query(`SELECT value FROM system_settings WHERE key = $1`, [key]);
     const raw = res?.rows[0]?.value;
     if (!raw) return null;
-    return JSON.parse(raw) as T;
+    if (typeof raw === "string") {
+      return JSON.parse(raw) as T;
+    }
+    return raw as T;
   } catch {
     return null;
   }

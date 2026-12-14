@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { ArrowLeft, Search, Moon, Sun, Menu, Clock, KeyRound, RefreshCw } from "lucide-react";
+import { ArrowLeft, Search, Moon, Sun, Menu, Clock, KeyRound, RefreshCw, X } from "lucide-react";
 import { User } from "../lib/types";
 import { useSystemRefresh } from "../contexts/SystemRefreshContext";
 import NotificationBell from "./NotificationBell";
@@ -162,50 +162,49 @@ export default function Header({
           </div>
         </div>
 
-        {/* Right: Global Search, Record Filter, Sliding Theme Toggle, Password, Session, Profile Menu */}
+        {/* Right: Unified Global Search, Sliding Theme Toggle, Password, Session, Profile Menu */}
         <div className="flex items-center gap-1 sm:gap-2.5 lg:gap-3 shrink-0">
-          {onOpenGlobalSearch && (
-            <button
-              type="button"
-              onClick={onOpenGlobalSearch}
-              data-testid="header-global-search-btn"
-              title="Global ERP Search (Ctrl+K)"
-              aria-label="Global ERP Search"
-              className={`inline-flex items-center gap-2 h-8 px-2.5 rounded-[10px] border text-[12px] transition-all cursor-pointer ${
-                isDark
-                  ? "bg-white/[0.06] border-white/15 text-[#D8D8E0] hover:bg-white/[0.12]"
-                  : "bg-white/75 border-black/10 text-[#33333A] hover:bg-black/[0.05]"
-              }`}
-            >
-              <Search className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden md:inline">Global search...</span>
-              <kbd
-                className={`hidden xl:inline-flex items-center px-1.5 py-0.5 text-[10px] rounded-[5px] border font-mono ${
-                  isDark ? "border-white/15 bg-white/[0.06]" : "border-black/10 bg-black/[0.04]"
+          {(onOpenGlobalSearch || onSearchChange) && (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => (onOpenGlobalSearch ? onOpenGlobalSearch() : undefined)}
+                data-testid="header-global-search-btn"
+                title="Global Search (Ctrl+K)"
+                aria-label="Global Search"
+                className={`inline-flex items-center gap-2 h-8 w-8 md:w-auto px-0 md:px-3 justify-center md:justify-start rounded-full md:rounded-[10px] border text-[12px] transition-all cursor-pointer ${
+                  isDark
+                    ? "bg-white/[0.06] border-white/15 text-[#D8D8E0] hover:bg-white/[0.12]"
+                    : "bg-white/75 border-black/10 text-[#33333A] hover:bg-black/[0.05]"
                 }`}
               >
-                ⌘K
-              </kbd>
-            </button>
-          )}
-          {onSearchChange && (
-            <div className="relative hidden lg:block">
-              <Search
-                className={`w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 ${
-                  isDark ? "text-[#B5B5B5]" : "text-[#525252]"
-                }`}
-              />
-              <input
-                type="text"
-                value={searchTerm}
-                onChange={(e) => onSearchChange(e.target.value)}
-                placeholder="Search records..."
-                className={`${
-                  isDark
-                    ? "bg-white/[0.05] border-white/[0.12] text-[#FFFFFF] placeholder-[#A1A1AA] focus:border-white/30"
-                    : "bg-white/80 border-black/[0.08] text-[#080808] placeholder-[#6B7280] focus:border-black/25"
-                } h-[32px] border rounded-full pl-8 pr-3 text-[12px] leading-[16px] font-normal w-48 xl:w-64 focus:outline-none transition-colors duration-150`}
-              />
+                <Search className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden md:inline max-w-[160px] truncate">
+                  {searchTerm.trim() ? `Filter: ${searchTerm.trim()}` : "Search ERP & records..."}
+                </span>
+                <kbd
+                  className={`hidden xl:inline-flex items-center px-1.5 py-0.5 text-[10px] rounded-[5px] border font-mono ${
+                    isDark ? "border-white/15 bg-white/[0.06]" : "border-black/10 bg-black/[0.04]"
+                  }`}
+                >
+                  ⌘K
+                </kbd>
+              </button>
+              {searchTerm.trim() && onSearchChange && (
+                <button
+                  type="button"
+                  onClick={() => onSearchChange("")}
+                  title="Clear active record filter"
+                  aria-label="Clear active record filter"
+                  className={`h-7 w-7 rounded-full border inline-flex items-center justify-center cursor-pointer ${
+                    isDark
+                      ? "bg-white/[0.06] border-white/15 text-[#D8D8E0] hover:bg-white/[0.12]"
+                      : "bg-white/80 border-black/10 text-[#33333A] hover:bg-black/[0.05]"
+                  }`}
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
             </div>
           )}
 

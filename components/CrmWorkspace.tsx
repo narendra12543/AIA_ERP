@@ -66,6 +66,16 @@ export default function CrmWorkspace({
   const [searchQ, setSearchQ] = useState("");
   const [showNew, setShowNew] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerTarget, setPickerTarget] = useState<"lead" | "client">("lead");
+  const [showNewClient, setShowNewClient] = useState(false);
+  const [clientForm, setClientForm] = useState({
+    name: "",
+    contact: "",
+    email: "",
+    gstin: "",
+    address: "",
+    place_of_supply: "27-Maharashtra",
+  });
   const [waLead, setWaLead] = useState<any>(null);
   const [dupCandidates, setDupCandidates] = useState<any[] | null>(null);
   const [form, setForm] = useState({
@@ -249,7 +259,10 @@ export default function CrmWorkspace({
             <span className="text-[12px] font-semibold">New Customer Enquiry</span>
             <button
               type="button"
-              onClick={() => setPickerOpen(true)}
+              onClick={() => {
+                setPickerTarget("lead");
+                setPickerOpen(true);
+              }}
               title="Prefill from Unified Directory or Google Contacts"
               className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-[7px] border text-[11px] font-medium cursor-pointer ${
                 isDark ? "border-white/15 hover:bg-white/10" : "border-black/15 hover:bg-black/5"
@@ -457,11 +470,73 @@ export default function CrmWorkspace({
               <Building2 className="w-4 h-4" />
               Customer 360 Workspace
             </div>
-            <select value={selectedClientId} onChange={(e) => setSelectedClientId(e.target.value)} className={inputCls}>
-              <option value="">Choose Customer...</option>
-              {customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-            </select>
+            <div className="flex flex-wrap items-center gap-2">
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={() => setShowNewClient((v) => !v)}
+                  className={`h-8 px-2.5 rounded-[8px] border text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                    isDark ? "border-white/15 hover:bg-white/10" : "border-black/15 hover:bg-black/5"
+                  }`}
+                >
+                  <Plus className="w-3.5 h-3.5" /> Quick Add Client
+                </button>
+              )}
+              <select value={selectedClientId} onChange={(e) => setSelectedClientId(e.target.value)} className={inputCls}>
+                <option value="">Choose Customer...</option>
+                {customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+            </div>
           </div>
+          {showNewClient && canEdit && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!clientForm.name.trim()) return;
+                const res = await fetch("/api/clients", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify(clientForm),
+                });
+                const d = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                  toast.error(d.error || "Could not create client.");
+                  return;
+                }
+                toast.success("Client added to Customer 360.");
+                setShowNewClient(false);
+                setClientForm({ name: "", contact: "", email: "", gstin: "", address: "", place_of_supply: "27-Maharashtra" });
+                await loadCrm();
+              }}
+              className="p-3 rounded-[10px] border border-black/10 dark:border-white/10 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-semibold">Add Customer Master Record</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPickerTarget("client");
+                    setPickerOpen(true);
+                  }}
+                  className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-[7px] border text-[11px] font-medium cursor-pointer ${
+                    isDark ? "border-white/15 hover:bg-white/10" : "border-black/15 hover:bg-black/5"
+                  }`}
+                >
+                  <UsersRound className="w-3.5 h-3.5" />
+                  Pick from Directory / Google
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                <input required placeholder="Company Name *" value={clientForm.name} onChange={(e) => setClientForm({ ...clientForm, name: e.target.value })} className={inputCls} />
+                <input placeholder="Contact / Phone" value={clientForm.contact} onChange={(e) => setClientForm({ ...clientForm, contact: e.target.value })} className={inputCls} />
+                <input type="email" placeholder="Email" value={clientForm.email} onChange={(e) => setClientForm({ ...clientForm, email: e.target.value })} className={inputCls} />
+                <input placeholder="GSTIN" value={clientForm.gstin} onChange={(e) => setClientForm({ ...clientForm, gstin: e.target.value })} className={inputCls} />
+                <button type="submit" className={`h-8 px-3 rounded-[8px] text-[12px] font-medium ${isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"}`}>
+                  Save Client
+                </button>
+              </div>
+            </form>
+          )}
           {customer360?.customer ? (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-[12px]">
               <div className="p-3 rounded-[10px] border border-black/10 dark:border-white/10 space-y-1">
@@ -538,15 +613,28 @@ export default function CrmWorkspace({
         onClose={() => setPickerOpen(false)}
         theme={theme}
         mode="both"
-        title="Prefill Enquiry from Directory / Google Contacts"
+        title={
+          pickerTarget === "client"
+            ? "Prefill Client from Directory / Google Contacts"
+            : "Prefill Enquiry from Directory / Google Contacts"
+        }
         onSelect={(c: PickedUnifiedContact) => {
-          setForm((prev) => ({
-            ...prev,
-            companyName: c.organization || c.displayName || prev.companyName,
-            contactName: c.displayName || prev.contactName,
-            email: c.email || prev.email,
-            phone: c.phoneE164 || c.phone || prev.phone,
-          }));
+          if (pickerTarget === "client") {
+            setClientForm((prev) => ({
+              ...prev,
+              name: c.organization || c.displayName || prev.name,
+              contact: c.phoneE164 || c.phone || c.displayName || prev.contact,
+              email: c.email || prev.email,
+            }));
+          } else {
+            setForm((prev) => ({
+              ...prev,
+              companyName: c.organization || c.displayName || prev.companyName,
+              contactName: c.displayName || prev.contactName,
+              email: c.email || prev.email,
+              phone: c.phoneE164 || c.phone || prev.phone,
+            }));
+          }
         }}
       />
       {waLead && (

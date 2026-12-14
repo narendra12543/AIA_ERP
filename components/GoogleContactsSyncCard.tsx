@@ -47,6 +47,7 @@ export default function GoogleContactsSyncCard({
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string>("");
   const [oauthConfigured, setOauthConfigured] = useState(false);
+  const [configError, setConfigError] = useState("");
   const [canSync, setCanSync] = useState(false);
   const [redirectUri, setRedirectUri] = useState("");
   const [conn, setConn] = useState<GoogleContactsConnectionState | null>(null);
@@ -59,6 +60,7 @@ export default function GoogleContactsSyncCard({
       if (res.ok) {
         const d = await res.json();
         setOauthConfigured(Boolean(d.oauthConfigured));
+        setConfigError(String(d.configError || ""));
         setCanSync(Boolean(d.canSync));
         setRedirectUri(String(d.redirectUri || ""));
         setConn(d.connection || null);
@@ -217,6 +219,18 @@ export default function GoogleContactsSyncCard({
               </button>
               <button
                 type="button"
+                title="Reconnect Google Contacts or update permissions"
+                aria-label="Reconnect Google Contacts"
+                onClick={() => void handleConnect()}
+                disabled={busyAction !== "" || !canSync || !oauthConfigured}
+                className={btnCls}
+                data-testid="gcontacts-reconnect-btn"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                {!compact && <span>Reconnect</span>}
+              </button>
+              <button
+                type="button"
                 title="Disconnect Google Contacts"
                 aria-label="Disconnect Google Contacts"
                 onClick={() => void handleDisconnect()}
@@ -247,11 +261,13 @@ export default function GoogleContactsSyncCard({
         </div>
       </div>
 
-      {!oauthConfigured && !loading && (
+      {(!oauthConfigured || configError) && !loading && (
         <div className={`p-2.5 rounded-[10px] border text-[11.5px] flex items-start gap-2 ${subCls}`}>
           <AlertTriangle className="w-4 h-4 shrink-0 text-amber-500 mt-0.5" />
           <div>
-            Google OAuth credentials (<code>GOOGLE_CLIENT_ID</code> / <code>GOOGLE_CLIENT_SECRET</code>) are not configured in server environment variables. Configure them in Vercel to enable live user OAuth sync.
+            {configError
+              ? configError
+              : <>Google OAuth credentials (<code>GOOGLE_CLIENT_ID</code> / <code>GOOGLE_CLIENT_SECRET</code>) are not configured in server environment variables.</>}
           </div>
         </div>
       )}

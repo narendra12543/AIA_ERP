@@ -3,12 +3,13 @@ import { after, NextRequest, NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { authenticateRequest, checkOriginCsrf, logAudit } from "@/lib/auth";
 import { encryptSecret } from "@/lib/crypto";
-import { getGoogleOAuthEnvConfig } from "@/lib/google-calendar";
+import { resolveTrustedRequestOrigin } from "@/lib/app-origin";
+import { createPkcePair, GoogleOAuthConfigError } from "@/lib/google-calendar";
 import {
   buildGoogleContactsOAuthUrl,
   claimStaleGoogleContactsSync,
   exchangeGoogleContactsCode,
-  getGoogleContactsRedirectUri,
+  getGoogleContactsOAuthEnvConfig,
   listUnifiedDirectoryForUser,
   normalizeEmailLower,
   normalizePhoneE164,
@@ -67,35 +68,50 @@ export async function GET(req: NextRequest) {
   const action = req.nextUrl.searchParams.get("action") || "status";
 
   if (action === "callback") {
+    const trustedOrigin = resolveTrustedRequestOrigin(req.nextUrl.origin);
     const auth = await authenticateRequest(req);
     if ("error" in auth) {
-      return NextResponse.redirect(new URL("/?gcontacts=auth_required", req.url));
+      return NextResponse.redirect(`${trustedOrigin}/?gcontacts=auth_required`);
     }
     const stateParam = req.nextUrl.searchParams.get("state") || "";
     const code = req.nextUrl.searchParams.get("code") || "";
     const errParam = req.nextUrl.searchParams.get("error") || "";
     const stateCookie = req.cookies.get("gcontacts_oauth_state")?.value || "";
+    const metaCookieRaw = req.cookies.get("gcontacts_oauth_meta")?.value || "";
+    let meta: { codeVerifier?: string; redirectUri?: string } = {};
+    try {
+      if (metaCookieRaw) meta = JSON.parse(metaCookieRaw);
+    } catch {}
 
     if (errParam) {
       const res = NextResponse.redirect(
-        new URL(`/?gcontacts=error&msg=${encodeURIComponent(errParam)}`, req.url)
+        `${trustedOrigin}/?gcontacts=error&msg=${encodeURIComponent(errParam)}`
       );
       res.cookies.delete("gcontacts_oauth_state");
+      res.cookies.delete("gcontacts_oauth_meta");
       return res;
     }
 
     if (!stateParam || !stateCookie || stateParam !== stateCookie || !stateParam.startsWith(`${auth.user.userId}:`)) {
-      const res = NextResponse.redirect(new URL("/?gcontacts=invalid_state", req.url));
+      const res = NextResponse.redirect(`${trustedOrigin}/?gcontacts=invalid_state`);
       res.cookies.delete("gcontacts_oauth_state");
+      res.cookies.delete("gcontacts_oauth_meta");
       return res;
     }
 
     if (!code) {
-      return NextResponse.redirect(new URL("/?gcontacts=missing_code", req.url));
+      const res = NextResponse.redirect(`${trustedOrigin}/?gcontacts=missing_code`);
+      res.cookies.delete("gcontacts_oauth_state");
+      res.cookies.delete("gcontacts_oauth_meta");
+      return res;
     }
 
     try {
-      const tokens = await exchangeGoogleContactsCode(code, req.nextUrl.origin);
+      const tokens = await exchangeGoogleContactsCode(code, {
+        reqOrigin: trustedOrigin,
+        redirectUri: meta.redirectUri,
+        codeVerifier: meta.codeVerifier,
+      });
       const id = `gcc_${auth.user.userId.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
       await query(
         `INSERT INTO google_contacts_connections (
@@ -127,14 +143,16 @@ export async function GET(req: NextRequest) {
       await syncUserGoogleContacts(auth.user.userId, { forceFull: true, trigger: "manual" });
       await logAudit(auth.user.email, "GOOGLE_CONTACTS_CONNECTED", { googleEmail: tokens.googleEmail }, { actorName: auth.user.name, module: "contacts" });
 
-      const res = NextResponse.redirect(new URL("/?gcontacts=connected", req.url));
+      const res = NextResponse.redirect(`${trustedOrigin}/?gcontacts=connected`);
       res.cookies.delete("gcontacts_oauth_state");
+      res.cookies.delete("gcontacts_oauth_meta");
       return res;
     } catch (err: any) {
       const res = NextResponse.redirect(
-        new URL(`/?gcontacts=error&msg=${encodeURIComponent(String(err?.message || "Connection failed"))}`, req.url)
+        `${trustedOrigin}/?gcontacts=error&msg=${encodeURIComponent(String(err?.message || "Connection failed"))}`
       );
       res.cookies.delete("gcontacts_oauth_state");
+      res.cookies.delete("gcontacts_oauth_meta");
       return res;
     }
   }
@@ -154,7 +172,16 @@ export async function GET(req: NextRequest) {
   const tab = req.nextUrl.searchParams.get("tab") || "all";
   const refreshIfStale = req.nextUrl.searchParams.get("refreshIfStale") === "1";
 
-  const oauthCfg = getGoogleOAuthEnvConfig(req.nextUrl.origin);
+  let oauthCfg: { configured: boolean; redirectUri: string };
+  let configError: string | null = null;
+  try {
+    const resolved = getGoogleContactsOAuthEnvConfig(req.nextUrl.origin);
+    oauthCfg = { configured: resolved.configured, redirectUri: resolved.redirectUri };
+  } catch (err: any) {
+    oauthCfg = { configured: false, redirectUri: "" };
+    configError = String(err?.message || "Google Contacts OAuth configuration invalid.");
+  }
+
   const connRes = await query(
     `SELECT * FROM google_contacts_connections WHERE user_id = $1 LIMIT 1`,
     [auth.user.userId]
@@ -183,8 +210,9 @@ export async function GET(req: NextRequest) {
     });
     return NextResponse.json({
       oauthConfigured: oauthCfg.configured,
+      configError,
       canSync,
-      redirectUri: getGoogleContactsRedirectUri(req.nextUrl.origin),
+      redirectUri: oauthCfg.redirectUri,
       connection,
       staleRefreshTriggered,
       contacts,
@@ -193,8 +221,9 @@ export async function GET(req: NextRequest) {
 
   return NextResponse.json({
     oauthConfigured: oauthCfg.configured,
+    configError,
     canSync,
-    redirectUri: getGoogleContactsRedirectUri(req.nextUrl.origin),
+    redirectUri: oauthCfg.redirectUri,
     connection,
   });
 }
@@ -226,33 +255,58 @@ export async function POST(req: NextRequest) {
     if (!canSync) {
       return NextResponse.json({ error: "Forbidden: contacts.google_sync permission required." }, { status: 403 });
     }
-    const cfg = getGoogleOAuthEnvConfig(req.nextUrl.origin);
-    if (!cfg.configured) {
+    try {
+      const cfg = getGoogleContactsOAuthEnvConfig(req.nextUrl.origin);
+      if (!cfg.configured) {
+        return NextResponse.json(
+          {
+            error: "Google OAuth environment credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET) are not configured on the server.",
+            code: "OAUTH_NOT_CONFIGURED",
+          },
+          { status: 400 }
+        );
+      }
+      const includeWriteScope = Boolean(body.includeWriteScope) && canWrite;
+      const state = `${auth.user.userId}:${crypto.randomBytes(16).toString("hex")}`;
+      const pkce = createPkcePair();
+      const url = buildGoogleContactsOAuthUrl({
+        state,
+        includeWriteScope,
+        loginHint: auth.user.email,
+        reqOrigin: req.nextUrl.origin,
+        redirectUri: cfg.redirectUri,
+        codeChallenge: pkce.codeChallenge,
+      });
+      const res = NextResponse.json({ success: true, url, redirectUri: cfg.redirectUri });
+      res.cookies.set("gcontacts_oauth_state", state, {
+        httpOnly: true,
+        sameSite: "lax",
+        secure: process.env.NODE_ENV === "production",
+        maxAge: 600,
+        path: "/",
+      });
+      res.cookies.set(
+        "gcontacts_oauth_meta",
+        JSON.stringify({ codeVerifier: pkce.codeVerifier, redirectUri: cfg.redirectUri }),
+        {
+          httpOnly: true,
+          sameSite: "lax",
+          secure: process.env.NODE_ENV === "production",
+          maxAge: 600,
+          path: "/",
+        }
+      );
+      return res;
+    } catch (err: any) {
+      const status = err instanceof GoogleOAuthConfigError ? 400 : 500;
       return NextResponse.json(
         {
-          error: "Google OAuth environment credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET) are not configured on the server.",
-          code: "OAUTH_NOT_CONFIGURED",
+          error: String(err?.message || "Unable to start Google Contacts authorization."),
+          code: err instanceof GoogleOAuthConfigError ? err.code : "OAUTH_START_FAILED",
         },
-        { status: 400 }
+        { status }
       );
     }
-    const includeWriteScope = Boolean(body.includeWriteScope) && canWrite;
-    const state = `${auth.user.userId}:${crypto.randomBytes(16).toString("hex")}`;
-    const url = buildGoogleContactsOAuthUrl({
-      state,
-      includeWriteScope,
-      loginHint: auth.user.email,
-      reqOrigin: req.nextUrl.origin,
-    });
-    const res = NextResponse.json({ success: true, url });
-    res.cookies.set("gcontacts_oauth_state", state, {
-      httpOnly: true,
-      sameSite: "lax",
-      secure: process.env.NODE_ENV === "production",
-      maxAge: 600,
-      path: "/",
-    });
-    return res;
   }
 
   if (action === "sync_now") {

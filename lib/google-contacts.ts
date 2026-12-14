@@ -1,8 +1,8 @@
 import crypto from "crypto";
 import { query } from "./db";
 import { decryptSecret, encryptSecret } from "./crypto";
-import { isTrustedAppOrigin, resolveTrustedRequestOrigin } from "./app-origin";
-import { getGoogleOAuthEnvConfig } from "./google-calendar";
+import { isTrustedAppOrigin, isTrustedOAuthCallbackUrl, resolveTrustedRequestOrigin } from "./app-origin";
+import { getGoogleClientCredentials, GoogleOAuthConfigError } from "./google-calendar";
 import { DEFAULT_WORKSPACE_ID } from "./workspace";
 import { hasPermission, isCanonicalAdminSubject } from "./permissions";
 import type { User } from "./types";
@@ -38,17 +38,29 @@ export function normalizeEmailLower(raw: unknown): string {
 export function getGoogleContactsRedirectUri(reqOrigin?: string): string {
   const explicit = process.env.GOOGLE_CONTACTS_REDIRECT_URI?.trim();
   if (explicit) {
-    try {
-      const parsed = new URL(explicit);
-      if (isTrustedAppOrigin(parsed.origin) && parsed.pathname === "/api/integrations/google/contacts") {
-        return explicit;
-      }
-    } catch {
-      // Fall back cleanly to trusted request/canonical origin
+    if (!isTrustedOAuthCallbackUrl(explicit, "/api/integrations/google/contacts")) {
+      throw new GoogleOAuthConfigError(
+        "GOOGLE_CONTACTS_REDIRECT_URI is not allowlisted. Expected https://aven360.avenautomation.in/api/integrations/google/contacts?action=callback",
+        "UNTRUSTED_GOOGLE_CONTACTS_REDIRECT_URI"
+      );
+    }
+    if (!(reqOrigin && isTrustedAppOrigin(reqOrigin) && !process.env.VERCEL)) {
+      return explicit;
     }
   }
   const trustedOrigin = resolveTrustedRequestOrigin(reqOrigin);
   return `${trustedOrigin}/api/integrations/google/contacts?action=callback`;
+}
+
+export function getGoogleContactsOAuthEnvConfig(reqOrigin?: string) {
+  const creds = getGoogleClientCredentials();
+  const redirectUri = getGoogleContactsRedirectUri(reqOrigin);
+  return {
+    configured: creds.configured,
+    clientId: creds.clientId,
+    clientSecret: creds.clientSecret,
+    redirectUri,
+  };
 }
 
 export function buildGoogleContactsOAuthUrl(params: {
@@ -56,27 +68,46 @@ export function buildGoogleContactsOAuthUrl(params: {
   includeWriteScope?: boolean;
   loginHint?: string;
   reqOrigin?: string;
+  redirectUri?: string;
+  codeChallenge?: string;
 }): string {
-  const cfg = getGoogleOAuthEnvConfig();
+  const creds = getGoogleClientCredentials();
+  if (!creds.configured) {
+    throw new GoogleOAuthConfigError(
+      "Google OAuth client credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET) are not configured on the server.",
+      "OAUTH_NOT_CONFIGURED"
+    );
+  }
+  const redirectUri = params.redirectUri || getGoogleContactsRedirectUri(params.reqOrigin);
+  if (!isTrustedOAuthCallbackUrl(redirectUri, "/api/integrations/google/contacts")) {
+    throw new GoogleOAuthConfigError(
+      "Untrusted Google Contacts OAuth redirect URI.",
+      "UNTRUSTED_GOOGLE_CONTACTS_REDIRECT_URI"
+    );
+  }
   const scope = params.includeWriteScope
     ? `openid email ${GOOGLE_CONTACTS_READONLY_SCOPE} ${GOOGLE_CONTACTS_WRITE_SCOPE}`
     : `openid email ${GOOGLE_CONTACTS_READONLY_SCOPE}`;
   const u = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-  u.searchParams.set("client_id", cfg.clientId);
-  u.searchParams.set("redirect_uri", getGoogleContactsRedirectUri(params.reqOrigin));
+  u.searchParams.set("client_id", creds.clientId);
+  u.searchParams.set("redirect_uri", redirectUri);
   u.searchParams.set("response_type", "code");
   u.searchParams.set("scope", scope);
   u.searchParams.set("access_type", "offline");
   u.searchParams.set("prompt", "consent");
   u.searchParams.set("include_granted_scopes", "true");
   u.searchParams.set("state", params.state);
+  if (params.codeChallenge) {
+    u.searchParams.set("code_challenge", params.codeChallenge);
+    u.searchParams.set("code_challenge_method", "S256");
+  }
   if (params.loginHint) u.searchParams.set("login_hint", params.loginHint);
   return u.toString();
 }
 
 export async function exchangeGoogleContactsCode(
   code: string,
-  reqOrigin?: string
+  reqOriginOrOptions?: string | { reqOrigin?: string; redirectUri?: string; codeVerifier?: string }
 ): Promise<{
   accessToken: string;
   refreshToken: string;
@@ -84,20 +115,39 @@ export async function exchangeGoogleContactsCode(
   scope: string;
   googleEmail: string;
 }> {
-  const cfg = getGoogleOAuthEnvConfig();
-  if (!cfg.configured) {
-    throw new Error("Google OAuth client credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET) are not configured.");
+  const opts =
+    typeof reqOriginOrOptions === "string" ? { reqOrigin: reqOriginOrOptions } : reqOriginOrOptions || {};
+  const creds = getGoogleClientCredentials();
+  if (!creds.configured) {
+    throw new GoogleOAuthConfigError(
+      "Google OAuth client credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET) are not configured.",
+      "OAUTH_NOT_CONFIGURED"
+    );
   }
+  const redirectUri = opts.redirectUri || getGoogleContactsRedirectUri(opts.reqOrigin);
+  if (!isTrustedOAuthCallbackUrl(redirectUri, "/api/integrations/google/contacts")) {
+    throw new GoogleOAuthConfigError(
+      "Untrusted Google Contacts OAuth redirect URI.",
+      "UNTRUSTED_GOOGLE_CONTACTS_REDIRECT_URI"
+    );
+  }
+
+  const formParams = new URLSearchParams({
+    code,
+    client_id: creds.clientId,
+    client_secret: creds.clientSecret,
+    redirect_uri: redirectUri,
+    grant_type: "authorization_code",
+  });
+  if (opts.codeVerifier) {
+    formParams.set("code_verifier", opts.codeVerifier);
+  }
+
   const res = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      code,
-      client_id: cfg.clientId,
-      client_secret: cfg.clientSecret,
-      redirect_uri: getGoogleContactsRedirectUri(reqOrigin),
-      grant_type: "authorization_code",
-    }),
+    body: formParams,
+    signal: AbortSignal.timeout(12000),
   });
   const data = await res.json();
   if (!res.ok || !data.access_token) {
@@ -139,24 +189,36 @@ export async function refreshGoogleContactsAccessToken(connRow: any): Promise<st
     throw new Error("Google Contacts refresh token missing. Please reconnect Google Contacts.");
   }
 
-  const cfg = getGoogleOAuthEnvConfig();
-  if (!cfg.configured) {
-    throw new Error("Google OAuth client credentials missing.");
+  const creds = getGoogleClientCredentials();
+  if (!creds.configured) {
+    throw new GoogleOAuthConfigError("Google OAuth client credentials missing.", "OAUTH_NOT_CONFIGURED");
   }
 
   const res = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
-      client_id: cfg.clientId,
-      client_secret: cfg.clientSecret,
+      client_id: creds.clientId,
+      client_secret: creds.clientSecret,
       refresh_token: refreshToken,
       grant_type: "refresh_token",
     }),
+    signal: AbortSignal.timeout(10000),
   });
   const data = await res.json();
   if (!res.ok || !data.access_token) {
-    throw new Error(data.error_description || data.error || "Google token refresh failed.");
+    const errText = String(data.error_description || data.error || "Google token refresh failed.");
+    if (data?.error === "invalid_grant") {
+      await query(
+        `UPDATE google_contacts_connections
+         SET status = 'error',
+             last_error = $1,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $2`,
+        ["Google authorization expired or was revoked. Please click Reconnect Google Contacts.", connRow.id]
+      ).catch(() => {});
+    }
+    throw new Error(errText);
   }
 
   const newExp = new Date(Date.now() + Number(data.expires_in || 3500) * 1000).toISOString();

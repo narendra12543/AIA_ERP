@@ -82,13 +82,23 @@ export function resolveTrustedRequestOrigin(candidateOrigin?: string | null): st
   return getCanonicalAppOrigin();
 }
 
-export function isTrustedOAuthRedirectUri(redirectUri?: string | null): boolean {
+export function isTrustedOAuthCallbackUrl(
+  redirectUri?: string | null,
+  expectedPathname?: string | string[]
+): boolean {
   if (!redirectUri) return false;
   try {
     const parsed = new URL(redirectUri.trim());
-    if (parsed.pathname !== "/api/mail/oauth/callback") return false;
+    if (expectedPathname) {
+      const allowedPaths = Array.isArray(expectedPathname) ? expectedPathname : [expectedPathname];
+      if (!allowedPaths.includes(parsed.pathname)) return false;
+    }
     return isTrustedAppOrigin(parsed.origin);
   } catch {
     return false;
   }
+}
+
+export function isTrustedOAuthRedirectUri(redirectUri?: string | null): boolean {
+  return isTrustedOAuthCallbackUrl(redirectUri, "/api/mail/oauth/callback");
 }
