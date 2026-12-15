@@ -2,10 +2,10 @@ import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { authenticateRequest, checkOriginCsrf, logAudit } from "@/lib/auth";
 import { query } from "@/lib/db";
-import { hasPermission } from "@/lib/permissions";
+import { hasPermission, isCanonicalAdminSubject } from "@/lib/permissions";
 import { isFeatureEnabled } from "@/lib/feature-flags";
 import { resolveAuthorizedWorkspace, verifyWorkspaceMembershipForUsers } from "@/lib/workspace";
-import { listUpcomingGoogleCalendarEvents, syncMeetingWithGoogleCalendar } from "@/lib/google-calendar";
+import { getEmployeeGoogleIdentityStatus, listUpcomingGoogleCalendarEvents, syncMeetingWithGoogleCalendar } from "@/lib/google-calendar";
 import {
   createGoogleMeetSpace,
   extractMeetCodeFromUrl,
@@ -40,7 +40,11 @@ async function resolveZohoSendMailbox(user: any) {
       roleId: user.roleId,
     });
     const sendable = inspected.filter(
-      (m) => m.authorized && m.capabilities.send && m.connectionStatus === "connected" && m.isEnabled
+      (m) =>
+        m.authorized &&
+        m.capabilities.send &&
+        m.isEnabled &&
+        (m.connectionStatus === "connected" || isZohoMockEnabled())
     );
     if (sendable.length === 0) return null;
     const exactMatch = sendable.find(
@@ -57,6 +61,7 @@ async function sendMeetingZohoInvitations(params: {
   fromAddress: string;
   organizerName: string;
   organizerEmail: string;
+  googleOrganizerEmail?: string;
   title: string;
   startAtIso: string;
   endAtIso: string;
@@ -66,13 +71,17 @@ async function sendMeetingZohoInvitations(params: {
   meetLink?: string;
   recipients: string[];
 }): Promise<{ attempted: number; sentCount: number; failedCount: number; senderEmail: string; skippedReason?: string }> {
+  const selfEmails = new Set([
+    params.organizerEmail.trim().toLowerCase(),
+    params.fromAddress.trim().toLowerCase(),
+  ]);
   const uniqueRecipients = Array.from(
     new Set(
       params.recipients
         .map((e) => String(e || "").trim())
-        .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e) && e.toLowerCase() !== params.organizerEmail.toLowerCase())
+        .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e) && !selfEmails.has(e.toLowerCase()))
     )
-  ).slice(0, 25);
+  ).slice(0, 50);
 
   if (uniqueRecipients.length === 0) {
     return { attempted: 0, sentCount: 0, failedCount: 0, senderEmail: params.fromAddress };
@@ -110,7 +119,8 @@ async function sendMeetingZohoInvitations(params: {
         <div style="font-size:16px;font-weight:700;margin-top:4px;">${escHtml(params.title)}</div>
       </div>
       <div style="padding:18px 20px;font-size:13.5px;line-height:1.55;">
-        <p style="margin:0 0 12px 0;"><strong>Organizer:</strong> ${escHtml(params.organizerName)} (${escHtml(params.organizerEmail)})</p>
+        <p style="margin:0 0 8px 0;"><strong>Official Sender (Zoho Mail):</strong> ${escHtml(params.organizerName)} (${escHtml(params.fromAddress)})</p>
+        ${params.googleOrganizerEmail ? `<p style="margin:0 0 12px 0;font-size:12.5px;color:#52525b;"><strong>Google Meet Organizer:</strong> ${escHtml(params.googleOrganizerEmail)}</p>` : ""}
         <p style="margin:0 0 12px 0;"><strong>Schedule:</strong> ${escHtml(whenLabel)}</p>
         ${params.location ? `<p style="margin:0 0 12px 0;"><strong>Location:</strong> ${escHtml(params.location)}</p>` : ""}
         ${params.agenda ? `<p style="margin:0 0 14px 0;"><strong>Agenda:</strong><br/>${escHtml(params.agenda).replace(/\n/g, "<br/>")}</p>` : ""}
@@ -156,23 +166,38 @@ async function postMeetingCardToConversation(params: {
   bodyText: string;
   meetingCardRef: Record<string, unknown>;
   idempotencySeed: string;
+  allowAnnouncementPublisher?: boolean;
+  isPinned?: boolean;
 }) {
-  const partRes = await query(
-    `SELECT 1 FROM connect_participants p
-     JOIN connect_conversations c ON c.id = p.conversation_id
-     WHERE p.conversation_id = $1 AND c.workspace_id = $2 AND p.user_id = $3 AND p.is_active = true
+  const convRes = await query(
+    `SELECT c.id, c.conv_type
+     FROM connect_conversations c
+     WHERE c.id = $1 AND c.workspace_id = $2
      LIMIT 1`,
-    [params.conversationId, params.workspaceId, params.senderId]
+    [params.conversationId, params.workspaceId]
   ).catch(() => null);
-  if (!partRes || partRes.rows.length === 0) return null;
+  const convRow = convRes?.rows[0];
+  if (!convRow) return null;
+
+  if (convRow.conv_type === "announcement") {
+    if (!params.allowAnnouncementPublisher) return null;
+  } else {
+    const partRes = await query(
+      `SELECT 1 FROM connect_participants p
+       WHERE p.conversation_id = $1 AND p.user_id = $2 AND p.is_active = true
+       LIMIT 1`,
+      [params.conversationId, params.senderId]
+    ).catch(() => null);
+    if (!partRes || partRes.rows.length === 0) return null;
+  }
 
   const msgId = `cmsg_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
   const clientMsgId = `meet_card_${params.idempotencySeed}`.slice(0, 115);
   const ins = await query(
     `INSERT INTO connect_messages (
        id, conversation_id, workspace_id, sender_id, client_msg_id,
-       body_text, mentions, attachments, erp_refs
-     ) VALUES ($1,$2,$3,$4,$5,$6,'[]'::jsonb,'[]'::jsonb,$7::jsonb)
+       body_text, mentions, attachments, erp_refs, is_pinned
+     ) VALUES ($1,$2,$3,$4,$5,$6,'[]'::jsonb,'[]'::jsonb,$7::jsonb,$8)
      ON CONFLICT (conversation_id, client_msg_id) DO NOTHING
      RETURNING id`,
     [
@@ -183,6 +208,7 @@ async function postMeetingCardToConversation(params: {
       clientMsgId,
       params.bodyText,
       JSON.stringify([params.meetingCardRef]),
+      Boolean(params.isPinned && convRow.conv_type === "announcement"),
     ]
   ).catch(() => null);
 
@@ -469,6 +495,12 @@ export async function POST(req: NextRequest) {
   if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime()) || endDate <= startDate) {
     return NextResponse.json({ error: "End time must be after start time." }, { status: 400 });
   }
+  if (!isMeetNow && !isJoinExisting && startDate.getTime() < Date.now() - 120_000) {
+    return NextResponse.json(
+      { error: "Cannot schedule a meeting in the past. Select an upcoming IST date and time." },
+      { status: 400 }
+    );
+  }
 
   const meetingId = `mtg_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
   const idemKey = String(body.idempotencyKey || `${auth.user.userId}:${meetingId}`).slice(0, 115);
@@ -478,34 +510,82 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ meeting: dup.rows[0], deduplicated: true });
   }
 
-  let participantIds: string[] = Array.isArray(body.participantIds)
-    ? body.participantIds.map((x: any) => String(x))
+  const rawPartIds = Array.isArray(body.participantUserIds)
+    ? body.participantUserIds
+    : Array.isArray(body.participantIds)
+    ? body.participantIds
     : [];
+  let participantIds: string[] = rawPartIds.map((x: any) => String(x));
   const conversationId = typeof body.conversationId === "string" && body.conversationId.trim() ? body.conversationId.trim() : null;
 
-  if (body.inviteDepartmentId) {
+  const canPublishAnnouncements =
+    isCanonicalAdminSubject(auth.user) || hasPermission(auth.user, "connect.announcements");
+  if (body.inviteAllEmployees === true && (canPublishAnnouncements || hasPermission(auth.user, "calendar.manage"))) {
+    const allEmpRes = await query(
+      `SELECT u.id FROM users u
+       LEFT JOIN workspace_members wm ON wm.user_id = u.id AND wm.workspace_id = $1
+       WHERE LOWER(COALESCE(u.status, 'active')) = 'active'
+         AND u.offboarded_at IS NULL
+         AND (wm.member_status = 'active' OR (wm.user_id IS NULL AND $1 = 'ws_aven_default'))
+       LIMIT 250`,
+      [ws.workspaceId]
+    ).catch(() => null);
+    for (const r of allEmpRes?.rows || []) participantIds.push(String(r.id));
+  }
+
+  const deptIdsToInvite = Array.from(
+    new Set(
+      [
+        ...(body.inviteDepartmentId ? [String(body.inviteDepartmentId)] : []),
+        ...(Array.isArray(body.inviteDepartmentIds) ? body.inviteDepartmentIds.map((x: any) => String(x)) : []),
+      ].filter(Boolean)
+    )
+  );
+  if (deptIdsToInvite.length > 0) {
     const dUsers = await query(
       `SELECT u.id FROM users u
        LEFT JOIN workspace_members wm ON wm.user_id = u.id AND wm.workspace_id = $1
-       WHERE u.department_id = $2 AND u.status = 'active' AND u.offboarded_at IS NULL
+       WHERE u.department_id = ANY($2::text[]) AND LOWER(COALESCE(u.status, 'active')) = 'active' AND u.offboarded_at IS NULL
          AND (wm.member_status = 'active' OR (wm.user_id IS NULL AND $1 = 'ws_aven_default'))
-       LIMIT 100`,
-      [ws.workspaceId, String(body.inviteDepartmentId)]
+       LIMIT 200`,
+      [ws.workspaceId, deptIdsToInvite]
     ).catch(() => null);
     for (const r of dUsers?.rows || []) participantIds.push(String(r.id));
   }
-  const groupOrConvToInvite = body.inviteGroupId ? String(body.inviteGroupId) : conversationId;
-  if (groupOrConvToInvite) {
+
+  const groupIdsToInvite = Array.from(
+    new Set(
+      [
+        ...(body.inviteGroupId ? [String(body.inviteGroupId)] : []),
+        ...(Array.isArray(body.inviteGroupIds) ? body.inviteGroupIds.map((x: any) => String(x)) : []),
+      ].filter(Boolean)
+    )
+  );
+  if (groupIdsToInvite.length > 0) {
     const gUsers = await query(
       `SELECT cp.user_id
        FROM connect_participants cp
        JOIN connect_conversations c ON c.id = cp.conversation_id
-       WHERE cp.conversation_id = $1 AND c.workspace_id = $2 AND cp.is_active = true
-         AND EXISTS (SELECT 1 FROM connect_participants me WHERE me.conversation_id = c.id AND me.user_id = $3 AND me.is_active = true)
-       LIMIT 100`,
-      [groupOrConvToInvite, ws.workspaceId, auth.user.userId]
+       WHERE cp.conversation_id = ANY($1::text[]) AND c.workspace_id = $2 AND cp.is_active = true
+       LIMIT 200`,
+      [groupIdsToInvite, ws.workspaceId]
     ).catch(() => null);
     for (const r of gUsers?.rows || []) participantIds.push(String(r.user_id));
+  }
+
+  // Auto-populate participants from non-announcement conversations when none explicitly narrowed,
+  // preserving Meet Now minimal defaults when user left participant list empty.
+  if (conversationId && !isMeetNow && participantIds.length === 0 && deptIdsToInvite.length === 0 && groupIdsToInvite.length === 0 && body.inviteAllEmployees !== true) {
+    const cUsers = await query(
+      `SELECT cp.user_id
+       FROM connect_participants cp
+       JOIN connect_conversations c ON c.id = cp.conversation_id
+       WHERE cp.conversation_id = $1 AND c.workspace_id = $2 AND c.conv_type <> 'announcement' AND cp.is_active = true
+         AND EXISTS (SELECT 1 FROM connect_participants me WHERE me.conversation_id = c.id AND me.user_id = $3 AND me.is_active = true)
+       LIMIT 100`,
+      [conversationId, ws.workspaceId, auth.user.userId]
+    ).catch(() => null);
+    for (const r of cUsers?.rows || []) participantIds.push(String(r.user_id));
   }
 
   participantIds = Array.from(new Set(participantIds.filter(Boolean)));
@@ -514,24 +594,31 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "All invited employees must be active workspace members." }, { status: 403 });
   }
   const allParticipants = Array.from(new Set([auth.user.userId, ...participantIds]));
+  const invitedEmployeesOnly = allParticipants.filter((uid) => uid !== auth.user.userId);
   const meetingType: "online" | "physical" | "hybrid" =
     body.meetingType === "physical" || body.meetingType === "hybrid" ? body.meetingType : "online";
   const externalInvites: string[] = Array.isArray(body.externalInvites)
-    ? body.externalInvites.map((x: any) => String(x).trim()).filter((e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e)).slice(0, 20)
+    ? body.externalInvites.map((x: any) => String(x).trim()).filter((e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e)).slice(0, 30)
     : [];
 
-  const attendeeEmailRes = await query(`SELECT email FROM users WHERE id = ANY($1::text[])`, [allParticipants]);
+  const attendeeEmailRes = invitedEmployeesOnly.length
+    ? await query(`SELECT email FROM users WHERE id = ANY($1::text[])`, [invitedEmployeesOnly])
+    : null;
   const attendeeEmails = Array.from(
-    new Set([...(attendeeEmailRes?.rows || []).map((r: any) => r.email), ...externalInvites])
+    new Set(
+      [...(attendeeEmailRes?.rows || []).map((r: any) => r.email), ...externalInvites]
+        .map((e) => String(e || "").trim())
+        .filter((e) => e && e.toLowerCase() !== String(auth.user.email || "").trim().toLowerCase())
+    )
   );
 
-  const sendZohoInviteRequested =
-    body.sendZohoInvite !== undefined ? Boolean(body.sendZohoInvite) : !isMeetNow && !isJoinExisting;
+  // Meet Now MUST NOT automatically send email invitations; Zoho invites require explicit confirmation.
+  const sendZohoInviteRequested = !isMeetNow && !isJoinExisting ? body.sendZohoInvite === true : false;
   const zohoMailbox =
     sendZohoInviteRequested && attendeeEmails.length > 0
       ? await resolveZohoSendMailbox(auth.user)
       : null;
-  const coordinateWithZoho = Boolean(zohoMailbox);
+  const googleIdentity = await getEmployeeGoogleIdentityStatus(auth.user.userId, auth.user.email).catch(() => null);
 
   let manualMeetLink = String(body.manualMeetLink || "").trim();
   let syncRes: {
@@ -589,11 +676,11 @@ export async function POST(req: NextRequest) {
           startAt: startDate.toISOString(),
           endAt: endDate.toISOString(),
           timezone: String(body.timezone || "Asia/Kolkata"),
-          attendeeEmails,
+          attendeeEmails: body.addAttendeesToGoogleCalendar === true ? attendeeEmails : [],
         },
         actorEmail: auth.user.email,
         actorUserId: auth.user.userId,
-        sendUpdates: coordinateWithZoho ? "none" : "all",
+        sendUpdates: "none",
       });
       if (calFallback.synced && calFallback.meetLink) {
         syncRes = calFallback;
@@ -625,11 +712,11 @@ export async function POST(req: NextRequest) {
         startAt: startDate.toISOString(),
         endAt: endDate.toISOString(),
         timezone: String(body.timezone || "Asia/Kolkata"),
-        attendeeEmails,
+        attendeeEmails: body.addAttendeesToGoogleCalendar === true ? attendeeEmails : [],
       },
       actorEmail: auth.user.email,
       actorUserId: auth.user.userId,
-      sendUpdates: coordinateWithZoho ? "none" : "all",
+      sendUpdates: "none",
     });
   }
 
@@ -693,23 +780,34 @@ export async function POST(req: NextRequest) {
   }
 
   let connectMessageId: string | null = null;
-  if (conversationId && effectiveMeetLink && hasPermission(auth.user, "connect.message")) {
+  if (
+    conversationId &&
+    (isCanonicalAdminSubject(auth.user) || hasPermission(auth.user, "connect.message") || canPublishAnnouncements)
+  ) {
+    const computedDurMins = Math.max(5, Math.round((endDate.getTime() - startDate.getTime()) / 60000));
     connectMessageId = await postMeetingCardToConversation({
       workspaceId: ws.workspaceId,
       conversationId,
       senderId: auth.user.userId,
       bodyText: `${isMeetNow ? "Started Google Meet" : "Scheduled Meeting"}: ${title}`,
+      allowAnnouncementPublisher: canPublishAnnouncements,
+      isPinned: Boolean(body.pinAnnouncement),
       meetingCardRef: {
         type: "google_meet",
         meetingId,
         title,
         meetLink: effectiveMeetLink,
-        meetingCode: extractMeetCodeFromUrl(effectiveMeetLink) || "",
+        meetingCode: effectiveMeetLink ? extractMeetCodeFromUrl(effectiveMeetLink) || "" : "",
         spaceName: syncRes.meetSpaceName || syncRes.googleConferenceId || "",
+        location: String(body.location || ""),
+        meetingType,
         startAt: startDate.toISOString(),
         endAt: endDate.toISOString(),
+        durationMinutes: computedDurMins,
         timezone: String(body.timezone || "Asia/Kolkata"),
         organizerName: auth.user.name,
+        organizerUserId: auth.user.userId,
+        organizerGoogleEmail: googleIdentity?.googleEmail || "",
         accessType: syncRes.accessType || "TRUSTED",
       },
       idempotencySeed: meetingId,
@@ -740,6 +838,7 @@ export async function POST(req: NextRequest) {
       fromAddress: zohoMailbox.emailAddress,
       organizerName: auth.user.name,
       organizerEmail: auth.user.email,
+      googleOrganizerEmail: googleIdentity?.googleEmail || undefined,
       title,
       startAtIso: startDate.toISOString(),
       endAtIso: endDate.toISOString(),
@@ -851,6 +950,7 @@ export async function PATCH(req: NextRequest) {
         },
         actorEmail: auth.user.email,
         actorUserId: mtg.organizer_user_id || auth.user.userId,
+        sendUpdates: "none",
       });
       syncStatus = s.status;
       syncErr = s.error || null;
@@ -903,6 +1003,7 @@ export async function PATCH(req: NextRequest) {
         },
         actorEmail: auth.user.email,
         actorUserId: mtg.organizer_user_id || auth.user.userId,
+        sendUpdates: "none",
       });
     }
     await query(`UPDATE calendar_meetings SET status = 'cancelled', updated_at = NOW() WHERE id = $1`, [meetingId]);
@@ -940,11 +1041,12 @@ export async function PATCH(req: NextRequest) {
         startAt: new Date(mtg.start_at).toISOString(),
         endAt: new Date(mtg.end_at).toISOString(),
         timezone: mtg.timezone || "Asia/Kolkata",
-        attendeeEmails: (pEmails?.rows || []).map((r: any) => r.email).filter(Boolean),
+        attendeeEmails: body.addAttendeesToGoogleCalendar === true ? (pEmails?.rows || []).map((r: any) => r.email).filter(Boolean) : [],
         googleEventId: mtg.google_event_id || undefined,
       },
       actorEmail: auth.user.email,
       actorUserId: mtg.organizer_user_id || auth.user.userId,
+      sendUpdates: "none",
     });
     await query(
       `UPDATE calendar_meetings
@@ -980,6 +1082,114 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ error: ctrlRes.error || "Host control update failed." }, { status: 400 });
     }
     return NextResponse.json({ success: true, accessType: ctrlRes.accessType });
+  }
+
+  if (action === "send_invitations") {
+    const newUserIds: string[] = Array.isArray(body.participantUserIds)
+      ? body.participantUserIds.map((x: any) => String(x).trim()).filter(Boolean)
+      : [];
+    const newExtEmails: string[] = Array.isArray(body.externalInvites)
+      ? body.externalInvites
+          .map((x: any) => String(x).trim().toLowerCase())
+          .filter((e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e))
+      : [];
+
+    if (newUserIds.length > 0) {
+      const memCheck = await verifyWorkspaceMembershipForUsers(ws.workspaceId, newUserIds);
+      if (!memCheck.valid) {
+        return NextResponse.json({ error: "All invited employees must be active workspace members." }, { status: 403 });
+      }
+      for (const uid of newUserIds) {
+        await query(
+          `INSERT INTO calendar_participants (meeting_id, user_id, rsvp_status)
+           VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`,
+          [meetingId, uid, uid === auth.user.userId ? "accepted" : "pending"]
+        );
+        if (uid !== auth.user.userId) {
+          await createCentralNotification({
+            workspaceId: ws.workspaceId,
+            targetUserId: uid,
+            title: `Meeting Invite: ${mtg.title}`,
+            message: `${auth.user.name} invited you on ${new Date(mtg.start_at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}.`,
+            module: "calendar",
+            category: "meeting_invite",
+            recordRef: meetingId,
+            linkView: "connect",
+            linkRef: `meeting:${meetingId}`,
+            createdByUserId: auth.user.userId,
+          });
+        }
+      }
+    }
+
+    const existingExt: string[] = Array.isArray(mtg.external_invites)
+      ? mtg.external_invites.map((e: any) => String(e || "").trim().toLowerCase()).filter(Boolean)
+      : [];
+    const mergedExt = Array.from(new Set([...existingExt, ...newExtEmails])).slice(0, 50);
+    if (newExtEmails.length > 0) {
+      await query(
+        `UPDATE calendar_meetings SET external_invites = $1::jsonb, updated_at = NOW() WHERE id = $2`,
+        [JSON.stringify(mergedExt), meetingId]
+      );
+    }
+
+    // Determine target emails cleanly without invoking Google Calendar guest mail or inviting organizer self
+    const targetEmpRows =
+      newUserIds.length > 0
+        ? await query(`SELECT email FROM users WHERE id = ANY($1::text[]) AND id <> $2`, [newUserIds, auth.user.userId])
+        : await query(
+            `SELECT u.email FROM calendar_participants cp JOIN users u ON u.id = cp.user_id
+             WHERE cp.meeting_id = $1 AND cp.user_id <> $2`,
+            [meetingId, auth.user.userId]
+          );
+    const recipientEmails = Array.from(
+      new Set([
+        ...(targetEmpRows?.rows || []).map((r: any) => String(r.email || "").trim()),
+        ...(newExtEmails.length > 0 ? newExtEmails : existingExt),
+      ])
+    ).filter((e) => e && e.toLowerCase() !== String(auth.user.email || "").trim().toLowerCase());
+
+    if (recipientEmails.length === 0) {
+      return NextResponse.json({ error: "Select at least one participant or guest email to invite." }, { status: 400 });
+    }
+
+    const zohoMailbox = await resolveZohoSendMailbox(auth.user);
+    if (!zohoMailbox) {
+      return NextResponse.json(
+        {
+          error: "Official Zoho Mail invitation unavailable: no authorized company Zoho mailbox is assigned to your account. Share the Meet link directly in aConnect.",
+          code: "ZOHO_MAILBOX_UNAVAILABLE",
+        },
+        { status: 400 }
+      );
+    }
+
+    const googleIdentity = await getEmployeeGoogleIdentityStatus(
+      mtg.organizer_user_id || auth.user.userId,
+      auth.user.email
+    ).catch(() => null);
+    const zohoInvite = await sendMeetingZohoInvitations({
+      mailboxId: zohoMailbox.mailboxId,
+      fromAddress: zohoMailbox.emailAddress,
+      organizerName: auth.user.name,
+      organizerEmail: auth.user.email,
+      googleOrganizerEmail: googleIdentity?.googleEmail || undefined,
+      title: mtg.title,
+      startAtIso: new Date(mtg.start_at).toISOString(),
+      endAtIso: new Date(mtg.end_at).toISOString(),
+      timezone: mtg.timezone || "Asia/Kolkata",
+      agenda: mtg.agenda || "",
+      location: mtg.location || "",
+      meetLink: mtg.meet_link || mtg.manual_meet_link || "",
+      recipients: recipientEmails,
+    });
+    await logAudit(
+      auth.user.userId,
+      "CALENDAR_ZOHO_INVITATIONS_SENT",
+      { meetingId, recipientCount: zohoInvite.sentCount, senderEmail: zohoMailbox.emailAddress },
+      { actorName: auth.user.name, module: "calendar", outcome: "SUCCESS" }
+    );
+    return NextResponse.json({ success: true, zohoInvite });
   }
 
   return NextResponse.json({ error: "Unsupported calendar action." }, { status: 400 });

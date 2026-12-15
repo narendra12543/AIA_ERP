@@ -334,8 +334,10 @@ export function sanitizeIncomingEmailHtml(
 ): {
   html: string;
   hasBlockedRemoteImages: boolean;
+  hasRemoteImages: boolean;
 } {
   let hasBlockedRemoteImages = false;
+  let hasRemoteImages = false;
   let safe = String(rawHtml || "")
     .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, "")
     .replace(/<iframe\b[^<]*(?:(?!<\/iframe>)<[^<]*)*<\/iframe>/gi, "")
@@ -387,15 +389,19 @@ export function sanitizeIncomingEmailHtml(
     );
   }
 
-  if (!allowRemoteImages) {
-    safe = safe.replace(
-      /(<img\b[^>]*?)\bsrc\s*=\s*(["'])(https?:\/\/[^"']+)\2/gi,
-      (_m, prefix, q, url) => {
-        hasBlockedRemoteImages = true;
-        return `${prefix}data-blocked-src=${q}${url}${q} alt="[Remote image blocked for privacy]"`;
-      }
-    );
-  }
+  safe = safe.replace(
+    /<img\b([^>]*?)\bsrc\s*=\s*(["'])(https?:\/\/[^"']+)\2([^>]*)>/gi,
+    (full, before, q, url, after) => {
+      hasRemoteImages = true;
+      if (allowRemoteImages) return full;
+      hasBlockedRemoteImages = true;
+      const stripAlt = (s: string) =>
+        s.replace(/\s+alt\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+      const cleanBefore = stripAlt(before).replace(/\s+$/, "");
+      const cleanAfter = stripAlt(after);
+      return `<img${cleanBefore} data-blocked-src=${q}${url}${q} alt="[Remote image blocked for privacy]"${cleanAfter}>`;
+    }
+  );
 
-  return { html: safe, hasBlockedRemoteImages };
+  return { html: safe, hasBlockedRemoteImages, hasRemoteImages };
 }

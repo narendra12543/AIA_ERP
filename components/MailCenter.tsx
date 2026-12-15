@@ -176,6 +176,7 @@ import {
   cleanPastedEmailHtml,
   formatOutgoingEmailHtml,
   normalizeRecipientInput,
+  normalizeSignatureLogoUrlsForBrowser,
   parseEmailList,
   stripHtmlToText,
 } from "../lib/email-sanitizer";
@@ -671,11 +672,13 @@ export default function MailCenter({
       if (!sigObj) return "";
       const raw = tab.customSigOverrideHtml !== null ? tab.customSigOverrideHtml : sigObj.html_content || "";
       const tabMbx = mailboxes.find((m) => m.id === (tab.mailboxId || activeMailbox?.id)) || activeMailbox;
-      return resolveSignaturePlaceholders(raw, {
-        email: tabMbx?.email_address || zohoStatus?.senderEmail || "sales@avenautomation.in",
-        name: currentUser?.name,
-        companyName: company?.name || "Aven Industrial Automation",
-      });
+      return normalizeSignatureLogoUrlsForBrowser(
+        resolveSignaturePlaceholders(raw, {
+          email: tabMbx?.email_address || zohoStatus?.senderEmail || "sales@avenautomation.in",
+          name: currentUser?.name,
+          companyName: company?.name || "Aven Industrial Automation",
+        })
+      );
     },
     [signatures, mailboxes, activeMailbox, zohoStatus?.senderEmail, currentUser?.name, company?.name]
   );
@@ -683,11 +686,13 @@ export default function MailCenter({
   const activeSignatureHtml = useMemo(() => {
     if (!activeTabIncludeSig || !activeSignature) return "";
     const raw = activeTabCustomSig !== null ? activeTabCustomSig : activeSignature.html_content || "";
-    return resolveSignaturePlaceholders(raw, {
-      email: activeTabMailbox?.email_address || zohoStatus?.senderEmail || "sales@avenautomation.in",
-      name: currentUser?.name,
-      companyName: company?.name || "Aven Industrial Automation",
-    });
+    return normalizeSignatureLogoUrlsForBrowser(
+      resolveSignaturePlaceholders(raw, {
+        email: activeTabMailbox?.email_address || zohoStatus?.senderEmail || "sales@avenautomation.in",
+        name: currentUser?.name,
+        companyName: company?.name || "Aven Industrial Automation",
+      })
+    );
   }, [activeTabIncludeSig, activeSignature, activeTabCustomSig, activeTabMailbox?.email_address, zohoStatus?.senderEmail, currentUser?.name, company?.name]);
 
   const editor = useEditor({
@@ -1321,14 +1326,12 @@ export default function MailCenter({
         ? editor?.getHTML() || tab.bodyHtml || ""
         : tab?.bodyHtml || "";
     const assetBase = (
+      (typeof window !== "undefined" ? window.location.origin : "") ||
       process.env.NEXT_PUBLIC_APP_URL ||
-      (typeof window !== "undefined" &&
-      window.location.origin === "https://aven360.avenautomation.in"
-        ? window.location.origin
-        : "https://aven360.avenautomation.in")
+      "https://aven360.avenautomation.in"
     ).replace(/\/$/, "");
     const sigRaw = tab ? resolveSignatureHtmlForTab(tab) : activeSignatureHtml;
-    const sigNormalized = sigRaw ? sigRaw.replace(/src=["']\/assets\//gi, `src="${assetBase}/assets/`) : "";
+    const sigNormalized = sigRaw ? normalizeSignatureLogoUrlsForBrowser(sigRaw, assetBase) : "";
     return formatOutgoingEmailHtml({
       bodyHtml: rawBody,
       signatureHtml: sigNormalized,

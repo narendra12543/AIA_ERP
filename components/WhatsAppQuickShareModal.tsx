@@ -299,6 +299,7 @@ export default function WhatsAppQuickShareModal({
         onClose={() => setPickerOpen(false)}
         theme={theme}
         mode="phone"
+        selectionPurpose="document_share"
         title="Pick WhatsApp Recipient"
         suggestedQuery={recipientName || defaultRecipientName}
         onSelect={(c: PickedUnifiedContact) => {

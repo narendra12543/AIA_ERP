@@ -459,3 +459,21 @@ export function formatOutgoingEmailHtml(params: {
     `<div style="font-family:${fontFamily};font-size:${fontSizeCss};line-height:${lineHeight};color:#18181b;">${body}${sigBlock}</div>`
   );
 }
+
+/**
+ * Rewrites official AVEN360 signature /assets/* logo URLs (either relative /assets/* or canonical
+ * origin https://aven360.avenautomation.in/assets/*) to the active browser origin when rendering
+ * local Compose, Drafts, Email Preview, and Signature Management previews.
+ */
+export function normalizeSignatureLogoUrlsForBrowser(html: string, browserOrigin?: string): string {
+  const origin = (
+    browserOrigin ||
+    (typeof window !== "undefined" ? window.location.origin : "") ||
+    "https://aven360.avenautomation.in"
+  ).replace(/\/$/, "");
+  if (!html) return "";
+  return String(html).replace(
+    /(\bsrc\s*=\s*)(["'])(?:https?:\/\/aven360\.avenautomation\.in)?(\/assets\/[^"']+)\2/gi,
+    `$1$2${origin}$3$2`
+  );
+}

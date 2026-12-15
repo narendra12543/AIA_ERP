@@ -2163,7 +2163,7 @@ export default function ConnectWorkspace({
 
                         {canViewCalendar &&
                           hasPermission(currentUser, "calendar.create") &&
-                          selectedConv.conv_type !== "announcement" && (
+                          (selectedConv.conv_type !== "announcement" || canAnnouncements) && (
                             <>
                               <Tooltip>
                                 <TooltipTrigger asChild>
@@ -2660,6 +2660,7 @@ export default function ConnectWorkspace({
                                                   minute: "2-digit",
                                                 })}{" "}
                                                 IST
+                                                {ref.durationMinutes ? ` · ${ref.durationMinutes}m` : ""}
                                                 {ref.meetingCode ? ` · ${ref.meetingCode}` : ""}
                                               </div>
                                             )}
@@ -3596,14 +3597,21 @@ export default function ConnectWorkspace({
           theme={theme}
           conversationId={selectedConv.id}
           conversationTitle={getConvTitle(selectedConv)}
+          conversationType={selectedConv.conv_type}
+          canPublishAnnouncements={canAnnouncements}
           currentUserId={currentUser.id}
+          currentUserEmail={currentUser.email}
           defaultParticipants={(selectedConv.participants || []).map((p: any) => ({
             userId: p.userId || p.id,
             name: p.name || p.email || "Member",
             email: p.email || "",
           }))}
           onMeetingCreated={async () => {
-            await loadMessages(selectedConv.id);
+            setMsgFilter("all");
+            await Promise.all([
+              loadMessages(selectedConv.id),
+              loadConversationsAndDirectory(),
+            ]);
           }}
         />
       )}

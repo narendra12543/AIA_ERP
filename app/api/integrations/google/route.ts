@@ -3,6 +3,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { authenticateRequest, checkOriginCsrf, logAudit, verifyStepUpAuthorization } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { isTrustedAppOrigin, resolveTrustedRequestOrigin } from "@/lib/app-origin";
+import { inspectUserMailboxes } from "@/lib/mail-auth";
+import { isZohoMockEnabled } from "@/lib/zoho-mail";
 import {
   attachGoogleOAuthContextCookie,
   clearGoogleOAuthContextCookie,
@@ -155,6 +157,34 @@ export async function GET(req: NextRequest) {
   const scopeParam = (req.nextUrl.searchParams.get("scope") || "").toLowerCase();
 
   const personal = await getEmployeeGoogleIdentityStatus(auth.user.userId, auth.user.email);
+  let zohoSender: { available: boolean; email: string; displayName: string } = {
+    available: false,
+    email: "",
+    displayName: "",
+  };
+  try {
+    const mailboxes = await inspectUserMailboxes({
+      userId: auth.user.userId,
+      id: auth.user.id,
+      email: auth.user.email,
+      role: auth.user.role,
+      roleSlug: auth.user.roleSlug,
+      roleId: auth.user.roleId,
+    });
+    const sendable = mailboxes.filter(
+      (m) => m.authorized && m.capabilities.send && m.isEnabled && (m.connectionStatus === "connected" || isZohoMockEnabled())
+    );
+    const preferred =
+      sendable.find((m) => m.emailAddress.toLowerCase() === String(auth.user.email || "").trim().toLowerCase()) ||
+      sendable[0];
+    if (preferred) {
+      zohoSender = {
+        available: true,
+        email: preferred.emailAddress,
+        displayName: preferred.displayName || auth.user.name,
+      };
+    }
+  } catch {}
   const stored =
     scopeParam === "personal"
       ? await getStoredGoogleConfig(auth.user.userId, auth.user.email)
@@ -190,6 +220,8 @@ export async function GET(req: NextRequest) {
     redirectUri: canAdmin || scopeParam === "personal" ? envCfg.redirectUri : undefined,
     grantedScopes: canAdmin || scopeParam === "personal" ? scopeTokens : [],
     personal,
+    erpIdentity: { id: auth.user.userId, name: auth.user.name, email: auth.user.email },
+    zohoSender,
     calendar: {
       connected: Boolean(stored?.connected),
       organizerEmail: showEmail ? stored?.organizerEmail || "" : "",

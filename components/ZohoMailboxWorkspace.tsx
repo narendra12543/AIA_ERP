@@ -24,12 +24,15 @@ import {
   Reply,
   ReplyAll,
   RotateCcw,
+  ShieldCheck,
+  ShieldOff,
   Star,
   Trash2,
   X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/tooltip";
 import { useSystemRefresh } from "../contexts/SystemRefreshContext";
 import {
   decodeEmailMetadataText,
@@ -117,6 +120,7 @@ export default function ZohoMailboxWorkspace({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [activeMessage, setActiveMessage] = useState<any | null>(null);
   const [allowRemoteImages, setAllowRemoteImages] = useState(false);
+  const [trustBusy, setTrustBusy] = useState(false);
 
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [page, setPage] = useState(0);
@@ -400,6 +404,41 @@ export default function ZohoMailboxWorkspace({
       if (!ctrl.signal.aborted) {
         setLoadingBody(false);
       }
+    }
+  };
+
+  const handleToggleSenderTrust = async (trust: boolean) => {
+    if (!activeMailbox?.id || !activeMessage || trustBusy) return;
+    const senderParsed = parseEmailParticipants(activeMessage.fromAddress || "")[0];
+    const targetEmail = String(activeMessage.senderEmail || senderParsed?.email || "").trim().toLowerCase();
+    if (!targetEmail) return;
+    setTrustBusy(true);
+    try {
+      const res = await fetch("/api/mail/messages", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", ...getTabHeaders() },
+        body: JSON.stringify({
+          mailboxId: activeMailbox.id,
+          operation: trust ? "trustSender" : "untrustSender",
+          senderEmail: targetEmail,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErrorMsg(json.error || "Failed to update sender trust preference.");
+        return;
+      }
+      // Invalidate cached bodies for this mailbox so updated trust rules re-evaluate cleanly
+      for (const k of Array.from(bodyCacheRef.current.keys())) {
+        if (k.startsWith(`${activeMailbox.id}:`)) {
+          bodyCacheRef.current.delete(k);
+        }
+      }
+      await openMessage(activeMessage, trust);
+    } catch {
+      setErrorMsg("Network error updating sender trust preference.");
+    } finally {
+      setTrustBusy(false);
     }
   };
 
@@ -1316,17 +1355,73 @@ export default function ZohoMailboxWorkspace({
                     )}
                   </div>
 
-                  {activeMessage.hasBlockedRemoteImages && !allowRemoteImages && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-[#FFFFFF] dark:bg-[#101010] border border-[#DADADA] dark:border-[#363636] text-[#525252] dark:text-[#B5B5B5] text-[11px]">
-                      <span>Remote images blocked to protect privacy.</span>
-                      <button
-                        type="button"
-                        onClick={() => openMessage(activeMessage, true)}
-                        className="font-semibold underline text-[#080808] dark:text-[#FFFFFF] cursor-pointer"
+                  {((activeMessage.hasBlockedRemoteImages && !allowRemoteImages) ||
+                    (activeMessage.senderTrusted && activeMessage.hasRemoteImages)) && (
+                    <TooltipProvider delayDuration={180}>
+                      <div
+                        data-testid="mail-remote-image-controls"
+                        className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-[#FFFFFF] dark:bg-[#101010] border border-[#DADADA] dark:border-[#363636] text-[#525252] dark:text-[#B5B5B5] text-[11px]"
                       >
-                        Load Remote Images
-                      </button>
-                    </div>
+                        <span>
+                          {activeMessage.senderTrusted
+                            ? "Images shown (trusted sender for this mailbox)."
+                            : "Remote images blocked for privacy."}
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {activeMessage.hasBlockedRemoteImages && !allowRemoteImages && (
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <button
+                                  type="button"
+                                  data-testid="mail-show-images-btn"
+                                  aria-label="Show Images"
+                                  disabled={trustBusy || loadingBody}
+                                  onClick={() => openMessage(activeMessage, true)}
+                                  className="inline-flex items-center justify-center h-7 w-7 rounded-[6px] border border-[#DADADA] dark:border-[#363636] bg-[#FFFFFF] dark:bg-[#101010] hover:bg-[#F5F5F5] dark:hover:bg-[#181818] text-[#080808] dark:text-[#FFFFFF] cursor-pointer disabled:opacity-50"
+                                >
+                                  <ImageIcon className="w-3.5 h-3.5" />
+                                </button>
+                              </TooltipTrigger>
+                              <TooltipContent>Show Images</TooltipContent>
+                            </Tooltip>
+                          )}
+                          {(activeMessage.senderEmail || activeMessage.fromAddress) && !activeMessage.senderTrusted && (
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <button
+                                  type="button"
+                                  data-testid="mail-trust-sender-btn"
+                                  aria-label="Always Trust Sender"
+                                  disabled={trustBusy || loadingBody}
+                                  onClick={() => handleToggleSenderTrust(true)}
+                                  className="inline-flex items-center justify-center h-7 w-7 rounded-[6px] border border-[#DADADA] dark:border-[#363636] bg-[#FFFFFF] dark:bg-[#101010] hover:bg-[#F5F5F5] dark:hover:bg-[#181818] text-[#080808] dark:text-[#FFFFFF] cursor-pointer disabled:opacity-50"
+                                >
+                                  <ShieldCheck className="w-3.5 h-3.5" />
+                                </button>
+                              </TooltipTrigger>
+                              <TooltipContent>Always Trust Sender</TooltipContent>
+                            </Tooltip>
+                          )}
+                          {activeMessage.senderTrusted && (activeMessage.senderEmail || activeMessage.fromAddress) && (
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <button
+                                  type="button"
+                                  data-testid="mail-untrust-sender-btn"
+                                  aria-label="Remove Sender Trust"
+                                  disabled={trustBusy || loadingBody}
+                                  onClick={() => handleToggleSenderTrust(false)}
+                                  className="inline-flex items-center justify-center h-7 w-7 rounded-[6px] border border-[#DADADA] dark:border-[#363636] bg-[#FFFFFF] dark:bg-[#101010] hover:bg-[#F5F5F5] dark:hover:bg-[#181818] text-[#080808] dark:text-[#FFFFFF] cursor-pointer disabled:opacity-50"
+                                >
+                                  <ShieldOff className="w-3.5 h-3.5" />
+                                </button>
+                              </TooltipTrigger>
+                              <TooltipContent>Remove Sender Trust</TooltipContent>
+                            </Tooltip>
+                          )}
+                        </div>
+                      </div>
+                    </TooltipProvider>
                   )}
                 </div>
 

@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse, after } from "next/server";
-import zlib from "zlib";
 import { query, initDb } from "@/lib/db";
 import { authenticateRequest, logAudit } from "@/lib/auth";
 import { touchCommunicationActivity } from "@/lib/adaptive-session";
@@ -12,20 +11,23 @@ import {
 import { isZohoMockEnabled, zohoFetch } from "@/lib/zoho-mail";
 import { parseEmailList, sanitizeEmailHtml, stripHtmlToText } from "@/lib/email-sanitizer";
 import { decodeEmailMetadataText, normalizeSender, parseEmailParticipants } from "@/lib/email-metadata";
+import {
+  SAFE_IMAGE_MIME_BY_EXT,
+  sniffImageMagicMime,
+  buildMockPngBuffer,
+  fetchZohoInlineBinary,
+  prepareOutgoingInlineImages,
+} from "@/lib/mail-inline-images";
+import {
+  addTrustedSenderForUserMailbox,
+  isSenderTrustedForUserMailbox,
+  normalizeTrustedSenderEmail,
+  removeTrustedSenderForUserMailbox,
+} from "@/lib/mail-trusted-senders";
 
 export const dynamic = "force-dynamic";
 
 const inFlightMsgListSync = new Map<string, Promise<any[]>>();
-
-const SAFE_IMAGE_MIME_BY_EXT: Record<string, string> = {
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  gif: "image/gif",
-  webp: "image/webp",
-  bmp: "image/bmp",
-  ico: "image/x-icon",
-};
 
 const SAFE_INLINE_DOC_MIME_BY_EXT: Record<string, string> = {
   pdf: "application/pdf",
@@ -46,22 +48,6 @@ const OFFICE_MIME_BY_EXT: Record<string, string> = {
 function getFileExt(name: string): string {
   const m = String(name || "").toLowerCase().match(/\.([a-z0-9]+)$/);
   return m ? m[1] : "";
-}
-
-function sniffImageMagicMime(buf: Buffer): string | null {
-  if (!buf || buf.length < 4) return null;
-  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return "image/png";
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "image/jpeg";
-  if (buf.subarray(0, 4).toString("ascii") === "GIF8") return "image/gif";
-  if (
-    buf.length >= 12 &&
-    buf.subarray(0, 4).toString("ascii") === "RIFF" &&
-    buf.subarray(8, 12).toString("ascii") === "WEBP"
-  ) {
-    return "image/webp";
-  }
-  if (buf[0] === 0x42 && buf[1] === 0x4d) return "image/bmp";
-  return null;
 }
 
 function inferSafeAttachmentMeta(
@@ -195,70 +181,6 @@ function normalizeAttachmentsPayload(attachData: any): Array<{
   return out;
 }
 
-function buildMockPngBuffer(width = 64, height = 32): Buffer {
-  const crc32 = (data: Buffer): number => {
-    let c = 0xffffffff;
-    for (let i = 0; i < data.length; i++) {
-      c ^= data[i];
-      for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
-    }
-    return (c ^ 0xffffffff) >>> 0;
-  };
-  const chunk = (type: string, data: Buffer) => {
-    const len = Buffer.alloc(4);
-    len.writeUInt32BE(data.length, 0);
-    const t = Buffer.from(type, "ascii");
-    const crc = Buffer.alloc(4);
-    crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
-    return Buffer.concat([len, t, data, crc]);
-  };
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 2; // RGB
-  const rawRows: Buffer[] = [];
-  for (let y = 0; y < height; y++) {
-    const row = Buffer.alloc(1 + width * 3);
-    row[0] = 0;
-    for (let x = 0; x < width; x++) {
-      const border = x < 2 || y < 2 || x >= width - 2 || y >= height - 2;
-      const diag = Math.abs(x * height - y * width) < Math.max(width, height) * 1.6;
-      const grid = x % 16 === 0 || y % 16 === 0;
-      const centerBar = y >= Math.floor(height * 0.42) && y <= Math.floor(height * 0.58) && x >= 12 && x <= width - 12;
-      if (border) {
-        row[1 + x * 3] = 24;
-        row[1 + x * 3 + 1] = 24;
-        row[1 + x * 3 + 2] = 27;
-      } else if (centerBar) {
-        row[1 + x * 3] = 39;
-        row[1 + x * 3 + 1] = 39;
-        row[1 + x * 3 + 2] = 42;
-      } else if (diag) {
-        row[1 + x * 3] = 113;
-        row[1 + x * 3 + 1] = 113;
-        row[1 + x * 3 + 2] = 122;
-      } else if (grid) {
-        row[1 + x * 3] = 228;
-        row[1 + x * 3 + 1] = 228;
-        row[1 + x * 3 + 2] = 231;
-      } else {
-        row[1 + x * 3] = 250;
-        row[1 + x * 3 + 1] = 250;
-        row[1 + x * 3 + 2] = 250;
-      }
-    }
-    rawRows.push(row);
-  }
-  const idat = zlib.deflateSync(Buffer.concat(rawRows));
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    chunk("IHDR", ihdr),
-    chunk("IDAT", idat),
-    chunk("IEND", Buffer.alloc(0)),
-  ]);
-}
-
 function buildMockPdfBuffer(titleText: string): Buffer {
   const safeText = String(titleText || "AVEN360 Document").replace(/[()\\]/g, "");
   const stream = `BT /F1 14 Tf 40 760 Td (${safeText}) Tj ET`;
@@ -362,85 +284,19 @@ export async function GET(req: NextRequest) {
     // 0. Embedded inline image proxy (cid: or Zoho inline endpoint)
     if (inlineContentId && messageId && folderId) {
       const rawName = String(sp.get("name") || `inline_${inlineContentId.replace(/[^\w.-]/g, "_").slice(0, 24)}.png`).replace(/[^\w.\- ()]/g, "_");
-      if (isZohoMockEnabled()) {
-        const png = buildMockPngBuffer(120, 48);
-        return new NextResponse(new Uint8Array(png), {
-          status: 200,
-          headers: {
-            "Content-Type": "image/png",
-            "Content-Disposition": `inline; filename="${rawName}"`,
-            "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "private, no-store",
-          },
-        });
-      }
-
-      let bin: { buffer: Buffer; contentType: string } | null = null;
-      let lastErr: any = null;
-      let resolvedAttachmentId = attachmentId;
-
-      // 1. Zoho India Mail serves inline attachment binaries reliably via /attachments/{attachmentId}
-      if (resolvedAttachmentId) {
-        try {
-          bin = await zohoFetch(
-            mailboxId,
-            `/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(resolvedAttachmentId)}`,
-            { isBinary: true }
-          );
-        } catch (err) {
-          lastErr = err;
-        }
-      }
-
-      // 2. If caller omitted attachmentId, look it up via /attachmentinfo?includeInline=true
-      if ((!bin || !bin.buffer?.length) && !resolvedAttachmentId) {
-        try {
-          const infoRes = await zohoFetch(
-            mailboxId,
-            `/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/attachmentinfo?includeInline=true`
-          );
-          const normList = normalizeAttachmentsPayload(infoRes.data);
-          const normTarget = inlineContentId.toLowerCase();
-          const shortTarget = normTarget.split("@")[0];
-          const rawNameLower = String(sp.get("name") || "").trim().toLowerCase();
-          const foundAtt =
-            normList.find((x) => x.contentId && x.contentId.toLowerCase() === normTarget) ||
-            normList.find((x) => x.contentId && x.contentId.toLowerCase().split("@")[0] === shortTarget) ||
-            (rawNameLower ? normList.find((x) => x.attachmentName.toLowerCase() === rawNameLower) : undefined);
-          if (foundAtt?.attachmentId) {
-            resolvedAttachmentId = foundAtt.attachmentId;
-            bin = await zohoFetch(
-              mailboxId,
-              `/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(resolvedAttachmentId)}`,
-              { isBinary: true }
-            );
-          }
-        } catch (err) {
-          lastErr = err;
-        }
-      }
-
-      // 3. Fallback to /inline?contentId=... for providers supporting direct CID lookup
-      if (!bin || !bin.buffer?.length) {
-        const fileNameParam = sp.get("name") ? `&fileName=${encodeURIComponent(String(sp.get("name")))}` : "";
-        const cidVariants = Array.from(new Set([inlineContentId, `<${inlineContentId}>`]));
-        for (const cidVal of cidVariants) {
-          try {
-            bin = await zohoFetch(
-              mailboxId,
-              `/folders/${encodeURIComponent(folderId)}/messages/${encodeURIComponent(messageId)}/inline?contentId=${encodeURIComponent(cidVal)}${fileNameParam}`,
-              { isBinary: true }
-            );
-            if (bin?.buffer?.length) break;
-          } catch (err) {
-            lastErr = err;
-          }
-        }
-      }
+      const bin = await fetchZohoInlineBinary({
+        mailboxId,
+        folderId,
+        messageId,
+        inlineContentId,
+        attachmentId: attachmentId || undefined,
+        name: rawName,
+        mockMode: isZohoMockEnabled(),
+      });
 
       if (!bin || !bin.buffer?.length) {
         return NextResponse.json(
-          { error: lastErr?.message || "Inline email image could not be retrieved." },
+          { error: bin?.lastErr?.message || "Inline email image could not be retrieved." },
           { status: 404 }
         );
       }
@@ -573,6 +429,14 @@ export async function GET(req: NextRequest) {
                 isInline: true,
               },
               {
+                attachmentId: "att_mock_sig_logo",
+                attachmentName: "aven-sig-logo.png",
+                attachmentSize: 12000,
+                contentType: "image/png",
+                contentId: "aven_sig_logo@mock",
+                isInline: true,
+              },
+              {
                 attachmentId: "att_mock_1",
                 attachmentName: "dispatch_note.pdf",
                 attachmentSize: 1024,
@@ -607,9 +471,14 @@ export async function GET(req: NextRequest) {
             ]
           : [];
         const rawMockHtml = found.hasAttachment
-          ? `<p>Hello,</p><p>${found.summary}</p><p>Embedded Drawing Preview:</p><p><img src="cid:aven_inline_diagram_1@mock" alt="Conveyor GA Diagram" style="max-width:100%;" /></p><p>Mailbox: <strong>${gate.mailbox.email_address}</strong></p>`
-          : `<p>Hello,</p><p>${found.summary}</p><p>Mailbox: <strong>${gate.mailbox.email_address}</strong></p>`;
-        const safe = sanitizeIncomingEmailHtml(rawMockHtml, allowRemoteImages, ({ cid }) => {
+          ? `<p>Hello,</p><p>${found.summary}</p><p>Embedded Drawing Preview:</p><p><img src="cid:aven_inline_diagram_1@mock" alt="Conveyor GA Diagram" style="max-width:100%;" /></p><div data-aven-signature="1"><img src="cid:aven_sig_logo@mock" alt="Aven Industrial Automation" width="120" style="width:120px;height:auto;" /><p>Mailbox: <strong>${gate.mailbox.email_address}</strong></p></div>`
+          : `<p>Hello,</p><p>${found.summary}</p><p><img src="https://external-client.example/banner.png" alt="Client Banner" style="max-width:260px;" /></p><p>Mailbox: <strong>${gate.mailbox.email_address}</strong></p>`;
+        const mockSenderNorm = normalizeSender(found.fromName, found.fromAddress);
+        const mockSenderEmail = normalizeTrustedSenderEmail(mockSenderNorm.email || found.fromAddress) || "";
+        const mockSenderTrusted = mockSenderEmail
+          ? await isSenderTrustedForUserMailbox(auth.user.userId, mailboxId, mockSenderEmail)
+          : false;
+        const safe = sanitizeIncomingEmailHtml(rawMockHtml, allowRemoteImages || mockSenderTrusted, ({ cid }) => {
           if (!cid) return null;
           const match = mockAttachments.find((a) => normalizeEmailCid(a.contentId) === normalizeEmailCid(cid));
           return buildInlineProxyUrl({
@@ -626,6 +495,9 @@ export async function GET(req: NextRequest) {
             ...found,
             htmlContent: safe.html,
             hasBlockedRemoteImages: safe.hasBlockedRemoteImages,
+            hasRemoteImages: safe.hasRemoteImages,
+            senderTrusted: mockSenderTrusted,
+            senderEmail: mockSenderEmail,
             attachments: mockAttachments,
           },
         }, { headers: { "Cache-Control": "private, no-store" } });
@@ -655,47 +527,56 @@ export async function GET(req: NextRequest) {
         }
       }
 
-      const rawHtml = String(contentRes.data?.content || d.content || "");
-      const safe = sanitizeIncomingEmailHtml(rawHtml, allowRemoteImages, ({ cid, zohoUrl }) => {
-        if (cid) {
-          const norm = normalizeEmailCid(cid).toLowerCase();
-          const match = cidLookup.get(norm) || cidLookup.get(norm.split("@")[0]);
-          return buildInlineProxyUrl({
-            mailboxId,
-            folderId: resolvedFolderId,
-            messageId: resolvedMessageId,
-            cid: match?.contentId || normalizeEmailCid(cid),
-            attachmentId: match?.attachmentId,
-            name: match?.attachmentName,
-          });
-        }
-        if (zohoUrl) {
-          try {
-            const u = new URL(zohoUrl.replace(/&amp;/gi, "&"), "https://mail.zoho.in");
-            const zCid = normalizeEmailCid(u.searchParams.get("contentId") || u.searchParams.get("cid") || "");
-            const zAttId = String(u.searchParams.get("attachmentId") || u.searchParams.get("attachId") || "").trim();
-            const zName = String(u.searchParams.get("fileName") || u.searchParams.get("name") || u.searchParams.get("f") || "").trim();
-            if (zCid || zAttId) {
-              const cidKey = zCid.toLowerCase();
-              const match =
-                (cidKey ? cidLookup.get(cidKey) || cidLookup.get(cidKey.split("@")[0]) : undefined) ||
-                (zName ? cidLookup.get(zName.toLowerCase()) : undefined);
-              return buildInlineProxyUrl({
-                mailboxId,
-                folderId: resolvedFolderId,
-                messageId: resolvedMessageId,
-                cid: match?.contentId || zCid || zAttId,
-                attachmentId: match?.attachmentId || zAttId || undefined,
-                name: match?.attachmentName || zName || undefined,
-              });
-            }
-          } catch {
-            // Fall through if Zoho URL is unparseable
-          }
-        }
-        return null;
-      });
       const senderNorm = normalizeSender(d.sender || d.fromName, d.fromAddress);
+      const senderEmail =
+        normalizeTrustedSenderEmail(senderNorm.email || decodeEmailMetadataText(d.fromAddress)) || "";
+      const senderTrusted = senderEmail
+        ? await isSenderTrustedForUserMailbox(auth.user.userId, mailboxId, senderEmail)
+        : false;
+      const rawHtml = String(contentRes.data?.content || d.content || "");
+      const safe = sanitizeIncomingEmailHtml(
+        rawHtml,
+        allowRemoteImages || senderTrusted,
+        ({ cid, zohoUrl }) => {
+          if (cid) {
+            const norm = normalizeEmailCid(cid).toLowerCase();
+            const match = cidLookup.get(norm) || cidLookup.get(norm.split("@")[0]);
+            return buildInlineProxyUrl({
+              mailboxId,
+              folderId: resolvedFolderId,
+              messageId: resolvedMessageId,
+              cid: match?.contentId || normalizeEmailCid(cid),
+              attachmentId: match?.attachmentId,
+              name: match?.attachmentName,
+            });
+          }
+          if (zohoUrl) {
+            try {
+              const u = new URL(zohoUrl.replace(/&amp;/gi, "&"), "https://mail.zoho.in");
+              const zCid = normalizeEmailCid(u.searchParams.get("contentId") || u.searchParams.get("cid") || "");
+              const zAttId = String(u.searchParams.get("attachmentId") || u.searchParams.get("attachId") || "").trim();
+              const zName = String(u.searchParams.get("fileName") || u.searchParams.get("name") || u.searchParams.get("f") || "").trim();
+              if (zCid || zAttId) {
+                const cidKey = zCid.toLowerCase();
+                const match =
+                  (cidKey ? cidLookup.get(cidKey) || cidLookup.get(cidKey.split("@")[0]) : undefined) ||
+                  (zName ? cidLookup.get(zName.toLowerCase()) : undefined);
+                return buildInlineProxyUrl({
+                  mailboxId,
+                  folderId: resolvedFolderId,
+                  messageId: resolvedMessageId,
+                  cid: match?.contentId || zCid || zAttId,
+                  attachmentId: match?.attachmentId || zAttId || undefined,
+                  name: match?.attachmentName || zName || undefined,
+                });
+              }
+            } catch {
+              // Fall through if Zoho URL is unparseable
+            }
+          }
+          return null;
+        }
+      );
       const toNorm = parseEmailParticipants(d.toAddress).map((p) => p.display).join(", ");
       const ccNorm = parseEmailParticipants(d.ccAddress).map((p) => p.display).join(", ");
       const bccNorm = d.bccAddress ? parseEmailParticipants(d.bccAddress).map((p) => p.display).join(", ") : "";
@@ -716,6 +597,9 @@ export async function GET(req: NextRequest) {
           isRead: String(d.status || "") === "1",
           htmlContent: safe.html,
           hasBlockedRemoteImages: safe.hasBlockedRemoteImages,
+          hasRemoteImages: safe.hasRemoteImages,
+          senderTrusted,
+          senderEmail,
           attachments: attachmentsList,
         },
       }, { headers: { "Cache-Control": "private, no-store" } });
@@ -1016,12 +900,22 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    const inlineResult = await prepareOutgoingInlineImages({
+      html: safeHtml,
+      mailboxId,
+      user: auth.user,
+      mockMode: isZohoMockEnabled(),
+    });
+    const finalOutgoingHtml = inlineResult.html || safeHtml;
+
     let providerMessageId: string | null = null;
     if (isZohoMockEnabled()) {
       providerMessageId = `zoho_mock_${Date.now()}`;
     } else {
-      // Upload attachments to Zoho if present
-      const uploadedAttachments: Array<{ storeName: string; attachmentName: string; attachmentPath: string }> = [];
+      // Upload regular + inline CID attachments to Zoho if present
+      const uploadedAttachments: Array<{ storeName: string; attachmentName: string; attachmentPath: string }> = [
+        ...inlineResult.inlineAttachments,
+      ];
       for (const att of rawAttachments) {
         if (!att?.base64) {
           throw new Error(`Attachment "${String(att?.filename || "file")}" is missing binary content and cannot be sent.`);
@@ -1059,7 +953,7 @@ export async function POST(req: NextRequest) {
         ccAddress: ccList.join(","),
         bccAddress: bccList.join(","),
         subject,
-        content: safeHtml || plainText,
+        content: finalOutgoingHtml || plainText,
         mailFormat: "html",
         askReceipt: "no",
       };
@@ -1093,7 +987,7 @@ export async function POST(req: NextRequest) {
           ccList.join(", "),
           bccList.join(", "),
           subject,
-          safeHtml,
+          finalOutgoingHtml,
           JSON.stringify(rawAttachments.map((a: any) => ({ filename: a.filename, contentType: a.contentType }))),
           providerMessageId,
           auth.user.email,
@@ -1106,11 +1000,16 @@ export async function POST(req: NextRequest) {
     await logAudit(
       auth.user.userId,
       isDraft ? "MAIL_DRAFT_SYNCED" : "MAIL_SENT_ZOHO_API",
-      { mailboxId, from: gate.mailbox.email_address, toCount: toList.length, mode, providerMessageId },
+      { mailboxId, from: gate.mailbox.email_address, toCount: toList.length, mode, providerMessageId, inlineCidCount: inlineResult.cidMappings.length },
       { actorName: auth.user.name, module: "mail", recordRef: providerMessageId || mailboxId, outcome: "SUCCESS" }
     );
 
-    return NextResponse.json({ success: true, providerMessageId, from: gate.mailbox.email_address });
+    return NextResponse.json({
+      success: true,
+      providerMessageId,
+      from: gate.mailbox.email_address,
+      inlineAttachmentCount: inlineResult.cidMappings.length,
+    });
   } catch (err: any) {
     console.error("Zoho Mail send/draft error:", err);
     return NextResponse.json({ error: err?.message || "Failed to send via Zoho Mail API." }, { status: 502 });
@@ -1133,6 +1032,39 @@ export async function PUT(req: NextRequest) {
       ? [String(body.messageId)]
       : [];
     const op = String(body.operation || "").trim();
+
+    if (op === "trustSender" || op === "untrustSender") {
+      if (!mailboxId) {
+        return NextResponse.json({ error: "mailboxId is required." }, { status: 400 });
+      }
+      const gate = await authorizeMailboxAction(auth.user, mailboxId, "read");
+      if (gate.authorized === false) {
+        return NextResponse.json({ error: gate.error }, { status: gate.status });
+      }
+      const senderEmail = normalizeTrustedSenderEmail(body.senderEmail);
+      if (!senderEmail) {
+        return NextResponse.json({ error: "A valid senderEmail is required." }, { status: 400 });
+      }
+      await initDb();
+      if (op === "trustSender") {
+        await addTrustedSenderForUserMailbox(auth.user.userId, mailboxId, senderEmail);
+      } else {
+        await removeTrustedSenderForUserMailbox(auth.user.userId, mailboxId, senderEmail);
+      }
+      await logAudit(
+        auth.user.userId,
+        op === "trustSender" ? "MAIL_SENDER_TRUSTED" : "MAIL_SENDER_UNTRUSTED",
+        { mailboxId, senderEmail },
+        { actorName: auth.user.name, module: "mail", recordRef: mailboxId, outcome: "SUCCESS" }
+      );
+      return NextResponse.json({
+        success: true,
+        operation: op,
+        mailboxId,
+        senderEmail,
+        senderTrusted: op === "trustSender",
+      });
+    }
 
     if (!mailboxId || messageIds.length === 0 || !op) {
       return NextResponse.json({ error: "mailboxId, messageIds, and operation are required." }, { status: 400 });

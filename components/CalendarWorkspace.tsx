@@ -10,10 +10,12 @@ import {
   Copy,
   ExternalLink,
   Link2,
+  Mail,
   MapPin,
   Plus,
   RefreshCw,
   Repeat,
+  Send,
   Share2,
   Shield,
   Users,
@@ -23,6 +25,7 @@ import {
 } from "lucide-react";
 import type { User } from "../lib/types";
 import { hasPermission } from "../lib/permissions";
+import { addMinutesToIstTime, getNextValidIstSlot, isPastIstDateTime } from "../lib/ist-time";
 import AiAssistControl from "./AiAssistControl";
 import UnifiedContactPickerModal, { PickedUnifiedContact } from "./UnifiedContactPickerModal";
 
@@ -71,13 +74,19 @@ export default function CalendarWorkspace({
   };
   const [selectedMeeting, setSelectedMeeting] = useState<any | null>(null);
 
-  // Create form state
+  // Create form state (IST next valid slot defaults)
   const [createOpen, setCreateOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [meetingType, setMeetingType] = useState<"online" | "physical" | "hybrid">("online");
-  const [dateStr, setDateStr] = useState(() => new Date().toISOString().slice(0, 10));
-  const [startTime, setStartTime] = useState("10:00");
-  const [endTime, setEndTime] = useState("10:45");
+  const [dateStr, setDateStr] = useState(() => getNextValidIstSlot(45, 15).dateStr);
+  const [startTime, setStartTime] = useState(() => getNextValidIstSlot(45, 15).startTime);
+  const [endTime, setEndTime] = useState(() => getNextValidIstSlot(45, 15).endTime);
+  const [scheduleDurationMins, setScheduleDurationMins] = useState(45);
+  const [sendZohoInvite, setSendZohoInvite] = useState(false);
+  const [organizerGoogleEmail, setOrganizerGoogleEmail] = useState("");
+  const [organizerGoogleConnected, setOrganizerGoogleConnected] = useState(false);
+  const [zohoSenderEmail, setZohoSenderEmail] = useState("");
+  const [zohoSenderAvailable, setZohoSenderAvailable] = useState(false);
   const [location, setLocation] = useState("");
   const [manualMeetLink, setManualMeetLink] = useState("");
   const [agenda, setAgenda] = useState("");
@@ -228,9 +237,33 @@ export default function CalendarWorkspace({
     });
   }, [meetings, viewMode, anchorDate]);
 
+  useEffect(() => {
+    if (!createOpen) return;
+    const slot = getNextValidIstSlot(45, 15);
+    setDateStr(slot.dateStr);
+    setStartTime(slot.startTime);
+    setEndTime(slot.endTime);
+    setScheduleDurationMins(45);
+    fetch("/api/integrations/google?action=status&scope=personal", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d) {
+          setOrganizerGoogleConnected(Boolean(d.personal?.connected));
+          setOrganizerGoogleEmail(String(d.personal?.googleEmail || ""));
+          setZohoSenderAvailable(Boolean(d.zohoSender?.available));
+          setZohoSenderEmail(String(d.zohoSender?.email || ""));
+        }
+      })
+      .catch(() => {});
+  }, [createOpen]);
+
   async function handleCreateMeeting(e: React.FormEvent) {
     e.preventDefault();
     if (!title.trim()) return;
+    if (isPastIstDateTime(dateStr, startTime)) {
+      setBanner({ type: "err", text: "Cannot schedule a meeting in the past. Pick an upcoming IST time slot." });
+      return;
+    }
     setBusy(true);
     setBanner(null);
     try {
@@ -239,7 +272,7 @@ export default function CalendarWorkspace({
       const extList = externalEmails
         .split(/[,;\s]+/)
         .map((s) => s.trim())
-        .filter(Boolean);
+        .filter((s) => Boolean(s) && s.toLowerCase() !== String(currentUser.email || "").toLowerCase());
       const res = await fetch("/api/calendar", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -258,6 +291,8 @@ export default function CalendarWorkspace({
           inviteGroupId: inviteGroupId || undefined,
           participantIds: selectedParticipantIds,
           externalInvites: extList,
+          sendZohoInvite: Boolean(sendZohoInvite && zohoSenderAvailable),
+          addAttendeesToGoogleCalendar: false,
           idempotencyKey: `ui_${currentUser.id}_${dateStr}_${startTime}_${title.trim().slice(0, 24)}`,
         }),
       });
@@ -659,15 +694,48 @@ export default function CalendarWorkspace({
             </label>
             <label className="space-y-1">
               <span className={`text-[11px] ${mutedCls}`}>Date</span>
-              <input type="date" value={dateStr} onChange={(e) => setDateStr(e.target.value)} className={`w-full h-8 px-2 rounded-[5px] border text-[12px] ${inputCls}`} />
+              <input
+                type="date"
+                min={getNextValidIstSlot(15, 15).dateStr}
+                value={dateStr}
+                onChange={(e) => setDateStr(e.target.value)}
+                className={`w-full h-8 px-2 rounded-[5px] border text-[12px] ${inputCls}`}
+              />
             </label>
             <label className="space-y-1">
               <span className={`text-[11px] ${mutedCls}`}>Start (IST)</span>
-              <input type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)} className={`w-full h-8 px-2 rounded-[5px] border text-[12px] ${inputCls}`} />
+              <input
+                type="time"
+                value={startTime}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setStartTime(val);
+                  if (val) setEndTime(addMinutesToIstTime(dateStr, val, scheduleDurationMins));
+                }}
+                className={`w-full h-8 px-2 rounded-[5px] border text-[12px] ${inputCls}`}
+              />
             </label>
             <label className="space-y-1">
               <span className={`text-[11px] ${mutedCls}`}>End (IST)</span>
-              <input type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} className={`w-full h-8 px-2 rounded-[5px] border text-[12px] ${inputCls}`} />
+              <div className="flex items-center gap-1">
+                <input type="time" value={endTime} onChange={(e) => setEndTime(e.target.value)} className={`flex-1 h-8 px-2 rounded-[5px] border text-[12px] ${inputCls}`} />
+                <select
+                  aria-label="Meeting duration preset"
+                  value={scheduleDurationMins}
+                  onChange={(e) => {
+                    const dur = Number(e.target.value);
+                    setScheduleDurationMins(dur);
+                    setEndTime(addMinutesToIstTime(dateStr, startTime, dur));
+                  }}
+                  className={`h-8 px-1.5 rounded-[5px] border text-[11px] ${inputCls}`}
+                >
+                  <option value={15}>15m</option>
+                  <option value={30}>30m</option>
+                  <option value={45}>45m</option>
+                  <option value={60}>60m</option>
+                  <option value={90}>90m</option>
+                </select>
+              </div>
             </label>
             <label className="space-y-1">
               <span className={`text-[11px] ${mutedCls}`}>Location / Room</span>
@@ -800,9 +868,33 @@ export default function CalendarWorkspace({
             <textarea rows={2} value={agenda} onChange={(e) => setAgenda(e.target.value)} className={`w-full p-2 rounded-[5px] border text-[12px] ${inputCls}`} />
           </div>
 
+          <div className="p-2 rounded border border-[#DADADA] dark:border-[#363636] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex flex-wrap items-center gap-3">
+              <span>
+                <strong className="opacity-70">Google Host:</strong>{" "}
+                {organizerGoogleConnected ? organizerGoogleEmail : "Not connected"}
+              </span>
+              <span>
+                <strong className="opacity-70">Official Zoho Sender:</strong>{" "}
+                {zohoSenderAvailable ? zohoSenderEmail : "Unavailable (Meet still works)"}
+              </span>
+            </div>
+            <label className={`inline-flex items-center gap-1.5 ${zohoSenderAvailable ? "cursor-pointer" : "opacity-55"}`}>
+              <input
+                type="checkbox"
+                disabled={!zohoSenderAvailable}
+                checked={sendZohoInvite && zohoSenderAvailable}
+                onChange={(e) => setSendZohoInvite(e.target.checked)}
+              />
+              <Mail className="w-3.5 h-3.5" />
+              <span>Send official invites via Zoho Mail (suppress Google guest mail)</span>
+            </label>
+          </div>
+
           <div className="flex justify-end gap-2">
-            <button type="submit" disabled={busy || !title.trim()} className="h-[30px] px-3.5 rounded-[5px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium cursor-pointer disabled:opacity-50">
-              {busy ? "Scheduling..." : "Confirm & Notify"}
+            <button type="submit" disabled={busy || !title.trim()} className="h-[30px] px-3.5 rounded-[5px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5">
+              <Send className="w-3.5 h-3.5" />
+              {busy ? "Scheduling..." : "Schedule Meeting"}
             </button>
           </div>
         </form>
@@ -1182,17 +1274,43 @@ export default function CalendarWorkspace({
         onClose={() => setContactPickerOpen(false)}
         theme={theme}
         mode="email"
-        title="Add Meeting Participant (Google Contacts & Directory)"
+        multiSelect
+        selectionPurpose="meeting_participants"
+        excludeEmails={currentUser.email ? [currentUser.email] : []}
+        title="Add Meeting Participants (Google Contacts & Directory)"
         onSelect={(c: PickedUnifiedContact) => {
+          if (c.isInternalEmployee && c.id.startsWith("employee:")) {
+            const uid = c.id.slice("employee:".length);
+            if (uid && uid !== currentUser.id) {
+              setSelectedParticipantIds((prev) => (prev.includes(uid) ? prev : [...prev, uid]));
+            }
+            return;
+          }
           if (!c.email) return;
           setExternalEmails((prev) => {
-            const list = prev
-              .split(/[,;\s]+/)
-              .map((s) => s.trim())
-              .filter(Boolean);
-            if (!list.includes(c.email)) list.push(c.email);
+            const list = prev.split(/[,;\s]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+            const em = c.email.trim().toLowerCase();
+            if (!list.includes(em)) list.push(em);
             return list.join(", ");
           });
+        }}
+        onSelectMultiple={(pickedList) => {
+          const nextIds = new Set(selectedParticipantIds);
+          const extSet = new Set(
+            externalEmails.split(/[,;\s]+/).map((s) => s.trim().toLowerCase()).filter(Boolean)
+          );
+          const selfLower = String(currentUser.email || "").trim().toLowerCase();
+          for (const c of pickedList) {
+            if (c.isInternalEmployee && c.id.startsWith("employee:")) {
+              const uid = c.id.slice("employee:".length);
+              if (uid && uid !== currentUser.id) nextIds.add(uid);
+            } else if (c.email) {
+              const em = c.email.trim().toLowerCase();
+              if (em !== selfLower) extSet.add(em);
+            }
+          }
+          setSelectedParticipantIds(Array.from(nextIds));
+          setExternalEmails(Array.from(extSet).join(", "));
         }}
       />
     </div>

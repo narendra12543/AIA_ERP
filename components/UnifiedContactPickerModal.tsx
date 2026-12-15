@@ -37,6 +37,9 @@ export interface PickedUnifiedContact {
   isInternalEmployee?: boolean;
   department?: string;
   designation?: string;
+  isPhoneValid?: boolean;
+  isEmailValid?: boolean;
+  invalidReason?: string;
 }
 
 interface UnifiedContactPickerModalProps {
@@ -44,6 +47,8 @@ interface UnifiedContactPickerModalProps {
   onClose: () => void;
   theme: "dark" | "light";
   mode?: "email" | "phone" | "both";
+  selectionPurpose?: "document_share" | "whatsapp_marketing" | "meeting_participants" | "general";
+  excludeEmails?: string[];
   title?: string;
   suggestedQuery?: string;
   multiSelect?: boolean;
@@ -56,6 +61,8 @@ export default function UnifiedContactPickerModal({
   onClose,
   theme,
   mode = "both",
+  selectionPurpose = "general",
+  excludeEmails,
   title = "Unified Contact Directory",
   suggestedQuery = "",
   multiSelect = false,
@@ -63,6 +70,10 @@ export default function UnifiedContactPickerModal({
   onSelectMultiple,
 }: UnifiedContactPickerModalProps) {
   const isDark = theme === "dark";
+  const excludeEmailsKey = useMemo(
+    () => (Array.isArray(excludeEmails) ? excludeEmails.map((e) => e.trim().toLowerCase()).filter(Boolean).join(",") : ""),
+    [excludeEmails]
+  );
   const [tab, setTab] = useState<string>("all");
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -81,6 +92,16 @@ export default function UnifiedContactPickerModal({
     hasMore: false,
   });
   const [sourceCounts, setSourceCounts] = useState<Record<string, number>>({});
+  const [eligibilitySummary, setEligibilitySummary] = useState<{
+    totalDirectoryContacts: number;
+    totalGoogleSynced: number;
+    eligibleGoogleCount: number;
+    ineligibleGoogleCount: number;
+    eligibleTotalCount: number;
+    marketingOptInCount: number;
+  } | null>(null);
+  const [selectingAllFiltered, setSelectingAllFiltered] = useState(false);
+  const [showInvalidToggle, setShowInvalidToggle] = useState(false);
   const [googleConnected, setGoogleConnected] = useState(false);
   const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
   const [syncedTotalCount, setSyncedTotalCount] = useState<number>(0);
@@ -133,6 +154,12 @@ export default function UnifiedContactPickerModal({
           page: String(effectivePage),
           pageSize: String(pageSize),
         });
+        if (showInvalidToggle && mode === "phone") {
+          qs.set("includeInvalid", "1");
+        }
+        if (excludeEmailsKey) {
+          qs.set("excludeEmails", excludeEmailsKey);
+        }
         if (shouldRequestStaleRefresh) {
           qs.set("refreshIfStale", "1");
         }
@@ -145,6 +172,7 @@ export default function UnifiedContactPickerModal({
           setContacts(Array.isArray(d.contacts) ? d.contacts : []);
           if (d.pagination) setPagination(d.pagination);
           if (d.sourceCounts) setSourceCounts(d.sourceCounts);
+          if (d.eligibilitySummary) setEligibilitySummary(d.eligibilitySummary);
           setGoogleConnected(Boolean(d.connection?.connected));
           setLastSyncAt(d.connection?.lastSyncAt || null);
           setSyncedTotalCount(Number(d.connection?.contactCount || 0));
@@ -193,7 +221,7 @@ export default function UnifiedContactPickerModal({
         if (!opts?.silent && seq === reqSeqRef.current) setLoading(false);
       }
     },
-    [tab, mode, debouncedSearch, page]
+    [tab, mode, debouncedSearch, page, showInvalidToggle, excludeEmailsKey]
   );
 
   useEffect(() => {
@@ -202,6 +230,7 @@ export default function UnifiedContactPickerModal({
       initialQueryAppliedRef.current = false;
       setBackgroundRefreshing(false);
       setSelectedMap({});
+      setShowInvalidToggle(false);
       setPage(1);
       if (bgRefreshTimerRef.current) {
         clearTimeout(bgRefreshTimerRef.current);
@@ -220,11 +249,33 @@ export default function UnifiedContactPickerModal({
     void loadDirectory({ checkStaleOnOpen: !pickerOpenRefreshClaimedRef.current });
   }, [isOpen, suggestedQuery, debouncedSearch, tab, page, loadDirectory]);
 
+  const isContactEligible = useCallback(
+    (c: PickedUnifiedContact): boolean => {
+      if (mode === "phone") return c.isPhoneValid !== false && Boolean(c.phoneE164);
+      if (mode === "email") return c.isEmailValid !== false && Boolean(c.email);
+      return true;
+    },
+    [mode]
+  );
+
+  const getDedupeKey = useCallback(
+    (c: PickedUnifiedContact): string => {
+      if (mode === "phone") return (c.phoneE164 || c.phone || "").replace(/\D/g, "").slice(-10) || c.id;
+      if (mode === "email") return (c.email || "").trim().toLowerCase() || c.id;
+      return c.id;
+    },
+    [mode]
+  );
+
   const visibleContacts = useMemo(() => {
     if (mode === "email") return contacts.filter((c) => Boolean(c.email));
-    if (mode === "phone") return contacts.filter((c) => Boolean(c.phoneE164 || c.phone));
+    if (mode === "phone") {
+      return showInvalidToggle
+        ? contacts.filter((c) => Boolean(c.phoneE164 || c.phone))
+        : contacts.filter((c) => isContactEligible(c));
+    }
     return contacts;
-  }, [contacts, mode]);
+  }, [contacts, mode, showInvalidToggle, isContactEligible]);
 
   if (!isOpen) return null;
 
@@ -240,11 +291,24 @@ export default function UnifiedContactPickerModal({
   };
 
   const handleSelectContact = async (c: PickedUnifiedContact) => {
+    if (!isContactEligible(c)) {
+      notify.warning(c.invalidReason || "Recipient does not have a valid phone/email for this action.");
+      return;
+    }
     if (multiSelect) {
+      const k = getDedupeKey(c);
       setSelectedMap((prev) => {
         const next = { ...prev };
-        if (next[c.id]) delete next[c.id];
-        else next[c.id] = c;
+        if (next[c.id]) {
+          delete next[c.id];
+          return next;
+        }
+        const dupId = Object.keys(next).find((id) => getDedupeKey(next[id]) === k);
+        if (dupId) {
+          notify.info("Duplicate phone/email skipped — recipient already selected.");
+          return next;
+        }
+        next[c.id] = c;
         return next;
       });
       return;
@@ -258,6 +322,66 @@ export default function UnifiedContactPickerModal({
     }
     onSelect(c);
     onClose();
+  };
+
+  const handleSelectCurrentPage = () => {
+    setSelectedMap((prev) => {
+      const next = { ...prev };
+      const existingKeys = new Set(Object.values(next).map(getDedupeKey));
+      for (const c of visibleContacts) {
+        if (!isContactEligible(c)) continue;
+        const k = getDedupeKey(c);
+        if (existingKeys.has(k)) continue;
+        existingKeys.add(k);
+        next[c.id] = c;
+      }
+      return next;
+    });
+  };
+
+  const handleSelectAllFiltered = async () => {
+    if (selectingAllFiltered) return;
+    setSelectingAllFiltered(true);
+    try {
+      const qs = new URLSearchParams({
+        view: "directory",
+        tab,
+        mode,
+        q: debouncedSearch,
+        selectAll: "1",
+      });
+      if (excludeEmailsKey) {
+        qs.set("excludeEmails", excludeEmailsKey);
+      }
+      const res = await fetch(`/api/integrations/google/contacts?${qs.toString()}`, { cache: "no-store" });
+      if (!res.ok) {
+        notify.error("Could not fetch all filtered contacts.");
+        return;
+      }
+      const d = await res.json();
+      const allList: PickedUnifiedContact[] = Array.isArray(d.contacts) ? d.contacts : [];
+      setSelectedMap((prev) => {
+        const next = { ...prev };
+        const existingKeys = new Set(Object.values(next).map(getDedupeKey));
+        let added = 0;
+        for (const c of allList) {
+          if (!isContactEligible(c)) continue;
+          const k = getDedupeKey(c);
+          if (existingKeys.has(k)) continue;
+          existingKeys.add(k);
+          next[c.id] = c;
+          added++;
+        }
+        notify.success(`Selected ${added} unique eligible contacts (${Object.keys(next).length} total).`);
+        return next;
+      });
+    } finally {
+      setSelectingAllFiltered(false);
+    }
+  };
+
+  const handleClearSelection = () => {
+    setSelectedMap({});
   };
 
   const handleConfirmMultiSelect = () => {
@@ -426,7 +550,7 @@ export default function UnifiedContactPickerModal({
             )}
           </div>
 
-          <div className="flex items-center gap-1 overflow-x-auto pb-0.5 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1 text-[11px]">
             {[
               { id: "all", label: "All" },
               { id: "google", label: "Google" },
@@ -461,9 +585,74 @@ export default function UnifiedContactPickerModal({
             })}
           </div>
 
-          {tab === "google" && (
+          {googleConnected && mode === "phone" && eligibilitySummary && eligibilitySummary.totalGoogleSynced > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] border border-black/10 dark:border-white/10 bg-black/[0.025] dark:bg-white/[0.03] text-[10.5px]">
+              <span>
+                <strong>{eligibilitySummary.totalGoogleSynced}</strong> Google synced ·{" "}
+                <strong>{eligibilitySummary.eligibleGoogleCount}</strong> valid WhatsApp recipients
+                {eligibilitySummary.ineligibleGoogleCount > 0 && (
+                  <span className="opacity-70">
+                    {" "}
+                    ({eligibilitySummary.ineligibleGoogleCount} missing or invalid phone numbers excluded)
+                  </span>
+                )}
+              </span>
+              {eligibilitySummary.ineligibleGoogleCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowInvalidToggle((v) => !v);
+                    setPage(1);
+                  }}
+                  className="underline font-medium opacity-80 hover:opacity-100 cursor-pointer"
+                >
+                  {showInvalidToggle ? "Hide invalid" : "Show invalid"}
+                </button>
+              )}
+            </div>
+          )}
+
+          {multiSelect && (
+            <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="picker-select-page-btn"
+                  disabled={loading || visibleContacts.length === 0}
+                  onClick={handleSelectCurrentPage}
+                  className="h-7 px-2 rounded-[6px] border border-black/15 dark:border-white/15 font-medium cursor-pointer disabled:opacity-40"
+                >
+                  Select Page ({visibleContacts.filter(isContactEligible).length})
+                </button>
+                <button
+                  type="button"
+                  data-testid="picker-select-all-filtered-btn"
+                  disabled={loading || selectingAllFiltered || pagination.totalCount === 0}
+                  onClick={() => void handleSelectAllFiltered()}
+                  className="h-7 px-2 rounded-[6px] border border-black/15 dark:border-white/15 font-medium cursor-pointer disabled:opacity-40"
+                >
+                  {selectingAllFiltered ? "Selecting..." : `Select All Filtered (${pagination.totalCount})`}
+                </button>
+                {Object.keys(selectedMap).length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="picker-clear-selection-btn"
+                    onClick={handleClearSelection}
+                    className="h-7 px-2 rounded-[6px] border border-black/15 dark:border-white/15 opacity-75 hover:opacity-100 cursor-pointer"
+                  >
+                    Clear Selection
+                  </button>
+                )}
+              </div>
+              <span className="font-semibold opacity-80" data-testid="picker-selected-count">
+                {Object.keys(selectedMap).length} selected
+              </span>
+            </div>
+          )}
+
+          {(tab === "google" || selectionPurpose === "whatsapp_marketing") && (
             <div className="text-[10.5px] opacity-65">
-              Personal Google Contacts are read-only synced per user and are never automatically treated as marketing opt-in consent.
+              Personal Google Contacts are read-only synced per user and are never automatically treated as opted-in marketing recipients.
             </div>
           )}
         </div>
@@ -499,20 +688,33 @@ export default function UnifiedContactPickerModal({
           ) : (
             visibleContacts.map((c) => {
               const isSelected = Boolean(selectedMap[c.id]);
+              const eligible = isContactEligible(c);
               return (
                 <div
                   key={c.id}
                   onClick={() => void handleSelectContact(c)}
-                  className={`p-2.5 rounded-[10px] border flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                    isSelected
+                  className={`p-2.5 rounded-[10px] border flex items-center justify-between gap-2 transition-colors ${
+                    !eligible
+                      ? "opacity-55 cursor-not-allowed border-rose-500/25 bg-rose-500/[0.03]"
+                      : isSelected
                       ? isDark
-                        ? "border-white bg-white/10"
-                        : "border-[#080808] bg-black/[0.06]"
+                        ? "border-white bg-white/10 cursor-pointer"
+                        : "border-[#080808] bg-black/[0.06] cursor-pointer"
                       : isDark
-                      ? "border-white/10 hover:bg-white/[0.06]"
-                      : "border-black/10 hover:bg-black/[0.03]"
+                      ? "border-white/10 hover:bg-white/[0.06] cursor-pointer"
+                      : "border-black/10 hover:bg-black/[0.03] cursor-pointer"
                   }`}
                 >
+                  {multiSelect && (
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      disabled={!eligible}
+                      onChange={() => {}}
+                      aria-label={`Select ${c.displayName}`}
+                      className="h-4 w-4 shrink-0 cursor-pointer accent-[#080808] dark:accent-white"
+                    />
+                  )}
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="font-semibold text-[12.5px] truncate">{c.displayName}</span>
@@ -526,6 +728,22 @@ export default function UnifiedContactPickerModal({
                           c.source
                         )}
                       </span>
+                      {!eligible && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded border border-rose-500/35 text-rose-500 font-medium">
+                          {mode === "phone" ? "Invalid Phone" : "No Email"}
+                        </span>
+                      )}
+                      {selectionPurpose === "whatsapp_marketing" && eligible && (
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${
+                            c.marketingOptIn
+                              ? "border-emerald-500/35 text-emerald-600 dark:text-emerald-400"
+                              : "border-amber-500/35 text-amber-600 dark:text-amber-400 opacity-85"
+                          }`}
+                        >
+                          {c.marketingOptIn ? "Opted-in" : "Unverified consent"}
+                        </span>
+                      )}
                     </div>
                     <div className="flex flex-wrap items-center gap-3 text-[11px] opacity-70 mt-0.5">
                       {(c.organization || c.department) && (
@@ -621,6 +839,7 @@ export default function UnifiedContactPickerModal({
             {multiSelect && Object.keys(selectedMap).length > 0 && (
               <button
                 type="button"
+                data-testid="picker-confirm-add-btn"
                 onClick={handleConfirmMultiSelect}
                 className={`h-8 px-3 rounded-[8px] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer ${
                   isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"

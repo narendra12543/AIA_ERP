@@ -10,17 +10,40 @@ import type { User } from "./types";
 export const GOOGLE_CONTACTS_READONLY_SCOPE = "https://www.googleapis.com/auth/contacts.readonly";
 export const GOOGLE_CONTACTS_WRITE_SCOPE = "https://www.googleapis.com/auth/contacts";
 
+export function isValidWhatsAppPhone(raw: unknown): boolean {
+  const cleaned = String(raw || "").trim().replace(/[\s\-().]/g, "");
+  if (!cleaned) return false;
+  const e164 = cleaned.startsWith("+") ? cleaned : normalizePhoneE164(cleaned);
+  if (!e164 || !/^\+[1-9]\d{7,14}$/.test(e164)) return false;
+  const digits = e164.slice(1);
+  // Reject obvious all-same-digit placeholders (e.g. +919999999999 / +10000000000)
+  if (/^(\d)\1{7,}$/.test(digits)) return false;
+  if (e164.startsWith("+91")) {
+    return /^\+91[6-9]\d{9}$/.test(e164);
+  }
+  return digits.length >= 8 && digits.length <= 15;
+}
+
 export function normalizePhoneE164(raw: unknown): string {
   const s = String(raw || "").trim();
   if (!s) return "";
-  const hasPlus = s.startsWith("+");
-  const digits = s.replace(/\D/g, "");
-  if (!digits || digits.length < 7) return "";
-  if (hasPlus && digits.length >= 8 && digits.length <= 15) return `+${digits}`;
-  if (digits.length === 10) return `+91${digits}`;
-  if (digits.length === 11 && digits.startsWith("0")) return `+91${digits.slice(1)}`;
-  if (digits.length === 12 && digits.startsWith("91")) return `+${digits}`;
-  if (digits.length >= 8 && digits.length <= 15) return `+${digits}`;
+  const stripped = s.replace(/[\s\-().]/g, "");
+  const hasPlus = stripped.startsWith("+");
+  const digits = stripped.replace(/\D/g, "");
+  if (!digits || digits.length < 8 || digits.length > 15) return "";
+  if (/^(\d)\1{7,}$/.test(digits)) return "";
+  if (hasPlus) {
+    if (!/^[1-9]\d{7,14}$/.test(digits)) return "";
+    if (digits.startsWith("91") && !/^91[6-9]\d{9}$/.test(digits)) return "";
+    return `+${digits}`;
+  }
+  if (/^00[1-9]\d{7,14}$/.test(digits)) {
+    return `+${digits.slice(2)}`;
+  }
+  if (/^[6-9]\d{9}$/.test(digits)) return `+91${digits}`;
+  if (/^0[6-9]\d{9}$/.test(digits)) return `+91${digits.slice(1)}`;
+  if (/^91[6-9]\d{9}$/.test(digits)) return `+${digits}`;
+  if (digits.length >= 11 && /^[1-9]\d{10,14}$/.test(digits)) return `+${digits}`;
   return "";
 }
 
@@ -867,6 +890,18 @@ export interface UnifiedDirectoryItem {
   isInternalEmployee?: boolean;
   department?: string;
   designation?: string;
+  isPhoneValid?: boolean;
+  isEmailValid?: boolean;
+  invalidReason?: string;
+}
+
+export interface UnifiedDirectoryEligibilitySummary {
+  totalDirectoryContacts: number;
+  totalGoogleSynced: number;
+  eligibleGoogleCount: number;
+  ineligibleGoogleCount: number;
+  eligibleTotalCount: number;
+  marketingOptInCount: number;
 }
 
 export interface UnifiedDirectoryPagination {
@@ -895,14 +930,21 @@ export async function queryUnifiedDirectoryPage(params: {
   mode?: "email" | "phone" | "both";
   page?: number;
   pageSize?: number;
+  selectAll?: boolean;
+  excludeEmails?: string[];
+  includeInvalid?: boolean;
 }): Promise<{
   contacts: UnifiedDirectoryItem[];
   pagination: UnifiedDirectoryPagination;
   sourceCounts: UnifiedDirectorySourceCounts;
+  eligibilitySummary: UnifiedDirectoryEligibilitySummary;
 }> {
   const q = String(params.search || "").trim().toLowerCase();
   const tab = String(params.tab || "all").trim().toLowerCase();
   const mode = params.mode || "both";
+  const excludeEmailSet = new Set(
+    (params.excludeEmails || []).map((e) => normalizeEmailLower(e)).filter(Boolean)
+  );
   const permSubj = {
     role: params.user.role,
     permissions: Array.isArray(params.user.permissions) ? params.user.permissions : undefined,
@@ -959,20 +1001,22 @@ export async function queryUnifiedDirectoryPage(params: {
   const dedupeKeySet = new Set<string>();
 
   for (const row of ucRes?.rows || []) {
-    const phoneE164 = String(row.primary_phone_e164 || normalizePhoneE164(row.phones?.[0]?.value));
-    const email = String(row.primary_email || row.emails?.[0]?.value || "");
+    const rawPhone = String(row.phones?.[0]?.value || "");
+    const phoneE164 = normalizePhoneE164(row.primary_phone_e164 || rawPhone);
+    const email = normalizeEmailLower(row.primary_email || row.emails?.[0]?.value || "");
     const src = row.source === "google" ? "google" : "manual";
-    const key = `${src}|${email.toLowerCase()}|${extractPhoneDigits10(phoneE164)}|${String(row.display_name || "").toLowerCase()}`;
+    const key = `${src}|${email}|${extractPhoneDigits10(phoneE164)}|${String(row.display_name || "").toLowerCase()}`;
     if (dedupeKeySet.has(key)) continue;
     dedupeKeySet.add(key);
 
+    const phoneValid = Boolean(phoneE164) && isValidWhatsAppPhone(phoneE164);
     items.push({
       id: row.id,
       source: src,
       displayName: String(row.display_name || "Contact"),
       organization: String(row.organization || ""),
-      phone: String(row.phones?.[0]?.value || phoneE164 || ""),
-      phoneE164,
+      phone: rawPhone || phoneE164 || "",
+      phoneE164: phoneValid ? phoneE164 : "",
       email,
       isFavourite: Boolean(row.is_favourite),
       isPrivate: Boolean(row.is_private),
@@ -982,46 +1026,62 @@ export async function queryUnifiedDirectoryPage(params: {
       googleResourceName: row.google_resource_name || null,
       isInternalEmployee: false,
       designation: row.job_title ? String(row.job_title) : undefined,
+      isPhoneValid: phoneValid,
+      isEmailValid: Boolean(email),
+      invalidReason: !phoneValid ? (rawPhone ? "Invalid or incomplete phone number" : "No phone number") : undefined,
     });
   }
 
   for (const c of clRes?.rows || []) {
-    const phoneE164 = normalizePhoneE164(c.phone);
+    const rawPhone = String(c.phone || "");
+    const phoneE164 = normalizePhoneE164(rawPhone);
+    const phoneValid = Boolean(phoneE164) && isValidWhatsAppPhone(phoneE164);
+    const email = normalizeEmailLower(c.email);
     items.push({
       id: `client:${c.id}`,
       source: "client",
       displayName: String(c.contact || c.name || "Customer"),
       organization: String(c.name || ""),
-      phone: String(c.phone || phoneE164 || ""),
-      phoneE164,
-      email: normalizeEmailLower(c.email),
+      phone: rawPhone || phoneE164 || "",
+      phoneE164: phoneValid ? phoneE164 : "",
+      email,
       isFavourite: false,
       isPrivate: false,
       marketingOptIn: false,
       lastUsedAt: null,
       isInternalEmployee: false,
+      isPhoneValid: phoneValid,
+      isEmailValid: Boolean(email),
+      invalidReason: !phoneValid ? (rawPhone ? "Invalid or incomplete phone number" : "No phone number") : undefined,
     });
   }
 
   for (const v of vnRes?.rows || []) {
-    const phoneE164 = normalizePhoneE164(v.phone);
+    const rawPhone = String(v.phone || "");
+    const phoneE164 = normalizePhoneE164(rawPhone);
+    const phoneValid = Boolean(phoneE164) && isValidWhatsAppPhone(phoneE164);
+    const email = normalizeEmailLower(v.email);
     items.push({
       id: `vendor:${v.id}`,
       source: "vendor",
       displayName: String(v.contact_person || v.name || "Vendor"),
       organization: String(v.name || ""),
-      phone: String(v.phone || phoneE164 || ""),
-      phoneE164,
-      email: normalizeEmailLower(v.email),
+      phone: rawPhone || phoneE164 || "",
+      phoneE164: phoneValid ? phoneE164 : "",
+      email,
       isFavourite: false,
       isPrivate: false,
       marketingOptIn: false,
       lastUsedAt: null,
       isInternalEmployee: false,
+      isPhoneValid: phoneValid,
+      isEmailValid: Boolean(email),
+      invalidReason: !phoneValid ? (rawPhone ? "Invalid or incomplete phone number" : "No phone number") : undefined,
     });
   }
 
   for (const emp of empRes?.rows || []) {
+    const email = normalizeEmailLower(emp.email);
     items.push({
       id: `employee:${emp.id}`,
       source: "employee",
@@ -1029,7 +1089,7 @@ export async function queryUnifiedDirectoryPage(params: {
       organization: String(emp.department || emp.role || "AVEN Internal"),
       phone: "",
       phoneE164: "",
-      email: normalizeEmailLower(emp.email),
+      email,
       isFavourite: false,
       isPrivate: false,
       marketingOptIn: false,
@@ -1037,13 +1097,40 @@ export async function queryUnifiedDirectoryPage(params: {
       isInternalEmployee: true,
       department: emp.department ? String(emp.department) : undefined,
       designation: emp.designation ? String(emp.designation) : emp.role ? String(emp.role) : undefined,
+      isPhoneValid: false,
+      isEmailValid: Boolean(email),
+      invalidReason: "No WhatsApp number on internal employee profile",
     });
   }
 
+  const totalDirectoryContacts = items.length;
+  const totalGoogleSynced = items.filter((i) => i.source === "google").length;
+
+  // Exclude explicit self/ignored emails if requested (e.g., meeting organizer self-exclusion)
+  let baseItems = excludeEmailSet.size
+    ? items.filter((i) => !i.email || !excludeEmailSet.has(i.email))
+    : items;
+
   // Filter by required communication channel capability & search query first so counts & pages match truth
-  let scoped = items;
-  if (mode === "email") scoped = scoped.filter((i) => Boolean(i.email));
-  else if (mode === "phone") scoped = scoped.filter((i) => Boolean(i.phoneE164 || i.phone));
+  let scoped = baseItems;
+  if (mode === "email") {
+    scoped = scoped.filter((i) => Boolean(i.isEmailValid));
+  } else if (mode === "phone") {
+    scoped = params.includeInvalid ? scoped.filter((i) => Boolean(i.phone || i.phoneE164)) : scoped.filter((i) => Boolean(i.isPhoneValid));
+  }
+
+  const eligibleGoogleCount = baseItems.filter((i) =>
+    mode === "email" ? i.source === "google" && Boolean(i.isEmailValid) : i.source === "google" && Boolean(i.isPhoneValid)
+  ).length;
+
+  const eligibilitySummary: UnifiedDirectoryEligibilitySummary = {
+    totalDirectoryContacts,
+    totalGoogleSynced,
+    eligibleGoogleCount,
+    ineligibleGoogleCount: Math.max(0, totalGoogleSynced - eligibleGoogleCount),
+    eligibleTotalCount: scoped.filter((i) => (mode === "email" ? i.isEmailValid : mode === "phone" ? i.isPhoneValid : true)).length,
+    marketingOptInCount: scoped.filter((i) => Boolean(i.isPhoneValid) && i.marketingOptIn).length,
+  };
 
   if (q) {
     const qDigits = q.replace(/\D/g, "");
@@ -1079,6 +1166,38 @@ export async function queryUnifiedDirectoryPage(params: {
   else if (tab === "employees") filtered = scoped.filter((i) => i.source === "employee");
   else if (tab === "manual") filtered = scoped.filter((i) => i.source === "manual");
 
+  if (params.selectAll) {
+    const eligibleOnly = filtered.filter((i) =>
+      mode === "email" ? Boolean(i.isEmailValid) : mode === "phone" ? Boolean(i.isPhoneValid) : true
+    );
+    const deduped: UnifiedDirectoryItem[] = [];
+    const seen = new Set<string>();
+    for (const item of eligibleOnly) {
+      const k =
+        mode === "email"
+          ? item.email
+          : mode === "phone"
+          ? extractPhoneDigits10(item.phoneE164) || item.phoneE164
+          : item.id;
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      deduped.push(item);
+      if (deduped.length >= 5000) break;
+    }
+    return {
+      contacts: deduped,
+      pagination: {
+        page: 1,
+        pageSize: deduped.length || 50,
+        totalCount: deduped.length,
+        totalPages: 1,
+        hasMore: false,
+      },
+      sourceCounts,
+      eligibilitySummary,
+    };
+  }
+
   const totalCount = filtered.length;
   const hasExplicitPage = typeof params.page === "number" && Number.isFinite(params.page) && params.page >= 1;
   if (hasExplicitPage) {
@@ -1097,6 +1216,7 @@ export async function queryUnifiedDirectoryPage(params: {
         hasMore: safePage < totalPages,
       },
       sourceCounts,
+      eligibilitySummary,
     };
   }
 
@@ -1110,6 +1230,7 @@ export async function queryUnifiedDirectoryPage(params: {
       hasMore: false,
     },
     sourceCounts,
+    eligibilitySummary,
   };
 }
 

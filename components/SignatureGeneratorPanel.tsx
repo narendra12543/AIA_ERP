@@ -24,6 +24,7 @@ import {
   SignatureConfig,
   SignatureTemplateKey,
 } from "../lib/signature-templates";
+import { normalizeSignatureLogoUrlsForBrowser } from "../lib/email-sanitizer";
 
 interface SignatureGeneratorPanelProps {
   theme: "dark" | "light";
@@ -606,7 +607,7 @@ export default function SignatureGeneratorPanel({
           {showHtml ? (
             <pre className="text-[10px] font-mono whitespace-pre-wrap break-all">{generatedHtml}</pre>
           ) : (
-            <div dangerouslySetInnerHTML={{ __html: generatedHtml }} />
+            <div dangerouslySetInnerHTML={{ __html: normalizeSignatureLogoUrlsForBrowser(generatedHtml) }} />
           )}
         </div>
 

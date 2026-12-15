@@ -219,6 +219,13 @@ export async function GET(req: NextRequest) {
   const pageSizeRaw = req.nextUrl.searchParams.get("pageSize");
   const page = pageRaw ? Math.max(1, Number(pageRaw) || 1) : undefined;
   const pageSize = pageSizeRaw ? Math.min(200, Math.max(10, Number(pageSizeRaw) || 50)) : undefined;
+  const selectAll = req.nextUrl.searchParams.get("selectAll") === "1";
+  const includeInvalid = req.nextUrl.searchParams.get("includeInvalid") === "1";
+  const excludeEmailsParam = req.nextUrl.searchParams.get("excludeEmails") || "";
+  const excludeEmails = excludeEmailsParam
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
   const refreshIfStale = req.nextUrl.searchParams.get("refreshIfStale") === "1";
 
   let oauthCfg: { configured: boolean; redirectUri: string };
@@ -259,6 +266,9 @@ export async function GET(req: NextRequest) {
       mode,
       page,
       pageSize,
+      selectAll,
+      excludeEmails,
+      includeInvalid,
     });
     return NextResponse.json({
       oauthConfigured: oauthCfg.configured,
@@ -270,6 +280,7 @@ export async function GET(req: NextRequest) {
       contacts: dirPage.contacts,
       pagination: dirPage.pagination,
       sourceCounts: dirPage.sourceCounts,
+      eligibilitySummary: dirPage.eligibilitySummary,
     });
   }
 

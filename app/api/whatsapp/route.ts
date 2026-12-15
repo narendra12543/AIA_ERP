@@ -4,14 +4,15 @@ import { query } from "@/lib/db";
 import { authenticateRequest, checkOriginCsrf, logAudit } from "@/lib/auth";
 import { getFeatureFlags } from "@/lib/feature-flags";
 import { hasPermission, isCanonicalAdminSubject } from "@/lib/permissions";
+import { isValidWhatsAppPhone, normalizePhoneE164 } from "@/lib/google-contacts";
 import { DEFAULT_WORKSPACE_ID } from "@/lib/workspace";
 
 export const dynamic = "force-dynamic";
 
 function sanitizeWhatsAppDigits(raw: string): string {
-  const digits = String(raw || "").replace(/\D/g, "");
-  if (digits.length === 10) return `91${digits}`;
-  return digits;
+  const e164 = normalizePhoneE164(raw);
+  if (!e164 || !isValidWhatsAppPhone(e164)) return "";
+  return e164.replace(/\D/g, "");
 }
 
 export async function GET(req: NextRequest) {
@@ -117,8 +118,51 @@ export async function POST(req: NextRequest) {
         auth.user.email,
       ]
     );
-    await logAudit(auth.user.email, "WHATSAPP_MANUAL_LINK_PREPARED", { id, digits }, { actorName: auth.user.name, module: "whatsapp" });
+    await logAudit(auth.user.email, "WHATSAPP_MANUAL_LINK_PREPARED", { id, digits, campaignName: body.campaignName || null }, { actorName: auth.user.name, module: "whatsapp" });
     return NextResponse.json({ success: true, waLink, message: res?.rows[0] });
+  }
+
+  if (action === "update_manual_status") {
+    if (
+      !isAdmin &&
+      !hasPermission(auth.user, "whatsapp.manual") &&
+      !hasPermission(auth.user, "marketing.manage") &&
+      !hasPermission(auth.user, "crm.manage")
+    ) {
+      return NextResponse.json({ error: "Forbidden: WhatsApp manual outreach permission required." }, { status: 403 });
+    }
+    const msgId = String(body.messageId || "").trim();
+    const rawStatus = String(body.status || "").trim();
+    const allowedManual = ["Link Prepared", "Manually Confirmed Sent", "Skipped"] as const;
+    if (!allowedManual.includes(rawStatus as any)) {
+      return NextResponse.json({ error: "Invalid manual queue status." }, { status: 400 });
+    }
+    if (msgId) {
+      const updated = await query(
+        `UPDATE whatsapp_messages
+         SET status = $1
+         WHERE id = $2 AND mode = 'manual' AND (created_by = $3 OR $4 = true)
+         RETURNING *`,
+        [rawStatus, msgId, auth.user.email, isAdmin]
+      );
+      return NextResponse.json({ success: true, message: updated?.rows[0] || null });
+    }
+    // Log Skipped recipient directly when skipped prior to opening WhatsApp link
+    const digits = sanitizeWhatsAppDigits(body.phone || "");
+    const messageText = String(body.messageText || "").trim() || "(Skipped in manual queue)";
+    if (!digits) {
+      return NextResponse.json({ error: "Valid phone or messageId is required." }, { status: 400 });
+    }
+    const id = `wam_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+    const ins = await query(
+      `INSERT INTO whatsapp_messages (
+         id, workspace_id, company_id, recipient_phone, recipient_name,
+         mode, message_text, wa_link, status, cost_estimate_inr, created_by
+       ) VALUES ($1,$2,$3,$4,$5,'manual',$6,'',$7,0.00,$8)
+       RETURNING *`,
+      [id, DEFAULT_WORKSPACE_ID, String(body.companyId || "primary"), digits, String(body.recipientName || ""), messageText, rawStatus, auth.user.email]
+    );
+    return NextResponse.json({ success: true, message: ins?.rows[0] || null });
   }
 
   if (action === "create_template") {
