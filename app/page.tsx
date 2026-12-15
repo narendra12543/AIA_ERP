@@ -76,6 +76,8 @@ const OnboardingSecurityWizard = dynamic(() => import("../components/OnboardingS
 const ReportExportShareDialog = dynamic(() => import("../components/ReportExportShareDialog"), { ssr: false });
 const DocShareToConnectModal = dynamic(() => import("../components/DocShareToConnectModal"), { ssr: false });
 const WhatsAppQuickShareModal = dynamic(() => import("../components/WhatsAppQuickShareModal"), { ssr: false });
+const CallOverlayManager = dynamic(() => import("../components/CallOverlayManager"), { ssr: false });
+import { peekPendingMeetAction } from "../components/GoogleMeetOnboardingModal";
 import { CompanyInfo, CompanyProfile, PurchaseOrder as POType, Quotation, SpecProfile, User, Vendor } from "../lib/types";
 import type { EnterpriseFeatureFlags } from "../lib/feature-flags";
 import {
@@ -941,21 +943,35 @@ export default function Home() {
                     );
                   }
                   if (!data.mustChangePassword && !needsOnb) {
+                    const pendingMeet = peekPendingMeetAction(data.user.userId);
                     const isPersonalGoogleOauth =
                       Boolean(googleOrganizerStatus) &&
                       (googleOrganizerMode === "personal" || !canAccessAdminWorkspace(data.user));
                     const canAdminOauth =
                       (hadMailOauth || (Boolean(googleOrganizerStatus) && !isPersonalGoogleOauth)) &&
                       canAccessAdminWorkspace(data.user);
+                    const openPendingConnect =
+                      googleOrganizerStatus === "connected" &&
+                      pendingMeet &&
+                      (pendingMeet.returnView === "connect" || pendingMeet.returnView === "calendar");
+                    const openPendingPeople =
+                      googleOrganizerStatus === "connected" && pendingMeet && pendingMeet.returnView === "people";
                     const openPersonalIntegrations =
-                      (Boolean(gContactsStatus) || isPersonalGoogleOauth) && canAccessPersonalSettings(data.user);
-                    if (googleOrganizerStatus && !isPersonalGoogleOauth && canAccessAdminWorkspace(data.user)) {
+                      !openPendingConnect &&
+                      !openPendingPeople &&
+                      (Boolean(gContactsStatus) || isPersonalGoogleOauth) &&
+                      canAccessPersonalSettings(data.user);
+                    if (googleOrganizerStatus && !isPersonalGoogleOauth && !openPendingConnect && canAccessAdminWorkspace(data.user)) {
                       setAdminInitialSection("integrations");
                     }
                     if (openPersonalIntegrations) {
                       setPersonalSettingsSection("integrations");
                     }
-                    const initialRestoredView = canAdminOauth
+                    const initialRestoredView = openPendingConnect
+                      ? "connect"
+                      : openPendingPeople
+                      ? "people"
+                      : canAdminOauth && !isPersonalGoogleOauth
                       ? "settings"
                       : openPersonalIntegrations
                       ? "personal_settings"
@@ -965,7 +981,11 @@ export default function Home() {
                     if (left > 0) {
                       loadPersistentData(tabSession.token, data.user, initialRestoredView);
                     }
-                    if (canAdminOauth) {
+                    if (openPendingConnect) {
+                      setCurrentView("connect");
+                    } else if (openPendingPeople) {
+                      setCurrentView("people");
+                    } else if (canAdminOauth && !isPersonalGoogleOauth) {
                       setCurrentView("settings");
                     } else if (openPersonalIntegrations) {
                       setCurrentView("personal_settings");
@@ -3706,6 +3726,11 @@ export default function Home() {
             onWorkspaceFilterChange={(val) => setSearchTerm(val)}
           />
         </main>
+        <CallOverlayManager
+          currentUserId={currentUser?.id}
+          theme={theme}
+          isActiveSession={Boolean(currentUser && !mustChangePassword && !onboardingRequired)}
+        />
         <MobileNavCapsule
           currentView={effectiveView}
           currentUser={currentUser}

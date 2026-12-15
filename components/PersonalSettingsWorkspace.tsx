@@ -35,6 +35,13 @@ import PersonalSecurityPanel from "./PersonalSecurityPanel";
 import StepUpVerificationModal from "./StepUpVerificationModal";
 import GoogleContactsSyncCard from "./GoogleContactsSyncCard";
 import GoogleMeetOrganizerCard from "./GoogleMeetOrganizerCard";
+import {
+  loadCallSoundPrefs,
+  playCallSound,
+  saveCallSoundPrefs,
+  stopAllCallSounds,
+  unlockCallAudio,
+} from "../lib/call-sounds";
 import { notify } from "../lib/notify";
 import {
   bindLocalDeviceKey,
@@ -800,6 +807,12 @@ export default function PersonalSettingsWorkspace({
                 erpEmail={currentUser.email}
                 onStatusUpdated={onStatusChange}
               />
+              <CallAudioPreferencesCard
+                theme={theme}
+                userId={currentUser.id}
+                cardBg={cardBg}
+                mutedCls={mutedCls}
+              />
               <GoogleContactsSyncCard theme={theme} onDirectoryUpdated={onStatusChange} />
             </div>
           )}
@@ -871,6 +884,122 @@ export default function PersonalSettingsWorkspace({
           await enrollApprovedDeviceKey();
         }}
       />
+    </div>
+  );
+}
+
+function CallAudioPreferencesCard({
+  theme,
+  userId,
+  cardBg,
+  mutedCls,
+}: {
+  theme: "dark" | "light";
+  userId: string;
+  cardBg: string;
+  mutedCls: string;
+}) {
+  const [prefs, setPrefs] = useState(() => loadCallSoundPrefs(userId));
+  const [notifPerm, setNotifPerm] = useState<string>(() =>
+    typeof window !== "undefined" && "Notification" in window ? Notification.permission : "unsupported"
+  );
+
+  const patchPrefs = (patch: Partial<typeof prefs>) => {
+    const next = { ...prefs, ...patch };
+    setPrefs(next);
+    saveCallSoundPrefs(next, userId);
+    if (!next.enabled || next.dnd) stopAllCallSounds();
+  };
+
+  return (
+    <div className={`${cardBg} rounded-xl p-4 sm:p-5 space-y-3 text-xs`} data-testid="call-audio-preferences-card">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-semibold">Calling Sounds &amp; Ringtone Preferences</h3>
+          <p className={`text-[11.5px] mt-0.5 ${mutedCls}`}>
+            Customize incoming ringtones, outgoing ringback, Do Not Disturb, and browser notifications for aConnect calls.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => patchPrefs({ enabled: !prefs.enabled })}
+            className="h-8 px-2.5 rounded-lg border border-black/15 dark:border-white/15 font-medium cursor-pointer"
+          >
+            {prefs.enabled ? "Sounds On" : "Sounds Off"}
+          </button>
+          <button
+            type="button"
+            onClick={() => patchPrefs({ dnd: !prefs.dnd })}
+            className={`h-8 px-2.5 rounded-lg border font-medium cursor-pointer ${
+              prefs.dnd
+                ? "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300"
+                : "border-black/15 dark:border-white/15"
+            }`}
+          >
+            {prefs.dnd ? "DND Active" : "DND Off"}
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+        <div>
+          <div className="flex justify-between text-[11px] mb-1">
+            <span className={mutedCls}>Ringtone &amp; Ringback Volume</span>
+            <span className="font-mono">{Math.round(prefs.volume * 100)}%</span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.05}
+            value={prefs.volume}
+            onChange={(e) => patchPrefs({ volume: Number(e.target.value) })}
+            className="w-full"
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5 sm:justify-end">
+          <button
+            type="button"
+            onClick={async () => {
+              await unlockCallAudio();
+              playCallSound("incoming_video", { userId, forceIgnoreDnd: true });
+              setTimeout(() => stopAllCallSounds(false), 1800);
+            }}
+            className="h-8 px-2.5 rounded-lg border border-black/15 dark:border-white/15 font-medium cursor-pointer"
+          >
+            Test Ringtone
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              await unlockCallAudio();
+              playCallSound("outgoing_ringback", { userId, forceIgnoreDnd: true });
+              setTimeout(() => stopAllCallSounds(false), 1200);
+            }}
+            className="h-8 px-2.5 rounded-lg border border-black/15 dark:border-white/15 font-medium cursor-pointer"
+          >
+            Test Ringback
+          </button>
+          {notifPerm !== "unsupported" && notifPerm !== "granted" && (
+            <button
+              type="button"
+              onClick={async () => {
+                if (typeof window !== "undefined" && "Notification" in window) {
+                  const res = await Notification.requestPermission();
+                  setNotifPerm(res);
+                  if (res === "granted") notify.success("Browser call & meeting notifications enabled.");
+                }
+              }}
+              className={`h-8 px-2.5 rounded-lg border border-black/15 dark:border-white/15 font-medium cursor-pointer ${
+                theme === "dark" ? "hover:bg-white/10" : "hover:bg-black/5"
+              }`}
+            >
+              Enable Browser Alerts
+            </button>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

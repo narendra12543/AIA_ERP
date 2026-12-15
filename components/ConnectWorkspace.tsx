@@ -49,6 +49,8 @@ import {
   PanelLeftOpen,
   PanelRight,
   Paperclip,
+  Phone,
+  PhoneCall,
   Pin,
   Plus,
   RefreshCw,
@@ -70,6 +72,12 @@ import {
 import type { User } from "../lib/types";
 import { hasPermission } from "../lib/permissions";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
+import { unlockCallAudio } from "../lib/call-sounds";
+import GoogleMeetOnboardingModal, {
+  clearPendingMeetAction,
+  peekPendingMeetAction,
+  type PendingMeetAction,
+} from "./GoogleMeetOnboardingModal";
 
 const LazyCalendarWorkspace = dynamic(() => import("./CalendarWorkspace"), {
   ssr: false,
@@ -209,6 +217,13 @@ export default function ConnectWorkspace({
   const [uploadErrorMsg, setUploadErrorMsg] = useState<string>("");
   const [isDragOver, setIsDragOver] = useState(false);
   const [convMeetingModalMode, setConvMeetingModalMode] = useState<"meet_now" | "schedule" | null>(null);
+  const [callOnboardingOpen, setCallOnboardingOpen] = useState(false);
+  const [callOnboardingState, setCallOnboardingState] = useState<{
+    connectionState?: string;
+    error?: string | null;
+    pending?: Omit<PendingMeetAction, "savedAt"> | null;
+  }>({});
+  const [startingCallMode, setStartingCallMode] = useState<"audio" | "video" | null>(null);
 
   // Search / directory / vault / activity + paginated file history
   const [searchQuery, setSearchQuery] = useState("");
@@ -504,6 +519,77 @@ export default function ConnectWorkspace({
       setConvFilesOffset(Number(j.nextOffset || 0));
     } catch {}
   }, [convFilesOffset]);
+
+  const handleInitiateCall = async (callMode: "audio" | "video", convOverride?: any) => {
+    const conv = convOverride || conversations.find((c) => c.id === selectedConvId);
+    if (!conv?.id || startingCallMode) return;
+    setStartingCallMode(callMode);
+    void unlockCallAudio();
+    try {
+      const titleLabel = `${callMode === "audio" ? "Audio Call" : "Video Call"} — ${getConvTitle(conv)}`;
+      const res = await fetch("/api/connect/calls", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          conversationId: conv.id,
+          callMode,
+          title: titleLabel,
+          idempotencyKey: `call_${currentUser.id}_${conv.id}_${callMode}_${Math.floor(Date.now() / 5000)}`,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (
+          json.code === "GOOGLE_EMPLOYEE_NOT_CONNECTED" ||
+          json.code === "GOOGLE_IDENTITY_VERIFICATION_REQUIRED"
+        ) {
+          setCallOnboardingState({
+            connectionState: json.connectionState || "not_connected",
+            error: json.error || null,
+            pending: {
+              returnView: "connect",
+              kind: callMode === "audio" ? "call_audio" : "call_video",
+              conversationId: conv.id,
+              conversationTitle: getConvTitle(conv),
+              title: titleLabel,
+            },
+          });
+          setCallOnboardingOpen(true);
+          return;
+        }
+        notify.error(json.error || "Unable to initiate call.");
+        return;
+      }
+      window.dispatchEvent(new Event("aven:calls-refresh"));
+      await Promise.all([loadMessages(conv.id), loadConversationsAndDirectory()]);
+      notify.success(
+        callMode === "audio"
+          ? "Ringing participants (Audio Google Meet)."
+          : "Ringing participants (Video Google Meet)."
+      );
+    } finally {
+      setStartingCallMode(null);
+    }
+  };
+
+  useEffect(() => {
+    const restored = peekPendingMeetAction(currentUser.id);
+    if (!restored) return;
+    if (restored.returnView === "calendar") {
+      setSection("calendar");
+      return;
+    }
+    if (restored.returnView !== "connect" || conversations.length === 0) return;
+    const conv = conversations.find((c) => c.id === restored.conversationId);
+    if (!conv) return;
+    setSelectedConvId(conv.id);
+    if (restored.kind === "meet_now" || restored.kind === "schedule") {
+      setConvMeetingModalMode(restored.kind);
+    } else if (restored.kind === "call_audio" || restored.kind === "call_video") {
+      clearPendingMeetAction(currentUser.id);
+      notify.info("Google Meet connected — click Audio or Video Call to ring.");
+    }
+  }, [currentUser.id, conversations]);
 
   // Ensure section transitions clear stale selections, cancel obsolete fetches, and never expose unrelated threads
   useEffect(() => {
@@ -2165,6 +2251,40 @@ export default function ConnectWorkspace({
                           hasPermission(currentUser, "calendar.create") &&
                           (selectedConv.conv_type !== "announcement" || canAnnouncements) && (
                             <>
+                              {selectedConv.conv_type !== "announcement" && (
+                                <>
+                                  <Tooltip>
+                                    <TooltipTrigger asChild>
+                                      <button
+                                        type="button"
+                                        data-testid="connect-audio-call-btn"
+                                        disabled={startingCallMode !== null}
+                                        onClick={() => void handleInitiateCall("audio", selectedConv)}
+                                        className={`h-9 w-9 sm:h-[30px] sm:w-[30px] rounded-[7px] border inline-flex items-center justify-center cursor-pointer disabled:opacity-50 ${subCls}`}
+                                        aria-label="Audio Call"
+                                      >
+                                        <Phone className="w-3.5 h-3.5" />
+                                      </button>
+                                    </TooltipTrigger>
+                                    <TooltipContent>Audio Call (Google Meet Voice)</TooltipContent>
+                                  </Tooltip>
+                                  <Tooltip>
+                                    <TooltipTrigger asChild>
+                                      <button
+                                        type="button"
+                                        data-testid="connect-video-call-btn"
+                                        disabled={startingCallMode !== null}
+                                        onClick={() => void handleInitiateCall("video", selectedConv)}
+                                        className={`h-9 w-9 sm:h-[30px] sm:w-[30px] rounded-[7px] border inline-flex items-center justify-center cursor-pointer disabled:opacity-50 ${subCls}`}
+                                        aria-label="Video Call"
+                                      >
+                                        <PhoneCall className="w-3.5 h-3.5" />
+                                      </button>
+                                    </TooltipTrigger>
+                                    <TooltipContent>Video Call (Ring &amp; Google Meet)</TooltipContent>
+                                  </Tooltip>
+                                </>
+                              )}
                               <Tooltip>
                                 <TooltipTrigger asChild>
                                   <button
@@ -2647,7 +2767,13 @@ export default function ConnectWorkspace({
                                                 )}
                                               </div>
                                               <span className={`text-[9.5px] px-1.5 py-0.5 rounded border uppercase shrink-0 ${subCls}`}>
-                                                {ref.meetingCode ? "Meet" : "Scheduled"}
+                                                {ref.callStatus
+                                                  ? `${ref.callMode === "audio" ? "Audio" : "Video"} · ${ref.callStatus}`
+                                                  : ref.status === "cancelled"
+                                                  ? "Cancelled"
+                                                  : ref.meetingCode
+                                                  ? "Meet"
+                                                  : "Scheduled"}
                                               </span>
                                             </div>
                                             {ref.startAt && (
@@ -3630,6 +3756,17 @@ export default function ConnectWorkspace({
           onEmailReport={onEmailReport}
         />
       )}
+
+      <GoogleMeetOnboardingModal
+        isOpen={callOnboardingOpen}
+        onClose={() => setCallOnboardingOpen(false)}
+        theme={theme}
+        officialEmail={currentUser.email}
+        userId={currentUser.id}
+        connectionState={callOnboardingState.connectionState}
+        errorMessage={callOnboardingState.error}
+        pendingAction={callOnboardingState.pending || null}
+      />
     </div>
   );
 }

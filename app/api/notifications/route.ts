@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { query, initDb } from "@/lib/db";
 import { authenticateRequest } from "@/lib/auth";
+import { processDueCalendarRemindersJob } from "@/lib/calendar-reminders";
 import { DEFAULT_WORKSPACE_ID, resolveAuthorizedWorkspace } from "@/lib/workspace";
 
 export const dynamic = "force-dynamic";
@@ -26,6 +27,9 @@ export async function GET(req: NextRequest) {
     if (!tbl || tbl.rows.length === 0) {
       return NextResponse.json({ items: [], notifications: [], unreadCount: 0, grouped: {} });
     }
+
+    // Serverless-safe reminder dispatch (idempotent per meeting+user+offsetMins, runs cleanly even without frequent cron)
+    await processDueCalendarRemindersJob({ targetUserId: auth.user.userId }).catch(() => null);
 
     const roleUpper = auth.user.role.toUpperCase();
     const res = await query(

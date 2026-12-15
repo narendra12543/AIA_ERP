@@ -25,7 +25,6 @@ import {
   GOOGLE_MEET_READ_SCOPE,
   GoogleOAuthConfigError,
   getGoogleOAuthEnvConfig,
-  getStoredGoogleConfig,
 } from "@/lib/google-calendar";
 
 const isProduction = process.env.NODE_ENV === "production";
@@ -99,11 +98,7 @@ export async function GET(req: NextRequest) {
       );
     }
 
-    const canAdminCallback =
-      hasPermission(tx.session, "calendar.google_admin") ||
-      hasPermission(tx.session, "security.manage");
-    const isOrgMode = tx.scopeMode === "org";
-    const allowedCallback = isOrgMode ? canAdminCallback : canUsePersonalGoogleMeet(tx.session);
+    const allowedCallback = canUsePersonalGoogleMeet(tx.session);
     if (!allowedCallback) {
       return redirectOrganizerOAuth(
         tx.appOrigin,
@@ -118,7 +113,7 @@ export async function GET(req: NextRequest) {
         redirectUri: tx.redirectUri,
         connectedByEmail: tx.session.email,
         userId: tx.session.userId,
-        alsoUpdateOrgDefault: isOrgMode && canAdminCallback,
+        alsoUpdateOrgDefault: false,
         codeVerifier: tx.codeVerifier,
       });
       await logAudit(
@@ -172,7 +167,12 @@ export async function GET(req: NextRequest) {
       roleId: auth.user.roleId,
     });
     const sendable = mailboxes.filter(
-      (m) => m.authorized && m.capabilities.send && m.isEnabled && (m.connectionStatus === "connected" || isZohoMockEnabled())
+      (m) =>
+        m.authorized &&
+        m.capabilities.send &&
+        m.isEnabled &&
+        !/@(gmail|googlemail)\.com$/i.test(String(m.emailAddress || "").trim()) &&
+        (String(m.connectionStatus || "").toLowerCase() === "connected" || isZohoMockEnabled())
     );
     const preferred =
       sendable.find((m) => m.emailAddress.toLowerCase() === String(auth.user.email || "").trim().toLowerCase()) ||
@@ -185,12 +185,6 @@ export async function GET(req: NextRequest) {
       };
     }
   } catch {}
-  const stored =
-    scopeParam === "personal"
-      ? await getStoredGoogleConfig(auth.user.userId, auth.user.email)
-      : canAdmin
-      ? (await getStoredGoogleConfig()) || (await getStoredGoogleConfig(auth.user.userId, auth.user.email))
-      : await getStoredGoogleConfig(auth.user.userId, auth.user.email);
   let envCfg: { configured: boolean; redirectUri: string };
   let configError: string | null = null;
   try {
@@ -201,50 +195,49 @@ export async function GET(req: NextRequest) {
     configError = String(err?.message || "Invalid Google OAuth configuration.");
   }
 
-  const scopeTokens = String(stored?.scope || "").split(/\s+/).filter(Boolean);
-  const calendarScopeGranted =
-    Boolean(stored?.connected) &&
-    (scopeTokens.length === 0 || scopeTokens.includes(GOOGLE_CALENDAR_SCOPE));
-  const meetCreateGranted = Boolean(stored?.connected) && scopeTokens.includes(GOOGLE_MEET_CREATE_SCOPE);
-  const meetReadGranted = Boolean(stored?.connected) && scopeTokens.includes(GOOGLE_MEET_READ_SCOPE);
+  const scopeTokens = personal.scopes || [];
+  const calendarScopeGranted = personal.hasCalendarScope;
+  const meetCreateGranted = personal.hasMeetCreateScope;
+  const meetReadGranted = personal.hasMeetReadScope;
   const showEmail = canAdmin || scopeParam === "personal" || personal.connected;
 
   return NextResponse.json({
     envConfigured: envCfg.configured,
     configError: canAdmin || scopeParam === "personal" ? configError : null,
     mockMode: process.env.GOOGLE_MOCK_MODE === "true" && process.env.VERCEL_ENV !== "production",
-    connected: Boolean(stored?.connected),
-    organizerEmail: showEmail ? stored?.organizerEmail || "" : "",
-    connectedAt: stored?.connectedAt || null,
-    lastError: stored?.lastError || configError || null,
+    connected: personal.connected,
+    connectionState: personal.connectionState,
+    organizerEmail: showEmail ? personal.googleEmail || "" : "",
+    connectedAt: personal.connectedAt || null,
+    lastError: personal.lastError || configError || null,
     redirectUri: canAdmin || scopeParam === "personal" ? envCfg.redirectUri : undefined,
     grantedScopes: canAdmin || scopeParam === "personal" ? scopeTokens : [],
     personal,
     erpIdentity: { id: auth.user.userId, name: auth.user.name, email: auth.user.email },
     zohoSender,
     calendar: {
-      connected: Boolean(stored?.connected),
-      organizerEmail: showEmail ? stored?.organizerEmail || "" : "",
+      connected: personal.connected,
+      organizerEmail: showEmail ? personal.googleEmail || "" : "",
       scopeGranted: calendarScopeGranted,
-      status: configError ? "config_error" : stored?.lastError ? "error" : stored?.connected ? "connected" : "disconnected",
-      lastError: stored?.lastError || configError || null,
-      connectedAt: stored?.connectedAt || null,
+      status: configError ? "config_error" : personal.lastError ? "error" : personal.connected ? "connected" : "disconnected",
+      lastError: personal.lastError || configError || null,
+      connectedAt: personal.connectedAt || null,
     },
     meet: {
-      connected: Boolean(stored?.connected),
+      connected: personal.connected,
       spaceCreateGranted: meetCreateGranted,
       spaceReadGranted: meetReadGranted,
       status: configError
         ? "config_error"
-        : !stored?.connected
+        : !personal.connected
         ? "disconnected"
         : meetCreateGranted
         ? "connected"
         : "calendar_fallback_only",
       note:
-        stored?.connected && !meetCreateGranted
-          ? "Reconnect Google Organizer to grant direct Google Meet REST API scopes (meetings.space.created & meetings.space.readonly)."
-          : "Direct Google Meet REST API v2 space creation active when Organizer is connected with Meet scopes.",
+        personal.connected && !meetCreateGranted
+          ? "Reconnect Google Account to grant direct Google Meet REST API scopes (meetings.space.created & meetings.space.readonly)."
+          : "Direct Google Meet REST API v2 space creation active when connected with Meet scopes.",
     },
     notes: {
       quotaNote: "Google Calendar & Meet REST APIs use your configured Google Cloud OAuth project quotas.",
@@ -268,12 +261,9 @@ export async function POST(req: NextRequest) {
 
   const body = await req.json().catch(() => ({}));
   const action = String(body.action || "").toLowerCase();
-  const scopeMode: "personal" | "org" = body.scopeMode === "personal" ? "personal" : "org";
+  const scopeMode: "personal" | "org" = "personal";
 
-  if (scopeMode === "org" && !canAdmin) {
-    return NextResponse.json({ error: "Forbidden", code: "FORBIDDEN" }, { status: 403 });
-  }
-  if (scopeMode === "personal" && !canUsePersonalGoogleMeet(auth.user)) {
+  if (!canUsePersonalGoogleMeet(auth.user)) {
     return NextResponse.json({ error: "Forbidden: Google Calendar/Meet access required.", code: "FORBIDDEN" }, { status: 403 });
   }
 
@@ -349,18 +339,9 @@ export async function POST(req: NextRequest) {
   }
 
   if (action === "disconnect") {
-    if (scopeMode === "org") {
-      const stepUpOk = await verifyStepUpAuthorization(auth.user, ["security_admin", "sensitive_op"]);
-      if (!stepUpOk && isProduction) {
-        return NextResponse.json(
-          { error: "Fresh step-up authentication required to disconnect organization Google organizer.", code: "STEP_UP_REQUIRED" },
-          { status: 403 }
-        );
-      }
-    }
     await disconnectGoogleOrganizer(auth.user.email, {
       userId: auth.user.userId,
-      clearOrgDefault: scopeMode === "org",
+      clearOrgDefault: false,
     });
     await logAudit(
       auth.user.userId,

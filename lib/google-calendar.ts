@@ -41,9 +41,19 @@ export function getGoogleClientCredentials() {
   };
 }
 
+export type GoogleConnectionState =
+  | "not_connected"
+  | "connected"
+  | "verification_required"
+  | "reconnect_required"
+  | "authorization_expired"
+  | "access_revoked";
+
 export interface StoredGoogleOrganizerConfig {
   connected: boolean;
   organizerEmail: string;
+  googleSub?: string | null;
+  emailVerified?: boolean;
   calendarId: string;
   scope?: string;
   refreshTokenEnc: string;
@@ -58,8 +68,12 @@ export interface StoredGoogleOrganizerConfig {
 
 export interface EmployeeGoogleIdentityStatus {
   connected: boolean;
+  connectionState: GoogleConnectionState;
   googleEmail: string;
+  googleSub?: string | null;
   matchesErpEmail: boolean;
+  identityMismatch: boolean;
+  mismatchReason?: string | null;
   scopes: string[];
   hasCalendarScope: boolean;
   hasMeetCreateScope: boolean;
@@ -67,6 +81,41 @@ export interface EmployeeGoogleIdentityStatus {
   connectedAt: string | null;
   lastError: string | null;
   connectionRequired: boolean;
+}
+
+export function isPersonalOrMismatchedGoogleIdentity(
+  googleEmail?: string | null,
+  erpOfficialEmail?: string | null
+): {
+  invalid: boolean;
+  reason: "missing" | "personal_gmail" | "email_mismatch" | null;
+  message: string | null;
+} {
+  const g = String(googleEmail || "").trim().toLowerCase();
+  const e = String(erpOfficialEmail || "").trim().toLowerCase();
+  if (!g) {
+    return {
+      invalid: true,
+      reason: "missing",
+      message: "Google did not return a verified email address for this account.",
+    };
+  }
+  const domain = g.split("@")[1] || "";
+  if (domain === "gmail.com" || domain === "googlemail.com") {
+    return {
+      invalid: true,
+      reason: "personal_gmail",
+      message: `Personal Gmail accounts (${g}) cannot be used to host AVEN360 meetings. Please connect a Google Account created with your official work email (${e || "your company email"}).`,
+    };
+  }
+  if (e && g !== e) {
+    return {
+      invalid: true,
+      reason: "email_mismatch",
+      message: `Connected Google Account (${g}) does not match your official AVEN360 email (${e}). Please authorize using your official work email Google account.`,
+    };
+  }
+  return { invalid: false, reason: null, message: null };
 }
 
 export function userGoogleOrganizerKey(userId: string): string {
@@ -104,38 +153,20 @@ export async function getStoredGoogleConfig(
   userId?: string,
   userEmail?: string
 ): Promise<StoredGoogleOrganizerConfig | null> {
+  // Never fall back to global org or personal Gmail tokens when an employee userId is required
+  if (!userId) return null;
   try {
-    if (userId) {
-      const uRes = await query(`SELECT value FROM system_settings WHERE key = $1 LIMIT 1`, [
-        userGoogleOrganizerKey(userId),
-      ]);
-      const uRaw = uRes?.rows[0]?.value;
-      if (uRaw) {
-        const parsed = typeof uRaw === "string" ? JSON.parse(uRaw) : uRaw;
-        return parsed as StoredGoogleOrganizerConfig;
-      }
-      // Only reuse legacy org setting if it genuinely belongs to THIS same user — never impersonate Admin
-      const orgRes = await query(`SELECT value FROM system_settings WHERE key = 'google_organizer_oauth' LIMIT 1`, []);
-      const orgRaw = orgRes?.rows[0]?.value;
-      if (orgRaw) {
-        const orgParsed = (typeof orgRaw === "string" ? JSON.parse(orgRaw) : orgRaw) as StoredGoogleOrganizerConfig;
-        const ownerMatches =
-          (orgParsed.connectedByUserId && orgParsed.connectedByUserId === userId) ||
-          (userEmail && orgParsed.connectedBy && orgParsed.connectedBy.toLowerCase() === userEmail.toLowerCase());
-        if (ownerMatches && orgParsed.connected) {
-          return orgParsed;
-        }
-      }
+    const uRes = await query(`SELECT value FROM system_settings WHERE key = $1 LIMIT 1`, [
+      userGoogleOrganizerKey(userId),
+    ]);
+    const uRaw = uRes?.rows[0]?.value;
+    if (!uRaw) return null;
+    const parsed = (typeof uRaw === "string" ? JSON.parse(uRaw) : uRaw) as StoredGoogleOrganizerConfig;
+    // Fail closed if stored user record belongs to a different user
+    if (parsed.connectedByUserId && parsed.connectedByUserId !== userId) {
       return null;
     }
-
-    const res = await query(`SELECT value FROM system_settings WHERE key = 'google_organizer_oauth' LIMIT 1`, []);
-    const raw = res?.rows[0]?.value;
-    if (!raw) return null;
-    if (typeof raw === "string") {
-      return JSON.parse(raw) as StoredGoogleOrganizerConfig;
-    }
-    return raw as StoredGoogleOrganizerConfig;
+    return parsed;
   } catch {
     return null;
   }
@@ -149,21 +180,51 @@ export async function getEmployeeGoogleIdentityStatus(
   const scopes = String(cfg?.scope || "")
     .split(/\s+/)
     .filter(Boolean);
-  const connected = Boolean(cfg?.connected && cfg?.refreshTokenEnc);
+  const hasTokens = Boolean(cfg?.connected && cfg?.refreshTokenEnc);
   const googleEmail = String(cfg?.organizerEmail || "");
+  const identityCheck = isPersonalOrMismatchedGoogleIdentity(googleEmail, erpEmail);
+  const identityMismatch = hasTokens && identityCheck.invalid;
+  const hasCalendarScope = hasTokens && (scopes.length === 0 || scopes.includes(GOOGLE_CALENDAR_SCOPE));
+  const hasMeetCreateScope = hasTokens && scopes.includes(GOOGLE_MEET_CREATE_SCOPE);
+  const hasMeetReadScope = hasTokens && scopes.includes(GOOGLE_MEET_READ_SCOPE);
+  const lastErr = cfg?.lastError || null;
+
+  let connectionState: GoogleConnectionState = "not_connected";
+  if (cfg) {
+    if (identityMismatch) {
+      connectionState = "verification_required";
+    } else if (!hasTokens) {
+      if (lastErr && /revoked/i.test(lastErr)) connectionState = "access_revoked";
+      else if (lastErr && /expired|7-day|invalid_grant/i.test(lastErr)) connectionState = "authorization_expired";
+      else if (lastErr) connectionState = "reconnect_required";
+      else connectionState = "not_connected";
+    } else if (!hasMeetCreateScope && !hasCalendarScope) {
+      connectionState = "reconnect_required";
+    } else if (!hasMeetCreateScope) {
+      connectionState = "reconnect_required";
+    } else {
+      connectionState = "connected";
+    }
+  }
+
+  const effectiveConnected = hasTokens && !identityMismatch;
   return {
-    connected,
-    googleEmail,
+    connected: effectiveConnected,
+    connectionState,
+    googleEmail: hasTokens ? googleEmail : "",
+    googleSub: hasTokens ? cfg?.googleSub || null : null,
     matchesErpEmail: Boolean(
-      connected && erpEmail && googleEmail && googleEmail.toLowerCase() === erpEmail.trim().toLowerCase()
+      effectiveConnected && erpEmail && googleEmail && googleEmail.toLowerCase() === erpEmail.trim().toLowerCase()
     ),
+    identityMismatch,
+    mismatchReason: identityMismatch ? identityCheck.message : null,
     scopes,
-    hasCalendarScope: connected && (scopes.length === 0 || scopes.includes(GOOGLE_CALENDAR_SCOPE)),
-    hasMeetCreateScope: connected && scopes.includes(GOOGLE_MEET_CREATE_SCOPE),
-    hasMeetReadScope: connected && scopes.includes(GOOGLE_MEET_READ_SCOPE),
-    connectedAt: cfg?.connectedAt || null,
-    lastError: cfg?.lastError || null,
-    connectionRequired: !connected,
+    hasCalendarScope: effectiveConnected && hasCalendarScope,
+    hasMeetCreateScope: effectiveConnected && hasMeetCreateScope,
+    hasMeetReadScope: effectiveConnected && hasMeetReadScope,
+    connectedAt: effectiveConnected ? cfg?.connectedAt || null : null,
+    lastError: identityMismatch ? identityCheck.message : lastErr,
+    connectionRequired: !effectiveConnected,
   };
 }
 
@@ -255,6 +316,8 @@ export async function exchangeGoogleAuthCode(params: {
   }
 
   let organizerEmail = "";
+  let googleSub: string | null = null;
+  let emailVerified = false;
   try {
     const infoRes = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
       headers: { Authorization: `Bearer ${tokJson.access_token}` },
@@ -262,9 +325,26 @@ export async function exchangeGoogleAuthCode(params: {
     });
     if (infoRes.ok) {
       const info = await infoRes.json();
-      organizerEmail = String(info?.email || "");
+      organizerEmail = String(info?.email || "").trim();
+      googleSub = info?.sub ? String(info.sub) : null;
+      emailVerified = info?.email_verified !== false;
     }
   } catch {}
+
+  if (!emailVerified) {
+    throw new GoogleOAuthConfigError(
+      "Your Google account email is not verified yet. Please verify your official email in Google and try connecting again.",
+      "GOOGLE_EMAIL_UNVERIFIED"
+    );
+  }
+
+  const identityCheck = isPersonalOrMismatchedGoogleIdentity(organizerEmail, params.connectedByEmail);
+  if (identityCheck.invalid) {
+    throw new GoogleOAuthConfigError(
+      identityCheck.message || "Google account does not match your official work email.",
+      identityCheck.reason === "personal_gmail" ? "PERSONAL_GMAIL_REJECTED" : "GOOGLE_IDENTITY_MISMATCH"
+    );
+  }
 
   const existing = await getStoredGoogleConfig(params.userId, params.connectedByEmail);
   const refreshRaw = String(tokJson.refresh_token || "");
@@ -276,7 +356,9 @@ export async function exchangeGoogleAuthCode(params: {
   const grantedScope = String(tokJson.scope || existing?.scope || GOOGLE_CALENDAR_SCOPES.join(" "));
   const nextCfg: StoredGoogleOrganizerConfig = {
     connected: true,
-    organizerEmail: organizerEmail || existing?.organizerEmail || params.connectedByEmail || "organizer",
+    organizerEmail,
+    googleSub,
+    emailVerified,
     calendarId: "primary",
     scope: grantedScope,
     refreshTokenEnc,
@@ -290,9 +372,6 @@ export async function exchangeGoogleAuthCode(params: {
   if (params.userId) {
     await writeSettingJson(userGoogleOrganizerKey(params.userId), nextCfg, params.connectedByEmail);
   }
-  if (!params.userId || params.alsoUpdateOrgDefault) {
-    await writeSettingJson("google_organizer_oauth", nextCfg, params.connectedByEmail);
-  }
   return nextCfg;
 }
 
@@ -300,14 +379,18 @@ export async function getValidGoogleAccessToken(
   updatedBy: string,
   userId?: string
 ): Promise<string> {
+  if (!userId) {
+    throw new Error("GOOGLE_EMPLOYEE_NOT_CONNECTED");
+  }
   const cfg = await getStoredGoogleConfig(userId, updatedBy);
   if (!cfg?.connected || !cfg.refreshTokenEnc) {
-    throw new Error(userId ? "GOOGLE_EMPLOYEE_NOT_CONNECTED" : "GOOGLE_ORGANIZER_DISCONNECTED");
+    throw new Error("GOOGLE_EMPLOYEE_NOT_CONNECTED");
   }
-  const settingsKey =
-    userId && (await query(`SELECT 1 FROM system_settings WHERE key = $1 LIMIT 1`, [userGoogleOrganizerKey(userId)]).catch(() => null))?.rows?.length
-      ? userGoogleOrganizerKey(userId)
-      : "google_organizer_oauth";
+  const identityCheck = isPersonalOrMismatchedGoogleIdentity(cfg.organizerEmail, updatedBy);
+  if (identityCheck.invalid) {
+    throw new Error("GOOGLE_IDENTITY_VERIFICATION_REQUIRED");
+  }
+  const settingsKey = userGoogleOrganizerKey(userId);
 
   if (cfg.accessTokenEnc && cfg.accessExpiresAt) {
     const expMs = new Date(cfg.accessExpiresAt).getTime();

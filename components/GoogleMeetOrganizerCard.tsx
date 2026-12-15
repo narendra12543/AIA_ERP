@@ -5,6 +5,8 @@ import {
   AlertTriangle,
   CalendarDays,
   CheckCircle2,
+  ExternalLink,
+  Loader2,
   Plug,
   RefreshCw,
   ShieldCheck,
@@ -17,10 +19,20 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 interface EmployeeGoogleStatusPayload {
   envConfigured?: boolean;
   configError?: string | null;
+  connectionState?: string;
   personal?: {
     connected: boolean;
+    connectionState?:
+      | "not_connected"
+      | "connected"
+      | "verification_required"
+      | "reconnect_required"
+      | "authorization_expired"
+      | "access_revoked";
     googleEmail: string;
     matchesErpEmail: boolean;
+    identityMismatch?: boolean;
+    mismatchReason?: string | null;
     scopes: string[];
     hasCalendarScope: boolean;
     hasMeetCreateScope: boolean;
@@ -38,6 +50,47 @@ interface GoogleMeetOrganizerCardProps {
   onStatusUpdated?: () => void;
 }
 
+const STATE_LABELS: Record<string, { label: string; tone: string }> = {
+  connected: {
+    label: "Connected",
+    tone: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/30",
+  },
+  verification_required: {
+    label: "Verification Required",
+    tone: "bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/30",
+  },
+  reconnect_required: {
+    label: "Reconnect Required",
+    tone: "bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/30",
+  },
+  authorization_expired: {
+    label: "Authorization Expired",
+    tone: "bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/30",
+  },
+  access_revoked: {
+    label: "Access Revoked",
+    tone: "bg-rose-500/15 text-rose-600 dark:text-rose-300 border-rose-500/30",
+  },
+  not_connected: {
+    label: "Not Connected",
+    tone: "border-black/15 dark:border-white/15 opacity-75",
+  },
+};
+
+function getTabHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (typeof window !== "undefined") {
+    try {
+      const raw = sessionStorage.getItem("aven_tab_session");
+      if (raw) {
+        const tok = JSON.parse(raw)?.token;
+        if (tok) headers["x-tab-session"] = tok;
+      }
+    } catch {}
+  }
+  return headers;
+}
+
 export default function GoogleMeetOrganizerCard({
   theme,
   erpEmail,
@@ -47,6 +100,7 @@ export default function GoogleMeetOrganizerCard({
   const isDark = theme === "dark";
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string>("");
+  const [showGuide, setShowGuide] = useState(false);
   const [data, setData] = useState<EmployeeGoogleStatusPayload | null>(null);
 
   const loadStatus = useCallback(async () => {
@@ -54,6 +108,7 @@ export default function GoogleMeetOrganizerCard({
     try {
       const res = await fetch("/api/integrations/google?action=status&scope=personal", {
         cache: "no-store",
+        headers: getTabHeaders(),
       });
       if (res.ok) {
         const json = await res.json();
@@ -73,7 +128,7 @@ export default function GoogleMeetOrganizerCard({
     try {
       const res = await fetch("/api/integrations/google", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getTabHeaders() },
         body: JSON.stringify({
           action: "start_oauth",
           scopeMode: "personal",
@@ -83,10 +138,12 @@ export default function GoogleMeetOrganizerCard({
       const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.authUrl) {
         notify.error(json.error || "Unable to start Google Calendar & Meet authorization.");
+        setBusyAction("");
         return;
       }
       window.location.href = json.authUrl;
-    } finally {
+    } catch {
+      notify.error("Network error starting Google authorization.");
       setBusyAction("");
     }
   };
@@ -96,7 +153,7 @@ export default function GoogleMeetOrganizerCard({
     try {
       const res = await fetch("/api/integrations/google", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...getTabHeaders() },
         body: JSON.stringify({ action: "disconnect", scopeMode: "personal" }),
       });
       const json = await res.json().catch(() => ({}));
@@ -104,7 +161,7 @@ export default function GoogleMeetOrganizerCard({
         notify.error(json.error || "Unable to disconnect Google account.");
         return;
       }
-      notify.success("Personal Google Calendar & Meet account disconnected.");
+      notify.success("Google Meet account disconnected (Zoho Mail, Google Contacts & past meetings preserved).");
       await loadStatus();
       onStatusUpdated?.();
     } finally {
@@ -114,6 +171,19 @@ export default function GoogleMeetOrganizerCard({
 
   const personal = data?.personal;
   const connected = Boolean(personal?.connected);
+  const effectiveState =
+    busyAction === "connect"
+      ? "connecting"
+      : loading && !data
+      ? "checking"
+      : personal?.connectionState || (connected ? "connected" : "not_connected");
+  const stateBadge =
+    effectiveState === "connecting"
+      ? { label: "Connecting...", tone: "border-black/20 dark:border-white/20" }
+      : effectiveState === "checking"
+      ? { label: "Checking...", tone: "border-black/20 dark:border-white/20 opacity-75" }
+      : STATE_LABELS[effectiveState] || STATE_LABELS.not_connected;
+
   const surfaceCls = `aven-liquid-glass rounded-[14px] border p-4 ${
     isDark ? "border-white/12 text-[#F5F5F5]" : "border-black/10 text-[#0A0A0A]"
   }`;
@@ -127,30 +197,34 @@ export default function GoogleMeetOrganizerCard({
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <Video className="w-4 h-4 shrink-0" />
-            <h3 className="text-[14px] font-semibold">
-              Personal Google Meet &amp; Calendar Identity
-            </h3>
-            {connected ? (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border border-emerald-500/30">
+            <h3 className="text-[14px] font-semibold">Google Meet Host Identity</h3>
+            <span
+              data-testid="google-meet-connection-status"
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium border ${stateBadge.tone}`}
+            >
+              {busyAction === "connect" || effectiveState === "checking" ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : effectiveState === "connected" ? (
                 <CheckCircle2 className="w-3 h-3" />
-                Organizer: {personal?.googleEmail}
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium border border-black/15 dark:border-white/15 opacity-75">
+              ) : effectiveState === "not_connected" ? (
                 <Plug className="w-3 h-3" />
-                Not Connected
-              </span>
-            )}
+              ) : (
+                <AlertTriangle className="w-3 h-3" />
+              )}
+              {stateBadge.label}
+              {connected && personal?.googleEmail ? `: ${personal.googleEmail}` : ""}
+            </span>
           </div>
           {!compact && (
             <p className="text-[11.5px] opacity-70 mt-1">
-              Meetings and Google Meet rooms you host are created under your own verified Google account—never impersonating another employee. Official email invitations continue sending via Zoho Mail.
+              Connect once, use everywhere. Meetings &amp; calls you host are created under{" "}
+              <strong>{erpEmail || "your official company email"}</strong>—never personal Gmail.
             </p>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {!connected ? (
+          {!connected && effectiveState === "not_connected" ? (
             <button
               type="button"
               disabled={loading || busyAction !== "" || !data?.envConfigured}
@@ -161,7 +235,7 @@ export default function GoogleMeetOrganizerCard({
               }`}
             >
               <Plug className="w-3.5 h-3.5" />
-              {busyAction === "connect" ? "Redirecting..." : "Connect Google Account"}
+              {busyAction === "connect" ? "Connecting..." : "Connect Account"}
             </button>
           ) : (
             <>
@@ -169,34 +243,41 @@ export default function GoogleMeetOrganizerCard({
                 <TooltipTrigger asChild>
                   <button
                     type="button"
-                    aria-label="Reconnect personal Google Meet account"
-                    disabled={busyAction !== ""}
+                    aria-label="Reconnect Google Meet account"
+                    disabled={busyAction !== "" || !data?.envConfigured}
                     onClick={() => void handleConnect()}
                     className={btnCls}
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Reconnect</span>
+                    <span className="hidden sm:inline">Reconnect Account</span>
                   </button>
                 </TooltipTrigger>
-                <TooltipContent>Reconnect Google Meet &amp; Calendar permissions</TooltipContent>
+                <TooltipContent>Reconnect Account</TooltipContent>
               </Tooltip>
               <Tooltip>
                 <TooltipTrigger asChild>
                   <button
                     type="button"
-                    aria-label="Disconnect personal Google Meet account"
+                    aria-label="Disconnect Google Meet account"
                     disabled={busyAction !== ""}
                     onClick={() => void handleDisconnect()}
                     className={`${btnCls} text-rose-500`}
                   >
                     <Unlink className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">Disconnect</span>
+                    <span className="hidden sm:inline">Disconnect Account</span>
                   </button>
                 </TooltipTrigger>
-                <TooltipContent>Disconnect personal Google account</TooltipContent>
+                <TooltipContent>Disconnect Account</TooltipContent>
               </Tooltip>
             </>
           )}
+          <button
+            type="button"
+            onClick={() => setShowGuide((v) => !v)}
+            className={btnCls}
+          >
+            {showGuide ? "Hide Guide" : "Setup Guide"}
+          </button>
         </div>
       </div>
 
@@ -214,36 +295,62 @@ export default function GoogleMeetOrganizerCard({
         </div>
       )}
 
-      {connected && personal && (
-        <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11.5px]">
-          <div className="p-2.5 rounded-[10px] border border-black/10 dark:border-white/10">
-            <div className="text-[10px] opacity-60 uppercase flex items-center gap-1">
-              <CalendarDays className="w-3 h-3" /> Calendar Events
-            </div>
-            <div className="font-semibold mt-0.5">
-              {personal.hasCalendarScope ? "Authorized" : "Scope Missing"}
-            </div>
-          </div>
-          <div className="p-2.5 rounded-[10px] border border-black/10 dark:border-white/10">
-            <div className="text-[10px] opacity-60 uppercase flex items-center gap-1">
-              <Video className="w-3 h-3" /> Google Meet Host
-            </div>
-            <div className="font-semibold mt-0.5">
-              {personal.hasMeetCreateScope ? "Direct Meet REST Enabled" : "Calendar Fallback"}
-            </div>
-          </div>
-          <div className="p-2.5 rounded-[10px] border border-black/10 dark:border-white/10">
-            <div className="text-[10px] opacity-60 uppercase flex items-center gap-1">
-              <ShieldCheck className="w-3 h-3" /> Identity Match
-            </div>
-            <div className="font-semibold mt-0.5 truncate" title={personal.googleEmail}>
-              {personal.matchesErpEmail || !erpEmail
-                ? "Matches ERP Work Email"
-                : `Google: ${personal.googleEmail}`}
-            </div>
-          </div>
+      {showGuide && (
+        <div className="mt-3 p-3 rounded-[10px] border border-black/10 dark:border-white/10 text-[11.5px] space-y-1.5">
+          <div className="font-semibold">How to link your official work email to Google Meet</div>
+          <ol className="list-decimal list-inside space-y-1 opacity-80">
+            <li>
+              If you do not yet have a Google Account for <strong>{erpEmail || "your work email"}</strong>, open{" "}
+              <a
+                href="https://accounts.google.com/signup"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline inline-flex items-center gap-0.5"
+              >
+                accounts.google.com/signup <ExternalLink className="w-3 h-3" />
+              </a>{" "}
+              and select <strong>Use my existing email address instead</strong>.
+            </li>
+            <li>Enter the verification code sent to your existing Zoho Mail inbox.</li>
+            <li>Return here and click <strong>Connect Account</strong> using that official email. Your Zoho Mail remains unchanged.</li>
+          </ol>
         </div>
       )}
+
+      <div className="mt-3 grid grid-cols-1 sm:grid-cols-4 gap-2 text-[11.5px]">
+        <div className="p-2.5 rounded-[10px] border border-black/10 dark:border-white/10">
+          <div className="text-[10px] opacity-60 uppercase flex items-center gap-1">
+            <ShieldCheck className="w-3 h-3" /> Official Company Email
+          </div>
+          <div className="font-semibold mt-0.5 truncate" title={erpEmail || ""}>
+            {erpEmail || "Session Email"}
+          </div>
+        </div>
+        <div className="p-2.5 rounded-[10px] border border-black/10 dark:border-white/10">
+          <div className="text-[10px] opacity-60 uppercase flex items-center gap-1">
+            <Video className="w-3 h-3" /> Verified Google Identity
+          </div>
+          <div className="font-semibold mt-0.5 truncate" title={personal?.googleEmail || ""}>
+            {connected && personal?.googleEmail ? personal.googleEmail : "Not connected"}
+          </div>
+        </div>
+        <div className="p-2.5 rounded-[10px] border border-black/10 dark:border-white/10">
+          <div className="text-[10px] opacity-60 uppercase flex items-center gap-1">
+            <CalendarDays className="w-3 h-3" /> Calendar Sync
+          </div>
+          <div className="font-semibold mt-0.5">
+            {connected && personal?.hasCalendarScope ? "Authorized" : "Pending"}
+          </div>
+        </div>
+        <div className="p-2.5 rounded-[10px] border border-black/10 dark:border-white/10">
+          <div className="text-[10px] opacity-60 uppercase flex items-center gap-1">
+            <Video className="w-3 h-3" /> Meet Hosting API
+          </div>
+          <div className="font-semibold mt-0.5">
+            {connected && personal?.hasMeetCreateScope ? "Direct Meet v2" : "Not authorized"}
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

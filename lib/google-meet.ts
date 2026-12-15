@@ -1,4 +1,11 @@
-import { getStoredGoogleConfig, getValidGoogleAccessToken, GOOGLE_MEET_CREATE_SCOPE, GOOGLE_MEET_READ_SCOPE } from "./google-calendar";
+import {
+  getEmployeeGoogleIdentityStatus,
+  getStoredGoogleConfig,
+  getValidGoogleAccessToken,
+  GOOGLE_MEET_CREATE_SCOPE,
+  GOOGLE_MEET_READ_SCOPE,
+  isPersonalOrMismatchedGoogleIdentity,
+} from "./google-calendar";
 
 export interface MeetSpaceResult {
   success: boolean;
@@ -69,15 +76,21 @@ export async function createGoogleMeetSpace(params: {
 }): Promise<MeetSpaceResult> {
   if (process.env.GOOGLE_MOCK_MODE === "true" && process.env.VERCEL_ENV !== "production") {
     if (params.actorUserId) {
-      const mockCheck = await getStoredGoogleConfig(params.actorUserId, params.actorEmail);
-      // In isolated tests, only bypass if mockCheck is connected OR no strict user isolation flag requested; wait:
-      // if an unconnected employee attempts Meet Now, enforce real connection check cleanly when testing?
-      // Check process.env.GOOGLE_ENFORCE_CONNECTION_IN_MOCK === "true" OR existing connected cfg!
-      if (process.env.GOOGLE_ENFORCE_CONNECTION_IN_MOCK === "true" && !mockCheck?.connected) {
+      const mockStatus = await getEmployeeGoogleIdentityStatus(params.actorUserId, params.actorEmail);
+      if (process.env.GOOGLE_ENFORCE_CONNECTION_IN_MOCK === "true" && !mockStatus.connected) {
         return {
           success: false,
           authRequired: true,
-          error: "Connect your own Google Calendar & Meet account in Personal Settings → Connected Integrations before hosting Google Meet.",
+          error:
+            mockStatus.mismatchReason ||
+            "Connect your official company Google Account before hosting Google Meet.",
+        };
+      }
+      if (mockStatus.identityMismatch) {
+        return {
+          success: false,
+          authRequired: true,
+          error: mockStatus.mismatchReason || "Connected Google identity does not match your official work email.",
         };
       }
     }
@@ -93,12 +106,28 @@ export async function createGoogleMeetSpace(params: {
     };
   }
 
+  if (!params.actorUserId) {
+    return {
+      success: false,
+      authRequired: true,
+      error: "Authenticated employee identity required to host Google Meet.",
+    };
+  }
+
   const stored = await getStoredGoogleConfig(params.actorUserId, params.actorEmail);
   if (!stored?.connected) {
     return {
       success: false,
       authRequired: true,
-      error: "Connect your own Google account (Calendar & Meet scopes) in Personal Settings → Connected Integrations before hosting a Google Meet.",
+      error: "Connect your official company Google Account before hosting a Google Meet.",
+    };
+  }
+  const identityCheck = isPersonalOrMismatchedGoogleIdentity(stored.organizerEmail, params.actorEmail);
+  if (identityCheck.invalid) {
+    return {
+      success: false,
+      authRequired: true,
+      error: identityCheck.message || "Connected Google account does not match your official AVEN360 email.",
     };
   }
 

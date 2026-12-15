@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { notify } from "../lib/notify";
 import {
@@ -28,6 +28,10 @@ import { hasPermission } from "../lib/permissions";
 import { addMinutesToIstTime, getNextValidIstSlot, isPastIstDateTime } from "../lib/ist-time";
 import AiAssistControl from "./AiAssistControl";
 import UnifiedContactPickerModal, { PickedUnifiedContact } from "./UnifiedContactPickerModal";
+import GoogleMeetOnboardingModal, {
+  clearPendingMeetAction,
+  peekPendingMeetAction,
+} from "./GoogleMeetOnboardingModal";
 
 const LazyReportDialog = dynamic(() => import("./ReportExportShareDialog"), { ssr: false });
 
@@ -92,10 +96,19 @@ export default function CalendarWorkspace({
   const [agenda, setAgenda] = useState("");
   const [recurrenceRule, setRecurrenceRule] = useState("");
   const [inviteDepartmentId, setInviteDepartmentId] = useState("");
+  const [inviteRole, setInviteRole] = useState("");
   const [inviteGroupId, setInviteGroupId] = useState("");
-  const [reminderMinutes, setReminderMinutes] = useState<number[]>([15]);
-  const [inviteTargets, setInviteTargets] = useState<{ departments: any[]; groups: any[] }>({ departments: [], groups: [] });
+  const [reminderMinutes, setReminderMinutes] = useState<number[]>([15, 5]);
+  const [inviteTargets, setInviteTargets] = useState<{ departments: any[]; groups: any[]; roles: any[] }>({
+    departments: [],
+    groups: [],
+    roles: [],
+  });
+  const [empSearch, setEmpSearch] = useState("");
   const [selectedParticipantIds, setSelectedParticipantIds] = useState<string[]>([]);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [onboardingErr, setOnboardingErr] = useState<string | null>(null);
+  const [pendingKind, setPendingKind] = useState<"meet_now" | "schedule">("schedule");
   const [externalEmails, setExternalEmails] = useState("");
   const [conflicts, setConflicts] = useState<any[]>([]);
   const [busy, setBusy] = useState(false);
@@ -145,6 +158,7 @@ export default function CalendarWorkspace({
         setInviteTargets({
           departments: Array.isArray(tj.departments) ? tj.departments : [],
           groups: Array.isArray(tj.groups) ? tj.groups : [],
+          roles: Array.isArray(tj.roles) ? tj.roles : [],
         });
       }
     } finally {
@@ -237,13 +251,40 @@ export default function CalendarWorkspace({
     });
   }, [meetings, viewMode, anchorDate]);
 
+  const skipNextSlotResetRef = useRef(false);
+
+  useEffect(() => {
+    const restored = peekPendingMeetAction(currentUser.id);
+    if (restored && restored.returnView === "calendar") {
+      clearPendingMeetAction(currentUser.id);
+      if (restored.kind === "schedule") {
+        if (restored.title) setTitle(restored.title);
+        if (restored.agenda) setAgenda(restored.agenda);
+        if (restored.dateStr || restored.startTimeStr || restored.durationMinutes) {
+          skipNextSlotResetRef.current = true;
+        }
+        if (restored.dateStr) setDateStr(restored.dateStr);
+        if (restored.startTimeStr) setStartTime(restored.startTimeStr);
+        if (restored.durationMinutes) setScheduleDurationMins(restored.durationMinutes);
+        if (Array.isArray(restored.participantUserIds)) setSelectedParticipantIds(restored.participantUserIds);
+        setCreateOpen(true);
+      } else if (restored.kind === "meet_now") {
+        setBanner({ type: "ok", text: "Google Meet connected — click Meet Now again to start your room." });
+      }
+    }
+  }, [currentUser.id]);
+
   useEffect(() => {
     if (!createOpen) return;
-    const slot = getNextValidIstSlot(45, 15);
-    setDateStr(slot.dateStr);
-    setStartTime(slot.startTime);
-    setEndTime(slot.endTime);
-    setScheduleDurationMins(45);
+    if (skipNextSlotResetRef.current) {
+      skipNextSlotResetRef.current = false;
+    } else {
+      const slot = getNextValidIstSlot(45, 15);
+      setDateStr(slot.dateStr);
+      setStartTime(slot.startTime);
+      setEndTime(slot.endTime);
+      setScheduleDurationMins(45);
+    }
     fetch("/api/integrations/google?action=status&scope=personal", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
@@ -288,6 +329,7 @@ export default function CalendarWorkspace({
           recurrenceRule,
           reminderMinutes,
           inviteDepartmentId: inviteDepartmentId || undefined,
+          inviteRole: inviteRole || undefined,
           inviteGroupId: inviteGroupId || undefined,
           participantIds: selectedParticipantIds,
           externalInvites: extList,
@@ -298,6 +340,15 @@ export default function CalendarWorkspace({
       });
       const json = await res.json();
       if (!res.ok) {
+        if (
+          json.code === "GOOGLE_EMPLOYEE_NOT_CONNECTED" ||
+          json.code === "GOOGLE_IDENTITY_VERIFICATION_REQUIRED"
+        ) {
+          setPendingKind("schedule");
+          setOnboardingErr(json.error || null);
+          setOnboardingOpen(true);
+          return;
+        }
         setBanner({ type: "err", text: json.error || "Failed to schedule meeting." });
         return;
       }
@@ -307,8 +358,9 @@ export default function CalendarWorkspace({
       setManualMeetLink("");
       setLocation("");
       setInviteDepartmentId("");
+      setInviteRole("");
       setInviteGroupId("");
-      setReminderMinutes([15]);
+      setReminderMinutes([15, 5]);
       setSelectedParticipantIds([]);
       setBanner({
         type: "ok",
@@ -423,6 +475,15 @@ export default function CalendarWorkspace({
       });
       const j = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (
+          j.code === "GOOGLE_EMPLOYEE_NOT_CONNECTED" ||
+          j.code === "GOOGLE_IDENTITY_VERIFICATION_REQUIRED"
+        ) {
+          setPendingKind("meet_now");
+          setOnboardingErr(j.error || null);
+          setOnboardingOpen(true);
+          return;
+        }
         setBanner({ type: "err", text: j.error || "Unable to create Google Meet space." });
         return;
       }
@@ -763,7 +824,7 @@ export default function CalendarWorkspace({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[12px]">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-[12px]">
             <label className="space-y-1">
               <span className={`text-[11px] ${mutedCls}`}>Invite Department</span>
               <select
@@ -774,6 +835,19 @@ export default function CalendarWorkspace({
                 <option value="">None</option>
                 {inviteTargets.departments.map((d) => (
                   <option key={d.id} value={d.id}>{d.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className={`text-[11px] ${mutedCls}`}>Invite Role</span>
+              <select
+                value={inviteRole}
+                onChange={(e) => setInviteRole(e.target.value)}
+                className={`w-full h-8 px-2 rounded-[5px] border text-[12px] ${inputCls}`}
+              >
+                <option value="">None</option>
+                {inviteTargets.roles.map((r) => (
+                  <option key={r.id} value={r.id}>{r.name}</option>
                 ))}
               </select>
             </label>
@@ -816,11 +890,49 @@ export default function CalendarWorkspace({
             </div>
           </div>
 
-          <div className="space-y-1">
-            <span className={`text-[11px] ${mutedCls}`}>Invite ERP Employees ({selectedParticipantIds.length} selected)</span>
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className={`text-[11px] ${mutedCls}`}>Invite ERP Employees ({selectedParticipantIds.length} selected)</span>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={empSearch}
+                  onChange={(e) => setEmpSearch(e.target.value)}
+                  placeholder="Search employee or role..."
+                  className={`h-7 px-2 rounded border text-[11px] w-44 ${inputCls}`}
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSelectedParticipantIds(
+                      directoryUsers.filter((u) => u.id !== currentUser.id).map((u) => u.id)
+                    )
+                  }
+                  className={`h-7 px-2 rounded border text-[10.5px] cursor-pointer ${subCls}`}
+                >
+                  Select All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedParticipantIds([])}
+                  className={`h-7 px-2 rounded border text-[10.5px] cursor-pointer ${subCls}`}
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
             <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto p-2 rounded border border-[#DADADA] dark:border-[#363636]">
               {directoryUsers
                 .filter((u) => u.id !== currentUser.id)
+                .filter((u) => {
+                  const q = empSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    u.name.toLowerCase().includes(q) ||
+                    u.email.toLowerCase().includes(q) ||
+                    u.role.toLowerCase().includes(q)
+                  );
+                })
                 .map((u) => {
                   const sel = selectedParticipantIds.includes(u.id);
                   return (
@@ -843,6 +955,11 @@ export default function CalendarWorkspace({
                   );
                 })}
             </div>
+            {selectedParticipantIds.length >= 2 && (
+              <div className={`text-[10.5px] ${mutedCls}`}>
+                Note: Free Google Meet sessions with 3+ participants are subject to Google&apos;s 60-minute duration limit.
+              </div>
+            )}
           </div>
 
           {conflicts.length > 0 && (
@@ -1311,6 +1428,25 @@ export default function CalendarWorkspace({
           }
           setSelectedParticipantIds(Array.from(nextIds));
           setExternalEmails(Array.from(extSet).join(", "));
+        }}
+      />
+
+      <GoogleMeetOnboardingModal
+        isOpen={onboardingOpen}
+        onClose={() => setOnboardingOpen(false)}
+        theme={theme}
+        officialEmail={currentUser.email}
+        userId={currentUser.id}
+        errorMessage={onboardingErr}
+        pendingAction={{
+          returnView: "calendar",
+          kind: pendingKind,
+          title,
+          agenda,
+          dateStr,
+          startTimeStr: startTime,
+          durationMinutes: scheduleDurationMins,
+          participantUserIds: selectedParticipantIds,
         }}
       />
     </div>

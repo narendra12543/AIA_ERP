@@ -21,6 +21,11 @@ import { notify } from "../lib/notify";
 import { addMinutesToIstTime, getNextValidIstSlot, isPastIstDateTime } from "../lib/ist-time";
 import AiAssistControl from "./AiAssistControl";
 import UnifiedContactPickerModal, { PickedUnifiedContact } from "./UnifiedContactPickerModal";
+import GoogleMeetOnboardingModal, {
+  clearPendingMeetAction,
+  peekPendingMeetAction,
+  type PendingMeetAction,
+} from "./GoogleMeetOnboardingModal";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 interface ParticipantOption {
@@ -71,24 +76,34 @@ export default function ConnectMeetingModal({
   const [agenda, setAgenda] = useState("");
   const [sendZohoInvite, setSendZohoInvite] = useState(false);
   const [pinAnnouncement, setPinAnnouncement] = useState(true);
-  const [announcementAudience, setAnnouncementAudience] = useState<"custom" | "all_employees" | "departments" | "teams">(
-    "all_employees"
-  );
+  const [announcementAudience, setAnnouncementAudience] = useState<
+    "custom" | "all_employees" | "departments" | "roles" | "teams"
+  >("all_employees");
   const [selectedDeptIds, setSelectedDeptIds] = useState<string[]>([]);
+  const [selectedRoles, setSelectedRoles] = useState<string[]>([]);
   const [selectedGroupIds, setSelectedGroupIds] = useState<string[]>([]);
-  const [orgTargets, setOrgTargets] = useState<{ departments: Array<{ id: string; name: string }>; groups: Array<{ id: string; name: string }> }>({
+  const [orgTargets, setOrgTargets] = useState<{
+    departments: Array<{ id: string; name: string }>;
+    groups: Array<{ id: string; name: string }>;
+    roles: Array<{ id: string; name: string }>;
+  }>({
     departments: [],
     groups: [],
+    roles: [],
   });
   const [pickerOpen, setPickerOpen] = useState(false);
 
   const [identityLoading, setIdentityLoading] = useState(true);
   const [googleIdentity, setGoogleIdentity] = useState<{
     connected: boolean;
+    connectionState?: string;
+    mismatchReason?: string | null;
     googleEmail: string;
     mockMode: boolean;
     envConfigured: boolean;
   } | null>(null);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [onboardingErr, setOnboardingErr] = useState<string | null>(null);
   const [zohoSender, setZohoSender] = useState<{
     available: boolean;
     email: string;
@@ -129,12 +144,26 @@ export default function ConnectMeetingModal({
     setPinAnnouncement(isAnnouncement);
     setAnnouncementAudience(isAnnouncement ? "all_employees" : "custom");
     setSelectedDeptIds([]);
+    setSelectedRoles([]);
     setSelectedGroupIds([]);
 
     const nextSlot = getNextValidIstSlot(45, 15);
     setDurationMinutes(45);
     setDateStr(nextSlot.dateStr);
     setStartTimeStr(nextSlot.startTime);
+
+    // Restore pending details if returning from first-time Google Meet OAuth setup
+    const restored: PendingMeetAction | null = peekPendingMeetAction(currentUserId);
+    if (restored && restored.conversationId === conversationId) {
+      if (restored.title) setTitle(restored.title);
+      if (restored.agenda) setAgenda(restored.agenda);
+      if (restored.dateStr) setDateStr(restored.dateStr);
+      if (restored.startTimeStr) setStartTimeStr(restored.startTimeStr);
+      if (restored.durationMinutes) setDurationMinutes(restored.durationMinutes);
+      if (Array.isArray(restored.participantUserIds)) setSelectedUserIds(restored.participantUserIds);
+      if (Array.isArray(restored.externalEmails)) setExternalEmails(restored.externalEmails);
+      clearPendingMeetAction(currentUserId);
+    }
 
     setIdentityLoading(true);
     fetch("/api/integrations/google?action=status&scope=personal", { cache: "no-store" })
@@ -143,6 +172,8 @@ export default function ConnectMeetingModal({
         if (d) {
           setGoogleIdentity({
             connected: Boolean(d.personal?.connected),
+            connectionState: String(d.personal?.connectionState || "not_connected"),
+            mismatchReason: d.personal?.mismatchReason || null,
             googleEmail: String(d.personal?.googleEmail || ""),
             mockMode: Boolean(d.mockMode),
             envConfigured: Boolean(d.envConfigured),
@@ -164,6 +195,7 @@ export default function ConnectMeetingModal({
             setOrgTargets({
               departments: Array.isArray(d.departments) ? d.departments : [],
               groups: Array.isArray(d.groups) ? d.groups : [],
+              roles: Array.isArray(d.roles) ? d.roles : [],
             });
           }
         })
@@ -255,6 +287,7 @@ export default function ConnectMeetingModal({
         payload.pinAnnouncement = pinAnnouncement;
         if (announcementAudience === "all_employees") payload.inviteAllEmployees = true;
         if (announcementAudience === "departments") payload.inviteDepartmentIds = selectedDeptIds;
+        if (announcementAudience === "roles") payload.inviteRoles = selectedRoles;
         if (announcementAudience === "teams") payload.inviteGroupIds = selectedGroupIds;
       }
       if (mode === "schedule") {
@@ -273,6 +306,14 @@ export default function ConnectMeetingModal({
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (
+          json.code === "GOOGLE_EMPLOYEE_NOT_CONNECTED" ||
+          json.code === "GOOGLE_IDENTITY_VERIFICATION_REQUIRED"
+        ) {
+          setOnboardingErr(json.error || null);
+          setOnboardingOpen(true);
+          return;
+        }
         notify.error(json.error || "Unable to create meeting.");
         return;
       }
@@ -541,19 +582,24 @@ export default function ConnectMeetingModal({
                   <div className="flex items-start gap-2">
                     <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
                     <span>
-                      Your employee Google account is not connected yet. Connect your own Google identity so Meet uses your organizer credentials.
+                      {googleIdentity?.mismatchReason ||
+                        "One-time setup required: connect your official Google Account so meetings are hosted under your own company identity."}
                     </span>
                   </div>
                   <button
                     type="button"
-                    disabled={connectingGoogle || !googleIdentity?.envConfigured}
-                    onClick={() => void handleConnectMyGoogle()}
+                    disabled={!googleIdentity?.envConfigured}
+                    onClick={() => {
+                      setOnboardingErr(googleIdentity?.mismatchReason || null);
+                      setOnboardingOpen(true);
+                    }}
+                    data-testid="open-meet-onboarding-btn"
                     className={`h-8 px-3 rounded-[7px] text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
                       isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"
                     }`}
                   >
                     <Plug className="w-3.5 h-3.5" />
-                    {connectingGoogle ? "Redirecting..." : "Connect Your Google Account"}
+                    Get Started with Google Meet
                   </button>
                 </div>
               )}
@@ -651,6 +697,7 @@ export default function ConnectMeetingModal({
                       [
                         ["all_employees", "All Eligible Employees"],
                         ["departments", "Departments"],
+                        ["roles", "Roles"],
                         ["teams", "Teams / Channels"],
                         ["custom", "Specific Individuals"],
                       ] as const
@@ -689,6 +736,29 @@ export default function ConnectMeetingModal({
                             }`}
                           >
                             {d.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {announcementAudience === "roles" && orgTargets.roles.length > 0 && (
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {orgTargets.roles.map((r) => {
+                        const on = selectedRoles.includes(r.id);
+                        return (
+                          <button
+                            key={r.id}
+                            type="button"
+                            onClick={() =>
+                              setSelectedRoles((prev) =>
+                                prev.includes(r.id) ? prev.filter((x) => x !== r.id) : [...prev, r.id]
+                              )
+                            }
+                            className={`h-6 px-2 rounded border cursor-pointer ${
+                              on ? "bg-[#080808] dark:bg-white text-white dark:text-[#080808]" : "border-black/15 dark:border-white/15 opacity-75"
+                            }`}
+                          >
+                            {r.name}
                           </button>
                         );
                       })}
@@ -856,6 +926,12 @@ export default function ConnectMeetingModal({
                 </label>
               )}
 
+              {(selectedUserIds.length + externalEmails.length >= 2 || isAnnouncement || conversationType === "group") && (
+                <div className="p-2 rounded-[8px] border border-black/10 dark:border-white/10 text-[10.5px] opacity-75">
+                  Note: Free Google Meet group sessions with 3+ participants are subject to Google&apos;s 60-minute duration limit.
+                </div>
+              )}
+
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-black/10 dark:border-white/10">
                 <button
                   type="button"
@@ -902,6 +978,29 @@ export default function ConnectMeetingModal({
         title="Add Meeting Participants"
         onSelect={(c) => handlePickedContacts([c])}
         onSelectMultiple={handlePickedContacts}
+      />
+
+      <GoogleMeetOnboardingModal
+        isOpen={onboardingOpen}
+        onClose={() => setOnboardingOpen(false)}
+        theme={theme}
+        officialEmail={currentUserEmail}
+        userId={currentUserId}
+        connectionState={googleIdentity?.connectionState}
+        errorMessage={onboardingErr}
+        pendingAction={{
+          returnView: "connect",
+          kind: mode,
+          conversationId,
+          conversationTitle,
+          title,
+          agenda,
+          dateStr,
+          startTimeStr,
+          durationMinutes,
+          participantUserIds: selectedUserIds,
+          externalEmails,
+        }}
       />
     </>
   );

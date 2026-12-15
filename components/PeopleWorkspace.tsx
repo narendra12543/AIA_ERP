@@ -1,10 +1,12 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { ArrowRightLeft, Calendar, CheckCircle2, Laptop, Loader2, RefreshCw, Users } from "lucide-react";
+import { ArrowRightLeft, Calendar, CheckCircle2, Laptop, Loader2, Phone, RefreshCw, Users, Video } from "lucide-react";
 import { toast } from "sonner";
 import type { User } from "../lib/types";
 import { hasPermission, isCanonicalAdminSubject } from "../lib/permissions";
+import { unlockCallAudio } from "../lib/call-sounds";
+import GoogleMeetOnboardingModal from "./GoogleMeetOnboardingModal";
 
 interface PeopleWorkspaceProps {
   theme: "dark" | "light";
@@ -27,6 +29,44 @@ export default function PeopleWorkspace({ theme, currentUser }: PeopleWorkspaceP
   const [leaveForm, setLeaveForm] = useState({ leaveType: "Casual", startDate: "", endDate: "", reason: "" });
   const [assetForm, setAssetForm] = useState({ assetTag: "", assetName: "", assignedToUserId: "" });
   const [handoverForm, setHandoverForm] = useState({ fromUserId: "", toUserId: "" });
+  const [directoryMeetOnbOpen, setDirectoryMeetOnbOpen] = useState(false);
+  const [directoryMeetErr, setDirectoryMeetErr] = useState<string | null>(null);
+  const [callingEmpId, setCallingEmpId] = useState<string>("");
+
+  async function handleCallEmployee(emp: any, callMode: "audio" | "video") {
+    if (!emp?.id || callingEmpId) return;
+    setCallingEmpId(emp.id);
+    void unlockCallAudio();
+    try {
+      const res = await fetch("/api/connect/calls", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          callMode,
+          participantUserIds: [emp.id],
+          title: `${callMode === "audio" ? "Audio Call" : "Video Call"} with ${emp.name}`,
+          idempotencyKey: `dir_call_${currentUser.id}_${emp.id}_${callMode}_${Math.floor(Date.now() / 5000)}`,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (
+          json.code === "GOOGLE_EMPLOYEE_NOT_CONNECTED" ||
+          json.code === "GOOGLE_IDENTITY_VERIFICATION_REQUIRED"
+        ) {
+          setDirectoryMeetErr(json.error || null);
+          setDirectoryMeetOnbOpen(true);
+          return;
+        }
+        toast.error(json.error || "Unable to start call.");
+        return;
+      }
+      window.dispatchEvent(new Event("aven:calls-refresh"));
+      toast.success(`Calling ${emp.name} via Google Meet (${callMode}).`);
+    } finally {
+      setCallingEmpId("");
+    }
+  }
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -230,9 +270,33 @@ export default function PeopleWorkspace({ theme, currentUser }: PeopleWorkspaceP
       ) : tab === "directory" ? (
         <div className={surfaceCls}>
           {employees.map((emp) => (
-            <div key={emp.id} className="p-2.5 rounded-[9px] border border-black/10 dark:border-white/10 text-[12px] flex justify-between">
-              <span><strong>{emp.name}</strong> ({emp.employee_id || "-"}) · {emp.email}</span>
-              <span>{emp.role} · {emp.department || "General"}</span>
+            <div key={emp.id} className="p-2.5 rounded-[9px] border border-black/10 dark:border-white/10 text-[12px] flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div><strong>{emp.name}</strong> ({emp.employee_id || "-"}) · {emp.email}</div>
+                <div className="text-[11px] opacity-65">{emp.role} · {emp.department || "General"}</div>
+              </div>
+              {emp.id !== currentUser.id && hasPermission(currentUser, "connect.message") && (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    aria-label={`Audio call ${emp.name}`}
+                    disabled={callingEmpId === emp.id}
+                    onClick={() => void handleCallEmployee(emp, "audio")}
+                    className="h-8 px-2.5 rounded-[7px] border border-black/15 dark:border-white/15 text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <Phone className="w-3 h-3" /> Call
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Video call ${emp.name}`}
+                    disabled={callingEmpId === emp.id}
+                    onClick={() => void handleCallEmployee(emp, "video")}
+                    className="h-8 px-2.5 rounded-[7px] border border-black/15 dark:border-white/15 text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <Video className="w-3 h-3" /> Video Meet
+                  </button>
+                </div>
+              )}
             </div>
           ))}
         </div>
@@ -274,6 +338,16 @@ export default function PeopleWorkspace({ theme, currentUser }: PeopleWorkspaceP
           </div>
         </form>
       )}
+
+      <GoogleMeetOnboardingModal
+        isOpen={directoryMeetOnbOpen}
+        onClose={() => setDirectoryMeetOnbOpen(false)}
+        theme={theme}
+        officialEmail={currentUser.email}
+        userId={currentUser.id}
+        errorMessage={directoryMeetErr}
+        pendingAction={{ returnView: "people", kind: "call_video" }}
+      />
     </div>
   );
 }

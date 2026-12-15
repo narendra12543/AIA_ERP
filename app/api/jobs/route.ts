@@ -44,7 +44,7 @@ export async function GET(req: NextRequest) {
     ).catch(() => null),
     getWorkspaceStorageUsage(ws.workspaceId),
     getMarketingProviderStatus(),
-    getStoredGoogleConfig(),
+    getStoredGoogleConfig(auth.user.userId, auth.user.email),
   ]);
 
   const counts: Record<string, number> = { pending: 0, processing: 0, retry: 0, completed: 0, failed: 0 };
