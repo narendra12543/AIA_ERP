@@ -1,10 +1,14 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Download, ExternalLink, Loader2, MessageSquare, UsersRound, X } from "lucide-react";
-import { toast } from "sonner";
+import { ContactRound, Download, ExternalLink, Loader2, MessageSquare, Send, X } from "lucide-react";
+import { notify } from "../lib/notify";
 import { exportElementsToPdfBase64 } from "../lib/pdf-export";
+import type { AiSafeContextData, AiWriteContextType } from "../lib/ai-writer";
+import AiAssistControl from "./AiAssistControl";
 import UnifiedContactPickerModal, { PickedUnifiedContact } from "./UnifiedContactPickerModal";
+import { WhatsAppIcon } from "./ui/whatsapp-icon";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 interface WhatsAppQuickShareModalProps {
   isOpen: boolean;
@@ -17,6 +21,8 @@ interface WhatsAppQuickShareModalProps {
   defaultPhone?: string;
   defaultMessage?: string;
   companyId?: string;
+  contextTypeOverride?: AiWriteContextType;
+  contextData?: AiSafeContextData;
   getElements?: () => Array<HTMLElement | null>;
 }
 
@@ -31,6 +37,8 @@ export default function WhatsAppQuickShareModal({
   defaultPhone = "",
   defaultMessage = "",
   companyId = "primary",
+  contextTypeOverride,
+  contextData,
   getElements,
 }: WhatsAppQuickShareModalProps) {
   const isDark = theme === "dark";
@@ -71,7 +79,7 @@ export default function WhatsAppQuickShareModal({
       });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) {
-        toast.error(d.error || "Please enter a valid recipient phone number.");
+        notify.error(d.error || "Please enter a valid recipient phone number.");
         return;
       }
 
@@ -99,13 +107,13 @@ export default function WhatsAppQuickShareModal({
               text: messageText,
               files: [pdfFile],
             });
-            toast.success("Shared PDF & WhatsApp message cleanly.");
+            notify.success("Shared PDF & WhatsApp message.");
             onClose();
             return;
           }
         } catch (shareErr: any) {
           if (shareErr?.name === "AbortError") {
-            toast.info("Share cancelled.");
+            notify.info("Share cancelled.");
             return;
           }
         }
@@ -126,10 +134,10 @@ export default function WhatsAppQuickShareModal({
       if (d.waLink && typeof window !== "undefined") {
         window.open(d.waLink, "_blank", "noopener,noreferrer");
       }
-      toast.success(
+      notify.success(
         pdfBlob
-          ? "PDF downloaded & WhatsApp chat opened — attach the downloaded PDF to send."
-          : "WhatsApp chat opened cleanly."
+          ? "PDF downloaded & WhatsApp link opened — attach the downloaded PDF manually in WhatsApp."
+          : "WhatsApp link opened with prepared message (manual send)."
       );
       onClose();
     } finally {
@@ -151,34 +159,45 @@ export default function WhatsAppQuickShareModal({
         <form className={panelCls} onClick={(e) => e.stopPropagation()} onSubmit={handleQuickShare}>
           <div className="px-4 py-3 border-b border-black/10 dark:border-white/10 flex items-center justify-between">
             <div className="flex items-center gap-2 min-w-0">
-              <MessageSquare className="w-4 h-4 shrink-0" />
+              <WhatsAppIcon className="w-4 h-4 shrink-0" />
               <div className="min-w-0">
                 <h3 className="text-[13.5px] font-semibold truncate">Free WhatsApp Quick Share</h3>
                 <p className="text-[11px] opacity-65 truncate">{refNumber} · Zero API cost</p>
               </div>
             </div>
-            <button
-              type="button"
-              aria-label="Close WhatsApp share modal"
-              onClick={onClose}
-              className="h-7 w-7 rounded-[7px] border border-black/15 dark:border-white/15 flex items-center justify-center cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="Close WhatsApp share modal"
+                  onClick={onClose}
+                  className="h-8 w-8 rounded-[7px] border border-black/15 dark:border-white/15 flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>Close</TooltipContent>
+            </Tooltip>
           </div>
 
           <div className="p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <label className="text-[11.5px] font-medium">Recipient Contact</label>
-              <button
-                type="button"
-                onClick={() => setPickerOpen(true)}
-                className="h-7 px-2.5 rounded-[7px] border border-black/15 dark:border-white/15 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
-                data-testid="wa-open-contact-picker-btn"
-              >
-                <UsersRound className="w-3.5 h-3.5" />
-                Pick from Directory / Google
-              </button>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label="Pick recipient from Unified Directory or Google Contacts"
+                    onClick={() => setPickerOpen(true)}
+                    className="h-8 px-2.5 rounded-[7px] border border-black/15 dark:border-white/15 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                    data-testid="wa-open-contact-picker-btn"
+                  >
+                    <ContactRound className="w-3.5 h-3.5" />
+                    Contacts
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent>Pick from Directory or Google Contacts</TooltipContent>
+              </Tooltip>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -198,10 +217,43 @@ export default function WhatsAppQuickShareModal({
             </div>
 
             <div>
-              <label className="block text-[11.5px] font-medium mb-1">Prefilled Message</label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="text-[11.5px] font-medium">WhatsApp Message</label>
+                <AiAssistControl
+                  theme={theme}
+                  contextType={
+                    contextTypeOverride ||
+                    (docKind === "quote"
+                      ? "whatsapp_quotation"
+                      : docKind === "pi"
+                      ? "whatsapp_pi"
+                      : docKind === "ti"
+                      ? "whatsapp_ti"
+                      : docKind === "po"
+                      ? "whatsapp_po"
+                      : "whatsapp_chat")
+                  }
+                  draftText={messageText}
+                  onApply={(next, kind) =>
+                    setMessageText((prev) => (kind === "insert" && prev.trim() ? `${prev}\n${next}` : next))
+                  }
+                  showTranslateQuick
+                  contextData={{
+                    docKind: docKind.toUpperCase(),
+                    refNumber,
+                    customerName: docKind !== "po" ? recipientName || defaultRecipientName : undefined,
+                    vendorName: docKind === "po" ? recipientName || defaultRecipientName : undefined,
+                    attachmentStatus: getElements
+                      ? `${fileName} PDF prepared for download / manual attachment`
+                      : "Text-only WhatsApp link (no file auto-attached)",
+                    ...(contextData || {}),
+                  }}
+                  testId="wa-share-ai-btn"
+                />
+              </div>
               <textarea
                 required
-                rows={3}
+                rows={4}
                 value={messageText}
                 onChange={(e) => setMessageText(e.target.value)}
                 className={`w-full p-2.5 rounded-[8px] text-[12px] border outline-none ${
@@ -212,26 +264,30 @@ export default function WhatsAppQuickShareModal({
 
             <div className="text-[11px] opacity-65 flex items-center gap-1.5">
               <Download className="w-3.5 h-3.5 shrink-0" />
-              <span>Uses native file share on supported devices, or downloads the PDF & opens WhatsApp (`wa.me`).</span>
+              <span>
+                {getElements
+                  ? `Prepares ${fileName} for native share or local download, then opens WhatsApp (` + "`wa.me`" + `).`
+                  : "Opens WhatsApp with your prepared text message (no automatic background send)."}
+              </span>
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-1">
               <button
                 type="button"
                 onClick={onClose}
-                className="h-8 px-3 rounded-[8px] border border-black/15 dark:border-white/15 text-[12px] cursor-pointer"
+                className="h-9 sm:h-8 px-3 rounded-[8px] border border-black/15 dark:border-white/15 text-[12px] cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={busy}
-                className={`inline-flex items-center gap-1.5 h-8 px-3.5 rounded-[8px] text-[12px] font-medium cursor-pointer disabled:opacity-50 ${
+                className={`inline-flex items-center gap-1.5 h-9 sm:h-8 px-3.5 rounded-[8px] text-[12px] font-medium cursor-pointer disabled:opacity-50 ${
                   isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"
                 }`}
               >
-                {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ExternalLink className="w-3.5 h-3.5" />}
-                <span>Share via WhatsApp</span>
+                {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                <span>Open WhatsApp</span>
               </button>
             </div>
           </div>

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import localFont from "next/font/local";
 import { Toaster } from "sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import "./globals.css";
 
 const geistSans = localFont({
@@ -46,7 +47,7 @@ export default function RootLayout({
         />
       </head>
       <body className="font-sans bg-[var(--background)] text-[var(--foreground)] min-h-[100dvh] antialiased selection:bg-[#080808] selection:text-white dark:selection:bg-white dark:selection:text-[#080808]">
-        {children}
+        <TooltipProvider delayDuration={250}>{children}</TooltipProvider>
         <Toaster
           position="top-right"
           closeButton={false}

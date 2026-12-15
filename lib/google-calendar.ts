@@ -51,8 +51,26 @@ export interface StoredGoogleOrganizerConfig {
   accessExpiresAt?: string | null;
   connectedAt?: string | null;
   connectedBy?: string | null;
+  connectedByUserId?: string | null;
   lastError?: string | null;
   oauthPublishingStatus?: "testing_7day_limit" | "production_verified_or_internal";
+}
+
+export interface EmployeeGoogleIdentityStatus {
+  connected: boolean;
+  googleEmail: string;
+  matchesErpEmail: boolean;
+  scopes: string[];
+  hasCalendarScope: boolean;
+  hasMeetCreateScope: boolean;
+  hasMeetReadScope: boolean;
+  connectedAt: string | null;
+  lastError: string | null;
+  connectionRequired: boolean;
+}
+
+export function userGoogleOrganizerKey(userId: string): string {
+  return `google_organizer_user:${String(userId || "").trim()}`;
 }
 
 export function getGoogleOAuthEnvConfig(requestOrigin?: string | null) {
@@ -82,8 +100,35 @@ export function getGoogleOAuthEnvConfig(requestOrigin?: string | null) {
   };
 }
 
-export async function getStoredGoogleConfig(): Promise<StoredGoogleOrganizerConfig | null> {
+export async function getStoredGoogleConfig(
+  userId?: string,
+  userEmail?: string
+): Promise<StoredGoogleOrganizerConfig | null> {
   try {
+    if (userId) {
+      const uRes = await query(`SELECT value FROM system_settings WHERE key = $1 LIMIT 1`, [
+        userGoogleOrganizerKey(userId),
+      ]);
+      const uRaw = uRes?.rows[0]?.value;
+      if (uRaw) {
+        const parsed = typeof uRaw === "string" ? JSON.parse(uRaw) : uRaw;
+        return parsed as StoredGoogleOrganizerConfig;
+      }
+      // Only reuse legacy org setting if it genuinely belongs to THIS same user — never impersonate Admin
+      const orgRes = await query(`SELECT value FROM system_settings WHERE key = 'google_organizer_oauth' LIMIT 1`, []);
+      const orgRaw = orgRes?.rows[0]?.value;
+      if (orgRaw) {
+        const orgParsed = (typeof orgRaw === "string" ? JSON.parse(orgRaw) : orgRaw) as StoredGoogleOrganizerConfig;
+        const ownerMatches =
+          (orgParsed.connectedByUserId && orgParsed.connectedByUserId === userId) ||
+          (userEmail && orgParsed.connectedBy && orgParsed.connectedBy.toLowerCase() === userEmail.toLowerCase());
+        if (ownerMatches && orgParsed.connected) {
+          return orgParsed;
+        }
+      }
+      return null;
+    }
+
     const res = await query(`SELECT value FROM system_settings WHERE key = 'google_organizer_oauth' LIMIT 1`, []);
     const raw = res?.rows[0]?.value;
     if (!raw) return null;
@@ -94,6 +139,32 @@ export async function getStoredGoogleConfig(): Promise<StoredGoogleOrganizerConf
   } catch {
     return null;
   }
+}
+
+export async function getEmployeeGoogleIdentityStatus(
+  userId: string,
+  erpEmail?: string
+): Promise<EmployeeGoogleIdentityStatus> {
+  const cfg = await getStoredGoogleConfig(userId, erpEmail);
+  const scopes = String(cfg?.scope || "")
+    .split(/\s+/)
+    .filter(Boolean);
+  const connected = Boolean(cfg?.connected && cfg?.refreshTokenEnc);
+  const googleEmail = String(cfg?.organizerEmail || "");
+  return {
+    connected,
+    googleEmail,
+    matchesErpEmail: Boolean(
+      connected && erpEmail && googleEmail && googleEmail.toLowerCase() === erpEmail.trim().toLowerCase()
+    ),
+    scopes,
+    hasCalendarScope: connected && (scopes.length === 0 || scopes.includes(GOOGLE_CALENDAR_SCOPE)),
+    hasMeetCreateScope: connected && scopes.includes(GOOGLE_MEET_CREATE_SCOPE),
+    hasMeetReadScope: connected && scopes.includes(GOOGLE_MEET_READ_SCOPE),
+    connectedAt: cfg?.connectedAt || null,
+    lastError: cfg?.lastError || null,
+    connectionRequired: !connected,
+  };
 }
 
 export function buildGoogleOAuthUrl(params: {
@@ -143,6 +214,8 @@ export async function exchangeGoogleAuthCode(params: {
   code: string;
   redirectUri: string;
   connectedByEmail: string;
+  userId?: string;
+  alsoUpdateOrgDefault?: boolean;
   codeVerifier?: string;
 }): Promise<StoredGoogleOrganizerConfig> {
   const creds = getGoogleClientCredentials();
@@ -193,7 +266,7 @@ export async function exchangeGoogleAuthCode(params: {
     }
   } catch {}
 
-  const existing = await getStoredGoogleConfig();
+  const existing = await getStoredGoogleConfig(params.userId, params.connectedByEmail);
   const refreshRaw = String(tokJson.refresh_token || "");
   const refreshTokenEnc = refreshRaw ? encryptSecret(refreshRaw) : existing?.refreshTokenEnc || "";
   if (!refreshTokenEnc) {
@@ -203,7 +276,7 @@ export async function exchangeGoogleAuthCode(params: {
   const grantedScope = String(tokJson.scope || existing?.scope || GOOGLE_CALENDAR_SCOPES.join(" "));
   const nextCfg: StoredGoogleOrganizerConfig = {
     connected: true,
-    organizerEmail: organizerEmail || existing?.organizerEmail || "organizer",
+    organizerEmail: organizerEmail || existing?.organizerEmail || params.connectedByEmail || "organizer",
     calendarId: "primary",
     scope: grantedScope,
     refreshTokenEnc,
@@ -211,17 +284,30 @@ export async function exchangeGoogleAuthCode(params: {
     accessExpiresAt: new Date(Date.now() + Math.max(60, Number(tokJson.expires_in || 3600) - 60) * 1000).toISOString(),
     connectedAt: new Date().toISOString(),
     connectedBy: params.connectedByEmail,
+    connectedByUserId: params.userId || null,
     lastError: null,
   };
-  await writeSettingJson("google_organizer_oauth", nextCfg, params.connectedByEmail);
+  if (params.userId) {
+    await writeSettingJson(userGoogleOrganizerKey(params.userId), nextCfg, params.connectedByEmail);
+  }
+  if (!params.userId || params.alsoUpdateOrgDefault) {
+    await writeSettingJson("google_organizer_oauth", nextCfg, params.connectedByEmail);
+  }
   return nextCfg;
 }
 
-export async function getValidGoogleAccessToken(updatedBy: string): Promise<string> {
-  const cfg = await getStoredGoogleConfig();
+export async function getValidGoogleAccessToken(
+  updatedBy: string,
+  userId?: string
+): Promise<string> {
+  const cfg = await getStoredGoogleConfig(userId, updatedBy);
   if (!cfg?.connected || !cfg.refreshTokenEnc) {
-    throw new Error("GOOGLE_ORGANIZER_DISCONNECTED");
+    throw new Error(userId ? "GOOGLE_EMPLOYEE_NOT_CONNECTED" : "GOOGLE_ORGANIZER_DISCONNECTED");
   }
+  const settingsKey =
+    userId && (await query(`SELECT 1 FROM system_settings WHERE key = $1 LIMIT 1`, [userGoogleOrganizerKey(userId)]).catch(() => null))?.rows?.length
+      ? userGoogleOrganizerKey(userId)
+      : "google_organizer_oauth";
 
   if (cfg.accessTokenEnc && cfg.accessExpiresAt) {
     const expMs = new Date(cfg.accessExpiresAt).getTime();
@@ -251,7 +337,7 @@ export async function getValidGoogleAccessToken(updatedBy: string): Promise<stri
   if (!res.ok || !json?.access_token) {
     const errText = String(json?.error_description || json?.error || `HTTP ${res.status}`);
     await writeSettingJson(
-      "google_organizer_oauth",
+      settingsKey,
       {
         ...cfg,
         connected: json?.error === "invalid_grant" ? false : cfg.connected,
@@ -266,7 +352,7 @@ export async function getValidGoogleAccessToken(updatedBy: string): Promise<stri
   }
 
   await writeSettingJson(
-    "google_organizer_oauth",
+    settingsKey,
     {
       ...cfg,
       accessTokenEnc: encryptSecret(json.access_token),
@@ -278,8 +364,11 @@ export async function getValidGoogleAccessToken(updatedBy: string): Promise<stri
   return json.access_token;
 }
 
-export async function disconnectGoogleOrganizer(updatedBy: string): Promise<void> {
-  const cfg = await getStoredGoogleConfig();
+export async function disconnectGoogleOrganizer(
+  updatedBy: string,
+  opts?: { userId?: string; clearOrgDefault?: boolean }
+): Promise<void> {
+  const cfg = await getStoredGoogleConfig(opts?.userId, updatedBy);
   if (cfg?.refreshTokenEnc) {
     const tok = decryptSecret(cfg.refreshTokenEnc);
     if (tok) {
@@ -289,21 +378,24 @@ export async function disconnectGoogleOrganizer(updatedBy: string): Promise<void
       }).catch(() => {});
     }
   }
-  await writeSettingJson(
-    "google_organizer_oauth",
-    {
-      connected: false,
-      organizerEmail: "",
-      calendarId: "primary",
-      refreshTokenEnc: "",
-      accessTokenEnc: "",
-      accessExpiresAt: null,
-      connectedAt: null,
-      connectedBy: updatedBy,
-      lastError: null,
-    },
-    updatedBy
-  );
+  const emptyPayload = {
+    connected: false,
+    organizerEmail: "",
+    calendarId: "primary",
+    refreshTokenEnc: "",
+    accessTokenEnc: "",
+    accessExpiresAt: null,
+    connectedAt: null,
+    connectedBy: updatedBy,
+    connectedByUserId: opts?.userId || null,
+    lastError: null,
+  };
+  if (opts?.userId) {
+    await writeSettingJson(userGoogleOrganizerKey(opts.userId), emptyPayload, updatedBy);
+  }
+  if (!opts?.userId || opts?.clearOrgDefault) {
+    await writeSettingJson("google_organizer_oauth", emptyPayload, updatedBy);
+  }
 }
 
 export async function syncMeetingWithGoogleCalendar(params: {
@@ -322,6 +414,8 @@ export async function syncMeetingWithGoogleCalendar(params: {
     googleEventId?: string | null;
   };
   actorEmail: string;
+  actorUserId?: string;
+  sendUpdates?: "all" | "externalOnly" | "none";
 }): Promise<{
   synced: boolean;
   googleEventId?: string | null;
@@ -344,18 +438,25 @@ export async function syncMeetingWithGoogleCalendar(params: {
     };
   }
 
-  const cfg = await getStoredGoogleConfig();
+  const cfg = await getStoredGoogleConfig(params.actorUserId, params.actorEmail);
   if (!cfg?.connected) {
-    return { synced: false, status: "local_only" };
+    return {
+      synced: false,
+      status: "local_only",
+      error: params.actorUserId
+        ? "Your personal Google account is not connected. Connect Google Calendar & Meet in Personal Settings → Connected Integrations."
+        : undefined,
+    };
   }
 
   try {
-    const accessToken = await getValidGoogleAccessToken(params.actorEmail);
+    const accessToken = await getValidGoogleAccessToken(params.actorEmail, params.actorUserId);
     const calId = encodeURIComponent(cfg.calendarId || "primary");
+    const sendUpdatesParam = params.sendUpdates || "all";
 
     if (params.action === "cancel" && params.meeting.googleEventId) {
       const delRes = await fetch(
-        `https://www.googleapis.com/calendar/v3/calendars/${calId}/events/${encodeURIComponent(params.meeting.googleEventId)}?sendUpdates=all`,
+        `https://www.googleapis.com/calendar/v3/calendars/${calId}/events/${encodeURIComponent(params.meeting.googleEventId)}?sendUpdates=${sendUpdatesParam}`,
         {
           method: "DELETE",
           headers: { Authorization: `Bearer ${accessToken}` },
@@ -391,8 +492,8 @@ export async function syncMeetingWithGoogleCalendar(params: {
 
     const method = params.meeting.googleEventId ? "PATCH" : "POST";
     const endpoint = params.meeting.googleEventId
-      ? `https://www.googleapis.com/calendar/v3/calendars/${calId}/events/${encodeURIComponent(params.meeting.googleEventId)}?conferenceDataVersion=1&sendUpdates=all`
-      : `https://www.googleapis.com/calendar/v3/calendars/${calId}/events?conferenceDataVersion=1&sendUpdates=all`;
+      ? `https://www.googleapis.com/calendar/v3/calendars/${calId}/events/${encodeURIComponent(params.meeting.googleEventId)}?conferenceDataVersion=1&sendUpdates=${sendUpdatesParam}`
+      : `https://www.googleapis.com/calendar/v3/calendars/${calId}/events?conferenceDataVersion=1&sendUpdates=${sendUpdatesParam}`;
 
     const res = await fetch(endpoint, {
       method,
@@ -459,6 +560,7 @@ export async function syncMeetingWithGoogleCalendar(params: {
 
 export async function listUpcomingGoogleCalendarEvents(params: {
   actorEmail: string;
+  actorUserId?: string;
   timeMin?: string;
   timeMax?: string;
   maxResults?: number;
@@ -483,12 +585,18 @@ export async function listUpcomingGoogleCalendarEvents(params: {
   if (process.env.GOOGLE_MOCK_MODE === "true" && process.env.VERCEL_ENV !== "production") {
     return { synced: true, events: [] };
   }
-  const cfg = await getStoredGoogleConfig();
+  const cfg = await getStoredGoogleConfig(params.actorUserId, params.actorEmail);
   if (!cfg?.connected) {
-    return { synced: false, events: [], error: "Google Organizer is not connected." };
+    return {
+      synced: false,
+      events: [],
+      error: params.actorUserId
+        ? "Connect your personal Google account to synchronize calendar events."
+        : "Google Organizer is not connected.",
+    };
   }
   try {
-    const accessToken = await getValidGoogleAccessToken(params.actorEmail);
+    const accessToken = await getValidGoogleAccessToken(params.actorEmail, params.actorUserId);
     const calId = encodeURIComponent(cfg.calendarId || "primary");
     const u = new URL(`https://www.googleapis.com/calendar/v3/calendars/${calId}/events`);
     u.searchParams.set("singleEvents", "true");

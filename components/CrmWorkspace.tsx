@@ -19,6 +19,8 @@ import RecordLinksTimeline from "./RecordLinksTimeline";
 import SharedTasksPanel from "./SharedTasksPanel";
 import UnifiedContactPickerModal, { PickedUnifiedContact } from "./UnifiedContactPickerModal";
 import WhatsAppQuickShareModal from "./WhatsAppQuickShareModal";
+import { WhatsAppIcon } from "./ui/whatsapp-icon";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 interface CrmWorkspaceProps {
   theme: "dark" | "light";
@@ -397,17 +399,21 @@ export default function CrmWorkspace({
                           Quote
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => setWaLead(l)}
-                        title="Free WhatsApp Quick Share"
-                        aria-label="Share lead update via WhatsApp"
-                        className={`h-7 w-7 rounded-[7px] border inline-flex items-center justify-center cursor-pointer ${
-                          isDark ? "border-white/20 hover:bg-white/10" : "border-black/20 hover:bg-black/5"
-                        }`}
-                      >
-                        <MessageSquare className="w-3.5 h-3.5" />
-                      </button>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <button
+                            type="button"
+                            onClick={() => setWaLead(l)}
+                            aria-label="Share lead follow-up via WhatsApp"
+                            className={`h-8 w-8 rounded-[7px] border inline-flex items-center justify-center cursor-pointer ${
+                              isDark ? "border-white/20 hover:bg-white/10" : "border-black/20 hover:bg-black/5"
+                            }`}
+                          >
+                            <WhatsAppIcon className="w-3.5 h-3.5" />
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent>WhatsApp Follow-up (with aWrite AI)</TooltipContent>
+                      </Tooltip>
                     </div>
                   </div>
                 </div>
@@ -649,6 +655,13 @@ export default function CrmWorkspace({
           defaultPhone={waLead.phone || ""}
           defaultMessage={`Hello ${waLead.contact_name || waLead.company_name || ""}, following up on your enquiry (${waLead.lead_no}${waLead.product_interest ? ` - ${waLead.product_interest}` : ""}) from AVEN Industrial Automation.`}
           companyId={waLead.company_id || "primary"}
+          contextTypeOverride="customer_followup"
+          contextData={{
+            refNumber: waLead.lead_no || undefined,
+            customerName: waLead.contact_name || waLead.company_name || undefined,
+            companyName: waLead.company_name || undefined,
+            productName: waLead.product_interest || undefined,
+          }}
         />
       )}
     </div>

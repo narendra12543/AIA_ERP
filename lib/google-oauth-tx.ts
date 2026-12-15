@@ -24,6 +24,7 @@ interface GoogleOAuthCtxCookie {
   appOrigin: string;
   redirectUri: string;
   includeWriteScope?: boolean;
+  scopeMode?: "personal" | "org";
   expiresAtMs: number;
 }
 
@@ -35,6 +36,7 @@ interface StoredGoogleOAuthTx {
   codeVerifierEnc: string;
   redirectUri: string;
   includeWriteScope?: boolean;
+  scopeMode?: "personal" | "org";
   expiresAt: string;
   usedAt: string | null;
   createdAt: string;
@@ -64,6 +66,7 @@ export async function createGoogleOAuthTransaction(params: {
   codeVerifier: string;
   redirectUri: string;
   includeWriteScope?: boolean;
+  scopeMode?: "personal" | "org";
   ttlSeconds?: number;
 }): Promise<{ expiresAt: string; expiresAtMs: number }> {
   await initDb();
@@ -80,6 +83,7 @@ export async function createGoogleOAuthTransaction(params: {
     codeVerifierEnc: encryptSecret(params.codeVerifier),
     redirectUri: params.redirectUri,
     includeWriteScope: Boolean(params.includeWriteScope),
+    scopeMode: params.scopeMode || "personal",
     expiresAt,
     usedAt: null,
     createdAt: new Date().toISOString(),
@@ -187,6 +191,7 @@ export async function consumeGoogleOAuthTransactionOnCallback(params: {
       redirectUri: string;
       appOrigin: string;
       includeWriteScope: boolean;
+      scopeMode: "personal" | "org";
     }
   | {
       ok: false;
@@ -402,5 +407,6 @@ export async function consumeGoogleOAuthTransactionOnCallback(params: {
     redirectUri: txRow.redirectUri,
     appOrigin: safeOrigin,
     includeWriteScope: Boolean(txRow.includeWriteScope),
+    scopeMode: txRow.scopeMode === "org" ? "org" : "personal",
   };
 }

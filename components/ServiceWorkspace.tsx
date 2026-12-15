@@ -6,6 +6,8 @@ import { toast } from "sonner";
 import type { User } from "../lib/types";
 import UnifiedContactPickerModal, { PickedUnifiedContact } from "./UnifiedContactPickerModal";
 import WhatsAppQuickShareModal from "./WhatsAppQuickShareModal";
+import { WhatsAppIcon } from "./ui/whatsapp-icon";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 interface ServiceWorkspaceProps {
   theme: "dark" | "light";
@@ -166,17 +168,21 @@ export default function ServiceWorkspace({ theme }: ServiceWorkspaceProps) {
                   <span className="ml-2 text-[11px] opacity-70">{t.is_warranty_covered ? "In Warranty" : "Chargeable"}</span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    title="Send Free WhatsApp Service Update"
-                    aria-label="Share ticket update via WhatsApp"
-                    onClick={() => setWaTicket(t)}
-                    className={`h-7 w-7 rounded-[7px] border inline-flex items-center justify-center cursor-pointer ${
-                      isDark ? "border-white/15 hover:bg-white/10" : "border-black/15 hover:bg-black/5"
-                    }`}
-                  >
-                    <MessageSquare className="w-3.5 h-3.5" />
-                  </button>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        aria-label="Share ticket update via WhatsApp"
+                        onClick={() => setWaTicket(t)}
+                        className={`h-8 w-8 rounded-[7px] border inline-flex items-center justify-center cursor-pointer ${
+                          isDark ? "border-white/15 hover:bg-white/10" : "border-black/15 hover:bg-black/5"
+                        }`}
+                      >
+                        <WhatsAppIcon className="w-3.5 h-3.5" />
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent>WhatsApp Service Update (with aWrite AI)</TooltipContent>
+                  </Tooltip>
                   <select
                     value={t.status}
                   onChange={async (e) => {
@@ -296,6 +302,12 @@ export default function ServiceWorkspace({ theme }: ServiceWorkspaceProps) {
           defaultRecipientName={waTicket.client_name || ""}
           defaultMessage={`Hello ${waTicket.client_name || ""}, update on your Service Ticket ${waTicket.ticket_no} (${waTicket.subject}): Current Status is ${waTicket.status}.`}
           companyId={waTicket.company_id || "primary"}
+          contextTypeOverride="customer_followup"
+          contextData={{
+            refNumber: waTicket.ticket_no || undefined,
+            customerName: waTicket.client_name || undefined,
+            productName: waTicket.subject || undefined,
+          }}
         />
       )}
     </div>

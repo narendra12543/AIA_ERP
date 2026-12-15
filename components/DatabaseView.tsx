@@ -17,7 +17,10 @@ import {
   CheckCircle2,
 } from "lucide-react";
 import { Quotation } from "../lib/types";
-import { formatIsoToDdMmYyyy, inr } from "../lib/vba-engine";
+import { buildQuotationPdfName, formatIsoToDdMmYyyy, inr } from "../lib/vba-engine";
+import WhatsAppQuickShareModal from "./WhatsAppQuickShareModal";
+import { WhatsAppIcon } from "./ui/whatsapp-icon";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 interface DatabaseViewProps {
   quotations: Quotation[];
@@ -41,6 +44,7 @@ export default function DatabaseView({
   const [search, setSearch] = useState("");
   const [filterState, setFilterState] = useState("all");
   const [deleteConfirmQuote, setDeleteConfirmQuote] = useState<Quotation | null>(null);
+  const [waQuote, setWaQuote] = useState<Quotation | null>(null);
   const [notification, setNotification] = useState("");
 
   const isDark = theme === "dark";
@@ -120,16 +124,7 @@ export default function DatabaseView({
   }
 
   function handleWhatsApp(q: Quotation) {
-    const rawPhone = (q.client_contact || "").replace(/[^0-9]/g, "");
-    const phone = rawPhone.length === 10 ? `91${rawPhone}` : rawPhone;
-    if (!phone) {
-      alert("No valid phone number found for this client.");
-      return;
-    }
-    const text = encodeURIComponent(
-      `Dear Sir,\n\nPlease review quotation ${q.quotation_no} for ${q.product_type || "Industrial Automation System"}.\nTotal: ${inr.format(q.total || 0)}\n\nRegards,\nAven Industrial Automation`
-    );
-    window.open(`https://web.whatsapp.com/send?phone=${phone}&text=${text}`, "_blank");
+    setWaQuote(q);
   }
 
   function confirmDelete() {
@@ -314,13 +309,18 @@ export default function DatabaseView({
                       </button>
 
                       {/* 6. WhatsApp */}
-                      <button
-                        onClick={() => handleWhatsApp(q)}
-                        className="p-1.5 text-zinc-400 hover:text-emerald-400 hover:bg-zinc-800 rounded transition cursor-pointer"
-                        title="Send via WhatsApp"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                      </button>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <button
+                            onClick={() => handleWhatsApp(q)}
+                            aria-label="Share quotation via WhatsApp"
+                            className="p-1.5 text-zinc-400 hover:text-emerald-400 hover:bg-zinc-800 rounded transition cursor-pointer"
+                          >
+                            <WhatsAppIcon className="w-3.5 h-3.5" />
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent>Share via WhatsApp (AI Draft + Contacts)</TooltipContent>
+                      </Tooltip>
 
                       {/* 7. Delete */}
                       {onDeleteQuotation && (
@@ -383,6 +383,26 @@ export default function DatabaseView({
             </div>
           </div>
         </div>
+      )}
+      {waQuote && (
+        <WhatsAppQuickShareModal
+          isOpen={Boolean(waQuote)}
+          onClose={() => setWaQuote(null)}
+          theme={theme}
+          docKind="quote"
+          refNumber={waQuote.quotation_no}
+          fileName={buildQuotationPdfName(waQuote.quotation_no, waQuote.date)}
+          defaultRecipientName={waQuote.client_name || ""}
+          defaultPhone={waQuote.client_contact || ""}
+          companyId={waQuote.issuing_company_id || "primary"}
+          contextData={{
+            docKind: "QUOTATION",
+            refNumber: waQuote.quotation_no,
+            customerName: waQuote.client_name || undefined,
+            productName: waQuote.product_type || undefined,
+            amountLabel: inr.format(waQuote.total || 0),
+          }}
+        />
       )}
     </div>
   );

@@ -4,22 +4,27 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Building2,
   Check,
+  ChevronLeft,
+  ChevronRight,
+  ContactRound,
   Loader2,
   Mail,
   Phone,
   Plus,
   RefreshCw,
   Search,
+  ShieldCheck,
   Star,
-  UserPlus,
+  UserRoundPlus,
   UsersRound,
   X,
 } from "lucide-react";
-import { toast } from "sonner";
+import { notify } from "../lib/notify";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 export interface PickedUnifiedContact {
   id: string;
-  source: "google" | "manual" | "client" | "vendor";
+  source: "google" | "manual" | "client" | "vendor" | "employee";
   displayName: string;
   organization: string;
   phone: string;
@@ -29,6 +34,9 @@ export interface PickedUnifiedContact {
   isPrivate: boolean;
   marketingOptIn: boolean;
   lastUsedAt: string | null;
+  isInternalEmployee?: boolean;
+  department?: string;
+  designation?: string;
 }
 
 interface UnifiedContactPickerModalProps {
@@ -38,7 +46,9 @@ interface UnifiedContactPickerModalProps {
   mode?: "email" | "phone" | "both";
   title?: string;
   suggestedQuery?: string;
+  multiSelect?: boolean;
   onSelect: (contact: PickedUnifiedContact) => void;
+  onSelectMultiple?: (contacts: PickedUnifiedContact[]) => void;
 }
 
 export default function UnifiedContactPickerModal({
@@ -48,16 +58,33 @@ export default function UnifiedContactPickerModal({
   mode = "both",
   title = "Unified Contact Directory",
   suggestedQuery = "",
+  multiSelect = false,
   onSelect,
+  onSelectMultiple,
 }: UnifiedContactPickerModalProps) {
   const isDark = theme === "dark";
   const [tab, setTab] = useState<string>("all");
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const pageSize = 50;
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string>("");
   const [syncing, setSyncing] = useState(false);
   const [backgroundRefreshing, setBackgroundRefreshing] = useState(false);
   const [contacts, setContacts] = useState<PickedUnifiedContact[]>([]);
+  const [pagination, setPagination] = useState({
+    page: 1,
+    pageSize: 50,
+    totalCount: 0,
+    totalPages: 1,
+    hasMore: false,
+  });
+  const [sourceCounts, setSourceCounts] = useState<Record<string, number>>({});
   const [googleConnected, setGoogleConnected] = useState(false);
+  const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
+  const [syncedTotalCount, setSyncedTotalCount] = useState<number>(0);
+  const [selectedMap, setSelectedMap] = useState<Record<string, PickedUnifiedContact>>({});
   const [showAddManual, setShowAddManual] = useState(false);
   const [manualForm, setManualForm] = useState({
     displayName: "",
@@ -68,26 +95,43 @@ export default function UnifiedContactPickerModal({
   const pickerOpenRefreshClaimedRef = useRef(false);
   const initialQueryAppliedRef = useRef(false);
   const bgRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reqSeqRef = useRef(0);
   const isOpenRef = useRef(isOpen);
   isOpenRef.current = isOpen;
   const tabRef = useRef(tab);
   tabRef.current = tab;
-  const searchRef = useRef(search);
-  searchRef.current = search;
+  const searchRef = useRef(debouncedSearch);
+  searchRef.current = debouncedSearch;
+  const pageRef = useRef(page);
+  pageRef.current = page;
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setDebouncedSearch(search.trim());
+    }, 220);
+    return () => clearTimeout(t);
+  }, [search]);
 
   const loadDirectory = useCallback(
-    async (opts?: { silent?: boolean; checkStaleOnOpen?: boolean }) => {
+    async (opts?: { silent?: boolean; checkStaleOnOpen?: boolean; pageOverride?: number; qOverride?: string }) => {
+      const seq = ++reqSeqRef.current;
       if (!opts?.silent) setLoading(true);
+      setLoadError("");
       try {
         const shouldRequestStaleRefresh =
           Boolean(opts?.checkStaleOnOpen) && !pickerOpenRefreshClaimedRef.current;
         if (shouldRequestStaleRefresh) {
           pickerOpenRefreshClaimedRef.current = true;
         }
+        const effectivePage = opts?.pageOverride ?? page;
+        const effectiveQ = opts?.qOverride !== undefined ? opts.qOverride : debouncedSearch;
         const qs = new URLSearchParams({
           view: "directory",
           tab,
-          q: search.trim(),
+          mode,
+          q: effectiveQ,
+          page: String(effectivePage),
+          pageSize: String(pageSize),
         });
         if (shouldRequestStaleRefresh) {
           qs.set("refreshIfStale", "1");
@@ -95,10 +139,15 @@ export default function UnifiedContactPickerModal({
         const res = await fetch(`/api/integrations/google/contacts?${qs.toString()}`, {
           cache: "no-store",
         });
+        if (seq !== reqSeqRef.current) return;
         if (res.ok) {
           const d = await res.json();
           setContacts(Array.isArray(d.contacts) ? d.contacts : []);
+          if (d.pagination) setPagination(d.pagination);
+          if (d.sourceCounts) setSourceCounts(d.sourceCounts);
           setGoogleConnected(Boolean(d.connection?.connected));
+          setLastSyncAt(d.connection?.lastSyncAt || null);
+          setSyncedTotalCount(Number(d.connection?.contactCount || 0));
           if (d.staleRefreshTriggered) {
             setBackgroundRefreshing(true);
             if (bgRefreshTimerRef.current) clearTimeout(bgRefreshTimerRef.current);
@@ -108,7 +157,10 @@ export default function UnifiedContactPickerModal({
               const refreshQs = new URLSearchParams({
                 view: "directory",
                 tab: tabRef.current,
-                q: searchRef.current.trim(),
+                mode,
+                q: searchRef.current,
+                page: String(pageRef.current),
+                pageSize: String(pageSize),
               });
               void fetch(`/api/integrations/google/contacts?${refreshQs.toString()}`, {
                 cache: "no-store",
@@ -117,6 +169,10 @@ export default function UnifiedContactPickerModal({
                 .then((updated) => {
                   if (updated && isOpenRef.current) {
                     setContacts(Array.isArray(updated.contacts) ? updated.contacts : []);
+                    if (updated.pagination) setPagination(updated.pagination);
+                    if (updated.sourceCounts) setSourceCounts(updated.sourceCounts);
+                    setLastSyncAt(updated.connection?.lastSyncAt || null);
+                    setSyncedTotalCount(Number(updated.connection?.contactCount || 0));
                   }
                 })
                 .catch(() => {})
@@ -125,12 +181,19 @@ export default function UnifiedContactPickerModal({
                 });
             }, 2200);
           }
+        } else {
+          const errJson = await res.json().catch(() => ({}));
+          setLoadError(errJson?.error || "Unable to load contact directory.");
+        }
+      } catch {
+        if (seq === reqSeqRef.current) {
+          setLoadError("Network error while loading contacts.");
         }
       } finally {
-        if (!opts?.silent) setLoading(false);
+        if (!opts?.silent && seq === reqSeqRef.current) setLoading(false);
       }
     },
-    [tab, search]
+    [tab, mode, debouncedSearch, page]
   );
 
   useEffect(() => {
@@ -138,6 +201,8 @@ export default function UnifiedContactPickerModal({
       pickerOpenRefreshClaimedRef.current = false;
       initialQueryAppliedRef.current = false;
       setBackgroundRefreshing(false);
+      setSelectedMap({});
+      setPage(1);
       if (bgRefreshTimerRef.current) {
         clearTimeout(bgRefreshTimerRef.current);
         bgRefreshTimerRef.current = null;
@@ -148,11 +213,12 @@ export default function UnifiedContactPickerModal({
       initialQueryAppliedRef.current = true;
       if (suggestedQuery && !search) {
         setSearch(suggestedQuery);
+        setDebouncedSearch(suggestedQuery.trim());
         return;
       }
     }
     void loadDirectory({ checkStaleOnOpen: !pickerOpenRefreshClaimedRef.current });
-  }, [isOpen, suggestedQuery, search, loadDirectory]);
+  }, [isOpen, suggestedQuery, debouncedSearch, tab, page, loadDirectory]);
 
   const visibleContacts = useMemo(() => {
     if (mode === "email") return contacts.filter((c) => Boolean(c.email));
@@ -174,6 +240,15 @@ export default function UnifiedContactPickerModal({
   };
 
   const handleSelectContact = async (c: PickedUnifiedContact) => {
+    if (multiSelect) {
+      setSelectedMap((prev) => {
+        const next = { ...prev };
+        if (next[c.id]) delete next[c.id];
+        else next[c.id] = c;
+        return next;
+      });
+      return;
+    }
     if (c.source === "google" || c.source === "manual") {
       fetch("/api/integrations/google/contacts", {
         method: "POST",
@@ -182,6 +257,17 @@ export default function UnifiedContactPickerModal({
       }).catch(() => {});
     }
     onSelect(c);
+    onClose();
+  };
+
+  const handleConfirmMultiSelect = () => {
+    const picked = Object.values(selectedMap);
+    if (picked.length === 0) return;
+    if (onSelectMultiple) {
+      onSelectMultiple(picked);
+    } else {
+      picked.forEach((p) => onSelect(p));
+    }
     onClose();
   };
 
@@ -194,10 +280,10 @@ export default function UnifiedContactPickerModal({
     });
     const d = await res.json().catch(() => ({}));
     if (!res.ok) {
-      toast.error(d.error || "Could not save contact.");
+      notify.error(d.error || "Could not save contact.");
       return;
     }
-    toast.success("Contact saved to unified directory.");
+    notify.success("Contact saved to unified directory.");
     setManualForm({ displayName: "", organization: "", phone: "", email: "" });
     setShowAddManual(false);
     await loadDirectory();
@@ -212,18 +298,18 @@ export default function UnifiedContactPickerModal({
         body: JSON.stringify({ action: "sync_now" }),
       });
       if (res.ok) {
-        toast.success("Google Contacts refreshed.");
-        await loadDirectory();
+        notify.success("Google Contacts synchronized.");
+        await loadDirectory({ pageOverride: 1 });
       } else {
         const d = await res.json().catch(() => ({}));
-        toast.error(d.error || "Sync unavailable.");
+        notify.error(d.error || "Sync unavailable.");
       }
     } finally {
       setSyncing(false);
     }
   };
 
-  const overlayCls = "fixed inset-0 z-[120] bg-black/55 backdrop-blur-sm flex items-center justify-center p-3";
+  const overlayCls = "fixed inset-0 z-[140] bg-black/55 backdrop-blur-sm flex items-center justify-center p-3";
   const panelCls = `aven-liquid-glass w-full max-w-2xl rounded-[16px] border shadow-2xl overflow-hidden flex flex-col max-h-[88vh] ${
     isDark ? "border-white/15 bg-[#121216]/95 text-[#F5F5F5]" : "border-black/15 bg-white/95 text-[#0A0A0A]"
   }`;
@@ -237,46 +323,64 @@ export default function UnifiedContactPickerModal({
         {/* Header */}
         <div className="px-4 py-3 border-b border-black/10 dark:border-white/10 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <UsersRound className="w-4 h-4 shrink-0" />
-            <h3 className="text-[14px] font-semibold truncate">{title}</h3>
+            <ContactRound className="w-4 h-4 shrink-0" />
+            <div className="min-w-0">
+              <h3 className="text-[14px] font-semibold truncate">{title}</h3>
+              {googleConnected && (
+                <p className="text-[10.5px] opacity-65 truncate">
+                  {syncedTotalCount} Google synced
+                  {lastSyncAt ? ` · Last sync ${new Date(lastSyncAt).toLocaleString()}` : ""}
+                </p>
+              )}
+            </div>
           </div>
           <div className="flex items-center gap-1.5">
             {googleConnected && (
-              <button
-                type="button"
-                title={
-                  backgroundRefreshing
-                    ? "Refreshing Google Contacts in background..."
-                    : "Sync Google Contacts"
-                }
-                aria-label="Sync Google Contacts"
-                onClick={() => void handleQuickSync()}
-                disabled={syncing}
-                className="h-7 w-7 rounded-[7px] border border-black/15 dark:border-white/15 flex items-center justify-center cursor-pointer"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${syncing || backgroundRefreshing ? "animate-spin" : ""}`}
-                />
-              </button>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label="Sync Google Contacts"
+                    onClick={() => void handleQuickSync()}
+                    disabled={syncing}
+                    className="h-9 w-9 sm:h-8 sm:w-8 rounded-[8px] border border-black/15 dark:border-white/15 flex items-center justify-center cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`w-4 h-4 ${syncing || backgroundRefreshing ? "animate-spin" : ""}`}
+                    />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {backgroundRefreshing ? "Refreshing Google Contacts in background..." : "Sync Google Contacts"}
+                </TooltipContent>
+              </Tooltip>
             )}
-            <button
-              type="button"
-              title="Add Manual Contact"
-              aria-label="Add Manual Contact"
-              onClick={() => setShowAddManual((v) => !v)}
-              className="h-7 px-2 rounded-[7px] border border-black/15 dark:border-white/15 text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Manual</span>
-            </button>
-            <button
-              type="button"
-              aria-label="Close contact picker"
-              onClick={onClose}
-              className="h-7 w-7 rounded-[7px] border border-black/15 dark:border-white/15 flex items-center justify-center cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="Add Manual Contact"
+                  onClick={() => setShowAddManual((v) => !v)}
+                  className="h-9 w-9 sm:h-8 sm:w-8 rounded-[8px] border border-black/15 dark:border-white/15 flex items-center justify-center cursor-pointer"
+                >
+                  <UserRoundPlus className="w-4 h-4" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>Add Manual Contact</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="Close contact picker"
+                  onClick={onClose}
+                  className="h-9 w-9 sm:h-8 sm:w-8 rounded-[8px] border border-black/15 dark:border-white/15 flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>Close</TooltipContent>
+            </Tooltip>
           </div>
         </div>
 
@@ -300,15 +404,21 @@ export default function UnifiedContactPickerModal({
             <input
               type="text"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search name, company, phone or email..."
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Search name, company, phone or email across all synced contacts..."
               className={`${inputCls} w-full pl-8 pr-7`}
             />
             {search && (
               <button
                 type="button"
                 aria-label="Clear search"
-                onClick={() => setSearch("")}
+                onClick={() => {
+                  setSearch("");
+                  setPage(1);
+                }}
                 className="absolute right-2 top-1/2 -translate-y-1/2 opacity-60 hover:opacity-100 cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
@@ -319,26 +429,36 @@ export default function UnifiedContactPickerModal({
           <div className="flex items-center gap-1 overflow-x-auto pb-0.5 text-[11px]">
             {[
               { id: "all", label: "All" },
-              { id: "favourites", label: "Favourites" },
-              { id: "recent", label: "Recent" },
+              { id: "google", label: "Google" },
               { id: "clients", label: "Customers" },
               { id: "vendors", label: "Vendors" },
-              { id: "google", label: "Google Contacts" },
-              { id: "manual", label: "Saved Manual" },
-            ].map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setTab(t.id)}
-                className={`h-7 px-2.5 rounded-[7px] border whitespace-nowrap font-medium cursor-pointer ${
-                  tab === t.id
-                    ? isDark ? "bg-white text-[#080808] border-white" : "bg-[#080808] text-white border-[#080808]"
-                    : isDark ? "border-white/12 hover:bg-white/10" : "border-black/10 hover:bg-black/5"
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
+              { id: "employees", label: "Employees" },
+              { id: "favourites", label: "Favourites" },
+              { id: "recent", label: "Recent" },
+              { id: "manual", label: "Manual" },
+            ].map((t) => {
+              const cnt = sourceCounts[t.id];
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => {
+                    setTab(t.id);
+                    setPage(1);
+                  }}
+                  className={`h-7 px-2.5 rounded-[7px] border whitespace-nowrap font-medium cursor-pointer inline-flex items-center gap-1 ${
+                    tab === t.id
+                      ? isDark ? "bg-white text-[#080808] border-white" : "bg-[#080808] text-white border-[#080808]"
+                      : isDark ? "border-white/12 hover:bg-white/10" : "border-black/10 hover:bg-black/5"
+                  }`}
+                >
+                  <span>{t.label}</span>
+                  {typeof cnt === "number" && (
+                    <span className="opacity-65 text-[10px]">({cnt})</span>
+                  )}
+                </button>
+              );
+            })}
           </div>
 
           {tab === "google" && (
@@ -350,69 +470,167 @@ export default function UnifiedContactPickerModal({
 
         {/* Contact List */}
         <div className="flex-1 overflow-y-auto p-3 space-y-1.5">
-          {loading ? (
-            <div className="py-10 flex items-center justify-center gap-2 text-[12px] opacity-65">
-              <Loader2 className="w-4 h-4 animate-spin" />
-              Loading contacts...
+          {loadError ? (
+            <div className="py-8 px-4 text-center space-y-2">
+              <div className="text-[12px] text-rose-500">{loadError}</div>
+              <button
+                type="button"
+                onClick={() => void loadDirectory()}
+                className="h-8 px-3 rounded-[8px] border border-black/15 dark:border-white/15 text-[11.5px] font-medium cursor-pointer"
+              >
+                Retry
+              </button>
+            </div>
+          ) : loading ? (
+            <div className="space-y-2 py-2" data-testid="contact-picker-skeleton">
+              {[0, 1, 2, 3, 4].map((idx) => (
+                <div
+                  key={idx}
+                  className={`h-14 rounded-[10px] border animate-pulse ${
+                    isDark ? "border-white/10 bg-white/[0.04]" : "border-black/10 bg-black/[0.04]"
+                  }`}
+                />
+              ))}
             </div>
           ) : visibleContacts.length === 0 ? (
             <div className="py-10 text-center text-[12px] opacity-65">
               No matching contacts found for this filter.
             </div>
           ) : (
-            visibleContacts.slice(0, 120).map((c) => (
-              <div
-                key={c.id}
-                onClick={() => void handleSelectContact(c)}
-                className={`p-2.5 rounded-[10px] border flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                  isDark ? "border-white/10 hover:bg-white/[0.06]" : "border-black/10 hover:bg-black/[0.03]"
-                }`}
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-semibold text-[12.5px] truncate">{c.displayName}</span>
-                    <span className="text-[10px] px-1.5 py-0.5 rounded border border-black/15 dark:border-white/15 uppercase font-medium opacity-75">
-                      {c.source}
+            visibleContacts.map((c) => {
+              const isSelected = Boolean(selectedMap[c.id]);
+              return (
+                <div
+                  key={c.id}
+                  onClick={() => void handleSelectContact(c)}
+                  className={`p-2.5 rounded-[10px] border flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                    isSelected
+                      ? isDark
+                        ? "border-white bg-white/10"
+                        : "border-[#080808] bg-black/[0.06]"
+                      : isDark
+                      ? "border-white/10 hover:bg-white/[0.06]"
+                      : "border-black/10 hover:bg-black/[0.03]"
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold text-[12.5px] truncate">{c.displayName}</span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded border border-black/15 dark:border-white/15 uppercase font-medium opacity-75 inline-flex items-center gap-1">
+                        {c.isInternalEmployee ? (
+                          <>
+                            <ShieldCheck className="w-2.5 h-2.5" />
+                            Internal
+                          </>
+                        ) : (
+                          c.source
+                        )}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] opacity-70 mt-0.5">
+                      {(c.organization || c.department) && (
+                        <span className="inline-flex items-center gap-1 truncate">
+                          <Building2 className="w-3 h-3" /> {c.organization || c.department}
+                        </span>
+                      )}
+                      {(c.phoneE164 || c.phone) && (
+                        <span className="inline-flex items-center gap-1 font-mono">
+                          <Phone className="w-3 h-3" /> {c.phoneE164 || c.phone}
+                        </span>
+                      )}
+                      {c.email && (
+                        <span className="inline-flex items-center gap-1 truncate">
+                          <Mail className="w-3 h-3" /> {c.email}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    {(c.source === "google" || c.source === "manual") && (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <button
+                            type="button"
+                            aria-label={c.isFavourite ? "Remove favourite" : "Favourite contact"}
+                            onClick={(e) => void handleToggleFav(e, c)}
+                            className="h-8 w-8 rounded-[7px] border border-black/10 dark:border-white/10 flex items-center justify-center cursor-pointer"
+                          >
+                            <Star className={`w-3.5 h-3.5 ${c.isFavourite ? "fill-amber-400 text-amber-400" : "opacity-45"}`} />
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent>{c.isFavourite ? "Remove favourite" : "Favourite contact"}</TooltipContent>
+                      </Tooltip>
+                    )}
+                    <span className="h-8 px-2.5 rounded-[7px] border border-black/15 dark:border-white/15 inline-flex items-center gap-1 text-[11px] font-medium">
+                      <Check className="w-3 h-3" /> {multiSelect ? (isSelected ? "Selected" : "Select") : "Use"}
                     </span>
                   </div>
-                  <div className="flex flex-wrap items-center gap-3 text-[11px] opacity-70 mt-0.5">
-                    {c.organization && (
-                      <span className="inline-flex items-center gap-1 truncate">
-                        <Building2 className="w-3 h-3" /> {c.organization}
-                      </span>
-                    )}
-                    {(c.phoneE164 || c.phone) && (
-                      <span className="inline-flex items-center gap-1 font-mono">
-                        <Phone className="w-3 h-3" /> {c.phoneE164 || c.phone}
-                      </span>
-                    )}
-                    {c.email && (
-                      <span className="inline-flex items-center gap-1 truncate">
-                        <Mail className="w-3 h-3" /> {c.email}
-                      </span>
-                    )}
-                  </div>
                 </div>
+              );
+            })
+          )}
+        </div>
 
-                <div className="flex items-center gap-1 shrink-0">
-                  {(c.source === "google" || c.source === "manual") && (
+        {/* Footer Pagination & Multi-select Confirm */}
+        <div className="px-4 py-2.5 border-t border-black/10 dark:border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="opacity-70">
+            {pagination.totalCount > 0
+              ? `Showing ${(pagination.page - 1) * pagination.pageSize + 1}–${Math.min(
+                  pagination.page * pagination.pageSize,
+                  pagination.totalCount
+                )} of ${pagination.totalCount} contacts`
+              : "0 contacts"}
+          </div>
+          <div className="flex items-center gap-1.5">
+            {pagination.totalPages > 1 && (
+              <>
+                <Tooltip>
+                  <TooltipTrigger asChild>
                     <button
                       type="button"
-                      title={c.isFavourite ? "Remove favourite" : "Favourite contact"}
-                      aria-label="Toggle favourite"
-                      onClick={(e) => void handleToggleFav(e, c)}
-                      className="h-7 w-7 rounded-[7px] border border-black/10 dark:border-white/10 flex items-center justify-center cursor-pointer"
+                      aria-label="Previous contacts page"
+                      disabled={pagination.page <= 1 || loading}
+                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                      className="h-8 w-8 rounded-[7px] border border-black/15 dark:border-white/15 flex items-center justify-center disabled:opacity-40 cursor-pointer"
                     >
-                      <Star className={`w-3.5 h-3.5 ${c.isFavourite ? "fill-amber-400 text-amber-400" : "opacity-45"}`} />
+                      <ChevronLeft className="w-3.5 h-3.5" />
                     </button>
-                  )}
-                  <span className="h-7 px-2 rounded-[7px] border border-black/15 dark:border-white/15 inline-flex items-center gap-1 text-[11px] font-medium">
-                    <Check className="w-3 h-3" /> Use
-                  </span>
-                </div>
-              </div>
-            ))
-          )}
+                  </TooltipTrigger>
+                  <TooltipContent>Previous page</TooltipContent>
+                </Tooltip>
+                <span className="px-2 font-medium">
+                  Page {pagination.page} / {pagination.totalPages}
+                </span>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      aria-label="Next contacts page"
+                      disabled={!pagination.hasMore || loading}
+                      onClick={() => setPage((p) => p + 1)}
+                      className="h-8 w-8 rounded-[7px] border border-black/15 dark:border-white/15 flex items-center justify-center disabled:opacity-40 cursor-pointer"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent>Next page</TooltipContent>
+                </Tooltip>
+              </>
+            )}
+            {multiSelect && Object.keys(selectedMap).length > 0 && (
+              <button
+                type="button"
+                onClick={handleConfirmMultiSelect}
+                className={`h-8 px-3 rounded-[8px] text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer ${
+                  isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"
+                }`}
+              >
+                <Check className="w-3.5 h-3.5" />
+                Add {Object.keys(selectedMap).length}
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

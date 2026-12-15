@@ -10,6 +10,7 @@ export interface MeetSpaceResult {
   fallbackUsed?: boolean;
   error?: string;
   scopeMissing?: boolean;
+  authRequired?: boolean;
 }
 
 export interface MeetStatusResult {
@@ -61,11 +62,25 @@ export function extractMeetCodeFromUrl(rawUrl?: string | null): string | null {
  */
 export async function createGoogleMeetSpace(params: {
   actorEmail: string;
+  actorUserId?: string;
   accessType?: "OPEN" | "TRUSTED";
   moderation?: "ON" | "OFF";
   referenceId?: string;
 }): Promise<MeetSpaceResult> {
   if (process.env.GOOGLE_MOCK_MODE === "true" && process.env.VERCEL_ENV !== "production") {
+    if (params.actorUserId) {
+      const mockCheck = await getStoredGoogleConfig(params.actorUserId, params.actorEmail);
+      // In isolated tests, only bypass if mockCheck is connected OR no strict user isolation flag requested; wait:
+      // if an unconnected employee attempts Meet Now, enforce real connection check cleanly when testing?
+      // Check process.env.GOOGLE_ENFORCE_CONNECTION_IN_MOCK === "true" OR existing connected cfg!
+      if (process.env.GOOGLE_ENFORCE_CONNECTION_IN_MOCK === "true" && !mockCheck?.connected) {
+        return {
+          success: false,
+          authRequired: true,
+          error: "Connect your own Google Calendar & Meet account in Personal Settings → Connected Integrations before hosting Google Meet.",
+        };
+      }
+    }
     const suffix = (params.referenceId || String(Date.now())).replace(/[^a-z0-9]/gi, "").toLowerCase().slice(-7).padEnd(7, "a");
     const code = `avm-${suffix.slice(0, 4)}-${suffix.slice(4, 7)}`;
     return {
@@ -78,11 +93,12 @@ export async function createGoogleMeetSpace(params: {
     };
   }
 
-  const stored = await getStoredGoogleConfig();
+  const stored = await getStoredGoogleConfig(params.actorUserId, params.actorEmail);
   if (!stored?.connected) {
     return {
       success: false,
-      error: "Google Organizer is not connected. Connect an authorized Google Workspace/Organizer account in aAdmin → Integrations.",
+      authRequired: true,
+      error: "Connect your own Google account (Calendar & Meet scopes) in Personal Settings → Connected Integrations before hosting a Google Meet.",
     };
   }
 
@@ -91,12 +107,12 @@ export async function createGoogleMeetSpace(params: {
     return {
       success: false,
       scopeMissing: true,
-      error: "Google Meet REST API scope (meetings.space.created) is not granted yet. Reconnect Google Organizer in Integrations to enable Meet Now.",
+      error: "Google Meet REST API scope (meetings.space.created) is not granted yet. Reconnect your Google account in Integrations to enable Meet Now.",
     };
   }
 
   try {
-    const accessToken = await getValidGoogleAccessToken(params.actorEmail);
+    const accessToken = await getValidGoogleAccessToken(params.actorEmail, params.actorUserId);
     const baseConfig: Record<string, any> = {
       accessType: params.accessType || "TRUSTED",
       entryPointAccess: "ALL",
@@ -160,6 +176,7 @@ export async function createGoogleMeetSpace(params: {
  */
 export async function getGoogleMeetSpaceAndConferenceStatus(params: {
   actorEmail: string;
+  actorUserId?: string;
   spaceNameOrCode?: string | null;
   meetUrl?: string | null;
 }): Promise<MeetStatusResult> {
@@ -191,13 +208,13 @@ export async function getGoogleMeetSpaceAndConferenceStatus(params: {
     };
   }
 
-  const stored = await getStoredGoogleConfig();
+  const stored = await getStoredGoogleConfig(params.actorUserId, params.actorEmail);
   if (!stored?.connected) {
     return {
       apiSupported: false,
       active: false,
       participants: [],
-      note: "Google Organizer is disconnected.",
+      note: "Google account is not connected for this organizer.",
     };
   }
 
@@ -208,12 +225,12 @@ export async function getGoogleMeetSpaceAndConferenceStatus(params: {
       scopeMissing: true,
       active: false,
       participants: [],
-      note: "Reconnect Google Organizer with Meet read permissions (meetings.space.readonly) to inspect conference attendance.",
+      note: "Reconnect your Google account with Meet read permissions (meetings.space.readonly) to inspect conference status.",
     };
   }
 
   try {
-    const accessToken = await getValidGoogleAccessToken(params.actorEmail);
+    const accessToken = await getValidGoogleAccessToken(params.actorEmail, params.actorUserId);
     const spacePath = code.startsWith("spaces/") ? code : `spaces/${encodeURIComponent(code)}`;
     const spaceRes = await fetch(`https://meet.googleapis.com/v2/${spacePath}`, {
       headers: { Authorization: `Bearer ${accessToken}` },
@@ -310,6 +327,7 @@ export async function getGoogleMeetSpaceAndConferenceStatus(params: {
 
 export async function updateGoogleMeetHostControls(params: {
   actorEmail: string;
+  actorUserId?: string;
   spaceName: string;
   accessType: "OPEN" | "TRUSTED" | "RESTRICTED";
 }): Promise<{ success: boolean; accessType?: string; error?: string }> {
@@ -317,7 +335,7 @@ export async function updateGoogleMeetHostControls(params: {
     return { success: true, accessType: params.accessType };
   }
   try {
-    const accessToken = await getValidGoogleAccessToken(params.actorEmail);
+    const accessToken = await getValidGoogleAccessToken(params.actorEmail, params.actorUserId);
     const spacePath = params.spaceName.startsWith("spaces/") ? params.spaceName : `spaces/${params.spaceName}`;
     const res = await fetch(`https://meet.googleapis.com/v2/${spacePath}?updateMask=config.accessType`, {
       method: "PATCH",

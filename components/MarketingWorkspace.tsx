@@ -2,10 +2,12 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import dynamic from "next/dynamic";
-import { Mail, MessageSquare, Megaphone, ExternalLink, Lock, Loader2, UsersRound } from "lucide-react";
-import { toast } from "sonner";
+import { ContactRound, ExternalLink, Loader2, Lock, Mail, Megaphone, MessageSquare, Send, UsersRound } from "lucide-react";
+import { notify } from "../lib/notify";
 import type { User } from "../lib/types";
+import AiAssistControl from "./AiAssistControl";
 import UnifiedContactPickerModal, { PickedUnifiedContact } from "./UnifiedContactPickerModal";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 const MailCampaignsView = dynamic(() => import("./MailCampaignsView"), { ssr: false });
 
@@ -72,10 +74,10 @@ export default function MarketingWorkspace({
       });
       const d = await res.json().catch(() => ({}));
       if (!res.ok) {
-        toast.error(d.error || "Unable to prepare WhatsApp link.");
+        notify.error(d.error || "Unable to prepare WhatsApp link.");
         return;
       }
-      toast.success("WhatsApp link prepared & logged cleanly.");
+      notify.success("WhatsApp link prepared & logged (manual outreach).");
       if (d.waLink && typeof window !== "undefined") {
         window.open(d.waLink, "_blank", "noopener,noreferrer");
       }
@@ -148,18 +150,22 @@ export default function MarketingWorkspace({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="font-semibold text-[14px]">Mode A — Manual Assisted WhatsApp (Zero Paid API Cost)</div>
               <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  title="Pick contact from ERP directory or synced Google Contacts"
-                  aria-label="Pick contact from directory"
-                  onClick={() => setPickerOpen(true)}
-                  className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-[7px] border text-[11px] font-medium cursor-pointer ${
-                    isDark ? "border-white/15 hover:bg-white/10" : "border-black/15 hover:bg-black/5"
-                  }`}
-                >
-                  <UsersRound className="w-3.5 h-3.5" />
-                  Pick Contact
-                </button>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      aria-label="Pick contact from directory"
+                      onClick={() => setPickerOpen(true)}
+                      className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-[7px] border text-[11px] font-medium cursor-pointer ${
+                        isDark ? "border-white/15 hover:bg-white/10" : "border-black/15 hover:bg-black/5"
+                      }`}
+                    >
+                      <ContactRound className="w-3.5 h-3.5" />
+                      Contacts
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent>Pick contact from ERP directory or synced Google Contacts</TooltipContent>
+                </Tooltip>
                 <span className="text-[11px] px-2 py-0.5 rounded-[6px] border border-black/15 dark:border-white/15">
                   Cloud API: {cloudApiEnabled ? "Enabled" : "Disabled by Default"}
                 </span>
@@ -181,16 +187,32 @@ export default function MarketingWorkspace({
                 {templates.map((t) => <option key={t.id} value={t.id}>{t.name} ({t.category})</option>)}
               </select>
             )}
-            <textarea
-              required
-              rows={4}
-              placeholder="Write personalized WhatsApp message..."
-              value={messageText}
-              onChange={(e) => setMessageText(e.target.value)}
-              className={`w-full p-2.5 rounded-[8px] text-[12.5px] border outline-none ${
-                isDark ? "bg-[#16161A] border-white/15 text-white" : "bg-white border-black/15 text-[#080808]"
-              }`}
-            />
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="text-[11px] font-medium opacity-70">WhatsApp Outreach Message</label>
+                <AiAssistControl
+                  theme={theme}
+                  contextType="whatsapp_marketing"
+                  draftText={messageText}
+                  onApply={(next, kind) =>
+                    setMessageText((prev) => (kind === "insert" && prev.trim() ? `${prev}\n${next}` : next))
+                  }
+                  showTranslateQuick
+                  contextData={{ customerName: recipientName || undefined }}
+                  testId="wa-marketing-ai-btn"
+                />
+              </div>
+              <textarea
+                required
+                rows={4}
+                placeholder="Write personalized WhatsApp message..."
+                value={messageText}
+                onChange={(e) => setMessageText(e.target.value)}
+                className={`w-full p-2.5 rounded-[8px] text-[12.5px] border outline-none ${
+                  isDark ? "bg-[#16161A] border-white/15 text-white" : "bg-white border-black/15 text-[#080808]"
+                }`}
+              />
+            </div>
             <button
               type="submit"
               disabled={sending}

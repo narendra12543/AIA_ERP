@@ -34,6 +34,7 @@ import { PageHeader } from "./ui/page-header";
 import PersonalSecurityPanel from "./PersonalSecurityPanel";
 import StepUpVerificationModal from "./StepUpVerificationModal";
 import GoogleContactsSyncCard from "./GoogleContactsSyncCard";
+import GoogleMeetOrganizerCard from "./GoogleMeetOrganizerCard";
 import { notify } from "../lib/notify";
 import {
   bindLocalDeviceKey,
@@ -791,9 +792,14 @@ export default function PersonalSettingsWorkspace({
             </div>
           )}
 
-          {/* E0. CONNECTED PERSONAL INTEGRATIONS (GOOGLE CONTACTS LIVE SYNC) */}
+          {/* E0. CONNECTED PERSONAL INTEGRATIONS (GOOGLE CONTACTS + MEET & CALENDAR) */}
           {activeSection === "integrations" && (
             <div data-testid="asettings-section-integrations" className="space-y-4">
+              <GoogleMeetOrganizerCard
+                theme={theme}
+                erpEmail={currentUser.email}
+                onStatusUpdated={onStatusChange}
+              />
               <GoogleContactsSyncCard theme={theme} onDirectoryUpdated={onStatusChange} />
             </div>
           )}

@@ -43,6 +43,7 @@ import {
 } from "lucide-react";
 import type { User } from "../lib/types";
 import { hasPermission, isCanonicalAdminSubject } from "../lib/permissions";
+import AiAssistControl from "./AiAssistControl";
 import {
   BLOCK_CATALOG,
   INDUSTRIAL_B2B_TEMPLATES,
@@ -1429,7 +1430,21 @@ export default function MailCampaignsView({
                 />
               </div>
               <div>
-                <label className={`block text-[11px] font-medium mb-1 ${mutedCls}`}>Email Subject Line *</label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className={`text-[11px] font-medium ${mutedCls}`}>Email Subject Line *</label>
+                  <AiAssistControl
+                    theme={theme}
+                    contextType="mail_campaign"
+                    draftText={campSubject}
+                    onApply={(next) => setCampSubject(next.split(/\r?\n/)[0].trim())}
+                    onApplySubject={(subj) => setCampSubject(subj)}
+                    contextData={{
+                      campaignTopic: campName || campSubject,
+                      companyName: activeCompanyContext.companyName,
+                    }}
+                    testId="campaign-subject-ai-btn"
+                  />
+                </div>
                 <input
                   type="text"
                   value={campSubject}
@@ -1679,7 +1694,26 @@ export default function MailCampaignsView({
                       <div>
                         <div className="flex items-center justify-between mb-1">
                           <label className={`text-[10px] font-medium ${mutedCls}`}>Primary Text / Copy</label>
-                          <div className="flex gap-1">
+                          <div className="flex items-center gap-1">
+                            <AiAssistControl
+                              theme={theme}
+                              contextType="mail_campaign"
+                              draftText={selectedBlock.data.text || ""}
+                              onApply={(next, kind) =>
+                                updateSelectedBlock({
+                                  text:
+                                    kind === "insert" && selectedBlock.data.text
+                                      ? `${selectedBlock.data.text}\n${next}`
+                                      : next,
+                                })
+                              }
+                              contextData={{
+                                campaignTopic: campName || campSubject,
+                                companyName: activeCompanyContext.companyName,
+                              }}
+                              showTranslateQuick
+                              testId="campaign-block-ai-btn"
+                            />
                             {["{{name}}", "{{company}}"].map((v) => (
                               <button
                                 key={v}

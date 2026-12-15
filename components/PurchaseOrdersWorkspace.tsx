@@ -24,6 +24,8 @@ import PurchaseOrderForm from "./PurchaseOrderForm";
 import { PageHeader } from "./ui/page-header";
 import { StatusBadge } from "./ui/status-badge";
 import { AVEN_SURFACES } from "../lib/design-system";
+import { WhatsAppIcon } from "./ui/whatsapp-icon";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 const LazyDelegatedManagement = dynamic(() => import("./AdminSettingsView"), { ssr: false });
 const LazyReportDialog = dynamic(() => import("./ReportExportShareDialog"), { ssr: false });
@@ -320,17 +322,21 @@ export default function PurchaseOrdersWorkspace({
                 </button>
               )}
               {isApproved && (isAdmin || hasPermission(currentUser, "whatsapp.manual")) && (
-                <button
-                  type="button"
-                  title="Free WhatsApp Quick Share (Approved PO PDF)"
-                  aria-label="Share Approved PO via WhatsApp"
-                  data-testid="po-share-whatsapp-btn"
-                  onClick={() => setWaShareOpen(true)}
-                  className={AVEN_SURFACES.neutralBtn}
-                >
-                  <MessageSquare className="w-3.5 h-3.5" />
-                  <span>WhatsApp</span>
-                </button>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      aria-label="Share Approved PO via WhatsApp"
+                      data-testid="po-share-whatsapp-btn"
+                      onClick={() => setWaShareOpen(true)}
+                      className={AVEN_SURFACES.neutralBtn}
+                    >
+                      <WhatsAppIcon className="w-3.5 h-3.5" />
+                      <span>WhatsApp</span>
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent>Share Approved PO PDF via WhatsApp (AI Draft + Contact Picker)</TooltipContent>
+                </Tooltip>
               )}
               <button
                 type="button"
@@ -562,6 +568,12 @@ export default function PurchaseOrdersWorkspace({
           defaultRecipientName={poData.vendor_name || ""}
           defaultPhone={poData.vendor_phone || vendors.find((v) => v.name === poData.vendor_name)?.phone || ""}
           companyId={poData.issuing_company_id || "primary"}
+          contextData={{
+            docKind: "PO",
+            refNumber: poData.po_number || "PO",
+            vendorName: poData.vendor_name || undefined,
+            attachmentStatus: "Approved Purchase Order PDF ready to download/attach",
+          }}
           getElements={() => [document.getElementById("export_po")]}
         />
       )}

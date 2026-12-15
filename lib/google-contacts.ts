@@ -546,28 +546,68 @@ export async function syncUserGoogleContacts(
     const seenResourceNames = new Set<string>();
     const isPrivate = !Boolean(conn.allow_shared_business);
 
+    // Deduplicate remote items within this sync pull so batch UPSERT never hits same resourceName twice
+    const latestByResource = new Map<string, ParsedGooglePerson>();
     for (const p of pullResult.people) {
       seenResourceNames.add(p.resourceName);
-      if (p.deleted) {
-        const delRes = await query(
-          `UPDATE unified_contacts
-           SET is_deleted_remote = true, updated_at = CURRENT_TIMESTAMP
-           WHERE owner_user_id = $1 AND google_resource_name = $2 AND is_deleted_remote = false`,
-          [userId, p.resourceName]
-        );
-        if ((delRes?.rowCount || 0) > 0) markedDeleted++;
-        continue;
-      }
+      latestByResource.set(p.resourceName, p);
+    }
 
-      // Skip entries with neither email, phone, nor non-fallback name
-      const id = `uc_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+    const deletedResources: string[] = [];
+    const activePeople: ParsedGooglePerson[] = [];
+    for (const p of latestByResource.values()) {
+      if (p.deleted) deletedResources.push(p.resourceName);
+      else activePeople.push(p);
+    }
+
+    if (deletedResources.length > 0) {
+      const delRes = await query(
+        `UPDATE unified_contacts
+         SET is_deleted_remote = true, updated_at = CURRENT_TIMESTAMP
+         WHERE owner_user_id = $1 AND google_resource_name = ANY($2::text[]) AND is_deleted_remote = false`,
+        [userId, deletedResources]
+      );
+      markedDeleted += Number(delRes?.rowCount || 0);
+    }
+
+    const BATCH_SIZE = 50;
+    const wsId = conn.workspace_id || DEFAULT_WORKSPACE_ID;
+    const tsSeed = Date.now();
+    for (let offset = 0; offset < activePeople.length; offset += BATCH_SIZE) {
+      const chunk = activePeople.slice(offset, offset + BATCH_SIZE);
+      const valuesSql: string[] = [];
+      const paramsArr: any[] = [];
+      chunk.forEach((p, idx) => {
+        const base = idx * 14;
+        const id = `uc_${tsSeed}_${offset + idx}_${crypto.randomBytes(3).toString("hex")}`;
+        valuesSql.push(
+          `($${base + 1},$${base + 2},$${base + 3},$${base + 4},'google',$${base + 5},$${base + 6},$${base + 7},$${base + 8},$${base + 9},$${base + 10}::jsonb,$${base + 11}::jsonb,$${base + 12},$${base + 13},$${base + 14},false,false,CURRENT_TIMESTAMP)`
+        );
+        paramsArr.push(
+          id,
+          wsId,
+          userId,
+          conn.id,
+          p.resourceName,
+          p.etag,
+          p.displayName,
+          p.organization,
+          p.jobTitle,
+          JSON.stringify(p.emails),
+          JSON.stringify(p.phones),
+          p.primaryPhoneE164,
+          p.primaryEmail,
+          isPrivate
+        );
+      });
+
       await query(
         `INSERT INTO unified_contacts (
            id, workspace_id, owner_user_id, connection_id, source,
            google_resource_name, google_etag, display_name, organization, job_title,
            emails, phones, primary_phone_e164, primary_email,
            is_private, is_deleted_remote, marketing_opt_in, updated_at
-         ) VALUES ($1,$2,$3,$4,'google',$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,$14,false,false,CURRENT_TIMESTAMP)
+         ) VALUES ${valuesSql.join(",")}
          ON CONFLICT (owner_user_id, google_resource_name) WHERE google_resource_name IS NOT NULL
          DO UPDATE SET
            google_etag = EXCLUDED.google_etag,
@@ -582,24 +622,9 @@ export async function syncUserGoogleContacts(
            is_deleted_remote = false,
            marketing_opt_in = false,
            updated_at = CURRENT_TIMESTAMP`,
-        [
-          id,
-          conn.workspace_id || DEFAULT_WORKSPACE_ID,
-          userId,
-          conn.id,
-          p.resourceName,
-          p.etag,
-          p.displayName,
-          p.organization,
-          p.jobTitle,
-          JSON.stringify(p.emails),
-          JSON.stringify(p.phones),
-          p.primaryPhoneE164,
-          p.primaryEmail,
-          isPrivate,
-        ]
+        paramsArr
       );
-      upserted++;
+      upserted += chunk.length;
     }
 
     // During a full resync, mark previously synced Google contacts not present in remote connections as remote-deleted
@@ -828,7 +853,7 @@ export async function writeBackContactToGoogle(
 
 export interface UnifiedDirectoryItem {
   id: string;
-  source: "google" | "manual" | "client" | "vendor";
+  source: "google" | "manual" | "client" | "vendor" | "employee";
   displayName: string;
   organization: string;
   phone: string;
@@ -839,15 +864,45 @@ export interface UnifiedDirectoryItem {
   marketingOptIn: boolean;
   lastUsedAt: string | null;
   googleResourceName?: string | null;
+  isInternalEmployee?: boolean;
+  department?: string;
+  designation?: string;
 }
 
-export async function listUnifiedDirectoryForUser(params: {
+export interface UnifiedDirectoryPagination {
+  page: number;
+  pageSize: number;
+  totalCount: number;
+  totalPages: number;
+  hasMore: boolean;
+}
+
+export interface UnifiedDirectorySourceCounts {
+  all: number;
+  favourites: number;
+  recent: number;
+  google: number;
+  clients: number;
+  vendors: number;
+  employees: number;
+  manual: number;
+}
+
+export async function queryUnifiedDirectoryPage(params: {
   user: GoogleDirectoryActor;
   search?: string;
   tab?: string;
-}): Promise<UnifiedDirectoryItem[]> {
+  mode?: "email" | "phone" | "both";
+  page?: number;
+  pageSize?: number;
+}): Promise<{
+  contacts: UnifiedDirectoryItem[];
+  pagination: UnifiedDirectoryPagination;
+  sourceCounts: UnifiedDirectorySourceCounts;
+}> {
   const q = String(params.search || "").trim().toLowerCase();
   const tab = String(params.tab || "all").trim().toLowerCase();
+  const mode = params.mode || "both";
   const permSubj = {
     role: params.user.role,
     permissions: Array.isArray(params.user.permissions) ? params.user.permissions : undefined,
@@ -859,25 +914,44 @@ export async function listUnifiedDirectoryForUser(params: {
 
   const canClients = isAdmin || hasPermission(permSubj, "clients.view") || hasPermission(permSubj, "crm.view");
   const canVendors = isAdmin || hasPermission(permSubj, "vendors.view") || hasPermission(permSubj, "purchase_order.view_all") || hasPermission(permSubj, "purchase_order.view_own");
+  const canEmployees =
+    isAdmin ||
+    hasPermission(permSubj, "connect.message") ||
+    hasPermission(permSubj, "calendar.create") ||
+    hasPermission(permSubj, "users.manage") ||
+    hasPermission(permSubj, "employees.manage") ||
+    hasPermission(permSubj, "mail.compose");
 
-  const [ucRes, clRes, vnRes] = await Promise.all([
+  const [ucRes, clRes, vnRes, empRes] = await Promise.all([
     query(
       `SELECT * FROM unified_contacts
        WHERE is_deleted_remote = false
          AND (owner_user_id = $1 OR is_private = false)
        ORDER BY is_favourite DESC, last_used_at DESC NULLS LAST, display_name ASC
-       LIMIT 500`,
+       LIMIT 10000`,
       [actorUserId]
     ).catch(() => null),
     canClients
       ? query(
           `SELECT id, name, contact, email, COALESCE(data->>'phone', data->>'client_contact', contact) AS phone
-           FROM clients ORDER BY name ASC LIMIT 300`,
+           FROM clients ORDER BY name ASC LIMIT 5000`,
           []
         ).catch(() => null)
       : Promise.resolve(null),
     canVendors
-      ? query(`SELECT id, name, phone, email, contact_person FROM vendors ORDER BY name ASC LIMIT 300`, []).catch(() => null)
+      ? query(`SELECT id, name, phone, email, contact_person FROM vendors ORDER BY name ASC LIMIT 5000`, []).catch(() => null)
+      : Promise.resolve(null),
+    canEmployees
+      ? query(
+          `SELECT u.id, u.name, u.email, u.role, d.name AS department, g.name AS designation
+           FROM users u
+           LEFT JOIN departments d ON d.id = u.department_id
+           LEFT JOIN designations g ON g.id = u.designation_id
+           WHERE LOWER(COALESCE(u.status, 'active')) = 'active'
+             AND u.offboarded_at IS NULL
+           ORDER BY u.name ASC LIMIT 1000`,
+          []
+        ).catch(() => null)
       : Promise.resolve(null),
   ]);
 
@@ -887,13 +961,14 @@ export async function listUnifiedDirectoryForUser(params: {
   for (const row of ucRes?.rows || []) {
     const phoneE164 = String(row.primary_phone_e164 || normalizePhoneE164(row.phones?.[0]?.value));
     const email = String(row.primary_email || row.emails?.[0]?.value || "");
-    const key = `${email.toLowerCase()}|${extractPhoneDigits10(phoneE164)}|${String(row.display_name || "").toLowerCase()}`;
+    const src = row.source === "google" ? "google" : "manual";
+    const key = `${src}|${email.toLowerCase()}|${extractPhoneDigits10(phoneE164)}|${String(row.display_name || "").toLowerCase()}`;
     if (dedupeKeySet.has(key)) continue;
     dedupeKeySet.add(key);
 
     items.push({
       id: row.id,
-      source: row.source === "google" ? "google" : "manual",
+      source: src,
       displayName: String(row.display_name || "Contact"),
       organization: String(row.organization || ""),
       phone: String(row.phones?.[0]?.value || phoneE164 || ""),
@@ -905,6 +980,8 @@ export async function listUnifiedDirectoryForUser(params: {
       marketingOptIn: row.source === "google" ? false : Boolean(row.marketing_opt_in),
       lastUsedAt: row.last_used_at ? new Date(row.last_used_at).toISOString() : null,
       googleResourceName: row.google_resource_name || null,
+      isInternalEmployee: false,
+      designation: row.job_title ? String(row.job_title) : undefined,
     });
   }
 
@@ -922,6 +999,7 @@ export async function listUnifiedDirectoryForUser(params: {
       isPrivate: false,
       marketingOptIn: false,
       lastUsedAt: null,
+      isInternalEmployee: false,
     });
   }
 
@@ -939,28 +1017,107 @@ export async function listUnifiedDirectoryForUser(params: {
       isPrivate: false,
       marketingOptIn: false,
       lastUsedAt: null,
+      isInternalEmployee: false,
     });
   }
 
-  let filtered = items;
-  if (tab === "favourites") filtered = filtered.filter((i) => i.isFavourite);
-  else if (tab === "recent") filtered = filtered.filter((i) => Boolean(i.lastUsedAt));
-  else if (tab === "google") filtered = filtered.filter((i) => i.source === "google");
-  else if (tab === "clients") filtered = filtered.filter((i) => i.source === "client");
-  else if (tab === "vendors") filtered = filtered.filter((i) => i.source === "vendor");
-  else if (tab === "manual") filtered = filtered.filter((i) => i.source === "manual");
+  for (const emp of empRes?.rows || []) {
+    items.push({
+      id: `employee:${emp.id}`,
+      source: "employee",
+      displayName: String(emp.name || emp.email || "Employee"),
+      organization: String(emp.department || emp.role || "AVEN Internal"),
+      phone: "",
+      phoneE164: "",
+      email: normalizeEmailLower(emp.email),
+      isFavourite: false,
+      isPrivate: false,
+      marketingOptIn: false,
+      lastUsedAt: null,
+      isInternalEmployee: true,
+      department: emp.department ? String(emp.department) : undefined,
+      designation: emp.designation ? String(emp.designation) : emp.role ? String(emp.role) : undefined,
+    });
+  }
+
+  // Filter by required communication channel capability & search query first so counts & pages match truth
+  let scoped = items;
+  if (mode === "email") scoped = scoped.filter((i) => Boolean(i.email));
+  else if (mode === "phone") scoped = scoped.filter((i) => Boolean(i.phoneE164 || i.phone));
 
   if (q) {
     const qDigits = q.replace(/\D/g, "");
-    filtered = filtered.filter(
+    scoped = scoped.filter(
       (i) =>
         i.displayName.toLowerCase().includes(q) ||
         i.organization.toLowerCase().includes(q) ||
+        (i.department || "").toLowerCase().includes(q) ||
+        (i.designation || "").toLowerCase().includes(q) ||
         i.email.toLowerCase().includes(q) ||
         i.phone.toLowerCase().includes(q) ||
         (qDigits.length >= 4 && i.phoneE164.includes(qDigits))
     );
   }
 
-  return filtered;
+  const sourceCounts: UnifiedDirectorySourceCounts = {
+    all: scoped.length,
+    favourites: scoped.filter((i) => i.isFavourite).length,
+    recent: scoped.filter((i) => Boolean(i.lastUsedAt)).length,
+    google: scoped.filter((i) => i.source === "google").length,
+    clients: scoped.filter((i) => i.source === "client").length,
+    vendors: scoped.filter((i) => i.source === "vendor").length,
+    employees: scoped.filter((i) => i.source === "employee").length,
+    manual: scoped.filter((i) => i.source === "manual").length,
+  };
+
+  let filtered = scoped;
+  if (tab === "favourites") filtered = scoped.filter((i) => i.isFavourite);
+  else if (tab === "recent") filtered = scoped.filter((i) => Boolean(i.lastUsedAt));
+  else if (tab === "google") filtered = scoped.filter((i) => i.source === "google");
+  else if (tab === "clients") filtered = scoped.filter((i) => i.source === "client");
+  else if (tab === "vendors") filtered = scoped.filter((i) => i.source === "vendor");
+  else if (tab === "employees") filtered = scoped.filter((i) => i.source === "employee");
+  else if (tab === "manual") filtered = scoped.filter((i) => i.source === "manual");
+
+  const totalCount = filtered.length;
+  const hasExplicitPage = typeof params.page === "number" && Number.isFinite(params.page) && params.page >= 1;
+  if (hasExplicitPage) {
+    const pageSize = Math.min(200, Math.max(10, Number(params.pageSize || 50)));
+    const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+    const safePage = Math.min(totalPages, Math.max(1, Math.floor(params.page as number)));
+    const startIdx = (safePage - 1) * pageSize;
+    const paged = filtered.slice(startIdx, startIdx + pageSize);
+    return {
+      contacts: paged,
+      pagination: {
+        page: safePage,
+        pageSize,
+        totalCount,
+        totalPages,
+        hasMore: safePage < totalPages,
+      },
+      sourceCounts,
+    };
+  }
+
+  return {
+    contacts: filtered,
+    pagination: {
+      page: 1,
+      pageSize: totalCount || 50,
+      totalCount,
+      totalPages: 1,
+      hasMore: false,
+    },
+    sourceCounts,
+  };
+}
+
+export async function listUnifiedDirectoryForUser(params: {
+  user: GoogleDirectoryActor;
+  search?: string;
+  tab?: string;
+}): Promise<UnifiedDirectoryItem[]> {
+  const { contacts } = await queryUnifiedDirectoryPage(params);
+  return contacts;
 }

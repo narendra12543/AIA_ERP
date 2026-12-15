@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { authenticateRequest, logAudit, verifyStepUpAuthorization } from "@/lib/auth";
+import { authenticateRequest, checkOriginCsrf, logAudit, verifyStepUpAuthorization } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { isTrustedAppOrigin, resolveTrustedRequestOrigin } from "@/lib/app-origin";
 import {
@@ -17,6 +17,7 @@ import {
   createPkcePair,
   disconnectGoogleOrganizer,
   exchangeGoogleAuthCode,
+  getEmployeeGoogleIdentityStatus,
   GOOGLE_CALENDAR_SCOPE,
   GOOGLE_MEET_CREATE_SCOPE,
   GOOGLE_MEET_READ_SCOPE,
@@ -42,6 +43,16 @@ function redirectOrganizerOAuth(origin: string, pathAndQuery: string, req: NextR
   res.cookies.set("aven_gcal_actor", "", { httpOnly: true, secure, sameSite: "lax", path: "/", maxAge: 0 });
   res.cookies.set("aven_gcal_meta", "", { httpOnly: true, secure, sameSite: "lax", path: "/", maxAge: 0 });
   return res;
+}
+
+function canUsePersonalGoogleMeet(user: any): boolean {
+  return (
+    hasPermission(user, "calendar.create") ||
+    hasPermission(user, "calendar.view") ||
+    hasPermission(user, "connect.message") ||
+    hasPermission(user, "calendar.google_admin") ||
+    hasPermission(user, "security.manage")
+  );
 }
 
 export async function GET(req: NextRequest) {
@@ -89,7 +100,9 @@ export async function GET(req: NextRequest) {
     const canAdminCallback =
       hasPermission(tx.session, "calendar.google_admin") ||
       hasPermission(tx.session, "security.manage");
-    if (!canAdminCallback) {
+    const isOrgMode = tx.scopeMode === "org";
+    const allowedCallback = isOrgMode ? canAdminCallback : canUsePersonalGoogleMeet(tx.session);
+    if (!allowedCallback) {
       return redirectOrganizerOAuth(
         tx.appOrigin,
         `/?google_oauth=error&code=forbidden&msg=${encodeURIComponent("Google Calendar & Meet organizer permission is no longer granted.")}`,
@@ -98,19 +111,27 @@ export async function GET(req: NextRequest) {
     }
 
     try {
-      await exchangeGoogleAuthCode({
+      const savedCfg = await exchangeGoogleAuthCode({
         code,
         redirectUri: tx.redirectUri,
         connectedByEmail: tx.session.email,
+        userId: tx.session.userId,
+        alsoUpdateOrgDefault: isOrgMode && canAdminCallback,
         codeVerifier: tx.codeVerifier,
       });
       await logAudit(
         tx.session.userId,
         "GOOGLE_ORGANIZER_CONNECTED",
-        { actorEmail: tx.session.email },
+        {
+          actorEmail: tx.session.email,
+          googleEmail: savedCfg.organizerEmail,
+          scopeMode: tx.scopeMode,
+        },
         { module: "calendar", outcome: "SUCCESS" }
       );
-      return redirectOrganizerOAuth(tx.appOrigin, "/?google_oauth=connected", req);
+      const targetQuery =
+        tx.scopeMode === "personal" ? "/?google_oauth=connected&mode=personal" : "/?google_oauth=connected";
+      return redirectOrganizerOAuth(tx.appOrigin, targetQuery, req);
     } catch (err: any) {
       const safeMsg =
         err instanceof GoogleOAuthConfigError
@@ -131,8 +152,15 @@ export async function GET(req: NextRequest) {
   const canAdmin =
     hasPermission(auth.user, "calendar.google_admin") ||
     hasPermission(auth.user, "security.manage");
+  const scopeParam = (req.nextUrl.searchParams.get("scope") || "").toLowerCase();
 
-  const stored = await getStoredGoogleConfig();
+  const personal = await getEmployeeGoogleIdentityStatus(auth.user.userId, auth.user.email);
+  const stored =
+    scopeParam === "personal"
+      ? await getStoredGoogleConfig(auth.user.userId, auth.user.email)
+      : canAdmin
+      ? (await getStoredGoogleConfig()) || (await getStoredGoogleConfig(auth.user.userId, auth.user.email))
+      : await getStoredGoogleConfig(auth.user.userId, auth.user.email);
   let envCfg: { configured: boolean; redirectUri: string };
   let configError: string | null = null;
   try {
@@ -149,21 +177,22 @@ export async function GET(req: NextRequest) {
     (scopeTokens.length === 0 || scopeTokens.includes(GOOGLE_CALENDAR_SCOPE));
   const meetCreateGranted = Boolean(stored?.connected) && scopeTokens.includes(GOOGLE_MEET_CREATE_SCOPE);
   const meetReadGranted = Boolean(stored?.connected) && scopeTokens.includes(GOOGLE_MEET_READ_SCOPE);
+  const showEmail = canAdmin || scopeParam === "personal" || personal.connected;
 
-  // Public-safe connection indicator for calendar UI vs detailed config for Admin
   return NextResponse.json({
     envConfigured: envCfg.configured,
-    configError: canAdmin ? configError : null,
+    configError: canAdmin || scopeParam === "personal" ? configError : null,
     mockMode: process.env.GOOGLE_MOCK_MODE === "true" && process.env.VERCEL_ENV !== "production",
     connected: Boolean(stored?.connected),
-    organizerEmail: canAdmin ? stored?.organizerEmail || "" : stored?.connected ? "Company Organizer Connected" : "",
+    organizerEmail: showEmail ? stored?.organizerEmail || "" : "",
     connectedAt: stored?.connectedAt || null,
     lastError: stored?.lastError || configError || null,
-    redirectUri: canAdmin ? envCfg.redirectUri : undefined,
-    grantedScopes: canAdmin ? scopeTokens : [],
+    redirectUri: canAdmin || scopeParam === "personal" ? envCfg.redirectUri : undefined,
+    grantedScopes: canAdmin || scopeParam === "personal" ? scopeTokens : [],
+    personal,
     calendar: {
       connected: Boolean(stored?.connected),
-      organizerEmail: canAdmin ? stored?.organizerEmail || "" : stored?.connected ? "Company Organizer Connected" : "",
+      organizerEmail: showEmail ? stored?.organizerEmail || "" : "",
       scopeGranted: calendarScopeGranted,
       status: configError ? "config_error" : stored?.lastError ? "error" : stored?.connected ? "connected" : "disconnected",
       lastError: stored?.lastError || configError || null,
@@ -193,6 +222,9 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  if (!checkOriginCsrf(req)) {
+    return NextResponse.json({ error: "Invalid origin (CSRF)." }, { status: 403 });
+  }
   const auth = await authenticateRequest(req);
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
@@ -201,12 +233,17 @@ export async function POST(req: NextRequest) {
   const canAdmin =
     hasPermission(auth.user, "calendar.google_admin") ||
     hasPermission(auth.user, "security.manage");
-  if (!canAdmin) {
-    return NextResponse.json({ error: "Forbidden", code: "FORBIDDEN" }, { status: 403 });
-  }
 
   const body = await req.json().catch(() => ({}));
   const action = String(body.action || "").toLowerCase();
+  const scopeMode: "personal" | "org" = body.scopeMode === "personal" ? "personal" : "org";
+
+  if (scopeMode === "org" && !canAdmin) {
+    return NextResponse.json({ error: "Forbidden", code: "FORBIDDEN" }, { status: 403 });
+  }
+  if (scopeMode === "personal" && !canUsePersonalGoogleMeet(auth.user)) {
+    return NextResponse.json({ error: "Forbidden: Google Calendar/Meet access required.", code: "FORBIDDEN" }, { status: 403 });
+  }
 
   if (action === "start_oauth") {
     if ((auth.user as any).coreExpired || auth.user.mustChangePassword || auth.user.onboardingRequired) {
@@ -239,6 +276,7 @@ export async function POST(req: NextRequest) {
         state,
         codeVerifier: pkce.codeVerifier,
         redirectUri: envCfg.redirectUri,
+        scopeMode,
       });
       const url = buildGoogleOAuthUrl({
         state,
@@ -279,18 +317,23 @@ export async function POST(req: NextRequest) {
   }
 
   if (action === "disconnect") {
-    const stepUpOk = await verifyStepUpAuthorization(auth.user, ["security_admin", "sensitive_op"]);
-    if (!stepUpOk && isProduction) {
-      return NextResponse.json(
-        { error: "Fresh step-up authentication required to disconnect Google organizer.", code: "STEP_UP_REQUIRED" },
-        { status: 403 }
-      );
+    if (scopeMode === "org") {
+      const stepUpOk = await verifyStepUpAuthorization(auth.user, ["security_admin", "sensitive_op"]);
+      if (!stepUpOk && isProduction) {
+        return NextResponse.json(
+          { error: "Fresh step-up authentication required to disconnect organization Google organizer.", code: "STEP_UP_REQUIRED" },
+          { status: 403 }
+        );
+      }
     }
-    await disconnectGoogleOrganizer(auth.user.email);
+    await disconnectGoogleOrganizer(auth.user.email, {
+      userId: auth.user.userId,
+      clearOrgDefault: scopeMode === "org",
+    });
     await logAudit(
       auth.user.userId,
       "GOOGLE_ORGANIZER_DISCONNECTED",
-      {},
+      { scopeMode },
       { actorName: auth.user.name, module: "calendar", outcome: "SUCCESS" }
     );
     return NextResponse.json({ success: true, connected: false });

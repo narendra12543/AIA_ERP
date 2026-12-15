@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import type { User } from "../lib/types";
 import { hasPermission } from "../lib/permissions";
+import AiAssistControl from "./AiAssistControl";
 import UnifiedContactPickerModal, { PickedUnifiedContact } from "./UnifiedContactPickerModal";
 
 const LazyReportDialog = dynamic(() => import("./ReportExportShareDialog"), { ssr: false });
@@ -782,10 +783,22 @@ export default function CalendarWorkspace({
             </div>
           )}
 
-          <label className="block space-y-1">
-            <span className={`text-[11px] ${mutedCls}`}>Agenda / Notes</span>
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className={`text-[11px] ${mutedCls}`}>Agenda / Notes</span>
+              <AiAssistControl
+                theme={theme}
+                contextType="meeting_agenda"
+                draftText={agenda}
+                onApply={(next, kind) =>
+                  setAgenda((prev) => (kind === "insert" && prev.trim() ? `${prev}\n${next}` : next))
+                }
+                contextData={{ meetingTitle: title, meetingTime: `${dateStr} ${startTime} IST` }}
+                testId="calendar-agenda-ai-btn"
+              />
+            </div>
             <textarea rows={2} value={agenda} onChange={(e) => setAgenda(e.target.value)} className={`w-full p-2 rounded-[5px] border text-[12px] ${inputCls}`} />
-          </label>
+          </div>
 
           <div className="flex justify-end gap-2">
             <button type="submit" disabled={busy || !title.trim()} className="h-[30px] px-3.5 rounded-[5px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium cursor-pointer disabled:opacity-50">
@@ -987,10 +1000,22 @@ export default function CalendarWorkspace({
                 </div>
               )}
               <div className="space-y-1.5">
-                <label className="block space-y-1">
-                  <span className={`text-[11px] ${mutedCls}`}>Meeting Notes</span>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={`text-[11px] ${mutedCls}`}>Meeting Notes</span>
+                    <AiAssistControl
+                      theme={theme}
+                      contextType="meeting_agenda"
+                      draftText={notesDraft}
+                      onApply={(next, kind) =>
+                        setNotesDraft((prev) => (kind === "insert" && prev.trim() ? `${prev}\n${next}` : next))
+                      }
+                      contextData={{ meetingTitle: selectedMeeting.title }}
+                      testId="calendar-notes-ai-btn"
+                    />
+                  </div>
                   <textarea rows={3} value={notesDraft} onChange={(e) => setNotesDraft(e.target.value)} className={`w-full p-2 rounded border text-[12px] ${inputCls}`} />
-                </label>
+                </div>
                 <label className="block space-y-1">
                   <span className={`text-[11px] ${mutedCls}`}>Decisions</span>
                   <textarea rows={2} value={decisionsDraft} onChange={(e) => setDecisionsDraft(e.target.value)} className={`w-full p-2 rounded border text-[12px] ${inputCls}`} />

@@ -13,6 +13,8 @@ import {
   Bookmark,
   Briefcase,
   Calendar,
+  CalendarDays,
+  CalendarPlus,
   Check,
   CheckCheck,
   ChevronDown,
@@ -21,6 +23,7 @@ import {
   Copy,
   Download,
   Edit2,
+  Ellipsis,
   ExternalLink,
   Eye,
   EyeOff,
@@ -33,6 +36,7 @@ import {
   History,
   Image as ImageIcon,
   Info,
+  Link as LinkIcon,
   Loader2,
   Lock,
   LogOut,
@@ -59,11 +63,13 @@ import {
   Trash2,
   UserPlus,
   Users,
+  UsersRound,
   Video,
   X,
 } from "lucide-react";
 import type { User } from "../lib/types";
 import { hasPermission } from "../lib/permissions";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 const LazyCalendarWorkspace = dynamic(() => import("./CalendarWorkspace"), {
   ssr: false,
@@ -71,6 +77,8 @@ const LazyCalendarWorkspace = dynamic(() => import("./CalendarWorkspace"), {
 });
 
 const LazyReportDialog = dynamic(() => import("./ReportExportShareDialog"), { ssr: false });
+const LazyConnectMeetingModal = dynamic(() => import("./ConnectMeetingModal"), { ssr: false });
+const LazyAiAssistControl = dynamic(() => import("./AiAssistControl"), { ssr: false });
 
 interface ConnectWorkspaceProps {
   theme: "dark" | "light";
@@ -200,7 +208,7 @@ export default function ConnectWorkspace({
   const [failedUploadFile, setFailedUploadFile] = useState<File | null>(null);
   const [uploadErrorMsg, setUploadErrorMsg] = useState<string>("");
   const [isDragOver, setIsDragOver] = useState(false);
-  const [startingConvMeet, setStartingConvMeet] = useState(false);
+  const [convMeetingModalMode, setConvMeetingModalMode] = useState<"meet_now" | "schedule" | null>(null);
 
   // Search / directory / vault / activity + paginated file history
   const [searchQuery, setSearchQuery] = useState("");
@@ -688,35 +696,6 @@ export default function ConnectWorkspace({
       setQueuedMsgs((prev) =>
         prev.map((q) => (q.clientMsgId === clientMsgId ? { ...q, status: "failed", error: "Network error" } : q))
       );
-    }
-  }
-
-  async function handleStartConversationMeet() {
-    if (!selectedConv || startingConvMeet) return;
-    setStartingConvMeet(true);
-    try {
-      const convTitle = getConvTitle(selectedConv);
-      const res = await fetch("/api/calendar", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "meet_now",
-          title: `${convTitle} — Google Meet`,
-          conversationId: selectedConv.id,
-          durationMinutes: 45,
-          timezone: "Asia/Kolkata",
-          idempotencyKey: `conv_meet_${selectedConv.id}_${currentUser.id}_${Math.floor(Date.now() / 12000)}`,
-        }),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        notify.error(json.error || "Unable to launch Google Meet for this conversation.");
-        return;
-      }
-      notify.success("Google Meet created and shared in conversation.");
-      await loadMessages(selectedConv.id);
-    } finally {
-      setStartingConvMeet(false);
     }
   }
 
@@ -2186,73 +2165,101 @@ export default function ConnectWorkspace({
                           hasPermission(currentUser, "calendar.create") &&
                           selectedConv.conv_type !== "announcement" && (
                             <>
-                              <button
-                                type="button"
-                                data-testid="connect-meet-now-btn"
-                                onClick={() => void handleStartConversationMeet()}
-                                disabled={startingConvMeet}
-                                className={`h-[28px] px-2 rounded-[6px] border inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer disabled:opacity-50 ${subCls}`}
-                                title="Start instant Google Meet & share link in this conversation"
-                                aria-label="Start Google Meet"
-                              >
-                                {startingConvMeet ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                ) : (
-                                  <Video className="w-3.5 h-3.5" />
-                                )}
-                                <span className="hidden lg:inline">Meet</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setSection("calendar")}
-                                className={`hidden sm:inline-flex h-[28px] w-[28px] rounded-[6px] border items-center justify-center cursor-pointer ${subCls}`}
-                                title="Open aCalendar & Meetings"
-                                aria-label="Open aCalendar & Meetings"
-                              >
-                                <Calendar className="w-3.5 h-3.5" />
-                              </button>
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <button
+                                    type="button"
+                                    data-testid="connect-meet-now-btn"
+                                    onClick={() => setConvMeetingModalMode("meet_now")}
+                                    className={`h-9 w-9 sm:h-[30px] sm:w-[30px] rounded-[7px] border inline-flex items-center justify-center cursor-pointer ${subCls}`}
+                                    aria-label="Meet Now"
+                                  >
+                                    <Video className="w-4 h-4" />
+                                  </button>
+                                </TooltipTrigger>
+                                <TooltipContent>Meet Now (Select Participants)</TooltipContent>
+                              </Tooltip>
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <button
+                                    type="button"
+                                    data-testid="connect-schedule-meet-btn"
+                                    onClick={() => setConvMeetingModalMode("schedule")}
+                                    className={`h-9 w-9 sm:h-[30px] sm:w-[30px] rounded-[7px] border inline-flex items-center justify-center cursor-pointer ${subCls}`}
+                                    aria-label="Schedule Meeting"
+                                  >
+                                    <CalendarPlus className="w-4 h-4" />
+                                  </button>
+                                </TooltipTrigger>
+                                <TooltipContent>Schedule Meeting</TooltipContent>
+                              </Tooltip>
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSection("calendar")}
+                                    className={`hidden md:inline-flex h-[30px] w-[30px] rounded-[7px] border items-center justify-center cursor-pointer ${subCls}`}
+                                    aria-label="Open aCalendar"
+                                  >
+                                    <CalendarDays className="w-4 h-4" />
+                                  </button>
+                                </TooltipTrigger>
+                                <TooltipContent>Open aCalendar &amp; Meetings</TooltipContent>
+                              </Tooltip>
                             </>
                           )}
 
-                        <button
-                          type="button"
-                          onClick={() => setThreadSearchOpen((v) => !v)}
-                          className={`h-[28px] w-[28px] rounded-[6px] border inline-flex items-center justify-center cursor-pointer ${
-                            threadSearchOpen ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808]" : subCls
-                          }`}
-                          title="Search within conversation"
-                          aria-label="Search within conversation"
-                        >
-                          <Search className="w-3.5 h-3.5" />
-                        </button>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <button
+                              type="button"
+                              onClick={() => setThreadSearchOpen((v) => !v)}
+                              className={`h-9 w-9 sm:h-[30px] sm:w-[30px] rounded-[7px] border inline-flex items-center justify-center cursor-pointer ${
+                                threadSearchOpen ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808]" : subCls
+                              }`}
+                              aria-label="Search within conversation"
+                            >
+                              <Search className="w-4 h-4" />
+                            </button>
+                          </TooltipTrigger>
+                          <TooltipContent>Search Messages</TooltipContent>
+                        </Tooltip>
 
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const next = !detailsOpen;
-                            setDetailsOpen(next);
-                            void handleConvPostAction("save_layout_prefs", { connectPanelWidth: listWidth, connectDetailsOpen: next });
-                          }}
-                          className={`h-[28px] w-[28px] rounded-[6px] border inline-flex items-center justify-center cursor-pointer ${
-                            detailsOpen ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808]" : subCls
-                          }`}
-                          title="Conversation Details"
-                          aria-label="Conversation Details"
-                        >
-                          <PanelRight className="w-3.5 h-3.5" />
-                        </button>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = !detailsOpen;
+                                setDetailsOpen(next);
+                                void handleConvPostAction("save_layout_prefs", { connectPanelWidth: listWidth, connectDetailsOpen: next });
+                              }}
+                              className={`h-9 w-9 sm:h-[30px] sm:w-[30px] rounded-[7px] border inline-flex items-center justify-center cursor-pointer ${
+                                detailsOpen ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808]" : subCls
+                              }`}
+                              aria-label="Participants & Conversation Details"
+                            >
+                              <UsersRound className="w-4 h-4" />
+                            </button>
+                          </TooltipTrigger>
+                          <TooltipContent>Participants &amp; Details</TooltipContent>
+                        </Tooltip>
 
                         {/* More Header Menu (Message Filters, Mute, Group Members) */}
                         <div className="relative" onClick={(e) => e.stopPropagation()}>
-                          <button
-                            type="button"
-                            onClick={() => setThreadHeaderMenuOpen((v) => !v)}
-                            className={`h-[28px] w-[28px] rounded-[6px] border inline-flex items-center justify-center cursor-pointer ${subCls}`}
-                            title="More conversation options"
-                            aria-label="More conversation options"
-                          >
-                            <MoreHorizontal className="w-3.5 h-3.5" />
-                          </button>
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <button
+                                type="button"
+                                onClick={() => setThreadHeaderMenuOpen((v) => !v)}
+                                className={`h-9 w-9 sm:h-[30px] sm:w-[30px] rounded-[7px] border inline-flex items-center justify-center cursor-pointer ${subCls}`}
+                                aria-label="More Actions"
+                              >
+                                <Ellipsis className="w-4 h-4" />
+                              </button>
+                            </TooltipTrigger>
+                            <TooltipContent>More Actions</TooltipContent>
+                          </Tooltip>
                           {threadHeaderMenuOpen && (
                             <div className={`absolute right-0 mt-1 z-40 w-44 border rounded-[6px] shadow-lg py-1 text-[11px] ${cardCls}`}>
                               <div className={`px-2.5 py-1 text-[10px] font-semibold uppercase ${mutedCls}`}>Filter Messages</div>
@@ -2625,15 +2632,22 @@ export default function ConnectWorkspace({
                                           <div
                                             key={rIdx}
                                             data-testid="connect-meet-card"
-                                            className={`p-2.5 rounded-[10px] border text-[11.5px] space-y-1.5 max-w-[320px] ${cardCls}`}
+                                            className={`p-3 rounded-[12px] border text-[11.5px] space-y-2 max-w-[340px] ${cardCls}`}
                                           >
-                                            <div className="flex items-center justify-between gap-2">
-                                              <span className="font-semibold inline-flex items-center gap-1.5 truncate">
-                                                <Video className="w-3.5 h-3.5 shrink-0" />
-                                                <span className="truncate">{ref.title || "Google Meet"}</span>
-                                              </span>
+                                            <div className="flex items-start justify-between gap-2">
+                                              <div className="min-w-0">
+                                                <div className="font-semibold inline-flex items-center gap-1.5 max-w-full">
+                                                  <Video className="w-3.5 h-3.5 shrink-0" />
+                                                  <span className="truncate">{ref.title || "Google Meet"}</span>
+                                                </div>
+                                                {ref.organizerName && (
+                                                  <div className={`text-[10.5px] mt-0.5 truncate ${mutedCls}`}>
+                                                    Organizer: {ref.organizerName}
+                                                  </div>
+                                                )}
+                                              </div>
                                               <span className={`text-[9.5px] px-1.5 py-0.5 rounded border uppercase shrink-0 ${subCls}`}>
-                                                Meet
+                                                {ref.meetingCode ? "Meet" : "Scheduled"}
                                               </span>
                                             </div>
                                             {ref.startAt && (
@@ -2656,25 +2670,49 @@ export default function ConnectWorkspace({
                                                   target="_blank"
                                                   rel="noopener noreferrer"
                                                   onClick={(e) => e.stopPropagation()}
-                                                  className="h-7 px-2.5 rounded-[6px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[11px] font-medium inline-flex items-center gap-1"
+                                                  className="h-8 px-3 rounded-[7px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[11px] font-medium inline-flex items-center gap-1.5"
                                                 >
-                                                  <Video className="w-3 h-3" /> Join Meeting <ExternalLink className="w-3 h-3" />
+                                                  <Video className="w-3.5 h-3.5" /> Join
                                                 </a>
                                               )}
                                               {ref.meetLink && (
-                                                <button
-                                                  type="button"
-                                                  onClick={(e) => {
-                                                    e.stopPropagation();
-                                                    if (typeof navigator !== "undefined" && navigator.clipboard) {
-                                                      void navigator.clipboard.writeText(ref.meetLink);
-                                                      notify.success("Meeting link copied.");
-                                                    }
-                                                  }}
-                                                  className={`h-7 px-2 rounded-[6px] border text-[11px] inline-flex items-center gap-1 cursor-pointer ${subCls}`}
-                                                >
-                                                  <Copy className="w-3 h-3" /> Copy
-                                                </button>
+                                                <Tooltip>
+                                                  <TooltipTrigger asChild>
+                                                    <button
+                                                      type="button"
+                                                      aria-label="Copy meeting link"
+                                                      onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        if (typeof navigator !== "undefined" && navigator.clipboard) {
+                                                          void navigator.clipboard.writeText(ref.meetLink);
+                                                          notify.success("Meeting link copied.");
+                                                        }
+                                                      }}
+                                                      className={`h-8 w-8 rounded-[7px] border inline-flex items-center justify-center cursor-pointer ${subCls}`}
+                                                    >
+                                                      <LinkIcon className="w-3.5 h-3.5" />
+                                                    </button>
+                                                  </TooltipTrigger>
+                                                  <TooltipContent>Copy Meeting Link</TooltipContent>
+                                                </Tooltip>
+                                              )}
+                                              {canViewCalendar && (
+                                                <Tooltip>
+                                                  <TooltipTrigger asChild>
+                                                    <button
+                                                      type="button"
+                                                      aria-label="View in Calendar"
+                                                      onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        setSection("calendar");
+                                                      }}
+                                                      className={`h-8 w-8 rounded-[7px] border inline-flex items-center justify-center cursor-pointer ${subCls}`}
+                                                    >
+                                                      <CalendarDays className="w-3.5 h-3.5" />
+                                                    </button>
+                                                  </TooltipTrigger>
+                                                  <TooltipContent>Open in aCalendar</TooltipContent>
+                                                </Tooltip>
                                               )}
                                             </div>
                                           </div>
@@ -3060,6 +3098,27 @@ export default function ConnectWorkspace({
                         >
                           <Briefcase className="w-3.5 h-3.5" />
                         </button>
+                        <LazyAiAssistControl
+                          theme={theme}
+                          contextType={
+                            selectedConv.conv_type === "announcement"
+                              ? "connect_announcement"
+                              : selectedConv.conv_type === "group" || selectedConv.conv_type === "channel"
+                              ? "connect_group"
+                              : "connect_dm"
+                          }
+                          draftText={composerText}
+                          onApply={(next, kind) =>
+                            setComposerText((prev) => (kind === "insert" && prev.trim() ? `${prev} ${next}` : next))
+                          }
+                          contextData={{
+                            conversationType: selectedConv.conv_type,
+                            companyName: selectedConv.name || undefined,
+                            replySnippet: replyTo?.body ? String(replyTo.body).slice(0, 800) : undefined,
+                          }}
+                          size="md"
+                          testId="connect-composer-ai-btn"
+                        />
                         <textarea
                           rows={1}
                           value={composerText}
@@ -3527,6 +3586,26 @@ export default function ConnectWorkspace({
             </div>
           </div>
         </div>
+      )}
+
+      {convMeetingModalMode && selectedConv && (
+        <LazyConnectMeetingModal
+          isOpen={Boolean(convMeetingModalMode)}
+          mode={convMeetingModalMode}
+          onClose={() => setConvMeetingModalMode(null)}
+          theme={theme}
+          conversationId={selectedConv.id}
+          conversationTitle={getConvTitle(selectedConv)}
+          currentUserId={currentUser.id}
+          defaultParticipants={(selectedConv.participants || []).map((p: any) => ({
+            userId: p.userId || p.id,
+            name: p.name || p.email || "Member",
+            email: p.email || "",
+          }))}
+          onMeetingCreated={async () => {
+            await loadMessages(selectedConv.id);
+          }}
+        />
       )}
 
       {reportDialogOpen && (

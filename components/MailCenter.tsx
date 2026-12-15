@@ -86,6 +86,9 @@ import {
   UsersRound,
 } from "lucide-react";
 import UnifiedContactPickerModal, { PickedUnifiedContact } from "./UnifiedContactPickerModal";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
+
+const LazyAiAssistControl = dynamic(() => import("./AiAssistControl"), { ssr: false });
 import { useRegisterModuleRefresh, useSystemRefresh } from "../contexts/SystemRefreshContext";
 
 function getZohoFolderIcon(folder: any) {
@@ -3373,79 +3376,68 @@ export default function MailCenter({
                   </div>
                 )}
 
-                {canUseAi && aiEnabled && (
+                {canUseAi && aiEnabled && activeComposeTab && (
                   <div className="relative flex items-center gap-1 ml-auto pl-2 border-l border-[#DADADA] dark:border-[#363636]">
-                    <div className="inline-flex items-stretch rounded-lg overflow-hidden border border-[#DADADA] dark:border-[#363636]">
-                      <button
-                        type="button"
-                        disabled={aiLoading}
-                        onClick={() => handleAiAssist(lastAiMode)}
-                        className={`px-2.5 py-1 text-[11px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60 ${
-                          isDark
-                            ? "bg-[#FFFFFF] text-[#080808] hover:bg-[#EAEAEA]"
-                            : "bg-[#080808] text-[#FFFFFF] hover:bg-[#1A1A1A]"
-                        }`}
-                        title="Polish selected text or full email body"
-                      >
-                        <Sparkles className="w-3.5 h-3.5" />
-                        {aiLoading ? "Polishing..." : "AI Polish"}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={aiLoading}
-                        onClick={() => setAiMenuOpen((v) => !v)}
-                        aria-label="Choose AI Polish action"
-                        className={`px-1.5 py-1 border-l cursor-pointer transition-colors disabled:opacity-60 ${
-                          isDark
-                            ? "bg-[#FFFFFF] text-[#080808] border-[#DADADA] hover:bg-[#EAEAEA]"
-                            : "bg-[#080808] text-[#FFFFFF] border-[#363636] hover:bg-[#1A1A1A]"
-                        }`}
-                      >
-                        <ChevronDown className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                    {aiMenuOpen && (
-                      <div
-                        className={`absolute right-0 top-full mt-1 z-30 w-56 rounded-lg border shadow-xl py-1 ${
-                          isDark ? "bg-[#101010] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]"
-                        }`}
-                      >
-                        {(
-                          [
-                            ["professional", "Professional Email"],
-                            ["grammar", "Correct Grammar & Spelling"],
-                            ["improve", "Improve Writing"],
-                            ["formal", "Make Formal"],
-                            ["concise", "Make Concise"],
-                            ["polite", "Make Polite"],
-                            ["clear", "Make More Clear"],
-                            ["followup", "Generate Follow-up"],
-                            ["marathi_en", "Marathi to English"],
-                            ["hindi_en", "Hindi to English"],
-                          ] as const
-                        ).map(([mode, label]) => (
-                          <button
-                            key={mode}
-                            type="button"
-                            onClick={() => handleAiAssist(mode)}
-                            className={`w-full text-left px-3 py-1.5 text-xs flex items-center justify-between cursor-pointer ${
-                              isDark ? "hover:bg-[#181818]" : "hover:bg-[#F5F5F5]"
-                            } ${lastAiMode === mode ? "font-semibold" : ""}`}
-                          >
-                            <span>{label}</span>
-                            {lastAiMode === mode && <Check className="w-3 h-3" />}
-                          </button>
-                        ))}
-                      </div>
-                    )}
+                    {(() => {
+                      const rawHtml = editor ? editor.getHTML() : activeComposeTab.bodyHtml || "";
+                      const quotedMatch = rawHtml.match(
+                        /(<div[^>]*data-aven-quoted="1"[^>]*>[\s\S]*$|<blockquote[\s\S]*$|<hr[^>]*>\s*<p[^>]*>[\s\S]*<strong>From:<\/strong>[\s\S]*$)/i
+                      );
+                      const editableHtml = quotedMatch ? rawHtml.slice(0, quotedMatch.index) : rawHtml;
+                      const quotedSuffix = quotedMatch ? rawHtml.slice(quotedMatch.index) : "";
+                      const draftEditableText = stripHtmlToText(editableHtml);
+                      const quotedSnippet = quotedSuffix
+                        ? stripHtmlToText(quotedSuffix).slice(0, 750)
+                        : undefined;
+                      return (
+                        <LazyAiAssistControl
+                          theme={theme}
+                          contextType={activeComposeTab.composeMode !== "new" ? "mail_reply" : "mail_compose"}
+                          draftText={draftEditableText}
+                          showTranslateQuick
+                          showUndoQuick={false}
+                          contextData={{
+                            subject: activeComposeTab.subject || undefined,
+                            replySnippet: quotedSnippet,
+                          }}
+                          onApplySubject={(subj) => updateActiveTab({ subject: subj })}
+                          onApply={(nextText, applyKind) => {
+                            if (!editor) return;
+                            setLastPreAiHtml(editor.getHTML());
+                            const { from, to, empty } = editor.state.selection;
+                            if (!empty && applyKind === "replace") {
+                              editor.chain().focus().insertContentAt({ from, to }, nextText).run();
+                            } else {
+                              const combinedText =
+                                applyKind === "insert" && draftEditableText.trim()
+                                  ? `${draftEditableText}\n\n${nextText}`
+                                  : nextText;
+                              const paragraphs = combinedText
+                                .split(/\n{2,}/)
+                                .map((p) => `<p>${p.replace(/\n/g, "<br/>")}</p>`)
+                                .join("");
+                              editor.commands.setContent(`${paragraphs}${quotedSuffix}`);
+                            }
+                            updateActiveTab({ bodyDirty: true });
+                          }}
+                          testId="amail-awrite-ai-btn"
+                        />
+                      );
+                    })()}
                     {lastPreAiHtml && (
-                      <button
-                        type="button"
-                        onClick={undoLastAiChange}
-                        className="px-2 py-1 rounded text-[11px] border border-[#DADADA] dark:border-[#363636] bg-[#FFFFFF] dark:bg-[#101010] text-[#080808] dark:text-[#FFFFFF] hover:bg-[#F5F5F5] dark:hover:bg-[#181818] cursor-pointer"
-                      >
-                        Undo AI
-                      </button>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <button
+                            type="button"
+                            aria-label="Undo last AI email change"
+                            onClick={undoLastAiChange}
+                            className="h-7 w-7 rounded-[7px] border border-[#DADADA] dark:border-[#363636] bg-[#FFFFFF] dark:bg-[#101010] text-[#080808] dark:text-[#FFFFFF] hover:bg-[#F5F5F5] dark:hover:bg-[#181818] inline-flex items-center justify-center cursor-pointer"
+                          >
+                            <Undo2 className="w-3.5 h-3.5" />
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent>Undo AI Changes</TooltipContent>
+                      </Tooltip>
                     )}
                   </div>
                 )}

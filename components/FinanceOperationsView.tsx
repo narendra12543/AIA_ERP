@@ -46,8 +46,11 @@ import { formatFYLabel, getCurrentBusinessDate, listAvailableFYs } from "../lib/
 import { PageHeader } from "./ui/page-header";
 import { MetricCard, MetricGroup } from "./ui/metric-card";
 import { formatINR } from "../lib/format";
+import { WhatsAppIcon } from "./ui/whatsapp-icon";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 const ReportExportShareDialog = dynamic(() => import("./ReportExportShareDialog"), { ssr: false });
+const LazyWhatsAppQuickShareModal = dynamic(() => import("./WhatsAppQuickShareModal"), { ssr: false });
 const AccountingLedgerPanel = dynamic(() => import("./AccountingLedgerPanel"), { ssr: false });
 
 export type FinanceTab =
@@ -98,6 +101,7 @@ export default function FinanceOperationsView({
 }: FinanceOperationsViewProps) {
   const isDark = theme === "dark";
   const [reportDialogOpen, setReportDialogOpen] = useState(false);
+  const [waReminderOrder, setWaReminderOrder] = useState<any | null>(null);
   const canOpenFinanceReports =
     Boolean(enableReporting) &&
     (hasPermission(currentUser, "reports.view") ||
@@ -1516,16 +1520,31 @@ export default function FinanceOperationsView({
                           Edit
                         </button>
                         {Number(o.outstanding_amount || 0) > 0 && (
-                          <button
-                            onClick={() => {
-                              setPayOrderId(o.id);
-                              setPayAmount(String(o.outstanding_amount || ""));
-                              setActiveTab("payments");
-                            }}
-                            className="px-2 py-1 rounded border border-[#D4D4D8] dark:border-[#38383D] text-[#52525B] dark:text-[#A1A1AA] text-[11px] cursor-pointer"
-                          >
-                            Pay
-                          </button>
+                          <>
+                            <button
+                              onClick={() => {
+                                setPayOrderId(o.id);
+                                setPayAmount(String(o.outstanding_amount || ""));
+                                setActiveTab("payments");
+                              }}
+                              className="px-2 py-1 rounded border border-[#D4D4D8] dark:border-[#38383D] text-[#52525B] dark:text-[#A1A1AA] text-[11px] cursor-pointer"
+                            >
+                              Pay
+                            </button>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <button
+                                  type="button"
+                                  aria-label={`Send WhatsApp payment reminder for ${o.order_no}`}
+                                  onClick={() => setWaReminderOrder(o)}
+                                  className="h-7 w-7 rounded border border-[#D4D4D8] dark:border-[#38383D] inline-flex items-center justify-center cursor-pointer"
+                                >
+                                  <WhatsAppIcon className="w-3.5 h-3.5" />
+                                </button>
+                              </TooltipTrigger>
+                              <TooltipContent>Send WhatsApp Payment Reminder (with aWrite AI)</TooltipContent>
+                            </Tooltip>
+                          </>
                         )}
                         {o.order_status !== "Completed" && o.order_status !== "Financially Closed" && (
                           <button
@@ -2616,6 +2635,27 @@ export default function FinanceOperationsView({
               : "financial_summary"
           }
           onEmailReport={onEmailReport}
+        />
+      )}
+      {waReminderOrder && (
+        <LazyWhatsAppQuickShareModal
+          isOpen={Boolean(waReminderOrder)}
+          onClose={() => setWaReminderOrder(null)}
+          theme={theme}
+          docKind="ti"
+          refNumber={waReminderOrder.order_no || "Order"}
+          fileName={`Payment_Reminder_${String(waReminderOrder.order_no || "Order").replace(/[^a-zA-Z0-9._-]/g, "_")}.txt`}
+          defaultRecipientName={waReminderOrder.client_name || ""}
+          defaultPhone={waReminderOrder.client_contact || ""}
+          defaultMessage={`Dear ${waReminderOrder.client_name || "Accounts Team"}, this is a polite reminder regarding Order ${waReminderOrder.order_no}. Current outstanding balance is ${inr.format(waReminderOrder.outstanding_amount || 0)}. Kindly share remittance confirmation at your convenience.`}
+          contextTypeOverride="payment_reminder"
+          contextData={{
+            refNumber: waReminderOrder.order_no || undefined,
+            customerName: waReminderOrder.client_name || undefined,
+            amountLabel: inr.format(waReminderOrder.total_order_value || 0),
+            outstandingLabel: inr.format(waReminderOrder.outstanding_amount || 0),
+            attachmentStatus: "Text-only payment reminder via WhatsApp (no PDF attached)",
+          }}
         />
       )}
     </div>

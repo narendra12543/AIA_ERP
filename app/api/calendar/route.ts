@@ -15,8 +15,139 @@ import {
 } from "@/lib/google-meet";
 import { createCentralNotification } from "@/lib/notifications";
 import { enqueueJob } from "@/lib/job-queue";
+import { inspectUserMailboxes } from "@/lib/mail-auth";
+import { isZohoMockEnabled, zohoFetch } from "@/lib/zoho-mail";
+import { isPreviewLiveMailBlocked } from "@/lib/app-origin";
 
 export const dynamic = "force-dynamic";
+
+function escHtml(v: string): string {
+  return String(v || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+async function resolveZohoSendMailbox(user: any) {
+  try {
+    const inspected = await inspectUserMailboxes({
+      userId: user.userId || user.id,
+      id: user.id,
+      email: user.email,
+      role: user.role,
+      roleSlug: user.roleSlug,
+      roleId: user.roleId,
+    });
+    const sendable = inspected.filter(
+      (m) => m.authorized && m.capabilities.send && m.connectionStatus === "connected" && m.isEnabled
+    );
+    if (sendable.length === 0) return null;
+    const exactMatch = sendable.find(
+      (m) => m.emailAddress.toLowerCase() === String(user.email || "").trim().toLowerCase()
+    );
+    return exactMatch || sendable[0];
+  } catch {
+    return null;
+  }
+}
+
+async function sendMeetingZohoInvitations(params: {
+  mailboxId: string;
+  fromAddress: string;
+  organizerName: string;
+  organizerEmail: string;
+  title: string;
+  startAtIso: string;
+  endAtIso: string;
+  timezone: string;
+  agenda?: string;
+  location?: string;
+  meetLink?: string;
+  recipients: string[];
+}): Promise<{ attempted: number; sentCount: number; failedCount: number; senderEmail: string; skippedReason?: string }> {
+  const uniqueRecipients = Array.from(
+    new Set(
+      params.recipients
+        .map((e) => String(e || "").trim())
+        .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e) && e.toLowerCase() !== params.organizerEmail.toLowerCase())
+    )
+  ).slice(0, 25);
+
+  if (uniqueRecipients.length === 0) {
+    return { attempted: 0, sentCount: 0, failedCount: 0, senderEmail: params.fromAddress };
+  }
+  if (isPreviewLiveMailBlocked() && !isZohoMockEnabled()) {
+    return {
+      attempted: uniqueRecipients.length,
+      sentCount: 0,
+      failedCount: 0,
+      senderEmail: params.fromAddress,
+      skippedReason: "Live Zoho email delivery disabled in preview environment.",
+    };
+  }
+
+  const whenLabel = `${new Date(params.startAtIso).toLocaleString("en-IN", {
+    timeZone: params.timezone || "Asia/Kolkata",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  })} – ${new Date(params.endAtIso).toLocaleTimeString("en-IN", {
+    timeZone: params.timezone || "Asia/Kolkata",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  })} (${params.timezone || "Asia/Kolkata"})`;
+
+  const subject = `Meeting Invitation: ${params.title}`;
+  const html = `
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;max-width:600px;margin:0 auto;border:1px solid #e4e4e7;border-radius:12px;overflow:hidden;background:#ffffff;color:#09090b;">
+      <div style="background:#09090b;color:#ffffff;padding:16px 20px;">
+        <div style="font-size:11px;letter-spacing:0.1em;text-transform:uppercase;color:#a1a1aa;">AVEN360 Meeting Invitation</div>
+        <div style="font-size:16px;font-weight:700;margin-top:4px;">${escHtml(params.title)}</div>
+      </div>
+      <div style="padding:18px 20px;font-size:13.5px;line-height:1.55;">
+        <p style="margin:0 0 12px 0;"><strong>Organizer:</strong> ${escHtml(params.organizerName)} (${escHtml(params.organizerEmail)})</p>
+        <p style="margin:0 0 12px 0;"><strong>Schedule:</strong> ${escHtml(whenLabel)}</p>
+        ${params.location ? `<p style="margin:0 0 12px 0;"><strong>Location:</strong> ${escHtml(params.location)}</p>` : ""}
+        ${params.agenda ? `<p style="margin:0 0 14px 0;"><strong>Agenda:</strong><br/>${escHtml(params.agenda).replace(/\n/g, "<br/>")}</p>` : ""}
+        ${
+          params.meetLink
+            ? `<div style="margin:16px 0;"><a href="${escHtml(params.meetLink)}" style="display:inline-block;padding:10px 16px;background:#09090b;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;font-size:13px;">Join Google Meet</a><div style="font-size:11px;color:#52525b;margin-top:6px;">${escHtml(params.meetLink)}</div></div>`
+            : ""
+        }
+        <p style="margin:14px 0 0 0;font-size:11.5px;color:#71717a;">Official invitation sent via AVEN360 Zoho Mail.</p>
+      </div>
+    </div>
+  `.trim();
+
+  let sentCount = 0;
+  let failedCount = 0;
+  for (const toAddress of uniqueRecipients) {
+    try {
+      if (!isZohoMockEnabled()) {
+        await zohoFetch(params.mailboxId, "/messages", {
+          method: "POST",
+          body: {
+            fromAddress: params.fromAddress,
+            toAddress,
+            subject,
+            content: html,
+            mailFormat: "html",
+            askReceipt: "no",
+          },
+        });
+      }
+      sentCount++;
+    } catch {
+      failedCount++;
+    }
+  }
+  return { attempted: uniqueRecipients.length, sentCount, failedCount, senderEmail: params.fromAddress };
+}
 
 async function postMeetingCardToConversation(params: {
   workspaceId: string;
@@ -113,6 +244,7 @@ export async function GET(req: NextRequest) {
     }
     const status = await getGoogleMeetSpaceAndConferenceStatus({
       actorEmail: auth.user.email,
+      actorUserId: mtg.organizer_user_id || auth.user.userId,
       spaceNameOrCode: mtg.google_conference_id || null,
       meetUrl: mtg.meet_link || mtg.manual_meet_link || null,
     });
@@ -170,7 +302,10 @@ export async function GET(req: NextRequest) {
 
   let googleSyncResult: { synced: boolean; importedCount: number; error?: string } | null = null;
   if (syncGoogle && canSeeCompany) {
-    const gEvents = await listUpcomingGoogleCalendarEvents({ actorEmail: auth.user.email });
+    const gEvents = await listUpcomingGoogleCalendarEvents({
+      actorEmail: auth.user.email,
+      actorUserId: auth.user.userId,
+    });
     if (gEvents.synced) {
       let importedCount = 0;
       for (const ev of gEvents.events) {
@@ -390,6 +525,14 @@ export async function POST(req: NextRequest) {
     new Set([...(attendeeEmailRes?.rows || []).map((r: any) => r.email), ...externalInvites])
   );
 
+  const sendZohoInviteRequested =
+    body.sendZohoInvite !== undefined ? Boolean(body.sendZohoInvite) : !isMeetNow && !isJoinExisting;
+  const zohoMailbox =
+    sendZohoInviteRequested && attendeeEmails.length > 0
+      ? await resolveZohoSendMailbox(auth.user)
+      : null;
+  const coordinateWithZoho = Boolean(zohoMailbox);
+
   let manualMeetLink = String(body.manualMeetLink || "").trim();
   let syncRes: {
     synced: boolean;
@@ -418,6 +561,7 @@ export async function POST(req: NextRequest) {
   } else if (isMeetNow) {
     const spaceRes = await createGoogleMeetSpace({
       actorEmail: auth.user.email,
+      actorUserId: auth.user.userId,
       accessType: externalInvites.length > 0 || body.accessType === "OPEN" ? "OPEN" : "TRUSTED",
       moderation: body.moderation === "ON" ? "ON" : undefined,
       referenceId: meetingId,
@@ -448,6 +592,8 @@ export async function POST(req: NextRequest) {
           attendeeEmails,
         },
         actorEmail: auth.user.email,
+        actorUserId: auth.user.userId,
+        sendUpdates: coordinateWithZoho ? "none" : "all",
       });
       if (calFallback.synced && calFallback.meetLink) {
         syncRes = calFallback;
@@ -459,7 +605,10 @@ export async function POST(req: NextRequest) {
       }
     } else {
       return NextResponse.json(
-        { error: spaceRes.error || "Google Meet space creation failed. Check Organizer connection in Integrations." },
+        {
+          error: spaceRes.error || "Google Meet space creation failed. Connect your Google account first.",
+          code: spaceRes.authRequired ? "GOOGLE_EMPLOYEE_NOT_CONNECTED" : "GOOGLE_MEET_FAILED",
+        },
         { status: 400 }
       );
     }
@@ -479,6 +628,8 @@ export async function POST(req: NextRequest) {
         attendeeEmails,
       },
       actorEmail: auth.user.email,
+      actorUserId: auth.user.userId,
+      sendUpdates: coordinateWithZoho ? "none" : "all",
     });
   }
 
@@ -582,13 +733,38 @@ export async function POST(req: NextRequest) {
     }).catch(() => {});
   }
 
+  let zohoInvite: { attempted: number; sentCount: number; failedCount: number; senderEmail?: string; skippedReason?: string } | null = null;
+  if (sendZohoInviteRequested && zohoMailbox) {
+    zohoInvite = await sendMeetingZohoInvitations({
+      mailboxId: zohoMailbox.mailboxId,
+      fromAddress: zohoMailbox.emailAddress,
+      organizerName: auth.user.name,
+      organizerEmail: auth.user.email,
+      title,
+      startAtIso: startDate.toISOString(),
+      endAtIso: endDate.toISOString(),
+      timezone: String(body.timezone || "Asia/Kolkata"),
+      agenda: String(body.agenda || ""),
+      location: String(body.location || ""),
+      meetLink: effectiveMeetLink,
+      recipients: attendeeEmails,
+    });
+  } else if (sendZohoInviteRequested && attendeeEmails.length > 0) {
+    zohoInvite = {
+      attempted: 0,
+      sentCount: 0,
+      failedCount: 0,
+      skippedReason: "No authorized connected Zoho Mail sender mailbox available for this user.",
+    };
+  }
+
   await logAudit(
     auth.user.userId,
     isMeetNow ? "GOOGLE_MEET_SPACE_CREATED" : "CALENDAR_MEETING_CREATED",
-    { meetingId, title, googleSync: syncRes.status, conversationId },
+    { meetingId, title, googleSync: syncRes.status, conversationId, zohoSent: zohoInvite?.sentCount || 0 },
     { actorName: auth.user.name, module: "calendar", outcome: "SUCCESS" }
   );
-  return NextResponse.json({ meeting: ins?.rows[0], sync: syncRes, connectMessageId }, { status: 201 });
+  return NextResponse.json({ meeting: ins?.rows[0], sync: syncRes, connectMessageId, zohoInvite }, { status: 201 });
 }
 
 export async function PATCH(req: NextRequest) {
@@ -674,6 +850,7 @@ export async function PATCH(req: NextRequest) {
           googleEventId: mtg.google_event_id,
         },
         actorEmail: auth.user.email,
+        actorUserId: mtg.organizer_user_id || auth.user.userId,
       });
       syncStatus = s.status;
       syncErr = s.error || null;
@@ -725,6 +902,7 @@ export async function PATCH(req: NextRequest) {
           googleEventId: mtg.google_event_id,
         },
         actorEmail: auth.user.email,
+        actorUserId: mtg.organizer_user_id || auth.user.userId,
       });
     }
     await query(`UPDATE calendar_meetings SET status = 'cancelled', updated_at = NOW() WHERE id = $1`, [meetingId]);
@@ -766,6 +944,7 @@ export async function PATCH(req: NextRequest) {
         googleEventId: mtg.google_event_id || undefined,
       },
       actorEmail: auth.user.email,
+      actorUserId: mtg.organizer_user_id || auth.user.userId,
     });
     await query(
       `UPDATE calendar_meetings
@@ -793,6 +972,7 @@ export async function PATCH(req: NextRequest) {
       body.accessType === "OPEN" || body.accessType === "RESTRICTED" ? body.accessType : "TRUSTED";
     const ctrlRes = await updateGoogleMeetHostControls({
       actorEmail: auth.user.email,
+      actorUserId: mtg.organizer_user_id || auth.user.userId,
       spaceName,
       accessType,
     });

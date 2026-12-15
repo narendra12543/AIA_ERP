@@ -4,6 +4,8 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from "react"
 import dynamic from "next/dynamic";
 import { AlertTriangle, MessageSquare, Share2 } from "lucide-react";
 import { notify } from "../lib/notify";
+import { WhatsAppIcon } from "../components/ui/whatsapp-icon";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../components/ui/tooltip";
 import Sidebar, { AppView } from "../components/Sidebar";
 import Header from "../components/Header";
 import RecordPresenceBanner from "../components/RecordPresenceBanner";
@@ -862,12 +864,14 @@ export default function Home() {
       let gContactsMsg = "";
       let googleOrganizerStatus = "";
       let googleOrganizerMsg = "";
+      let googleOrganizerMode = "";
       try {
         const sp = new URLSearchParams(window.location.search);
         const mailOauth = sp.get("mail_oauth");
         const mailMsg = sp.get("mail_msg");
         const gcontacts = sp.get("gcontacts");
         const googleOauth = sp.get("google_oauth");
+        const oauthMode = sp.get("mode") || "";
         const oauthMsg = sp.get("msg") || "";
         let shouldCleanUrl = false;
         if (mailOauth && mailMsg) {
@@ -883,6 +887,7 @@ export default function Home() {
         if (googleOauth) {
           googleOrganizerStatus = googleOauth;
           googleOrganizerMsg = oauthMsg;
+          googleOrganizerMode = oauthMode;
           shouldCleanUrl = true;
         }
         if (shouldCleanUrl) {
@@ -936,11 +941,15 @@ export default function Home() {
                     );
                   }
                   if (!data.mustChangePassword && !needsOnb) {
+                    const isPersonalGoogleOauth =
+                      Boolean(googleOrganizerStatus) &&
+                      (googleOrganizerMode === "personal" || !canAccessAdminWorkspace(data.user));
                     const canAdminOauth =
-                      (hadMailOauth || Boolean(googleOrganizerStatus)) && canAccessAdminWorkspace(data.user);
+                      (hadMailOauth || (Boolean(googleOrganizerStatus) && !isPersonalGoogleOauth)) &&
+                      canAccessAdminWorkspace(data.user);
                     const openPersonalIntegrations =
-                      Boolean(gContactsStatus) && canAccessPersonalSettings(data.user);
-                    if (googleOrganizerStatus && canAccessAdminWorkspace(data.user)) {
+                      (Boolean(gContactsStatus) || isPersonalGoogleOauth) && canAccessPersonalSettings(data.user);
+                    if (googleOrganizerStatus && !isPersonalGoogleOauth && canAccessAdminWorkspace(data.user)) {
                       setAdminInitialSection("integrations");
                     }
                     if (openPersonalIntegrations) {
@@ -2958,9 +2967,12 @@ export default function Home() {
                 onDeleteQuotation={(q) => handleDeleteQuotation(q.id)}
                 onSendEmail={(q) => openMailForQuotation(q, "quotation")}
                 onSendWhatsApp={(q) => {
-                  const rawPhone = (q.client_contact || "").replace(/[^0-9]/g, "");
-                  const phone = rawPhone.length === 10 ? `91${rawPhone}` : rawPhone;
-                  window.open(`https://web.whatsapp.com/send?phone=${phone}&text=Quotation%20${encodeURIComponent(q.quotation_no)}`, "_blank");
+                  applyCurrentQuote(q);
+                  setCurrentView("quotation");
+                  void ensureFullQuote(q).then((full) => {
+                    if (full?.id) applyCurrentQuote(full);
+                  });
+                  setQuoteWaDocKind("quote");
                 }}
               />
             </div>
@@ -3441,21 +3453,65 @@ export default function Home() {
                       </>
                     )}
                   {(hasPermission(currentUser, "whatsapp.manual") || hasPermission(currentUser, "quotations.export")) && (
-                    <button
-                      type="button"
-                      title="Free WhatsApp Quick Share (Quote / PI / TI PDF)"
-                      aria-label="Share Quotation via WhatsApp"
-                      data-testid="share-quote-whatsapp-btn"
-                      onClick={() => setQuoteWaDocKind("quote")}
-                      className={`inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-[6px] border text-[12px] font-medium cursor-pointer ${
-                        theme === "dark"
-                          ? "border-[#363636] bg-[#141414] hover:bg-[#1E1E1E] text-[#FFFFFF]"
-                          : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
-                      }`}
-                    >
-                      <MessageSquare className="w-3.5 h-3.5" />
-                      <span>WhatsApp</span>
-                    </button>
+                    <div className="inline-flex flex-wrap items-center gap-1.5">
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <button
+                            type="button"
+                            aria-label="Share Quotation via WhatsApp"
+                            data-testid="share-quote-whatsapp-btn"
+                            onClick={() => setQuoteWaDocKind("quote")}
+                            className={`inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-[6px] border text-[12px] font-medium cursor-pointer ${
+                              theme === "dark"
+                                ? "border-[#363636] bg-[#141414] hover:bg-[#1E1E1E] text-[#FFFFFF]"
+                                : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
+                            }`}
+                          >
+                            <WhatsAppIcon className="w-3.5 h-3.5" />
+                            <span>Quote</span>
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent>Share 2-Page Quotation PDF via WhatsApp (AI Draft + Contact Picker)</TooltipContent>
+                      </Tooltip>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <button
+                            type="button"
+                            aria-label="Share Proforma Invoice via WhatsApp"
+                            data-testid="share-pi-whatsapp-btn"
+                            onClick={() => setQuoteWaDocKind("pi")}
+                            className={`inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-[6px] border text-[12px] font-medium cursor-pointer ${
+                              theme === "dark"
+                                ? "border-[#363636] bg-[#141414] hover:bg-[#1E1E1E] text-[#FFFFFF]"
+                                : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
+                            }`}
+                          >
+                            <WhatsAppIcon className="w-3.5 h-3.5" />
+                            <span>PI</span>
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent>Share Proforma Invoice PDF via WhatsApp</TooltipContent>
+                      </Tooltip>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <button
+                            type="button"
+                            aria-label="Share Tax Invoice via WhatsApp"
+                            data-testid="share-ti-whatsapp-btn"
+                            onClick={() => setQuoteWaDocKind("ti")}
+                            className={`inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-[6px] border text-[12px] font-medium cursor-pointer ${
+                              theme === "dark"
+                                ? "border-[#363636] bg-[#141414] hover:bg-[#1E1E1E] text-[#FFFFFF]"
+                                : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
+                            }`}
+                          >
+                            <WhatsAppIcon className="w-3.5 h-3.5" />
+                            <span>TI</span>
+                          </button>
+                        </TooltipTrigger>
+                        <TooltipContent>Share Tax Invoice PDF via WhatsApp</TooltipContent>
+                      </Tooltip>
+                    </div>
                   )}
                   {featureFlags.managementReporting &&
                     (hasPermission(currentUser, "reports.view") ||
@@ -3531,6 +3587,31 @@ export default function Home() {
                   defaultRecipientName={currentQuote.client_name || ""}
                   defaultPhone={currentQuote.client_contact || ""}
                   companyId={currentQuote.issuing_company_id || "primary"}
+                  contextData={{
+                    docKind: quoteWaDocKind.toUpperCase(),
+                    refNumber:
+                      quoteWaDocKind === "pi"
+                        ? currentQuote.pi_number || currentQuote.quotation_no
+                        : quoteWaDocKind === "ti"
+                        ? currentQuote.tax_invoice_number || currentQuote.quotation_no
+                        : currentQuote.quotation_no,
+                    customerName: currentQuote.client_name || undefined,
+                    productName: currentQuote.product_type || undefined,
+                    deliveryPeriod: currentQuote.delivery_date || undefined,
+                    paymentTerms:
+                      quoteWaDocKind === "pi"
+                        ? currentQuote.pi_payment_terms || currentQuote.payment_terms || undefined
+                        : currentQuote.payment_terms || undefined,
+                    amountLabel: `INR ${Number(currentQuote.total || 0).toLocaleString("en-IN")}`,
+                    revisionNo: currentQuote.revision_index || undefined,
+                    attachmentStatus: `${
+                      quoteWaDocKind === "pi"
+                        ? "Proforma Invoice (1-page PDF)"
+                        : quoteWaDocKind === "ti"
+                        ? "Tax Invoice (1-page PDF)"
+                        : "Quotation (2-page PDF)"
+                    } ready for download/manual attachment`,
+                  }}
                   getElements={() =>
                     quoteWaDocKind === "pi"
                       ? [document.getElementById("export_pi")]

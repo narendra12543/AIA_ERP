@@ -22,6 +22,7 @@ import {
   listUnifiedDirectoryForUser,
   normalizeEmailLower,
   normalizePhoneE164,
+  queryUnifiedDirectoryPage,
   syncUserGoogleContacts,
   writeBackContactToGoogle,
 } from "@/lib/google-contacts";
@@ -212,6 +213,12 @@ export async function GET(req: NextRequest) {
   const view = req.nextUrl.searchParams.get("view") || action;
   const search = req.nextUrl.searchParams.get("q") || "";
   const tab = req.nextUrl.searchParams.get("tab") || "all";
+  const modeParam = req.nextUrl.searchParams.get("mode");
+  const mode = modeParam === "email" || modeParam === "phone" ? modeParam : "both";
+  const pageRaw = req.nextUrl.searchParams.get("page");
+  const pageSizeRaw = req.nextUrl.searchParams.get("pageSize");
+  const page = pageRaw ? Math.max(1, Number(pageRaw) || 1) : undefined;
+  const pageSize = pageSizeRaw ? Math.min(200, Math.max(10, Number(pageSizeRaw) || 50)) : undefined;
   const refreshIfStale = req.nextUrl.searchParams.get("refreshIfStale") === "1";
 
   let oauthCfg: { configured: boolean; redirectUri: string };
@@ -245,10 +252,13 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const contacts = await listUnifiedDirectoryForUser({
+    const dirPage = await queryUnifiedDirectoryPage({
       user: auth.user,
       search,
       tab,
+      mode,
+      page,
+      pageSize,
     });
     return NextResponse.json({
       oauthConfigured: oauthCfg.configured,
@@ -257,7 +267,9 @@ export async function GET(req: NextRequest) {
       redirectUri: oauthCfg.redirectUri,
       connection,
       staleRefreshTriggered,
-      contacts,
+      contacts: dirPage.contacts,
+      pagination: dirPage.pagination,
+      sourceCounts: dirPage.sourceCounts,
     });
   }
 
