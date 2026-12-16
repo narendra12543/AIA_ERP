@@ -17,6 +17,7 @@ import {
   Shield,
   ShieldCheck,
   SlidersHorizontal,
+  Smartphone,
   Sun,
   User as UserIcon,
 } from "lucide-react";
@@ -26,6 +27,7 @@ import {
   canAccessMail,
   getAuthorizedModuleSummary,
   getRecordScopeForModule,
+  hasPermission,
   resolveEffectivePermissions,
   type ScopedModule,
 } from "../lib/permissions";
@@ -35,6 +37,8 @@ import PersonalSecurityPanel from "./PersonalSecurityPanel";
 import StepUpVerificationModal from "./StepUpVerificationModal";
 import GoogleContactsSyncCard from "./GoogleContactsSyncCard";
 import GoogleMeetOrganizerCard from "./GoogleMeetOrganizerCard";
+import MobileApplicationsCenter from "./MobileApplicationsCenter";
+import AdminMobileDeviceManager from "./AdminMobileDeviceManager";
 import {
   loadCallSoundPrefs,
   playCallSound,
@@ -54,6 +58,8 @@ export type PersonalSettingsSection =
   | "profile"
   | "security"
   | "devices"
+  | "mobile_apps"
+  | "mobile_admin"
   | "access"
   | "integrations"
   | "preferences"
@@ -143,6 +149,20 @@ const SECTION_ITEMS: Array<{
     shortLabel: "Devices",
     icon: Laptop,
     description: "Active sessions & registered browser devices",
+  },
+  {
+    id: "mobile_apps",
+    label: "Mobile Applications",
+    shortLabel: "Mobile Apps",
+    icon: Smartphone,
+    description: "Private Android APK, iOS PWA installation & access status",
+  },
+  {
+    id: "mobile_admin",
+    label: "Mobile App & Device Management",
+    shortLabel: "Device Admin",
+    icon: Shield,
+    description: "Approve downloads, manage devices & enforce security policy",
   },
   {
     id: "access",
@@ -429,7 +449,11 @@ export default function PersonalSettingsWorkspace({
             aria-label="Personal Settings Sections"
             className={`${cardBg} rounded-xl p-1.5 flex lg:flex-col gap-1 overflow-x-auto no-scrollbar lg:overflow-visible`}
           >
-            {SECTION_ITEMS.map((sec) => {
+            {SECTION_ITEMS.filter((sec) =>
+              sec.id === "mobile_admin"
+                ? hasPermission(currentUser, "security.manage") || hasPermission(currentUser, "users.manage")
+                : true
+            ).map((sec) => {
               const Icon = sec.icon;
               const active = activeSection === sec.id;
               return (
@@ -866,6 +890,30 @@ export default function PersonalSettingsWorkspace({
               )}
             </div>
           )}
+
+          {/* G. MOBILE APPLICATIONS (PRIVATE AUTHENTICATED APP CENTER) */}
+          {activeSection === "mobile_apps" && (
+            <MobileApplicationsCenter
+              theme={theme}
+              currentUser={currentUser}
+              cardBg={cardBg}
+              subCardBg={subCardBg}
+              mutedCls={mutedCls}
+              pillCls={pillCls}
+            />
+          )}
+
+          {/* H. MOBILE APP & DEVICE MANAGEMENT (AUTHORIZED ADMIN ONLY) */}
+          {activeSection === "mobile_admin" &&
+            (hasPermission(currentUser, "security.manage") || hasPermission(currentUser, "users.manage")) && (
+              <AdminMobileDeviceManager
+                theme={theme}
+                cardBg={cardBg}
+                subCardBg={subCardBg}
+                mutedCls={mutedCls}
+                pillCls={pillCls}
+              />
+            )}
         </section>
       </div>
 

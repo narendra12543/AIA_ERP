@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { query, isProduction } from "./db";
 import { createSecurityAlert, ENABLE_DEVICE_APPROVAL, hashToken, revokeDeviceSessions } from "./auth";
 import { normalizeRole, type CanonicalRole } from "./permissions";
+import { extractMobileClientMeta, getMobileSecurityPolicy, validateClientPolicyBeforeAuth } from "./mobile-platform";
 
 const NINETY_DAYS_MS = 90 * 24 * 60 * 60 * 1000;
 const UNREMEMBERED_HOURS_MS = 24 * 60 * 60 * 1000;
@@ -128,7 +129,32 @@ export async function evaluateTrustedDevice(params: {
   }
 
   const canonicalRole = normalizeRole(params.role);
-  const { browser, os, deviceName } = parseDeviceSummary(params.ua);
+  const mobileMeta = extractMobileClientMeta(params.req);
+  const isNativeMobile = mobileMeta.platform === "android" || mobileMeta.platform === "ios";
+  if (isNativeMobile) {
+    const policyCheck = await validateClientPolicyBeforeAuth(mobileMeta).catch(() => ({ allowed: true } as any));
+    if (policyCheck && !policyCheck.allowed) {
+      return {
+        allowed: false,
+        response: NextResponse.json(
+          { error: policyCheck.error, code: policyCheck.code },
+          { status: policyCheck.status || 403 }
+        ),
+      };
+    }
+  }
+
+  const parsedUa = parseDeviceSummary(params.ua);
+  const browser = isNativeMobile ? `AVEN360 ${mobileMeta.platform === "android" ? "Android" : "iOS"} App` : parsedUa.browser;
+  const os = isNativeMobile
+    ? `${mobileMeta.platform === "android" ? "Android" : "iOS"} ${mobileMeta.osVersion || ""}`.trim()
+    : parsedUa.os;
+  const deviceName =
+    isNativeMobile && (mobileMeta.deviceManufacturer || mobileMeta.deviceModel)
+      ? `${mobileMeta.deviceManufacturer} ${mobileMeta.deviceModel}`.trim()
+      : parsedUa.deviceName;
+
+  const nativeTokenHeader = (params.req.headers.get("x-aven-device-token") || "").trim();
   const scopedToken = params.req.cookies.get(cookieName)?.value || "";
   const legacyToken = params.req.cookies.get("aven_device")?.value || "";
 
@@ -145,25 +171,56 @@ export async function evaluateTrustedDevice(params: {
   }
 
   let matchedToken = "";
-  let matchedSource: "scoped" | "legacy" | null = null;
-  let dev = await findDeviceRow(scopedToken);
+  let matchedSource: "scoped" | "legacy" | "header" | null = null;
+  let dev = nativeTokenHeader ? await findDeviceRow(nativeTokenHeader) : null;
   if (dev) {
-    matchedToken = scopedToken;
-    matchedSource = "scoped";
-  } else if (legacyToken) {
-    dev = await findDeviceRow(legacyToken);
+    matchedToken = nativeTokenHeader;
+    matchedSource = "header";
+  } else {
+    dev = await findDeviceRow(scopedToken);
     if (dev) {
-      matchedToken = legacyToken;
-      matchedSource = "legacy";
+      matchedToken = scopedToken;
+      matchedSource = "scoped";
+    } else if (legacyToken) {
+      dev = await findDeviceRow(legacyToken);
+      if (dev) {
+        matchedToken = legacyToken;
+        matchedSource = "legacy";
+      }
+    }
+  }
+
+  // Fallback match on native install_id only when token wasn't sent yet (still requires Admin Approval if Pending/Revoked/Suspended/Deactivated!)
+  if (!dev && isNativeMobile && mobileMeta.installId) {
+    const instRes = await query(
+      `SELECT id, approval_status, approved_at, first_login_at, expires_at
+       FROM trusted_devices
+       WHERE user_id = $1 AND install_id = $2 AND platform = $3
+       ORDER BY first_login_at DESC
+       LIMIT 1`,
+      [params.userId, mobileMeta.installId, mobileMeta.platform]
+    ).catch(() => null);
+    if (instRes?.rows?.[0]) {
+      dev = instRes.rows[0];
     }
   }
 
   if (dev) {
-    if (["Blocked", "Rejected", "Revoked"].includes(dev.approval_status)) {
+    if (["Blocked", "Rejected", "Revoked", "Deactivated"].includes(dev.approval_status)) {
       return {
         allowed: false,
         response: NextResponse.json(
-          { error: "This device has been revoked or blocked by the Administrator.", code: "DEVICE_BLOCKED" },
+          { error: "This device has been deactivated or revoked by the Administrator.", code: "DEVICE_BLOCKED" },
+          { status: 403 }
+        ),
+      };
+    }
+
+    if (dev.approval_status === "Suspended") {
+      return {
+        allowed: false,
+        response: NextResponse.json(
+          { error: "This device is currently suspended by the Administrator.", code: "DEVICE_SUSPENDED" },
           { status: 403 }
         ),
       };
@@ -248,9 +305,46 @@ export async function evaluateTrustedDevice(params: {
   }
 
   // Genuine new device (or rotated after expired device)
+  // Enforce admin-configurable max_devices_per_user policy (never blocks existing already-registered devices)
+  try {
+    const policy = await getMobileSecurityPolicy();
+    if (policy.max_devices_per_user && policy.max_devices_per_user > 0) {
+      const cntRes = await query(
+        `SELECT COUNT(*)::int AS cnt
+         FROM trusted_devices
+         WHERE user_id = $1
+           AND approval_status IN ('Approved', 'Pending Approval', 'Suspended')
+           AND (expires_at IS NULL OR expires_at > NOW())`,
+        [params.userId]
+      ).catch(() => null);
+      const activeCount = Number(cntRes?.rows?.[0]?.cnt || 0);
+      if (activeCount >= policy.max_devices_per_user) {
+        await createSecurityAlert({
+          severity: "warning",
+          category: "device_limit_exceeded",
+          title: "Maximum Authorized Devices Reached",
+          message: `${params.userEmail} exceeded device limit (${activeCount}/${policy.max_devices_per_user}) from ${deviceName}.`,
+          actorEmail: params.userEmail,
+        });
+        return {
+          allowed: false,
+          response: NextResponse.json(
+            {
+              error: `Device limit reached (${policy.max_devices_per_user}). Ask your Administrator to deactivate an older device or raise your limit in aSettings -> Mobile App & Device Management.`,
+              code: "DEVICE_LIMIT_EXCEEDED",
+            },
+            { status: 403 }
+          ),
+        };
+      }
+    }
+  } catch {}
+
   const newDeviceToken = crypto.randomBytes(32).toString("hex");
   const newDeviceId = "dev_" + crypto.randomBytes(8).toString("hex");
-  const isExemptAdmin = isAdminDeviceApprovalExempt(canonicalRole);
+  // Native mobile installs follow two-layer Admin device approval unless explicitly exempted for testing;
+  // desktop/web browser Admin logins preserve existing exempt behavior.
+  const isExemptAdmin = isNativeMobile ? false : isAdminDeviceApprovalExempt(canonicalRole);
   const devApproval = isExemptAdmin ? "Approved" : "Pending Approval";
   const expiresAtIso = new Date(
     Date.now() + (rememberDevice ? NINETY_DAYS_MS : UNREMEMBERED_HOURS_MS)
@@ -258,8 +352,14 @@ export async function evaluateTrustedDevice(params: {
   const maxAgeSeconds = rememberDevice ? NINETY_DAYS_SECONDS : null;
 
   await query(
-    `INSERT INTO trusted_devices (id, user_id, device_token_hash, device_name, browser, os, ip_approx, approval_status, approved_by, approved_at, expires_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, ${devApproval === "Approved" ? "CURRENT_TIMESTAMP" : "NULL"}, $10)`,
+    `INSERT INTO trusted_devices (
+       id, user_id, device_token_hash, device_name, browser, os, ip_approx,
+       approval_status, approved_by, approved_at, expires_at,
+       platform, device_model, device_manufacturer, os_version, app_version,
+       build_number, install_id, attestation_type, risk_flags
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, ${devApproval === "Approved" ? "CURRENT_TIMESTAMP" : "NULL"}, $10,
+             $11, $12, $13, $14, $15, $16, $17, $18, $19::jsonb)`,
     [
       newDeviceId,
       params.userId,
@@ -271,8 +371,35 @@ export async function evaluateTrustedDevice(params: {
       devApproval,
       devApproval === "Approved" ? params.userEmail : null,
       expiresAtIso,
+      mobileMeta.platform,
+      mobileMeta.deviceModel,
+      mobileMeta.deviceManufacturer,
+      mobileMeta.osVersion,
+      mobileMeta.appVersion,
+      mobileMeta.buildNumber,
+      mobileMeta.installId,
+      mobileMeta.attestationType,
+      JSON.stringify(mobileMeta.riskFlags || {}),
     ]
-  );
+  ).catch(async () => {
+    // Fallback insert if migration 025 columns aren't present on an older test schema
+    await query(
+      `INSERT INTO trusted_devices (id, user_id, device_token_hash, device_name, browser, os, ip_approx, approval_status, approved_by, approved_at, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, ${devApproval === "Approved" ? "CURRENT_TIMESTAMP" : "NULL"}, $10)`,
+      [
+        newDeviceId,
+        params.userId,
+        hashToken(newDeviceToken),
+        deviceName,
+        browser,
+        os,
+        params.ip,
+        devApproval,
+        devApproval === "Approved" ? params.userEmail : null,
+        expiresAtIso,
+      ]
+    );
+  });
 
   if (devApproval === "Pending Approval") {
     await createSecurityAlert({

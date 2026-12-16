@@ -27,6 +27,7 @@ import {
   Share2,
 } from "lucide-react";
 import { User } from "../lib/types";
+import { captureOrPickNativeMedia, isCapacitorNative } from "../lib/native-bridge";
 import { useRegisterModuleRefresh } from "../contexts/SystemRefreshContext";
 import { inr } from "../lib/vba-engine";
 import { useFinancialYear } from "../contexts/FinancialYearContext";
@@ -930,6 +931,34 @@ export default function StaffPortalView({
                   }}
                 />
               </label>
+              {isCapacitorNative() && (
+                <>
+                  <button
+                    type="button"
+                    disabled={uploadingReceipt}
+                    onClick={() => {
+                      void captureOrPickNativeMedia("camera").then((f) => {
+                        if (f) handleReceiptUpload(f);
+                      });
+                    }}
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D4D4D8] dark:border-[#38383D] text-xs font-medium cursor-pointer"
+                  >
+                    Camera Capture
+                  </button>
+                  <button
+                    type="button"
+                    disabled={uploadingReceipt}
+                    onClick={() => {
+                      void captureOrPickNativeMedia("photos").then((f) => {
+                        if (f) handleReceiptUpload(f);
+                      });
+                    }}
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#D4D4D8] dark:border-[#38383D] text-xs font-medium cursor-pointer"
+                  >
+                    Photo Library
+                  </button>
+                </>
+              )}
               {receiptUrl && (
                 <button
                   type="button"

@@ -77,6 +77,15 @@ const ReportExportShareDialog = dynamic(() => import("../components/ReportExport
 const DocShareToConnectModal = dynamic(() => import("../components/DocShareToConnectModal"), { ssr: false });
 const WhatsAppQuickShareModal = dynamic(() => import("../components/WhatsAppQuickShareModal"), { ssr: false });
 const CallOverlayManager = dynamic(() => import("../components/CallOverlayManager"), { ssr: false });
+const MobileSwipeBackHandler = dynamic(() => import("../components/MobileSwipeBackHandler"), { ssr: false });
+const MobileBiometricLock = dynamic(() => import("../components/MobileBiometricLock"), { ssr: false });
+import {
+  bindNativeDeviceAfterLogin,
+  clearSensitiveMobileState,
+  installNativeBlobDownloadInterceptor,
+  isCapacitorNative,
+  registerNativePushNotifications,
+} from "../lib/native-bridge";
 import { peekPendingMeetAction } from "../components/GoogleMeetOnboardingModal";
 import { CompanyInfo, CompanyProfile, PurchaseOrder as POType, Quotation, SpecProfile, User, Vendor } from "../lib/types";
 import type { EnterpriseFeatureFlags } from "../lib/feature-flags";
@@ -1972,10 +1981,42 @@ export default function Home() {
     }
     if (!forcedChange && !needsOnb) {
       loadPersistentData(token, user, nextDefaultView);
+      installNativeBlobDownloadInterceptor();
+      void bindNativeDeviceAfterLogin(token);
+      void registerNativePushNotifications(token);
     }
   }
 
+  const [biometricLocked, setBiometricLocked] = useState(false);
+
+  useEffect(() => {
+    if (!currentUser || mustChangePassword || onboardingRequired || !isCapacitorNative()) return;
+    let lastBackgroundAt = 0;
+    let removeListener: (() => void) | null = null;
+    void import("@capacitor/app").then(({ App }) => {
+      const h = App.addListener("appStateChange", ({ isActive }) => {
+        if (!isActive) {
+          lastBackgroundAt = Date.now();
+        } else if (lastBackgroundAt > 0 && Date.now() - lastBackgroundAt > 15000) {
+          setBiometricLocked(true);
+        }
+      });
+      removeListener = () => {
+        void h.then((l) => l.remove()).catch(() => {});
+      };
+    }).catch(() => {});
+    return () => removeListener?.();
+  }, [currentUser, mustChangePassword, onboardingRequired]);
+
   async function handleLogout(reason?: string) {
+    let tabTok = "";
+    if (typeof window !== "undefined") {
+      try {
+        tabTok = JSON.parse(sessionStorage.getItem("aven_tab_session") || "{}")?.token || "";
+      } catch {}
+    }
+    void clearSensitiveMobileState(tabTok);
+    setBiometricLocked(false);
     const isExpiredAuto = typeof reason === "string" && reason.toLowerCase().includes("expired");
     recoverySchedulerRef.current?.setEnabled(false);
     if (!isExpiredAuto && currentUser) {
@@ -3726,6 +3767,60 @@ export default function Home() {
             onWorkspaceFilterChange={(val) => setSearchTerm(val)}
           />
         </main>
+        <MobileSwipeBackHandler
+          enabled={Boolean(currentUser && !biometricLocked)}
+          canGoBack={
+            mobileMenuOpen ||
+            isGlobalSearchOpen ||
+            isUserModalOpen ||
+            isVendorModalOpen ||
+            isChangePasswordOpen ||
+            isAuditLogsOpen ||
+            quoteReportDialogOpen ||
+            Boolean(quoteShareDocKind) ||
+            Boolean(quoteWaDocKind) ||
+            effectiveView !== defaultAuthorizedView
+          }
+          theme={theme}
+          onNavigateBack={() => {
+            if (isGlobalSearchOpen) { setIsGlobalSearchOpen(false); return; }
+            if (mobileMenuOpen) { setMobileMenuOpen(false); return; }
+            if (isUserModalOpen) { setIsUserModalOpen(false); return; }
+            if (isVendorModalOpen) { setIsVendorModalOpen(false); return; }
+            if (isChangePasswordOpen) { setIsChangePasswordOpen(false); return; }
+            if (isAuditLogsOpen) { setIsAuditLogsOpen(false); return; }
+            if (quoteReportDialogOpen) { setQuoteReportDialogOpen(false); return; }
+            if (quoteShareDocKind) { setQuoteShareDocKind(null); return; }
+            if (quoteWaDocKind) { setQuoteWaDocKind(null); return; }
+            const activeDialog = document.querySelector('[role="dialog"][aria-modal="true"]');
+            if (activeDialog) {
+              document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+              return;
+            }
+            if (effectiveView === "quotation" && quoteDirtyRef.current) {
+              if (typeof window !== "undefined" && !window.confirm("You have unsaved changes in this quotation. Leave without saving?")) {
+                return;
+              }
+              quoteDirtyRef.current = false;
+            }
+            setQuoteViewOnly(false);
+            if (navHistory.length > 0) {
+              const prev = navHistory[navHistory.length - 1];
+              setNavHistory((h) => h.slice(0, -1));
+              setCurrentView(canAccessErpView(currentUser, prev) ? prev : defaultAuthorizedView);
+            } else if (effectiveView !== defaultAuthorizedView) {
+              setCurrentView(defaultAuthorizedView);
+            }
+          }}
+        />
+        <MobileBiometricLock
+          isOpen={biometricLocked && Boolean(currentUser)}
+          theme={theme}
+          userName={currentUser?.name}
+          userEmail={currentUser?.email}
+          onUnlocked={() => setBiometricLocked(false)}
+          onSignOut={() => void handleLogout("Locked session signed out.")}
+        />
         <CallOverlayManager
           currentUserId={currentUser?.id}
           theme={theme}

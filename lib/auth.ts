@@ -568,7 +568,9 @@ export async function verifySession(token: string): Promise<SessionData | null> 
       if (
         row.device_id &&
         (!row.device_approval_status ||
-          ["Blocked", "Rejected", "Revoked", "Pending Approval"].includes(String(row.device_approval_status)))
+          ["Blocked", "Rejected", "Revoked", "Suspended", "Deactivated", "Pending Approval"].includes(
+            String(row.device_approval_status)
+          ))
       ) {
         if (row.device_approval_status !== undefined) {
           await revokeSession(token);
@@ -694,6 +696,10 @@ export async function revokeDeviceSessions(deviceId: string): Promise<void> {
   }
   try {
     await query(`DELETE FROM sessions WHERE device_id = $1`, [deviceId]);
+    await query(
+      `UPDATE mobile_push_tokens SET is_active = false, revoked_at = CURRENT_TIMESTAMP WHERE device_id = $1 AND is_active = true`,
+      [deviceId]
+    ).catch(() => {});
   } catch {}
 }
 

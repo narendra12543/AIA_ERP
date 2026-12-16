@@ -71,6 +71,8 @@ import {
 } from "lucide-react";
 import type { User } from "../lib/types";
 import { hasPermission } from "../lib/permissions";
+import { captureOrPickNativeMedia, isCapacitorNative } from "../lib/native-bridge";
+import { Camera } from "lucide-react";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { unlockCallAudio } from "../lib/call-sounds";
 import GoogleMeetOnboardingModal, {
@@ -3191,6 +3193,22 @@ export default function ConnectWorkspace({
                             }}
                           />
                         </label>
+                        {isCapacitorNative() && (
+                          <button
+                            type="button"
+                            disabled={uploadingFile}
+                            onClick={() => {
+                              void captureOrPickNativeMedia("camera").then((f) => {
+                                if (f) void handleUploadAttachment(f);
+                              });
+                            }}
+                            className={`w-8 h-8 sm:min-w-[36px] sm:min-h-[36px] md:w-8 md:h-8 rounded-[9px] border inline-flex items-center justify-center cursor-pointer shrink-0 ${subCls}`}
+                            title="Capture photo with camera"
+                            aria-label="Capture photo with camera"
+                          >
+                            <Camera className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={(e) => {

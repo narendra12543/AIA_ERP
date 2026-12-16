@@ -20,6 +20,11 @@ import {
   X,
 } from "lucide-react";
 import { notify } from "../lib/notify";
+import {
+  pickMultipleNativeContacts,
+  pickNativeContact,
+  type NativeContactCandidate,
+} from "../lib/native-bridge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 export interface PickedUnifiedContact {
@@ -107,6 +112,10 @@ export default function UnifiedContactPickerModal({
   const [syncedTotalCount, setSyncedTotalCount] = useState<number>(0);
   const [selectedMap, setSelectedMap] = useState<Record<string, PickedUnifiedContact>>({});
   const [showAddManual, setShowAddManual] = useState(false);
+  const [phoneImportCandidates, setPhoneImportCandidates] = useState<NativeContactCandidate[] | null>(null);
+  const [phoneImportSelected, setPhoneImportSelected] = useState<Record<string, boolean>>({});
+  const [phoneImportFilter, setPhoneImportFilter] = useState("");
+  const [importingPhoneBatch, setImportingPhoneBatch] = useState(false);
   const [manualForm, setManualForm] = useState({
     displayName: "",
     organization: "",
@@ -483,6 +492,87 @@ export default function UnifiedContactPickerModal({
               <TooltipTrigger asChild>
                 <button
                   type="button"
+                  aria-label="Import Single Phone Contact"
+                  data-testid="import-phone-contact-btn"
+                  onClick={() => {
+                    void pickNativeContact().then((picked) => {
+                      if (picked.cancelled) return;
+                      setManualForm({
+                        displayName: picked.name || "",
+                        organization: "",
+                        phone: picked.phone || "",
+                        email: picked.email || "",
+                      });
+                      setShowAddManual(true);
+                      notify.info("Contact pre-filled from device picker — review and save.");
+                    });
+                  }}
+                  className="h-9 w-9 sm:h-8 sm:w-8 rounded-[8px] border border-black/15 dark:border-white/15 flex items-center justify-center cursor-pointer"
+                >
+                  <ContactRound className="w-4 h-4" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>Pick Single Device Contact</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="Select Multiple Phone Contacts"
+                  data-testid="import-multi-phone-contacts-btn"
+                  onClick={() => {
+                    void pickMultipleNativeContacts().then(async (res) => {
+                      if (res.permissionDenied) {
+                        notify.warning("Contacts permission is required only to choose contacts for import.");
+                        return;
+                      }
+                      if (res.cancelled || !res.contacts || res.contacts.length === 0) {
+                        notify.info("No phone contacts selected or supported on this browser.");
+                        return;
+                      }
+                      if (res.nativeMultiUi) {
+                        setImportingPhoneBatch(true);
+                        try {
+                          const r = await fetch("/api/integrations/google/contacts", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              action: "save_manual_contacts_batch",
+                              contacts: res.contacts.map((c) => ({
+                                displayName: c.name,
+                                phone: c.phone,
+                                email: c.email,
+                              })),
+                            }),
+                          });
+                          const j = await r.json().catch(() => ({}));
+                          if (r.ok) {
+                            notify.success(`Imported ${j.importedCount || 0} selected contact(s).`);
+                            await loadDirectory();
+                          } else {
+                            notify.error(j.error || "Failed to import selected contacts.");
+                          }
+                        } finally {
+                          setImportingPhoneBatch(false);
+                        }
+                        return;
+                      }
+                      setPhoneImportCandidates(res.contacts);
+                      setPhoneImportSelected({});
+                      setPhoneImportFilter("");
+                    });
+                  }}
+                  className="h-9 w-9 sm:h-8 sm:w-8 rounded-[8px] border border-black/15 dark:border-white/15 flex items-center justify-center cursor-pointer"
+                >
+                  <UsersRound className="w-4 h-4" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>Select Multiple Phone Contacts</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
                   aria-label="Add Manual Contact"
                   onClick={() => setShowAddManual((v) => !v)}
                   className="h-9 w-9 sm:h-8 sm:w-8 rounded-[8px] border border-black/15 dark:border-white/15 flex items-center justify-center cursor-pointer"
@@ -507,6 +597,96 @@ export default function UnifiedContactPickerModal({
             </Tooltip>
           </div>
         </div>
+
+        {/* Multi-Contact Selective Review Drawer (never auto-uploads whole phonebook) */}
+        {phoneImportCandidates && (
+          <div className="p-3 border-b border-black/10 dark:border-white/10 bg-black/[0.025] dark:bg-white/[0.03] space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold">
+                Select Phone Contacts to Import ({Object.values(phoneImportSelected).filter(Boolean).length} selected)
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  placeholder="Filter phone list..."
+                  value={phoneImportFilter}
+                  onChange={(e) => setPhoneImportFilter(e.target.value)}
+                  className={`${inputCls} !h-7 w-40`}
+                />
+                <button
+                  type="button"
+                  disabled={importingPhoneBatch}
+                  onClick={async () => {
+                    const chosen = phoneImportCandidates.filter((c) => phoneImportSelected[c.id]);
+                    if (chosen.length === 0) {
+                      notify.warning("Select at least one contact checkbox first.");
+                      return;
+                    }
+                    setImportingPhoneBatch(true);
+                    try {
+                      const r = await fetch("/api/integrations/google/contacts", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          action: "save_manual_contacts_batch",
+                          contacts: chosen.map((c) => ({
+                            displayName: c.name,
+                            phone: c.phone,
+                            email: c.email,
+                          })),
+                        }),
+                      });
+                      const j = await r.json().catch(() => ({}));
+                      if (r.ok) {
+                        notify.success(`Imported ${j.importedCount || 0} selected contact(s).`);
+                        setPhoneImportCandidates(null);
+                        setPhoneImportSelected({});
+                        await loadDirectory();
+                      } else {
+                        notify.error(j.error || "Import failed.");
+                      }
+                    } finally {
+                      setImportingPhoneBatch(false);
+                    }
+                  }}
+                  className={`h-7 px-2.5 rounded-[7px] text-[11px] font-medium cursor-pointer ${isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"}`}
+                >
+                  {importingPhoneBatch ? "Importing..." : "Import Selected"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPhoneImportCandidates(null)}
+                  className="h-7 px-2 rounded-[7px] border border-black/15 dark:border-white/15 text-[11px] cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+            <div className="max-h-40 overflow-y-auto divide-y divide-black/10 dark:divide-white/10 rounded-lg border border-black/10 dark:border-white/10">
+              {phoneImportCandidates
+                .filter((c) => {
+                  const q = phoneImportFilter.trim().toLowerCase();
+                  if (!q) return true;
+                  return `${c.name} ${c.phone} ${c.email}`.toLowerCase().includes(q);
+                })
+                .map((c) => {
+                  const checked = Boolean(phoneImportSelected[c.id]);
+                  return (
+                    <label key={c.id} className="flex items-center gap-2 px-2.5 py-1.5 text-xs cursor-pointer hover:bg-black/5 dark:hover:bg-white/5">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => setPhoneImportSelected((prev) => ({ ...prev, [c.id]: !prev[c.id] }))}
+                      />
+                      <span className="font-medium truncate">{c.name}</span>
+                      <span className="text-[11px] opacity-65 ml-auto truncate">
+                        {[c.phone, c.email].filter(Boolean).join(" · ")}
+                      </span>
+                    </label>
+                  );
+                })}
+            </div>
+          </div>
+        )}
 
         {/* Manual Quick-Add Drawer */}
         {showAddManual && (

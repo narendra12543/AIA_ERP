@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { notify } from "../lib/notify";
+import { openExternalSecureUrl, isCapacitorNative } from "../lib/native-bridge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 export interface PendingMeetAction {
@@ -125,6 +126,11 @@ export default function GoogleMeetOnboardingModal({
       const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.authUrl) {
         setLocalError(json.error || "Unable to start Google authorization right now.");
+        setConnecting(false);
+        return;
+      }
+      if (isCapacitorNative()) {
+        await openExternalSecureUrl(json.authUrl);
         setConnecting(false);
         return;
       }

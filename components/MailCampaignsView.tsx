@@ -754,6 +754,10 @@ export default function MailCampaignsView({
         }
         rows = lines.map(parseCsvLine);
       } else if (nameLower.endsWith(".xlsx")) {
+        if (file.size > 10 * 1024 * 1024) {
+          notify.error("Excel file exceeds the 10 MB browser import safety limit.");
+          return;
+        }
         const ExcelJS = (await import("exceljs")).default;
         const wb = new ExcelJS.Workbook();
         await wb.xlsx.load(await file.arrayBuffer());

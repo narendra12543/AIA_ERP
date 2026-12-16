@@ -48,3 +48,20 @@ test-artifacts/
 
 .vercel
 .env*
+
+
+# Mobile native build outputs, private release artifacts & signing keys (NEVER COMMIT)
+android/.gradle/
+android/app/build/
+android/build/
+android/capacitor-cordova-android-plugins/build/
+android/app/google-services.json
+ios/App/Pods/
+ios/App/build/
+*.apk
+*.aab
+*.ipa
+*.jks
+*.keystore
+keystore.properties
+storage/mobile-releases/

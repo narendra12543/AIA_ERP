@@ -530,6 +530,84 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ success: true, contact: res?.rows[0] });
   }
 
+  if (action === "save_manual_contacts_batch") {
+    const rawList = Array.isArray(body.contacts) ? body.contacts.slice(0, 100) : [];
+    if (rawList.length === 0) {
+      return NextResponse.json({ error: "Select at least one valid contact to import." }, { status: 400 });
+    }
+    const isPrivate = body.isPrivate === false && canShare ? false : true;
+    const imported: any[] = [];
+    let skipped = 0;
+
+    for (const item of rawList) {
+      const displayName = String(item?.displayName || item?.name || "").trim().slice(0, 160);
+      const phoneRaw = String(item?.phone || "").trim();
+      const phoneE164 = normalizePhoneE164(phoneRaw);
+      const email = normalizeEmailLower(item?.email || "");
+      if (!displayName || (!phoneE164 && !email)) {
+        skipped += 1;
+        continue;
+      }
+
+      const dup = await query(
+        `SELECT id FROM unified_contacts
+         WHERE owner_user_id = $1
+           AND is_deleted_remote = false
+           AND (
+             ($2 <> '' AND primary_phone_e164 = $2)
+             OR ($3 <> '' AND LOWER(primary_email) = $3)
+           )
+         LIMIT 1`,
+        [auth.user.userId, phoneE164 || "", email || ""]
+      ).catch(() => null);
+      if (dup?.rows?.[0]?.id) {
+        skipped += 1;
+        continue;
+      }
+
+      const id = `uc_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+      const phones = phoneE164 ? [{ value: phoneRaw || phoneE164, e164: phoneE164, type: "mobile" }] : [];
+      const emails = email ? [{ value: email, type: "work" }] : [];
+      const ins = await query(
+        `INSERT INTO unified_contacts (
+           id, workspace_id, owner_user_id, source, display_name, organization, job_title,
+           emails, phones, primary_phone_e164, primary_email,
+           is_private, is_favourite, marketing_opt_in, notes, updated_at
+         ) VALUES ($1,$2,$3,'manual',$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$11,false,false,$12,CURRENT_TIMESTAMP)
+         RETURNING id, display_name, primary_phone_e164, primary_email`,
+        [
+          id,
+          DEFAULT_WORKSPACE_ID,
+          auth.user.userId,
+          displayName,
+          String(item?.organization || "").trim().slice(0, 140),
+          String(item?.jobTitle || "").trim().slice(0, 120),
+          JSON.stringify(emails),
+          JSON.stringify(phones),
+          phoneE164,
+          email,
+          isPrivate,
+          "Selected & imported from device contacts",
+        ]
+      ).catch(() => null);
+      if (ins?.rows?.[0]) imported.push(ins.rows[0]);
+      else skipped += 1;
+    }
+
+    await logAudit(
+      auth.user.email,
+      "DEVICE_CONTACTS_SELECTED_IMPORT",
+      { importedCount: imported.length, skipped },
+      { actorName: auth.user.name, module: "contacts" }
+    );
+    return NextResponse.json({
+      success: true,
+      importedCount: imported.length,
+      skipped,
+      contacts: imported,
+    });
+  }
+
   if (action === "toggle_favourite" || action === "mark_recent") {
     const id = String(body.id || "").trim();
     if (!id) return NextResponse.json({ error: "Contact id required." }, { status: 400 });

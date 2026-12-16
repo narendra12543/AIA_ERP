@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { query } from "./db";
+import { sendFcmPushToUser } from "./fcm-push";
 import { DEFAULT_WORKSPACE_ID } from "./workspace";
 
 export type NotificationCategory =
@@ -87,6 +88,17 @@ export async function createCentralNotification(params: {
         params.createdByUserId || null,
       ]
     );
+    if (params.targetUserId) {
+      void sendFcmPushToUser({
+        userId: params.targetUserId,
+        title: params.title,
+        module: params.module,
+        category,
+        linkView: params.linkView || undefined,
+        linkRef: params.linkRef || undefined,
+        recordRef: params.recordRef || undefined,
+      }).catch(() => {});
+    }
     return id;
   } catch {
     // Fallback for schemas before migration 016
@@ -104,6 +116,17 @@ export async function createCentralNotification(params: {
           params.recordRef || null,
         ]
       );
+      if (params.targetUserId) {
+        void sendFcmPushToUser({
+          userId: params.targetUserId,
+          title: params.title,
+          module: params.module,
+          category,
+          linkView: params.linkView || undefined,
+          linkRef: params.linkRef || undefined,
+          recordRef: params.recordRef || undefined,
+        }).catch(() => {});
+      }
       return id;
     } catch {
       return null;

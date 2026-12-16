@@ -14,6 +14,7 @@ import {
   Video,
 } from "lucide-react";
 import { notify } from "../lib/notify";
+import { isCapacitorNative, openExternalSecureUrl } from "../lib/native-bridge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 interface EmployeeGoogleStatusPayload {
@@ -138,6 +139,11 @@ export default function GoogleMeetOrganizerCard({
       const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.authUrl) {
         notify.error(json.error || "Unable to start Google Calendar & Meet authorization.");
+        setBusyAction("");
+        return;
+      }
+      if (isCapacitorNative()) {
+        await openExternalSecureUrl(json.authUrl);
         setBusyAction("");
         return;
       }
