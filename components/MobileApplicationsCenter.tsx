@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
+  Bell,
   Check,
   CheckCircle2,
   Clock,
@@ -19,6 +20,11 @@ import {
 } from "lucide-react";
 import { notify } from "../lib/notify";
 import { AvenGrowthEmblem } from "./SidebarGroupedNav";
+import {
+  detectWebPushEnvironment,
+  registerFirebaseWebPushToken,
+  type WebPushSupportState,
+} from "../lib/firebase-web";
 import type { User } from "../lib/types";
 
 interface MobileApplicationsCenterProps {
@@ -68,6 +74,12 @@ export default function MobileApplicationsCenter({
   const [copiedSha, setCopiedSha] = useState<string | null>(null);
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
   const [showIosGuide, setShowIosGuide] = useState(false);
+  const [pushEnv, setPushEnv] = useState<WebPushSupportState | null>(null);
+  const [enablingPush, setEnablingPush] = useState(false);
+
+  useEffect(() => {
+    void detectWebPushEnvironment().then(setPushEnv).catch(() => {});
+  }, []);
 
   const loadCenter = useCallback(async () => {
     setLoading(true);
@@ -405,7 +417,49 @@ export default function MobileApplicationsCenter({
               <ExternalLink className="w-3.5 h-3.5" />
               {deferredPrompt ? "Install App Now" : showIosGuide ? "Hide iPhone Setup Steps" : "iPhone / iPad PWA Install Guide"}
             </button>
+            {pushEnv && pushEnv.reasonCode !== "NATIVE_SHELL" && (
+              <button
+                type="button"
+                data-testid="mobile-enable-web-push-btn"
+                disabled={enablingPush || !pushEnv.supported || pushEnv.reasonCode === "PERMISSION_DENIED"}
+                onClick={async () => {
+                  setEnablingPush(true);
+                  try {
+                    const headers = getTabAuthHeaders();
+                    const res = await registerFirebaseWebPushToken({
+                      tabToken: headers["x-tab-session"],
+                      interactive: true,
+                    });
+                    setPushEnv(await detectWebPushEnvironment());
+                    if (res.subscribed) {
+                      notify.success("Push alerts enabled for this device.");
+                    } else {
+                      notify.warning(res.reason || "Could not enable push alerts.");
+                    }
+                  } finally {
+                    setEnablingPush(false);
+                  }
+                }}
+                className="h-[34px] px-3.5 rounded-[7px] border border-[#DADADA] dark:border-[#363636] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 disabled:opacity-50"
+              >
+                <Bell className="w-3.5 h-3.5" />
+                {enablingPush
+                  ? "Enabling…"
+                  : pushEnv.permission === "granted"
+                  ? "Refresh Push Alerts"
+                  : pushEnv.reasonCode === "IOS_ADD_TO_HOME_SCREEN_REQUIRED"
+                  ? "Add to Home Screen for Push"
+                  : pushEnv.reasonCode === "PERMISSION_DENIED"
+                  ? "Push Blocked in Browser"
+                  : "Enable Push Alerts"}
+              </button>
+            )}
           </div>
+          {pushEnv && pushEnv.reasonCode !== "NATIVE_SHELL" && pushEnv.message && (
+            <p className={`text-[10.5px] ${mutedCls}`} data-testid="mobile-web-push-status">
+              {pushEnv.message}
+            </p>
+          )}
         </div>
       </div>
 

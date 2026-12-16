@@ -97,6 +97,7 @@ export async function createCentralNotification(params: {
         linkView: params.linkView || undefined,
         linkRef: params.linkRef || undefined,
         recordRef: params.recordRef || undefined,
+        notifId: id,
       }).catch(() => {});
     }
     return id;
@@ -125,6 +126,7 @@ export async function createCentralNotification(params: {
           linkView: params.linkView || undefined,
           linkRef: params.linkRef || undefined,
           recordRef: params.recordRef || undefined,
+          notifId: id,
         }).catch(() => {});
       }
       return id;

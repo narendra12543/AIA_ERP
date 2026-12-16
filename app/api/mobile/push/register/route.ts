@@ -22,8 +22,14 @@ export async function POST(req: NextRequest) {
   const rawToken = String(body.token || "").trim();
   const platform = String(body.platform || "android_fcm").toLowerCase();
 
-  if (!rawToken || rawToken.length < 16 || rawToken.length > 4096) {
-    return NextResponse.json({ error: "Valid push registration token required." }, { status: 400 });
+  if (rawToken.startsWith("{") || rawToken.includes("\"endpoint\"")) {
+    return NextResponse.json(
+      { error: "Expected a Firebase Cloud Messaging registration token, not a raw PushSubscription JSON object." },
+      { status: 400 }
+    );
+  }
+  if (!/^[A-Za-z0-9:_-]{20,4096}$/.test(rawToken)) {
+    return NextResponse.json({ error: "Valid FCM registration token required." }, { status: 400 });
   }
   if (!["android_fcm", "ios_apns", "web_push"].includes(platform)) {
     return NextResponse.json({ error: "Unsupported push platform." }, { status: 400 });
@@ -40,6 +46,14 @@ export async function POST(req: NextRequest) {
   const id = `mpt_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
   const tokenHash = hashToken(rawToken);
   const tokenEnc = encryptSecret(rawToken);
+
+  // Deactivate older rotated tokens for the exact same device + platform to prevent duplicate push delivery
+  await query(
+    `UPDATE mobile_push_tokens
+     SET is_active = false, revoked_at = CURRENT_TIMESTAMP
+     WHERE device_id = $1 AND platform = $2 AND token_hash <> $3 AND is_active = true`,
+    [auth.user.deviceId, platform, tokenHash]
+  ).catch(() => {});
 
   await query(
     `INSERT INTO mobile_push_tokens (

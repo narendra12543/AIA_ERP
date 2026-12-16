@@ -16,6 +16,20 @@ interface StepUpVerificationModalProps {
   onCancel: () => void;
 }
 
+function getTabAuthHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra || {}) };
+  if (typeof window !== "undefined") {
+    try {
+      const raw = sessionStorage.getItem("aven_tab_session");
+      if (raw) {
+        const tok = JSON.parse(raw)?.token;
+        if (tok) headers["x-tab-session"] = tok;
+      }
+    } catch {}
+  }
+  return headers;
+}
+
 export default function StepUpVerificationModal({
   open,
   theme = "light",
@@ -28,6 +42,9 @@ export default function StepUpVerificationModal({
   onCancel,
 }: StepUpVerificationModalProps) {
   const isDark = theme === "dark";
+  const [resolvedHasPasskey, setResolvedHasPasskey] = useState(hasVerifiedPasskey);
+  const [resolvedMfaEnabled, setResolvedMfaEnabled] = useState(mfaEnabled);
+  const [checkingSecurity, setCheckingSecurity] = useState(false);
   const [method, setMethod] = useState<"passkey" | "password">(hasVerifiedPasskey ? "passkey" : "password");
   const [currentPassword, setCurrentPassword] = useState("");
   const [totpCode, setTotpCode] = useState("");
@@ -35,10 +52,47 @@ export default function StepUpVerificationModal({
   const [error, setError] = useState("");
 
   useEffect(() => {
-    if (open) {
-      setMethod(hasVerifiedPasskey ? "passkey" : "password");
-      setError("");
-    }
+    setResolvedHasPasskey(hasVerifiedPasskey);
+  }, [hasVerifiedPasskey]);
+
+  useEffect(() => {
+    setResolvedMfaEnabled(mfaEnabled);
+  }, [mfaEnabled]);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setError("");
+    setCurrentPassword("");
+    setTotpCode("");
+    setMethod(hasVerifiedPasskey ? "passkey" : "password");
+    setCheckingSecurity(true);
+
+    void fetch("/api/auth/passkey/credentials", {
+      cache: "no-store",
+      headers: getTabAuthHeaders(),
+    })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        if (!active || !data) return;
+        const serverMfa = Boolean(data?.readiness?.mfaEnabled);
+        const creds = Array.isArray(data?.credentials) ? data.credentials : [];
+        const serverPasskey = creds.some((c: any) => !c.revoked_at && Boolean(c.verified_at));
+        setResolvedMfaEnabled(serverMfa);
+        setResolvedHasPasskey(serverPasskey);
+        if (serverPasskey && !hasVerifiedPasskey) {
+          setMethod("passkey");
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setCheckingSecurity(false);
+      });
+
+    return () => {
+      active = false;
+    };
   }, [open, hasVerifiedPasskey]);
 
   if (!open) return null;
@@ -50,7 +104,7 @@ export default function StepUpVerificationModal({
     try {
       const optRes = await fetch("/api/auth/passkey/step-up/options", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getTabAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ purpose }),
       });
       const optData = await optRes.json().catch(() => ({}));
@@ -64,7 +118,7 @@ export default function StepUpVerificationModal({
       const assertion = await startAuthentication({ optionsJSON: optData.options });
       const verRes = await fetch("/api/auth/passkey/step-up/verify", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getTabAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           method: "passkey",
           purpose,
@@ -98,21 +152,29 @@ export default function StepUpVerificationModal({
       setError("Current password is required.");
       return;
     }
+    const cleanTotp = totpCode.replace(/\D/g, "").slice(0, 6);
+    if (resolvedMfaEnabled && cleanTotp.length !== 6) {
+      setError("Valid 6-digit authenticator code required.");
+      return;
+    }
     setLoading(true);
     try {
       const res = await fetch("/api/auth/passkey/step-up/verify", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getTabAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           method: "password",
           purpose,
           currentPassword,
-          totpCode: totpCode.trim(),
+          totpCode: cleanTotp,
         }),
       });
       const data = await res.json().catch(() => ({}));
       setLoading(false);
       if (!res.ok || !data?.success) {
+        if (data?.code === "MFA_CODE_REQUIRED") {
+          setResolvedMfaEnabled(true);
+        }
         setError(data?.error || "Password verification failed.");
         return;
       }
@@ -162,7 +224,7 @@ export default function StepUpVerificationModal({
           </button>
         </div>
 
-        {hasVerifiedPasskey && (
+        {resolvedHasPasskey && (
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
@@ -233,6 +295,7 @@ export default function StepUpVerificationModal({
               <input
                 type="password"
                 autoComplete="current-password"
+                data-testid="stepup-password-input"
                 value={currentPassword}
                 onChange={(e) => setCurrentPassword(e.target.value)}
                 placeholder="Enter your password"
@@ -242,14 +305,17 @@ export default function StepUpVerificationModal({
               />
             </div>
 
-            {mfaEnabled && (
+            {resolvedMfaEnabled && (
               <div>
                 <label className="block text-xs font-medium mb-1">Authenticator Code (6 digits)</label>
                 <input
                   type="text"
                   inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  data-testid="stepup-totp-input"
                   value={totpCode}
-                  onChange={(e) => setTotpCode(e.target.value)}
+                  onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
                   placeholder="000000"
                   required
                   className={`w-full rounded-lg px-3 py-2 text-sm font-mono border outline-none ${inputCls}`}
@@ -267,11 +333,12 @@ export default function StepUpVerificationModal({
               </button>
               <button
                 type="submit"
-                disabled={loading}
+                disabled={loading || checkingSecurity}
+                data-testid="stepup-submit-btn"
                 className={`px-4 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${primaryBtnCls}`}
               >
                 {loading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>{loading ? "Verifying…" : "Confirm Identity"}</span>
+                <span>{loading ? "Verifying…" : checkingSecurity ? "Checking MFA…" : "Confirm Identity"}</span>
               </button>
             </div>
           </form>

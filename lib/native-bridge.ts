@@ -403,77 +403,37 @@ export async function registerNativePushNotifications(tabToken?: string): Promis
   } catch {}
 }
 
-function urlBase64ToUint8Array(base64String: string): Uint8Array {
-  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
-  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
-  const rawData = atob(base64);
-  const outputArray = new Uint8Array(rawData.length);
-  for (let i = 0; i < rawData.length; ++i) {
-    outputArray[i] = rawData.charCodeAt(i);
-  }
-  return outputArray;
-}
-
 export async function registerWebPushNotifications(tabToken?: string): Promise<{
   supported: boolean;
   configured: boolean;
   subscribed: boolean;
   reason?: string;
 }> {
-  if (typeof window === "undefined" || isCapacitorNative()) {
-    return { supported: false, configured: false, subscribed: false, reason: "Native shell uses FCM/APNs directly." };
-  }
-  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
-    return { supported: false, configured: false, subscribed: false, reason: "Web Push unsupported (on iPhone/iPad, install to Home Screen on iOS 16.4+ first)." };
-  }
-  const vapidPublicKey = String(
-    process.env.NEXT_PUBLIC_FIREBASE_VAPID_KEY || process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY || ""
-  ).trim();
-  if (!vapidPublicKey) {
-    return { supported: true, configured: false, subscribed: false, reason: "NEXT_PUBLIC_FIREBASE_VAPID_KEY / NEXT_PUBLIC_VAPID_PUBLIC_KEY not configured." };
-  }
-  try {
-    const perm = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
-    if (perm !== "granted") {
-      return { supported: true, configured: true, subscribed: false, reason: "Notification permission denied by browser." };
-    }
-    const reg = await navigator.serviceWorker.ready;
-    const sub =
-      (await reg.pushManager.getSubscription()) ||
-      (await reg.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(vapidPublicKey) as unknown as BufferSource,
-      }));
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-      ...(await getNativeDeviceHeaders()),
-    };
-    if (tabToken) headers["x-tab-session"] = tabToken;
-    const res = await fetch("/api/mobile/push/register", {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        token: JSON.stringify(sub),
-        platform: "web_push",
-      }),
-    });
-    return { supported: true, configured: true, subscribed: res.ok };
-  } catch (err: any) {
-    return { supported: true, configured: true, subscribed: false, reason: err?.message || "Subscription failed" };
-  }
+  const { registerFirebaseWebPushToken } = await import("./firebase-web");
+  const res = await registerFirebaseWebPushToken({ tabToken, interactive: true });
+  return {
+    supported: res.supported,
+    configured: true,
+    subscribed: res.subscribed,
+    reason: res.reason,
+  };
 }
 
 export async function clearSensitiveMobileState(tabToken?: string): Promise<void> {
   if (typeof navigator !== "undefined" && navigator.serviceWorker?.controller) {
     navigator.serviceWorker.controller.postMessage({ type: "AVEN_PURGE_AUTH_CACHES" });
   }
-  if (!isCapacitorNative()) return;
   try {
     if (tabToken) {
       await fetch("/api/mobile/push/register", {
         method: "DELETE",
         headers: { "x-tab-session": tabToken },
       }).catch(() => {});
+    }
+    if (!isCapacitorNative()) {
+      const { revokeFirebaseWebPushClientToken } = await import("./firebase-web");
+      await revokeFirebaseWebPushClientToken().catch(() => {});
+      return;
     }
     await AvenNativeBridge.clearAllSecureAuth();
   } catch {}

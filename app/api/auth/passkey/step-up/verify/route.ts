@@ -59,7 +59,10 @@ export async function POST(req: NextRequest) {
         const secret = decryptSecret(userRow.mfa_secret_enc);
         const totp = verifyTotpCode(secret, totpCode, userRow.mfa_last_used_step);
         if (!totp.valid) {
-          return NextResponse.json({ error: "Valid 6-digit authenticator code required." }, { status: 401 });
+          return NextResponse.json(
+            { error: "Valid 6-digit authenticator code required.", code: "MFA_CODE_REQUIRED" },
+            { status: 401 }
+          );
         }
         if (totp.matchedStep !== undefined) {
           await query(`UPDATE users SET mfa_last_used_step = $1 WHERE id = $2`, [totp.matchedStep, userRow.id]);

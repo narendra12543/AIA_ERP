@@ -161,6 +161,7 @@ export async function sendFcmPushToUser(params: {
   linkView?: string;
   linkRef?: string;
   recordRef?: string;
+  notifId?: string;
 }): Promise<FcmSendResult> {
   const account = getFirebaseServiceAccountFromEnv();
   if (!account) {
@@ -169,11 +170,12 @@ export async function sendFcmPushToUser(params: {
 
   try {
     const tokensRes = await query(
-      `SELECT id, token, platform, device_id
+      `SELECT DISTINCT ON (token_hash) id, token, platform, device_id
        FROM mobile_push_tokens
        WHERE user_id = $1
          AND is_active = true
-         AND platform IN ('android_fcm', 'ios_apns')`,
+         AND platform IN ('android_fcm', 'ios_apns', 'web_push')
+       ORDER BY token_hash, last_registered_at DESC`,
       [params.userId]
     ).catch(() => null);
 
@@ -189,6 +191,11 @@ export async function sendFcmPushToUser(params: {
       module: params.module,
       category: params.category,
     });
+    const dedupeTag = String(
+      params.notifId ||
+        (params.recordRef ? `${params.module}_${params.recordRef}` : `${params.module}_${params.category || "general"}`)
+    ).slice(0, 120);
+    const clickLink = params.linkView ? `/?view=${encodeURIComponent(String(params.linkView))}` : "/";
 
     let sent = 0;
     let revoked = 0;
@@ -210,22 +217,44 @@ export async function sendFcmPushToUser(params: {
                 body: safeText.body,
               },
               data: {
+                notifId: String(params.notifId || ""),
                 module: String(params.module || ""),
                 category: String(params.category || "general"),
                 linkView: String(params.linkView || ""),
                 linkRef: String(params.linkRef || ""),
                 recordRef: String(params.recordRef || ""),
+                tag: dedupeTag,
               },
               android: {
                 priority: "HIGH",
+                collapse_key: dedupeTag,
                 notification: {
                   channel_id: safeText.channelId,
                   visibility: "PRIVATE",
+                  tag: dedupeTag,
+                },
+              },
+              webpush: {
+                headers: {
+                  Urgency: "high",
+                  TTL: "86400",
+                },
+                notification: {
+                  title: safeText.title,
+                  body: safeText.body,
+                  icon: "/icons/aven-icon-192.png",
+                  badge: "/icons/aven-icon-192.png",
+                  tag: dedupeTag,
+                  requireInteraction: safeText.channelId === "aven360_calls",
+                },
+                fcm_options: {
+                  link: clickLink,
                 },
               },
               apns: {
                 headers: {
                   "apns-priority": "10",
+                  "apns-collapse-id": dedupeTag.slice(0, 64),
                 },
                 payload: {
                   aps: {
@@ -240,7 +269,7 @@ export async function sendFcmPushToUser(params: {
         if (resp.ok) {
           sent += 1;
           await query(
-            `UPDATE mobile_push_tokens SET last_seen_at = CURRENT_TIMESTAMP WHERE id = $1`,
+            `UPDATE mobile_push_tokens SET last_registered_at = CURRENT_TIMESTAMP WHERE id = $1`,
             [row.id]
           ).catch(() => {});
         } else {
@@ -250,7 +279,13 @@ export async function sendFcmPushToUser(params: {
               errJson?.error?.status ||
               ""
           ).toUpperCase();
-          if (resp.status === 404 || resp.status === 410 || fcmErrCode === "UNREGISTERED" || fcmErrCode === "NOT_FOUND") {
+          if (
+            resp.status === 404 ||
+            resp.status === 410 ||
+            fcmErrCode === "UNREGISTERED" ||
+            fcmErrCode === "NOT_FOUND" ||
+            fcmErrCode === "SENDER_ID_MISMATCH"
+          ) {
             revoked += 1;
             await query(
               `UPDATE mobile_push_tokens SET is_active = false, revoked_at = CURRENT_TIMESTAMP WHERE id = $1`,

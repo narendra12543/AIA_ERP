@@ -86,6 +86,10 @@ import {
   isCapacitorNative,
   registerNativePushNotifications,
 } from "../lib/native-bridge";
+import {
+  listenForegroundFirebaseMessages,
+  registerFirebaseWebPushToken,
+} from "../lib/firebase-web";
 import { peekPendingMeetAction } from "../components/GoogleMeetOnboardingModal";
 import { CompanyInfo, CompanyProfile, PurchaseOrder as POType, Quotation, SpecProfile, User, Vendor } from "../lib/types";
 import type { EnterpriseFeatureFlags } from "../lib/feature-flags";
@@ -1984,10 +1988,79 @@ export default function Home() {
       installNativeBlobDownloadInterceptor();
       void bindNativeDeviceAfterLogin(token);
       void registerNativePushNotifications(token);
+      if (typeof window !== "undefined" && !isCapacitorNative() && typeof Notification !== "undefined" && Notification.permission === "granted") {
+        void registerFirebaseWebPushToken({ tabToken: token, interactive: false });
+      }
+      if (typeof window !== "undefined") {
+        const sp = new URLSearchParams(window.location.search);
+        const deepView = sp.get("view") as AppView | null;
+        if (deepView && canAccessErpView(user, deepView)) {
+          setCurrentView(deepView);
+        }
+      }
     }
   }
 
   const [biometricLocked, setBiometricLocked] = useState(false);
+
+  // Foreground FCM + Service Worker click-to-navigate listener (authorized & deduped)
+  useEffect(() => {
+    if (!currentUser || mustChangePassword || onboardingRequired || typeof window === "undefined") return;
+    let active = true;
+    let stopFcm: (() => void) | null = null;
+    const shownPushTags = new Set<string>();
+
+    const showDedupedPushToast = (msg: { title: string; body: string; tag?: string }) => {
+      const k = msg.tag || `${msg.title}_${msg.body}`;
+      if (shownPushTags.has(k)) return;
+      shownPushTags.add(k);
+      if (shownPushTags.size > 80) {
+        const first = shownPushTags.values().next().value;
+        if (first) shownPushTags.delete(first);
+      }
+      notify.info(msg.title, { dedupeKey: `push_${k}` });
+    };
+
+    const navigateFromPush = (linkView?: string) => {
+      const u = currentUserRef.current;
+      if (!u || !linkView) return;
+      const target = linkView as AppView;
+      if (canAccessErpView(u, target)) {
+        setCurrentView(target);
+      }
+    };
+
+    const onSwMessage = (ev: MessageEvent) => {
+      const d = ev?.data;
+      if (!d || typeof d !== "object") return;
+      if (d.type === "AVEN_FOREGROUND_PUSH") {
+        showDedupedPushToast({ title: String(d.title || "AVEN360"), body: String(d.body || ""), tag: String(d.tag || "") });
+      } else if (d.type === "AVEN_PUSH_NAVIGATE") {
+        navigateFromPush(typeof d.linkView === "string" ? d.linkView : "");
+      }
+    };
+
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.addEventListener("message", onSwMessage);
+    }
+    if (!isCapacitorNative()) {
+      void listenForegroundFirebaseMessages((msg) => {
+        if (!active) return;
+        showDedupedPushToast(msg);
+      }).then((unsub) => {
+        if (active) stopFcm = unsub;
+        else unsub();
+      });
+    }
+
+    return () => {
+      active = false;
+      stopFcm?.();
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.removeEventListener("message", onSwMessage);
+      }
+    };
+  }, [currentUser, mustChangePassword, onboardingRequired]);
 
   useEffect(() => {
     if (!currentUser || mustChangePassword || onboardingRequired || !isCapacitorNative()) return;
