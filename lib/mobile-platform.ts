@@ -6,6 +6,7 @@ import { v2 as cloudinary } from "cloudinary";
 import { query, isProduction } from "./db";
 import { encryptSecret, decryptSecret } from "./crypto";
 import { getValidatedCloudinaryCredentials } from "./credentials";
+import { createSupabaseSignedDownloadUrl } from "./supabase-storage";
 import {
   createSecurityAlert,
   hashToken,
@@ -732,6 +733,42 @@ export async function resolvePrivateReleaseDelivery(params: {
       ok: true,
       mode: "redirect",
       redirectUrl: signedLoc,
+      fileName,
+      contentType,
+      checksumSha256: String(rel.checksum_sha256 || ""),
+      releaseId: rel.id,
+      versionName: rel.version_name,
+    };
+  }
+
+  if (provider === "supabase_private") {
+    if (!rel.artifact_ref) {
+      return {
+        ok: false,
+        status: 404,
+        code: "SUPABASE_OBJECT_MISSING",
+        error: "Release object reference is missing.",
+      };
+    }
+    const signed = await createSupabaseSignedDownloadUrl({
+      objectPath: String(rel.artifact_ref),
+      downloadFileName: fileName,
+      expiresInSeconds: 60,
+    });
+    if (!signed.ok) {
+      const fail = signed as { status?: number; error?: string };
+      return {
+        ok: false,
+        status: fail.status || 503,
+        code: "SUPABASE_PRIVATE_UNAVAILABLE",
+        error: fail.error || "Private Supabase release storage unavailable.",
+      };
+    }
+    await recordAuthorizedDownloadEvent({ dlAuthId: dlAuth.id, rel, user: params.user, ipApprox: params.ipApprox, userAgent: params.userAgent });
+    return {
+      ok: true,
+      mode: "redirect",
+      redirectUrl: signed.signedUrl,
       fileName,
       contentType,
       checksumSha256: String(rel.checksum_sha256 || ""),

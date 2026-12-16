@@ -10,6 +10,13 @@ import {
   storeCloudinaryAuthenticatedReleaseArtifact,
   storeLocalPrivateReleaseArtifact,
 } from "@/lib/mobile-platform";
+import {
+  buildVersionedReleaseObjectPath,
+  createSupabaseSignedUploadUrl,
+  isValidReleaseObjectPath,
+  uploadSupabaseReleaseBufferDirect,
+  verifySupabaseUploadedReleaseArtifact,
+} from "@/lib/supabase-storage";
 
 export const dynamic = "force-dynamic";
 
@@ -208,18 +215,44 @@ export async function POST(req: NextRequest) {
     const buf = Buffer.from(await file.arrayBuffer());
     const requestedProvider = String(fd.get("storageProvider") || "").trim();
     const storageProvider =
-      requestedProvider === "cloudinary_authenticated"
-        ? "cloudinary_authenticated"
-        : requestedProvider === "local_private"
+      requestedProvider === "local_private"
         ? "local_private"
-        : isProduction
+        : requestedProvider === "cloudinary_authenticated"
         ? "cloudinary_authenticated"
-        : "local_private";
+        : "supabase_private";
+    if (storageProvider === "cloudinary_authenticated" && platform === "android") {
+      return NextResponse.json(
+        { error: "Cloudinary rejects .apk files. Select Supabase Private Storage for Android APK releases." },
+        { status: 400 }
+      );
+    }
+
     const releaseId = `mrel_${platform}_${buildNumber}_${crypto.randomBytes(4).toString("hex")}`;
-    const stored =
-      storageProvider === "cloudinary_authenticated"
-        ? await storeCloudinaryAuthenticatedReleaseArtifact({ releaseId, platform, buffer: buf })
-        : await storeLocalPrivateReleaseArtifact({ releaseId, platform, versionName, buffer: buf });
+    let artifactRef = "";
+    let checksumSha256 = "";
+    let fileSizeBytes = buf.length;
+
+    if (storageProvider === "supabase_private") {
+      const objectPath = buildVersionedReleaseObjectPath({ platform, versionName, buildNumber, releaseId });
+      const up = await uploadSupabaseReleaseBufferDirect({ objectPath, platform, buffer: buf });
+      if (!up.ok) {
+        const fail = up as { status?: number; error?: string };
+        return NextResponse.json({ error: fail.error || "Supabase upload failed." }, { status: fail.status || 502 });
+      }
+      artifactRef = up.objectPath;
+      checksumSha256 = up.checksumSha256;
+      fileSizeBytes = up.fileSizeBytes;
+    } else if (storageProvider === "cloudinary_authenticated") {
+      const stored = await storeCloudinaryAuthenticatedReleaseArtifact({ releaseId, platform, buffer: buf });
+      artifactRef = stored.artifactRef;
+      checksumSha256 = stored.checksumSha256;
+      fileSizeBytes = stored.fileSizeBytes;
+    } else {
+      const stored = await storeLocalPrivateReleaseArtifact({ releaseId, platform, versionName, buffer: buf });
+      artifactRef = stored.artifactRef;
+      checksumSha256 = stored.checksumSha256;
+      fileSizeBytes = stored.fileSizeBytes;
+    }
 
     await query(
       `UPDATE mobile_app_releases SET is_latest = false WHERE platform = $1`,
@@ -240,12 +273,12 @@ export async function POST(req: NextRequest) {
         minVersion,
         minBuild,
         releaseNotes,
-        stored.checksumSha256,
+        checksumSha256,
         signingCertSha256,
         signingSubject,
         storageProvider,
-        stored.artifactRef,
-        stored.fileSizeBytes,
+        artifactRef,
+        fileSizeBytes,
         auth.user.email,
       ]
     );
@@ -253,10 +286,10 @@ export async function POST(req: NextRequest) {
     await logAudit(
       auth.user.userId,
       "MOBILE_RELEASE_PUBLISHED",
-      { releaseId, platform, versionName, buildNumber, storageProvider, checksum: stored.checksumSha256 },
+      { releaseId, platform, versionName, buildNumber, storageProvider, checksum: checksumSha256 },
       { actorName: auth.user.name, module: "security", recordRef: releaseId, outcome: "SUCCESS" }
     );
-    return NextResponse.json({ success: true, releaseId, storageProvider, checksumSha256: stored.checksumSha256 }, { status: 201 });
+    return NextResponse.json({ success: true, releaseId, storageProvider, checksumSha256 }, { status: 201 });
   }
 
   const body = await req.json().catch(() => ({}));
@@ -310,6 +343,7 @@ export async function POST(req: NextRequest) {
   if (
     [
       "register_release",
+      "sign_supabase_upload",
       "sign_cloudinary_upload",
       "withdraw_release",
       "reactivate_release",
@@ -326,8 +360,38 @@ export async function POST(req: NextRequest) {
     }
   }
 
+  if (action === "sign_supabase_upload") {
+    const platform = String(body.platform || "android").toLowerCase();
+    if (platform !== "android" && platform !== "ios") {
+      return NextResponse.json({ error: "Direct upload supports android or ios only." }, { status: 400 });
+    }
+    const versionName = String(body.versionName || "1.0.0").trim().slice(0, 40);
+    const buildNumber = Math.max(1, Number(body.buildNumber || 1) || 1);
+    const releaseId = `mrel_${platform}_${buildNumber}_${crypto.randomBytes(4).toString("hex")}`;
+    const objectPath = buildVersionedReleaseObjectPath({ platform, versionName, buildNumber, releaseId });
+    const signed = await createSupabaseSignedUploadUrl({ objectPath });
+    if (!signed.ok) {
+      const fail = signed as { status?: number; error?: string };
+      return NextResponse.json({ error: fail.error || "Supabase upload signing failed." }, { status: fail.status || 503 });
+    }
+    return NextResponse.json({
+      success: true,
+      releaseId,
+      objectPath: signed.objectPath,
+      uploadUrl: signed.uploadUrl,
+      token: signed.token,
+      storageProvider: "supabase_private",
+    });
+  }
+
   if (action === "sign_cloudinary_upload") {
     const platform = String(body.platform || "android").toLowerCase();
+    if (platform === "android") {
+      return NextResponse.json(
+        { error: "Cloudinary rejects .apk files. Use Supabase Private Storage (`sign_supabase_upload`) for Android APKs." },
+        { status: 400 }
+      );
+    }
     if (platform !== "android" && platform !== "ios") {
       return NextResponse.json({ error: "Direct upload supports android or ios only." }, { status: 400 });
     }
@@ -433,17 +497,61 @@ export async function POST(req: NextRequest) {
     const minSupportedVersion = String(body.minSupportedVersion || versionName).trim().slice(0, 40);
     const minSupportedBuild = Math.max(1, Number(body.minSupportedBuild || 1) || 1);
     const releaseNotes = String(body.releaseNotes || "").trim().slice(0, 3000);
-    const checksumSha256 = String(body.checksumSha256 || "").trim().slice(0, 128);
     const signingCertSha256 = String(body.signingCertSha256 || "").trim().slice(0, 128);
     const signingSubject = String(body.signingSubject || "").trim().slice(0, 240);
-    const storageProvider = String(body.storageProvider || "github_private").trim().slice(0, 40);
+    const storageProvider = String(body.storageProvider || "supabase_private").trim().slice(0, 40);
     const artifactRef = String(body.artifactRef || "").trim();
-    const fileSizeBytes = Math.max(0, Number(body.fileSizeBytes || 0) || 0);
-    if (storageProvider === "cloudinary_authenticated" && !artifactRef.startsWith("aven360_private_releases/")) {
-      return NextResponse.json(
-        { error: "Cloudinary private releases must reside in the authenticated private release folder." },
-        { status: 400 }
-      );
+    let checksumSha256 = String(body.checksumSha256 || "").trim().slice(0, 128);
+    let fileSizeBytes = Math.max(0, Number(body.fileSizeBytes || 0) || 0);
+
+    if (storageProvider === "supabase_private") {
+      if (platform !== "android" && platform !== "ios") {
+        return NextResponse.json({ error: "Supabase private storage supports android or ios releases." }, { status: 400 });
+      }
+      if (!isValidReleaseObjectPath(artifactRef, platform)) {
+        return NextResponse.json(
+          { error: "Invalid Supabase release object path format.", code: "INVALID_OBJECT_PATH" },
+          { status: 400 }
+        );
+      }
+      const dupRef = await query(
+        `SELECT id FROM mobile_app_releases WHERE storage_provider = 'supabase_private' AND artifact_ref = $1 LIMIT 1`,
+        [artifactRef]
+      ).catch(() => null);
+      if (dupRef?.rows?.[0]?.id) {
+        return NextResponse.json(
+          { error: "Duplicate artifact reference is already registered.", code: "DUPLICATE_OBJECT_REF" },
+          { status: 409 }
+        );
+      }
+      const verified = await verifySupabaseUploadedReleaseArtifact({
+        objectPath: artifactRef,
+        platform,
+        expectedSha256: checksumSha256 || undefined,
+        expectedSizeBytes: fileSizeBytes || undefined,
+      });
+      if (!verified.ok) {
+        const fail = verified as { status?: number; code?: string; error?: string };
+        return NextResponse.json(
+          { error: fail.error || "Uploaded binary failed server-side integrity verification.", code: fail.code || "UPLOAD_VERIFICATION_FAILED" },
+          { status: fail.status || 422 }
+        );
+      }
+      checksumSha256 = verified.checksumSha256;
+      fileSizeBytes = verified.fileSizeBytes;
+    } else if (storageProvider === "cloudinary_authenticated") {
+      if (platform === "android") {
+        return NextResponse.json(
+          { error: "Cloudinary rejects .apk files. Use Supabase Private Storage for Android releases." },
+          { status: 400 }
+        );
+      }
+      if (!artifactRef.startsWith("aven360_private_releases/")) {
+        return NextResponse.json(
+          { error: "Cloudinary private releases must reside in the authenticated private release folder." },
+          { status: 400 }
+        );
+      }
     }
     if (storageProvider === "github_private" && artifactRef && !/^https:\/\/api\.github\.com\//i.test(artifactRef)) {
       return NextResponse.json(

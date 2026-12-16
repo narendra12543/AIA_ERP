@@ -77,11 +77,16 @@ export default function AdminMobileDeviceManager({
   const [relPlatform, setRelPlatform] = useState<"android" | "ios">("android");
   const [relVersion, setRelVersion] = useState("1.0.0");
   const [relBuild, setRelBuild] = useState("1");
-  const [relStorageProvider, setRelStorageProvider] = useState<"github_private" | "cloudinary_authenticated" | "local_private">("cloudinary_authenticated");
+  const [relStorageProvider, setRelStorageProvider] = useState<
+    "supabase_private" | "github_private" | "cloudinary_authenticated" | "local_private"
+  >("supabase_private");
   const [relArtifactRef, setRelArtifactRef] = useState("");
   const [relChecksum, setRelChecksum] = useState("");
   const [relNotes, setRelNotes] = useState("");
   const [relFile, setRelFile] = useState<File | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [uploadPhase, setUploadPhase] = useState<string>("");
+  const [uploadError, setUploadError] = useState<string>("");
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -350,7 +355,24 @@ export default function AdminMobileDeviceManager({
           >
             <Plus className="w-3.5 h-3.5" /> Grant Download Access
           </button>
+          {uploadError && relFile && (
+            <span className="text-[11px] text-rose-500 font-medium">{uploadError} (click Upload &amp; Publish Binary to retry)</span>
+          )}
         </div>
+        {uploadProgress !== null && !uploadError && (
+          <div className="space-y-1 pt-1">
+            <div className="flex items-center justify-between text-[10.5px]">
+              <span className={mutedCls}>{uploadPhase || "Uploading…"}</span>
+              <span className="font-mono font-semibold">{uploadProgress}%</span>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
+              <div
+                className="h-full bg-[#080808] dark:bg-white transition-all duration-200"
+                style={{ width: `${uploadProgress}%` }}
+              />
+            </div>
+          </div>
+        )}
 
         <div className="space-y-1.5 max-h-60 overflow-y-auto">
           {authorizations.map((a) => (
@@ -607,18 +629,27 @@ export default function AdminMobileDeviceManager({
           />
           <select
             value={relStorageProvider}
-            onChange={(e) => setRelStorageProvider(e.target.value as any)}
+            onChange={(e) => {
+              setRelStorageProvider(e.target.value as any);
+              setUploadError("");
+              setUploadProgress(null);
+            }}
             className="h-9 px-2.5 rounded-lg border border-[#DADADA] dark:border-[#363636] bg-transparent text-xs"
           >
+            <option value="supabase_private">Supabase Private Storage (Direct Signed Upload, &lt;=50 MB)</option>
             <option value="github_private">Private GitHub Release Asset (Signed 302)</option>
-            <option value="cloudinary_authenticated">Cloudinary Authenticated Raw Asset</option>
+            <option value="cloudinary_authenticated">Cloudinary Authenticated Raw Asset (Non-APK)</option>
             <option value="local_private">Private Server Vault (Non-Public FS)</option>
           </select>
           <input
             type="text"
             value={relArtifactRef}
             onChange={(e) => setRelArtifactRef(e.target.value)}
-            placeholder="Asset API URL / Cloudinary Public ID / Filename"
+            placeholder={
+              relStorageProvider === "supabase_private"
+                ? "Auto-generated versioned path on binary upload (or verified object path)"
+                : "Asset API URL / Cloudinary Public ID / Filename"
+            }
             className="h-9 px-2.5 rounded-lg border border-[#DADADA] dark:border-[#363636] bg-transparent text-xs sm:col-span-2"
           />
           <input
@@ -640,7 +671,11 @@ export default function AdminMobileDeviceManager({
           {relStorageProvider !== "github_private" && (
             <label className="h-[32px] px-3 rounded-[6px] border border-[#DADADA] dark:border-[#363636] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer hover:bg-black/5 dark:hover:bg-white/5">
               <Upload className="w-3.5 h-3.5" />
-              {relFile ? `Selected: ${relFile.name} (${(relFile.size / 1048576).toFixed(2)} MB)` : "Attach Signed APK / IPA Binary (<=4.4 MB)"}
+              {relFile
+                ? `Selected: ${relFile.name} (${(relFile.size / 1048576).toFixed(2)} MB)`
+                : relStorageProvider === "supabase_private"
+                ? "Attach Signed APK / IPA Binary (<=50 MB)"
+                : "Attach Signed Binary"}
               <input
                 type="file"
                 accept=".apk,.ipa"
@@ -648,6 +683,9 @@ export default function AdminMobileDeviceManager({
                 onChange={(e) => {
                   const f = e.target.files?.[0] || null;
                   setRelFile(f);
+                  setUploadError("");
+                  setUploadProgress(null);
+                  setUploadPhase("");
                   e.target.value = "";
                 }}
               />
@@ -657,6 +695,151 @@ export default function AdminMobileDeviceManager({
             type="button"
             disabled={busy || !relVersion.trim()}
             onClick={async () => {
+              setUploadError("");
+              if (relFile && relStorageProvider === "supabase_private") {
+                const directSupabaseUpload = async () => {
+                  setBusy(true);
+                  setUploadError("");
+                  setUploadProgress(2);
+                  setUploadPhase("Computing binary SHA-256 checksum…");
+                  try {
+                    if (relFile.size > 50 * 1024 * 1024) {
+                      setUploadError("Binary exceeds 50 MB Supabase private bucket limit.");
+                      return;
+                    }
+                    const buf = await relFile.arrayBuffer();
+                    const hashBuf = await crypto.subtle.digest("SHA-256", buf);
+                    const shaHex = Array.from(new Uint8Array(hashBuf))
+                      .map((b) => b.toString(16).padStart(2, "0"))
+                      .join("");
+
+                    setUploadProgress(8);
+                    setUploadPhase("Authorizing signed private upload…");
+                    const signRes = await fetch("/api/mobile/releases", {
+                      method: "POST",
+                      headers: getTabAuthHeaders({ "Content-Type": "application/json" }),
+                      body: JSON.stringify({
+                        action: "sign_supabase_upload",
+                        platform: relPlatform,
+                        versionName: relVersion.trim(),
+                        buildNumber: Number(relBuild) || 1,
+                      }),
+                    });
+                    const signJson = await signRes.json().catch(() => ({}));
+                    if (signRes.status === 401) {
+                      setUploadError(signJson.error || "Session expired — please sign in again.");
+                      notify.error(signJson.error || "Session expired.");
+                      return;
+                    }
+                    if (signRes.status === 403 && signJson.code === "STEP_UP_REQUIRED") {
+                      setUploadPhase("");
+                      setUploadProgress(null);
+                      setPendingRetry(() => directSupabaseUpload);
+                      setStepUpOpen(true);
+                      return;
+                    }
+                    if (!signRes.ok || !signJson.uploadUrl || !signJson.objectPath) {
+                      const msg = signJson.error || `Storage upload authorization failed (HTTP ${signRes.status}).`;
+                      setUploadError(msg);
+                      notify.error(msg);
+                      return;
+                    }
+
+                    setUploadPhase("Uploading binary directly to private Supabase vault…");
+                    await new Promise<void>((resolve, reject) => {
+                      const xhr = new XMLHttpRequest();
+                      xhr.open("PUT", String(signJson.uploadUrl), true);
+                      xhr.setRequestHeader(
+                        "Content-Type",
+                        relPlatform === "android" ? "application/vnd.android.package-archive" : "application/octet-stream"
+                      );
+                      xhr.setRequestHeader("x-upsert", "false");
+                      xhr.upload.onprogress = (ev) => {
+                        if (ev.lengthComputable && ev.total > 0) {
+                          const pct = Math.min(92, Math.max(10, Math.round(10 + (ev.loaded / ev.total) * 82)));
+                          setUploadProgress(pct);
+                        }
+                      };
+                      xhr.onload = () => {
+                        if (xhr.status >= 200 && xhr.status < 300) {
+                          resolve();
+                        } else {
+                          let detail = "";
+                          try {
+                            const j = JSON.parse(xhr.responseText || "{}");
+                            detail = j.message || j.error || "";
+                          } catch {}
+                          reject(new Error(`Private storage upload failed (HTTP ${xhr.status}${detail ? `: ${detail}` : ""}).`));
+                        }
+                      };
+                      xhr.onerror = () => reject(new Error("Network error during direct Supabase upload."));
+                      xhr.ontimeout = () => reject(new Error("Timed out uploading binary to Supabase."));
+                      xhr.send(relFile);
+                    });
+
+                    setUploadProgress(95);
+                    setUploadPhase("Verifying server SHA-256 & APK signature before publishing…");
+                    const pubRes = await fetch("/api/mobile/releases", {
+                      method: "POST",
+                      headers: getTabAuthHeaders({ "Content-Type": "application/json" }),
+                      body: JSON.stringify({
+                        action: "register_release",
+                        platform: relPlatform,
+                        versionName: relVersion.trim(),
+                        buildNumber: Number(relBuild) || 1,
+                        storageProvider: "supabase_private",
+                        artifactRef: String(signJson.objectPath),
+                        checksumSha256: shaHex,
+                        fileSizeBytes: relFile.size,
+                        releaseNotes: relNotes.trim(),
+                      }),
+                    });
+                    const pubJson = await pubRes.json().catch(() => ({}));
+                    if (pubRes.status === 403 && pubJson.code === "STEP_UP_REQUIRED") {
+                      setPendingRetry(() => async () => {
+                        await execAdminCall(
+                          "/api/mobile/releases",
+                          {
+                            action: "register_release",
+                            platform: relPlatform,
+                            versionName: relVersion.trim(),
+                            buildNumber: Number(relBuild) || 1,
+                            storageProvider: "supabase_private",
+                            artifactRef: String(signJson.objectPath),
+                            checksumSha256: shaHex,
+                            fileSizeBytes: relFile.size,
+                            releaseNotes: relNotes.trim(),
+                          },
+                          "Signed binary verified and published via Supabase Private Storage."
+                        );
+                      });
+                      setStepUpOpen(true);
+                      return;
+                    }
+                    if (!pubRes.ok) {
+                      const errMsg = pubJson.error || `Release verification failed (HTTP ${pubRes.status}).`;
+                      setUploadError(errMsg);
+                      notify.error(errMsg);
+                      return;
+                    }
+
+                    setUploadProgress(100);
+                    setUploadPhase("Published and checksum-verified.");
+                    setRelFile(null);
+                    setRelChecksum("");
+                    notify.success("Signed APK uploaded directly to Supabase Private Storage & published.");
+                    await loadAll();
+                  } catch (err: any) {
+                    const msg = err?.message || "Direct Supabase upload failed.";
+                    setUploadError(msg);
+                    notify.error(msg);
+                  } finally {
+                    setBusy(false);
+                  }
+                };
+                await directSupabaseUpload();
+                return;
+              }
               if (relFile && relStorageProvider === "cloudinary_authenticated") {
                 const directCloudinaryUpload = async () => {
                   setBusy(true);
@@ -781,7 +964,24 @@ export default function AdminMobileDeviceManager({
           >
             {relFile && relStorageProvider !== "github_private" ? "Upload & Publish Binary" : "Publish Release Entry"}
           </button>
+          {uploadError && relFile && (
+            <span className="text-[11px] text-rose-500 font-medium">{uploadError} (click Upload &amp; Publish Binary to retry)</span>
+          )}
         </div>
+        {uploadProgress !== null && !uploadError && (
+          <div className="space-y-1 pt-1">
+            <div className="flex items-center justify-between text-[10.5px]">
+              <span className={mutedCls}>{uploadPhase || "Uploading…"}</span>
+              <span className="font-mono font-semibold">{uploadProgress}%</span>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
+              <div
+                className="h-full bg-[#080808] dark:bg-white transition-all duration-200"
+                style={{ width: `${uploadProgress}%` }}
+              />
+            </div>
+          </div>
+        )}
 
         {releases.length > 0 && (
           <div className="space-y-1.5 pt-2 border-t border-black/10 dark:border-white/10">
