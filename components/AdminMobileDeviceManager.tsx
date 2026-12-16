@@ -697,7 +697,12 @@ export default function AdminMobileDeviceManager({
             onClick={async () => {
               setUploadError("");
               if (relFile && relStorageProvider === "supabase_private") {
-                const directSupabaseUpload = async () => {
+                const directSupabaseUpload = async (skipLocalStepCheck = false) => {
+                  if (!skipLocalStepCheck && devData && devData.stepUpValid === false) {
+                    setPendingRetry(() => () => directSupabaseUpload(true));
+                    setStepUpOpen(true);
+                    return;
+                  }
                   setBusy(true);
                   setUploadError("");
                   setUploadProgress(2);
@@ -734,7 +739,7 @@ export default function AdminMobileDeviceManager({
                     if (signRes.status === 403 && signJson.code === "STEP_UP_REQUIRED") {
                       setUploadPhase("");
                       setUploadProgress(null);
-                      setPendingRetry(() => directSupabaseUpload);
+                      setPendingRetry(() => () => directSupabaseUpload(true));
                       setStepUpOpen(true);
                       return;
                     }
@@ -753,7 +758,6 @@ export default function AdminMobileDeviceManager({
                         "Content-Type",
                         relPlatform === "android" ? "application/vnd.android.package-archive" : "application/octet-stream"
                       );
-                      xhr.setRequestHeader("x-upsert", "false");
                       xhr.upload.onprogress = (ev) => {
                         if (ev.lengthComputable && ev.total > 0) {
                           const pct = Math.min(92, Math.max(10, Math.round(10 + (ev.loaded / ev.total) * 82)));
@@ -1027,6 +1031,7 @@ export default function AdminMobileDeviceManager({
         theme={theme}
         onVerified={() => {
           setStepUpOpen(false);
+          setDevData((prev: any) => (prev ? { ...prev, stepUpValid: true } : prev));
           if (pendingRetry) {
             const fn = pendingRetry;
             setPendingRetry(null);
