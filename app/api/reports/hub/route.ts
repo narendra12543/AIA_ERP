@@ -48,9 +48,11 @@ export async function GET(req: NextRequest) {
 
   try {
     await initDb();
+    const periodPreset = sp.get("periodPreset") as "full_fy" | "this_month" | "last_month" | "quarter" | "custom" | null;
     const payload = await generateReportsHubPayload(auth.user, {
       reportType,
       fy: sp.get("fy") || undefined,
+      periodPreset: periodPreset || undefined,
       month: sp.get("month") || undefined,
       quarter: sp.get("quarter") || undefined,
       fromDate: sp.get("fromDate") || undefined,

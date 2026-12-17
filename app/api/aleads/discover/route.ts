@@ -81,7 +81,7 @@ export async function POST(req: NextRequest) {
         businessType: String(body.businessType || ""),
         radiusKm: Number(body.radiusKm || 12),
         providers: Array.isArray(body.providers) ? body.providers : undefined,
-        autoEnrichWebsites: Boolean(body.autoEnrichWebsites),
+        autoEnrichWebsites: body.autoEnrichWebsites !== false,
         idempotencyKey: body.idempotencyKey ? String(body.idempotencyKey) : undefined,
         actorUserId: user.userId,
         actorEmail: user.email,

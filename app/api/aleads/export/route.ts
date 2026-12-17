@@ -12,7 +12,7 @@ export async function GET(req: NextRequest) {
   const brandParam = String(sp.get("brand") || "").toUpperCase() as ALeadsBrand;
   if (brandParam !== "AVEN" && brandParam !== "EVORA") {
     return NextResponse.json(
-      { error: "Specify brand=AVEN or brand=EVORA. Both-brand exports must download separate branded workbooks." },
+      { error: "Specify brand=AVEN or brand=EVORA. Separate branded workbooks are generated per brand." },
       { status: 400 }
     );
   }
@@ -26,6 +26,7 @@ export async function GET(req: NextRequest) {
   const location = String(sp.get("location") || "").trim();
   const keyword = String(sp.get("keyword") || sp.get("q") || "").trim();
   const leadStage = String(sp.get("leadStage") || "").trim();
+  const jobId = String(sp.get("jobId") || "").trim();
 
   const params: any[] = [brandParam];
   const where: string[] = [`al.brand = $1`];
@@ -35,6 +36,18 @@ export async function GET(req: NextRequest) {
     if (ids.length > 0) {
       params.push(ids);
       where.push(`al.id = ANY($${params.length}::text[])`);
+    }
+  }
+  if (jobId) {
+    const jRes = await query(`SELECT locations, keywords FROM aleads_search_jobs WHERE id = $1 LIMIT 1`, [jobId]).catch(() => null);
+    const jRow = jRes?.rows?.[0];
+    if (jRow && Array.isArray(jRow.locations) && jRow.locations.length > 0) {
+      const locClauses = jRow.locations.slice(0, 5).map((loc: string) => {
+        params.push(`%${String(loc).trim()}%`);
+        const pIdx = `$${params.length}`;
+        return `(ab.industrial_area ILIKE ${pIdx} OR ab.city ILIKE ${pIdx} OR ab.state ILIKE ${pIdx} OR ab.full_address ILIKE ${pIdx})`;
+      });
+      where.push(`(${locClauses.join(" OR ")})`);
     }
   }
   if (location) {
@@ -50,10 +63,10 @@ export async function GET(req: NextRequest) {
     where.push(`al.lead_stage = $${params.length}`);
   }
 
-  const rowsRes = await query(
-    `SELECT al.*,
-            ab.branch_name, ab.full_address, ab.industrial_area, ab.city, ab.district, ab.state, ab.pincode,
-            ac.canonical_name, ac.industry, ac.official_website,
+  const leadsRes = await query(
+    `SELECT al.*, ab.branch_name, ab.full_address, ab.industrial_area, ab.city, ab.district, ab.state, ab.pincode,
+            ab.osm_id, ab.google_place_id, ab.google_maps_uri, ab.data_confidence,
+            ac.canonical_name, ac.industry, ac.business_category, ac.official_website,
             (SELECT ct.department FROM aleads_contacts ct WHERE ct.branch_id = ab.id AND ct.suppressed = false AND ct.is_restricted_source = false ORDER BY ct.is_manual_override DESC, ct.created_at ASC LIMIT 1) AS primary_department,
             (SELECT ct.contact_person FROM aleads_contacts ct WHERE ct.branch_id = ab.id AND ct.suppressed = false AND ct.is_restricted_source = false ORDER BY ct.is_manual_override DESC, ct.created_at ASC LIMIT 1) AS primary_contact_person,
             (SELECT ct.contact_value FROM aleads_contacts ct WHERE ct.branch_id = ab.id AND ct.contact_type = 'phone' AND ct.suppressed = false AND ct.is_restricted_source = false ORDER BY ct.is_manual_override DESC, ct.created_at ASC LIMIT 1) AS primary_phone,
@@ -61,57 +74,40 @@ export async function GET(req: NextRequest) {
             (SELECT ct.contact_value FROM aleads_contacts ct WHERE ct.branch_id = ab.id AND ct.contact_type = 'phone' AND ct.whatsapp_capable = true AND ct.suppressed = false AND ct.is_restricted_source = false LIMIT 1) AS whatsapp_phone,
             (SELECT ct.contact_value FROM aleads_contacts ct WHERE ct.branch_id = ab.id AND ct.contact_type = 'email' AND ct.suppressed = false AND ct.is_restricted_source = false ORDER BY ct.is_manual_override DESC, ct.created_at ASC LIMIT 1) AS primary_email,
             (SELECT ct.contact_value FROM aleads_contacts ct WHERE ct.branch_id = ab.id AND ct.contact_type = 'email' AND ct.suppressed = false AND ct.is_restricted_source = false ORDER BY ct.is_manual_override DESC, ct.created_at ASC OFFSET 1 LIMIT 1) AS alternate_email,
-            (SELECT ct.verification_status FROM aleads_contacts ct WHERE ct.branch_id = ab.id AND ct.is_restricted_source = false ORDER BY ct.is_manual_override DESC, ct.created_at ASC LIMIT 1) AS verification_summary,
-            (SELECT STRING_AGG(DISTINCT ev.provider_key, ', ') FROM aleads_source_evidence ev WHERE ev.branch_id = ab.id AND ev.can_export = true) AS sources_summary,
+            (SELECT ct.source_name FROM aleads_contacts ct WHERE ct.branch_id = ab.id AND ct.is_restricted_source = false ORDER BY ct.is_manual_override DESC, ct.created_at ASC LIMIT 1) AS primary_source_name,
             (SELECT COUNT(*)::int FROM aleads_contacts ct WHERE ct.branch_id = ab.id AND ct.is_restricted_source = true) AS restricted_contact_count
      FROM aleads_leads al
      JOIN aleads_branches ab ON ab.id = al.branch_id
      JOIN aleads_companies ac ON ac.id = ab.company_id
      WHERE ${where.join(" AND ")}
-     ORDER BY ac.canonical_name ASC
-     LIMIT 3000`,
+     ORDER BY al.updated_at DESC
+     LIMIT 2500`,
     params
   );
-  const rows = rowsRes?.rows || [];
-  const branchIds = Array.from(new Set(rows.map((r: any) => r.branch_id)));
 
-  const [ctsRes, searchesRes, compRes] = await Promise.all([
-    branchIds.length > 0
-      ? query(
-          `SELECT ct.*, ab.branch_name, ac.canonical_name
-           FROM aleads_contacts ct
-           JOIN aleads_branches ab ON ab.id = ct.branch_id
-           JOIN aleads_companies ac ON ac.id = ab.company_id
-           WHERE ct.branch_id = ANY($1::text[]) AND ct.is_restricted_source = false AND ct.suppressed = false
-           ORDER BY ac.canonical_name ASC, ct.contact_type ASC`,
-          [branchIds]
-        )
-      : Promise.resolve({ rows: [] }),
-    query(
-      `SELECT created_at, locations, keywords, providers_requested, metrics, status
-       FROM aleads_search_jobs WHERE brand_scope IN ($1, 'BOTH') ORDER BY created_at DESC LIMIT 25`,
-      [brandParam]
-    ),
-    brandParam === "AVEN"
-      ? query(`SELECT name FROM company_profiles WHERE id = 'primary' OR is_default = true ORDER BY is_default DESC LIMIT 1`, []).catch(() => null)
-      : Promise.resolve(null),
-  ]);
+  const rows = leadsRes?.rows || [];
+  const excludedRestrictedCount = rows.reduce(
+    (s: number, r: any) => s + Number(r.restricted_contact_count || 0),
+    0
+  );
 
+  const compRes = await query(
+    `SELECT COALESCE(legal_name, display_name, name) AS company_name FROM company_profiles WHERE is_active = true ORDER BY is_default DESC, name ASC LIMIT 1`,
+    []
+  ).catch(() => null);
   const companyName =
     brandParam === "AVEN"
-      ? String(compRes?.rows?.[0]?.name || "AVEN Industrial Automation")
-      : "EVORA Industrial Solutions";
-
-  const today = new Date().toISOString().slice(0, 10);
-  const excludedRestrictedCount = rows.reduce((s: number, r: any) => s + Number(r.restricted_contact_count || 0), 0);
+      ? String(compRes?.rows?.[0]?.company_name || "AVEN INDUSTRIAL AUTOMATION")
+      : "EVORA INDUSTRIAL SOLUTIONS";
 
   await logAudit(
     user.userId,
-    "ALEADS_EXPORT_GENERATED",
-    { brand: brandParam, format, count: rows.length },
-    { actorName: user.name, module: "aleads", recordRef: `${brandParam}_${today}`, outcome: "SUCCESS" }
+    "ALEADS_EXPORT_DOWNLOADED",
+    { brand: brandParam, format, rowCount: rows.length, excludedRestrictedCount },
+    { actorName: user.name, module: "aleads", recordRef: `${brandParam}_${format}`, outcome: "SUCCESS" }
   );
 
+  const today = new Date().toISOString().slice(0, 10);
   if (format === "csv") {
     const csv = generateALeadsCsv(rows);
     return new NextResponse(csv, {
@@ -131,8 +127,6 @@ export async function GET(req: NextRequest) {
     searchLocation: location,
     searchKeyword: keyword,
     rows,
-    contacts: ctsRes?.rows || [],
-    searches: searchesRes?.rows || [],
     excludedRestrictedCount,
   });
 

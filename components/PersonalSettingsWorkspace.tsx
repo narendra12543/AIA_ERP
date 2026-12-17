@@ -403,7 +403,7 @@ export default function PersonalSettingsWorkspace({
   return (
     <div
       data-testid="asettings-workspace"
-      className="p-3 sm:p-4 md:p-6 space-y-5 max-w-[1360px] mx-auto w-full min-w-0 overflow-x-hidden"
+      className="p-3 sm:p-4 md:p-6 pb-20 sm:pb-8 space-y-5 max-w-[1360px] mx-auto w-full min-w-0 overflow-x-hidden"
     >
       {/* Header */}
       <div className={`${AVEN_SURFACES.card} p-3 sm:p-4`}>

@@ -77,15 +77,18 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
     permittedReports.find((r) => r.id === "business_insights")?.id || permittedReports[0]?.id || "sales_register"
   );
   const [fy, setFy] = useState<string>(selectedFY || currentFY);
+  const [periodPreset, setPeriodPreset] = useState<"full_fy" | "this_month" | "last_month" | "quarter" | "custom">("full_fy");
   const [quarter, setQuarter] = useState<string>("");
   const [month, setMonth] = useState<string>("");
   const [fromDate, setFromDate] = useState<string>("");
   const [toDate, setToDate] = useState<string>("");
+  const [partyFilter, setPartyFilter] = useState<string>("");
   const [gstType, setGstType] = useState<string>("all");
   const [paymentStatus, setPaymentStatus] = useState<string>("all");
   const [search, setSearch] = useState<string>("");
   const [page, setPage] = useState<number>(1);
   const [loading, setLoading] = useState<boolean>(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [data, setData] = useState<any>(null);
 
   // Sensitive amounts in Business Insights are masked by default; auto re-mask on tab hide/inactivity
@@ -113,30 +116,41 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
     };
   }, [insightsRevealed]);
 
+  const isSupplierReport = ["purchase_register", "po_register", "supplier_payment_register", "outstanding_payables"].includes(reportType);
+  const isCustomerReport = ["sales_register", "challan_register", "customer_payment_register", "outstanding_receivables"].includes(reportType);
+
   const buildQueryString = useCallback(
     (overridePage?: number) => {
       const qs = new URLSearchParams({
         reportType,
         fy,
+        periodPreset,
         page: String(overridePage ?? page),
         limit: "25",
       });
-      if (quarter) qs.set("quarter", quarter);
-      if (month) qs.set("month", month);
-      if (fromDate && toDate) {
-        qs.set("fromDate", fromDate);
-        qs.set("toDate", toDate);
+      if (periodPreset === "quarter" && quarter) qs.set("quarter", quarter);
+      if (periodPreset === "custom") {
+        if (month) qs.set("month", month);
+        if (fromDate && toDate) {
+          qs.set("fromDate", fromDate);
+          qs.set("toDate", toDate);
+        }
+      }
+      if (partyFilter.trim()) {
+        if (isSupplierReport) qs.set("supplier", partyFilter.trim());
+        else if (isCustomerReport) qs.set("client", partyFilter.trim());
       }
       if (gstType !== "all") qs.set("gstType", gstType);
       if (paymentStatus !== "all") qs.set("paymentStatus", paymentStatus);
       if (search.trim()) qs.set("search", search.trim());
       return qs.toString();
     },
-    [reportType, fy, page, quarter, month, fromDate, toDate, gstType, paymentStatus, search]
+    [reportType, fy, periodPreset, page, quarter, month, fromDate, toDate, partyFilter, isSupplierReport, isCustomerReport, gstType, paymentStatus, search]
   );
 
   const loadReport = useCallback(async () => {
     setLoading(true);
+    setErrorMsg(null);
     try {
       const res = await fetch(`/api/reports/hub?${buildQueryString()}`, {
         cache: "no-store",
@@ -146,8 +160,14 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
         setData(await res.json());
       } else {
         const j = await res.json().catch(() => ({}));
-        notify.error(j.error || "Unable to load report.");
+        const err = j.error || `Unable to load report (HTTP ${res.status}).`;
+        setErrorMsg(err);
+        setData(null);
+        notify.error(err);
       }
+    } catch {
+      setErrorMsg("Network error loading financial report.");
+      setData(null);
     } finally {
       setLoading(false);
     }
@@ -158,47 +178,35 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
     return () => clearTimeout(t);
   }, [loadReport]);
 
-  const handleDownload = async (format: "xlsx" | "print") => {
+  const handleDownload = async (format: "xlsx" | "pdf") => {
     if (!canExport) {
       notify.error("Export permission is required.");
       return;
     }
     const url = `/api/reports/hub/export?${buildQueryString(1)}&format=${format}`;
-    if (format === "print") {
-      const res = await fetch(url, { headers: getTabHeaders() });
-      if (!res.ok) {
-        notify.error("Unable to generate PDF print view.");
-        return;
-      }
-      const html = await res.text();
-      const win = window.open("", "_blank", "noopener,noreferrer");
-      if (win) {
-        win.document.write(html);
-        win.document.close();
-      }
-      return;
-    }
     const res = await fetch(url, { headers: getTabHeaders() });
     if (!res.ok) {
-      notify.error("Excel export failed.");
+      const errJson = await res.json().catch(() => ({}));
+      notify.error(errJson.error || `${format.toUpperCase()} export failed.`);
       return;
     }
     const blob = await res.blob();
     const objUrl = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = objUrl;
-    a.download = `aven360_${reportType}_${fy}.xlsx`;
+    a.download = `aven360_${reportType}_${fy}.${format}`;
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
-    notify.success("Excel workbook downloaded.");
+    notify.success(`${format === "pdf" ? "PDF report" : "Excel workbook"} downloaded.`);
   };
 
   const cardCls = AVEN_SURFACES.card;
   const mutedCls = isDark ? "text-[#A1A1AA]" : "text-[#52525B]";
   const fys = useMemo(() => ["ALL", ...listAvailableFYs()], []);
-  const shouldMask = reportType === "business_insights" && !insightsRevealed;
+  const isConfidentialReport = ["business_insights", "profit_and_loss", "gst_summary"].includes(reportType);
+  const shouldMask = isConfidentialReport && !insightsRevealed;
 
   const displayAmount = (val: unknown, isCurrency?: boolean) => {
     if (!isCurrency) return String(val ?? "-");
@@ -220,18 +228,19 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {reportType === "business_insights" && (
+            {isConfidentialReport && (
               <button
                 type="button"
                 data-testid="toggle-business-insights-privacy"
                 onClick={() => setInsightsRevealed((v) => !v)}
                 className={AVEN_SURFACES.neutralBtn}
+                title={insightsRevealed ? "Hide Confidential Figures" : "Reveal Confidential Figures"}
               >
                 {insightsRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 <span>{insightsRevealed ? "Mask Figures" : "Reveal Figures"}</span>
               </button>
             )}
-            <button type="button" onClick={() => void loadReport()} className={AVEN_SURFACES.neutralBtn}>
+            <button type="button" onClick={() => void loadReport()} className={AVEN_SURFACES.neutralBtn} title="Refresh report">
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
             </button>
             {canExport && (
@@ -239,15 +248,15 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
                 <button type="button" data-testid="areports-export-excel" onClick={() => void handleDownload("xlsx")} className={AVEN_SURFACES.neutralBtn}>
                   <Download className="w-3.5 h-3.5" /> Excel (.xlsx)
                 </button>
-                <button type="button" data-testid="areports-export-pdf" onClick={() => void handleDownload("print")} className={AVEN_SURFACES.primaryBtn}>
-                  <Printer className="w-3.5 h-3.5" /> PDF / Print
+                <button type="button" data-testid="areports-export-pdf" onClick={() => void handleDownload("pdf")} className={AVEN_SURFACES.primaryBtn}>
+                  <Printer className="w-3.5 h-3.5" /> Download PDF
                 </button>
               </>
             )}
           </div>
         </div>
 
-        {/* Universal Filters Bar */}
+        {/* Universal Filters Bar — hides irrelevant date inputs when Full FY is selected */}
         <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-2 pt-1">
           <div className="sm:col-span-2">
             <label className={`block text-[10.5px] mb-1 ${mutedCls}`}>Report</label>
@@ -257,6 +266,7 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
               onChange={(e) => {
                 setReportType(e.target.value as ReportsHubType);
                 setPage(1);
+                setPartyFilter("");
                 setInsightsRevealed(false);
               }}
               className={AVEN_SURFACES.select}
@@ -279,19 +289,59 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
             </select>
           </div>
           <div>
-            <label className={`block text-[10.5px] mb-1 ${mutedCls}`}>Quarter</label>
-            <select value={quarter} onChange={(e) => { setQuarter(e.target.value); setMonth(""); setPage(1); }} className={AVEN_SURFACES.select}>
-              <option value="">Full FY</option>
-              <option value="Q1">Q1 (Apr–Jun)</option>
-              <option value="Q2">Q2 (Jul–Sep)</option>
-              <option value="Q3">Q3 (Oct–Dec)</option>
-              <option value="Q4">Q4 (Jan–Mar)</option>
+            <label className={`block text-[10.5px] mb-1 ${mutedCls}`}>Reporting Period</label>
+            <select
+              value={periodPreset}
+              onChange={(e) => {
+                const v = e.target.value as any;
+                setPeriodPreset(v);
+                setPage(1);
+                if (v === "quarter" && !quarter) setQuarter("Q1");
+              }}
+              className={AVEN_SURFACES.select}
+            >
+              <option value="full_fy">Full FY</option>
+              <option value="this_month">This Month</option>
+              <option value="last_month">Last Month</option>
+              <option value="quarter">Quarter</option>
+              <option value="custom">Custom Date Range</option>
             </select>
           </div>
-          <div>
-            <label className={`block text-[10.5px] mb-1 ${mutedCls}`}>Month</label>
-            <input type="month" value={month} onChange={(e) => { setMonth(e.target.value); setQuarter(""); setPage(1); }} className={AVEN_SURFACES.input} />
-          </div>
+          {periodPreset === "quarter" && (
+            <div>
+              <label className={`block text-[10.5px] mb-1 ${mutedCls}`}>Quarter</label>
+              <select value={quarter || "Q1"} onChange={(e) => { setQuarter(e.target.value); setPage(1); }} className={AVEN_SURFACES.select}>
+                <option value="Q1">Q1 (Apr-Jun)</option>
+                <option value="Q2">Q2 (Jul-Sep)</option>
+                <option value="Q3">Q3 (Oct-Dec)</option>
+                <option value="Q4">Q4 (Jan-Mar)</option>
+              </select>
+            </div>
+          )}
+          {periodPreset === "custom" && (
+            <>
+              <div>
+                <label className={`block text-[10.5px] mb-1 ${mutedCls}`}>From Date</label>
+                <input type="date" value={fromDate} onChange={(e) => { setFromDate(e.target.value); setMonth(""); setPage(1); }} className={AVEN_SURFACES.input} />
+              </div>
+              <div>
+                <label className={`block text-[10.5px] mb-1 ${mutedCls}`}>To Date</label>
+                <input type="date" value={toDate} onChange={(e) => { setToDate(e.target.value); setMonth(""); setPage(1); }} className={AVEN_SURFACES.input} />
+              </div>
+            </>
+          )}
+          {(isCustomerReport || isSupplierReport) && (
+            <div>
+              <label className={`block text-[10.5px] mb-1 ${mutedCls}`}>{isSupplierReport ? "Supplier" : "Customer"}</label>
+              <input
+                type="text"
+                value={partyFilter}
+                onChange={(e) => { setPartyFilter(e.target.value); setPage(1); }}
+                placeholder={isSupplierReport ? "Filter supplier..." : "Filter customer..."}
+                className={AVEN_SURFACES.input}
+              />
+            </div>
+          )}
           <div>
             <label className={`block text-[10.5px] mb-1 ${mutedCls}`}>Search</label>
             <div className="relative">
@@ -324,13 +374,33 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
         </div>
       </div>
 
-      {/* Business Insights Privacy Banner */}
-      {reportType === "business_insights" && (
+      {/* Explicit API Error State (never masked as zero records) */}
+      {errorMsg && (
+        <div data-testid="areports-error-banner" className="p-3.5 rounded-[12px] border border-rose-500/40 bg-rose-500/10 text-xs flex flex-wrap items-center justify-between gap-2">
+          <span><strong>Report Error:</strong> {errorMsg}</span>
+          <button type="button" onClick={() => void loadReport()} className={AVEN_SURFACES.neutralBtn}>Retry</button>
+        </div>
+      )}
+
+      {/* Pending Historical Reconciliation Banner */}
+      {data?.pendingReconciliation && data.pendingReconciliation.count > 0 && (
+        <div className="p-3 rounded-[12px] border border-amber-500/35 bg-amber-500/10 text-xs space-y-1">
+          <div className="font-semibold">
+            Pending Historical Reconciliation ({data.pendingReconciliation.count} invoice(s) totaling {shouldMask ? "₹ ••••••" : formatINR(data.pendingReconciliation.totalAmount)})
+          </div>
+          <div className={mutedCls}>
+            These historical Tax Invoices are excluded from Finalized Sales Turnover until verified: {data.pendingReconciliation.reasons.join("; ")}.
+          </div>
+        </div>
+      )}
+
+      {/* Confidential Figures Privacy Banner */}
+      {isConfidentialReport && (
         <div className={`${cardCls} px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11.5px]`}>
           <span className="flex items-center gap-2">
             <Lock className="w-3.5 h-3.5" />
             <span>
-              Confidential figures are masked by default for screen privacy and re-mask automatically when switching tabs or signing out.
+              Confidential figures are masked by default for screen privacy. Use Reveal Figures above when needed.
             </span>
           </span>
         </div>

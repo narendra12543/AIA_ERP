@@ -85,6 +85,7 @@ export interface DiscoveredBusinessCandidate {
   licenseNote: string;
   canPersist: boolean;
   canExport: boolean;
+  websiteVerified?: boolean;
   restrictedMeta?: Record<string, unknown>;
   contacts: ExtractedContactCandidate[];
 }
@@ -136,7 +137,7 @@ export function computeSalesPotentialHeuristic(
   score = Math.min(90, Math.max(15, score));
   const reason =
     matched.length > 0
-      ? `Category relevance (${brand}): ${matched.join("; ")}. (Heuristic only — active demand unverified.)`
-      : `General ${brand} industrial prospect in target zone. (Heuristic only — requires qualification.)`;
+      ? `Category relevance (${brand}): ${matched.join("; ")}. (Heuristic only - active demand unverified.)`
+      : `General ${brand} industrial prospect in target zone. (Heuristic only - requires qualification.)`;
   return { score, reason };
 }

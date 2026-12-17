@@ -103,10 +103,10 @@ export async function ingestDiscoveredCandidates(
             domain,
             cand.industry || "",
             cand.businessCategory || "",
-            cand.canExport ? cand.officialWebsite || "" : "",
+            (cand.canExport || cand.websiteVerified) ? cand.officialWebsite || "" : "",
           ]
         );
-      } else if (cand.canExport && cand.officialWebsite) {
+      } else if ((cand.canExport || cand.websiteVerified) && cand.officialWebsite) {
         await client.query(
           `UPDATE aleads_companies
            SET company_domain = COALESCE(NULLIF(company_domain, ''), $1),

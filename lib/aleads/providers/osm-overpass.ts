@@ -113,7 +113,7 @@ async function resolveGeoCenter(location: string, radiusKmInput?: number): Promi
   bbox?: [number, number, number, number];
 } | null> {
   const normLoc = location.trim().toLowerCase();
-  const requestedRadiusMeters = Math.min(25000, Math.max(2000, Number(radiusKmInput || 10) * 1000));
+  const requestedRadiusMeters = Math.min(15000, Math.max(2000, Number(radiusKmInput || 10) * 1000));
 
   for (const [k, anchor] of Object.entries(KNOWN_MIDC_ANCHORS)) {
     if (normLoc.includes(k)) {
@@ -151,8 +151,8 @@ async function resolveGeoCenter(location: string, radiusKmInput?: number): Promi
       const n = Number(hit.boundingbox[1]);
       const w = Number(hit.boundingbox[2]);
       const e = Number(hit.boundingbox[3]);
-      // Clamp oversized state boxes to practical bounded query area around centroid
-      if (Math.abs(n - s) <= 0.35 && Math.abs(e - w) <= 0.35) {
+      // Clamp oversized city/district boxes to keep public Overpass queries fast & within serverless timeout bounds
+      if (Math.abs(n - s) <= 0.14 && Math.abs(e - w) <= 0.14) {
         bbox = [s, w, n, e];
       }
     }
@@ -177,39 +177,46 @@ export const osmOverpassProvider: DiscoveryProviderAdapter = {
     isPaidProvider: false,
     supportsAreaOnly: true,
     supportsKeyword: true,
-    rateLimitSummary: "Respectful public fair use (<10k queries/day, descriptive User-Agent, 25s timeout)",
-    costSummary: "₹0 Free (Community ODbL API)",
-    attributionRequirement: "© OpenStreetMap contributors (https://www.openstreetmap.org/copyright), licensed under ODbL",
+    rateLimitSummary: "Respectful public fair use (<10k queries/day, bounded area <=12km, 15s timeout + mirror failover)",
+    costSummary: "INR 0 Free (Community ODbL API)",
+    attributionRequirement: "(c) OpenStreetMap contributors (https://www.openstreetmap.org/copyright), licensed under ODbL",
     storageRightsSummary: "Persistable business directory entries with source attribution and ODbL notice",
     exportRightsSummary: "Permitted in Excel/CSV exports with ODbL source attribution column and sheet note",
   },
 
   async testConnection() {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 7000);
-    try {
-      const res = await fetch("https://overpass-api.de/api/status", {
-        headers: { "User-Agent": OSM_USER_AGENT },
-        signal: controller.signal,
-      });
-      if (!res.ok) {
-        return { ok: false, status: "unavailable", message: `Overpass returned HTTP ${res.status}` };
+    const mirrors = [
+      "https://overpass-api.de/api/interpreter",
+      "https://overpass.kumi.systems/api/interpreter",
+    ];
+    let lastMsg = "Network error reaching OpenStreetMap Overpass workers.";
+    for (const endpoint of mirrors) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 7000);
+      try {
+        // Use lightweight GET query (never HEAD, which Overpass rejects with HTTP 406)
+        const testUrl = `${endpoint}?data=${encodeURIComponent("[out:json][timeout:5];out count;")}`;
+        const res = await fetch(testUrl, {
+          method: "GET",
+          headers: { "User-Agent": OSM_USER_AGENT, Accept: "application/json" },
+          signal: controller.signal,
+        });
+        if (res.ok) {
+          const host = new URL(endpoint).hostname;
+          return {
+            ok: true,
+            status: "connected",
+            message: `OpenStreetMap Overpass online (${host})`,
+          };
+        }
+        lastMsg = `Overpass (${new URL(endpoint).hostname}) returned HTTP ${res.status}`;
+      } catch (err: any) {
+        lastMsg = err?.name === "AbortError" ? "Overpass health check timed out." : err?.message || lastMsg;
+      } finally {
+        clearTimeout(timer);
       }
-      const txt = await res.text();
-      return {
-        ok: true,
-        status: "connected",
-        message: `Overpass API online (${txt.split("\n")[0]?.slice(0, 80) || "Connected"})`,
-      };
-    } catch (err: any) {
-      return {
-        ok: false,
-        status: "error",
-        message: err?.name === "AbortError" ? "Overpass status check timed out." : err?.message || "Network error reaching Overpass API.",
-      };
-    } finally {
-      clearTimeout(timer);
     }
+    return { ok: false, status: "unavailable", message: lastMsg };
   },
 
   async search(input: ProviderSearchInput): Promise<ProviderSearchOutput> {
@@ -249,21 +256,70 @@ export const osmOverpassProvider: DiscoveryProviderAdapter = {
       );
     }
 
-    const ql = `[out:json][timeout:35][maxsize:16777216];\n(\n  ${baseSelectors.join("\n  ")}\n);\nout center tags 180;`;
+    const ql = `[out:json][timeout:15][maxsize:12582912];\n(\n  ${baseSelectors.join("\n  ")}\n);\nout center tags 140;`;
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 25000);
+    const mirrors = [
+      "https://overpass-api.de/api/interpreter",
+      "https://overpass.kumi.systems/api/interpreter",
+    ];
+    let res: Response | null = null;
+    let lastStatus = 0;
+    let lastErrMsg = "";
+
+    for (let attempt = 0; attempt < mirrors.length; attempt++) {
+      const endpoint = mirrors[attempt];
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 16500);
+      try {
+        res = await fetch(endpoint, {
+          method: "POST",
+          headers: {
+            "User-Agent": OSM_USER_AGENT,
+            "Content-Type": "application/x-www-form-urlencoded",
+            Accept: "application/json",
+          },
+          body: `data=${encodeURIComponent(ql)}`,
+          signal: controller.signal,
+        });
+        lastStatus = res.status;
+        if (res.ok) break;
+        if (res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) {
+          res = null;
+          if (attempt < mirrors.length - 1) {
+            await new Promise((r) => setTimeout(r, 700 * (attempt + 1)));
+          }
+          continue;
+        }
+        break;
+      } catch (err: any) {
+        lastErrMsg =
+          err?.name === "AbortError"
+            ? "OpenStreetMap Overpass query timed out (try a more specific industrial zone or keyword)."
+            : err?.message || "Overpass query failed.";
+        res = null;
+        if (attempt < mirrors.length - 1) {
+          await new Promise((r) => setTimeout(r, 700 * (attempt + 1)));
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
     try {
-      const res = await fetch("https://overpass-api.de/api/interpreter", {
-        method: "POST",
-        headers: {
-          "User-Agent": OSM_USER_AGENT,
-          "Content-Type": "application/x-www-form-urlencoded",
-          Accept: "application/json",
-        },
-        body: `data=${encodeURIComponent(ql)}`,
-        signal: controller.signal,
-      });
+      if (!res) {
+        return {
+          providerKey: "osm_overpass",
+          candidates: [],
+          hasMore: false,
+          unitsUsed: 1,
+          estimatedCostInr: 0,
+          limitReached: lastStatus === 429 || lastStatus >= 500,
+          error:
+            lastStatus > 0
+              ? `OpenStreetMap Overpass workers returned HTTP ${lastStatus}. Retry cleanly or rely on Google Places & Website Enrichment.`
+              : lastErrMsg || "OpenStreetMap Overpass workers unreachable right now.",
+        };
+      }
 
       if (res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) {
         return {
@@ -379,8 +435,6 @@ export const osmOverpassProvider: DiscoveryProviderAdapter = {
         estimatedCostInr: 0,
         error: err?.name === "AbortError" ? "OpenStreetMap Overpass query timed out (try a more specific area or keyword)." : err?.message || "Overpass query failed.",
       };
-    } finally {
-      clearTimeout(timer);
     }
   },
 };

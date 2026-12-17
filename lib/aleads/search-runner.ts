@@ -59,7 +59,7 @@ export async function createALeadsSearchJob(input: StartSearchJobInput) {
       input.businessType || "",
       Math.min(35, Math.max(2, Number(input.radiusKm || 12))),
       JSON.stringify(requested),
-      JSON.stringify({ autoEnrichWebsites: Boolean(input.autoEnrichWebsites) }),
+      JSON.stringify({ autoEnrichWebsites: input.autoEnrichWebsites !== false }),
       JSON.stringify({
         recordsDiscovered: 0,
         uniqueCompanies: 0,
@@ -191,15 +191,18 @@ export async function stepALeadsSearchJob(jobId: string, opts: { batchSize?: num
       });
     }
 
-    // Optional bounded official website enrichment (up to 4 websites per task step to stay fast & polite)
-    if (job.checkpoint?.autoEnrichWebsites && out.candidates.length > 0) {
+    // Bounded official website enrichment for independent public company email/phone extraction
+    if (job.checkpoint?.autoEnrichWebsites !== false && out.candidates.length > 0) {
       let enrichedHere = 0;
       for (const c of out.candidates) {
-        if (enrichedHere >= 4) break;
-        if (c.officialWebsite && c.canExport) {
+        if (enrichedHere >= 5) break;
+        if (c.officialWebsite) {
           const enr = await enrichFromOfficialWebsite(c.officialWebsite);
-          if (enr.ok && enr.contacts.length > 0) {
-            c.contacts.push(...enr.contacts);
+          if (enr.ok) {
+            c.websiteVerified = true;
+            if (enr.contacts.length > 0) {
+              c.contacts.push(...enr.contacts);
+            }
             metrics.websiteEnrichedCount = Number(metrics.websiteEnrichedCount || 0) + 1;
           }
           enrichedHere++;

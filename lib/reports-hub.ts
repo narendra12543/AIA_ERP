@@ -19,6 +19,7 @@ export type ReportsHubType =
 export interface ReportFilterParams {
   reportType: ReportsHubType;
   fy?: string;
+  periodPreset?: "full_fy" | "this_month" | "last_month" | "quarter" | "custom";
   month?: string;
   quarter?: string;
   fromDate?: string;
@@ -68,34 +69,78 @@ export function canAccessSpecificReport(user: any, reportType: ReportsHubType): 
   );
 }
 
+function toIsoDateStr(d: unknown): string {
+  if (!d) return "";
+  if (d instanceof Date) {
+    if (Number.isNaN(d.getTime())) return "";
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+  const raw = String(d).trim();
+  if (!raw) return "";
+  const iso = raw.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (iso) return iso[1];
+  const parsed = new Date(raw);
+  if (!Number.isNaN(parsed.getTime())) {
+    return `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, "0")}-${String(parsed.getDate()).padStart(2, "0")}`;
+  }
+  return "";
+}
+
 function resolveDateBounds(params: ReportFilterParams): { startDate?: string; endDate?: string; periodLabel: string } {
   const fy = (params.fy || getCurrentFY()).trim();
+  const preset = params.periodPreset;
   const fromDate = (params.fromDate || "").trim();
   const toDate = (params.toDate || "").trim();
   const month = (params.month || "").trim();
   const quarter = (params.quarter || "").trim();
 
-  if (fromDate && toDate) {
-    return { startDate: fromDate, endDate: toDate, periodLabel: `${fromDate} to ${toDate}` };
-  }
-  if (month && /^\d{4}-\d{2}$/.test(month)) {
-    const [y, m] = month.split("-").map(Number);
+  if (preset === "this_month" || preset === "last_month") {
+    // Use IST wall clock date cleanly for Indian business months
+    const nowIst = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
+    let y = nowIst.getFullYear();
+    let m = nowIst.getMonth() + 1;
+    if (preset === "last_month") {
+      m -= 1;
+      if (m <= 0) {
+        m = 12;
+        y -= 1;
+      }
+    }
+    const ym = `${y}-${String(m).padStart(2, "0")}`;
     const lastDay = new Date(y, m, 0).getDate();
     return {
-      startDate: `${month}-01`,
-      endDate: `${month}-${String(lastDay).padStart(2, "0")}`,
-      periodLabel: `Month ${month}`,
+      startDate: `${ym}-01`,
+      endDate: `${ym}-${String(lastDay).padStart(2, "0")}`,
+      periodLabel: preset === "this_month" ? `This Month (${ym})` : `Last Month (${ym})`,
     };
   }
+
+  if (preset !== "full_fy") {
+    if (fromDate && toDate) {
+      return { startDate: fromDate, endDate: toDate, periodLabel: `${fromDate} to ${toDate}` };
+    }
+    if (month && /^\d{4}-\d{2}$/.test(month)) {
+      const [y, m] = month.split("-").map(Number);
+      const lastDay = new Date(y, m, 0).getDate();
+      return {
+        startDate: `${month}-01`,
+        endDate: `${month}-${String(lastDay).padStart(2, "0")}`,
+        periodLabel: `Month ${month}`,
+      };
+    }
+  }
+
   if (fy && fy !== "ALL") {
     const norm = normalizeFYCode(fy);
     const r = getFYDateRange(norm);
     const sy = parseInt(norm.slice(0, 4), 10);
-    if (quarter === "Q1") return { startDate: `${sy}-04-01`, endDate: `${sy}-06-30`, periodLabel: `${norm} Q1 (Apr–Jun)` };
-    if (quarter === "Q2") return { startDate: `${sy}-07-01`, endDate: `${sy}-09-30`, periodLabel: `${norm} Q2 (Jul–Sep)` };
-    if (quarter === "Q3") return { startDate: `${sy}-10-01`, endDate: `${sy}-12-31`, periodLabel: `${norm} Q3 (Oct–Dec)` };
-    if (quarter === "Q4") return { startDate: `${sy + 1}-01-01`, endDate: `${sy + 1}-03-31`, periodLabel: `${norm} Q4 (Jan–Mar)` };
-    return { startDate: r.startDate, endDate: r.endDate, periodLabel: `FY ${norm}` };
+    if (preset !== "full_fy") {
+      if (quarter === "Q1") return { startDate: `${sy}-04-01`, endDate: `${sy}-06-30`, periodLabel: `${norm} Q1 (Apr-Jun)` };
+      if (quarter === "Q2") return { startDate: `${sy}-07-01`, endDate: `${sy}-09-30`, periodLabel: `${norm} Q2 (Jul-Sep)` };
+      if (quarter === "Q3") return { startDate: `${sy}-10-01`, endDate: `${sy}-12-31`, periodLabel: `${norm} Q3 (Oct-Dec)` };
+      if (quarter === "Q4") return { startDate: `${sy + 1}-01-01`, endDate: `${sy + 1}-03-31`, periodLabel: `${norm} Q4 (Jan-Mar)` };
+    }
+    return { startDate: r.startDate, endDate: r.endDate, periodLabel: `FY ${norm} (Full FY)` };
   }
   return { periodLabel: "All Financial Years" };
 }
@@ -122,6 +167,7 @@ export async function generateReportsHubPayload(
   summaryCards: Array<{ label: string; value: number; isCurrency?: boolean; note?: string }>;
   monthlyChart?: Array<{ month: string; invoicedSales: number; receipts: number; purchases: number; expenses: number }>;
   reconciliationNote?: string;
+  pendingReconciliation?: { count: number; totalAmount: number; reasons: string[] };
 }> {
   const reportType = rawParams.reportType;
   const { startDate, endDate, periodLabel } = resolveDateBounds(rawParams);
@@ -135,29 +181,34 @@ export async function generateReportsHubPayload(
   const payFilter = (rawParams.paymentStatus || "all").trim().toLowerCase();
   const docFilter = (rawParams.docStatus || "all").trim().toLowerCase();
 
-  const inDateRange = (d?: string | null) => {
-    const s = String(d || "").slice(0, 10);
+  const inDateRange = (d: unknown) => {
+    const s = toIsoDateStr(d);
     if (!startDate || !endDate) return true;
     if (!s) return false;
     return s >= startDate && s <= endDate;
   };
 
   if (reportType === "business_insights") {
-    const [qRes, ordRes, invRes, payRes, spRes, expRes] = await Promise.all([
-      query(`SELECT date, COALESCE(total, 0) AS total, COALESCE(data->>'status', 'Draft') AS status FROM quotes`, []).catch(() => null),
-      query(`SELECT id, order_no, order_date, total_order_value, order_status FROM finance_orders`, []).catch(() => null),
-      query(`SELECT id, invoice_date, invoice_type, total_amount, taxable_value, status FROM customer_invoices WHERE status = 'Finalized'`, []).catch(() => null),
-      query(`SELECT payment_date, amount, status FROM finance_customer_payments WHERE status = 'Posted'`, []).catch(() => null),
-      query(`SELECT invoice_date, total_amount, paid_amount, payment_status FROM supplier_invoices WHERE status <> 'Cancelled'`, []).catch(() => null),
-      query(`SELECT expense_date, COALESCE(approved_amount, amount) AS amt, status FROM expense_claims WHERE status = 'Approved'`, []).catch(() => null),
+    const [qRes, ordRes, invRes, pendInvRes, payRes, spRes, expRes] = await Promise.all([
+      query(`SELECT date, COALESCE(total, 0) AS total, COALESCE(data->>'status', 'Draft') AS status FROM quotes`, []),
+      query(`SELECT id, order_no, order_date::text AS order_date, total_order_value, order_status FROM finance_orders`, []),
+      query(`SELECT id, invoice_date::text AS invoice_date, invoice_type, total_amount, taxable_value, status FROM customer_invoices WHERE status = 'Finalized'`, []),
+      query(`SELECT id, invoice_no, invoice_date::text AS invoice_date, total_amount, reconciliation_reason FROM customer_invoices WHERE status = 'Pending Reconciliation'`, []),
+      query(`SELECT payment_date::text AS payment_date, amount, status FROM finance_customer_payments`, []),
+      query(`SELECT invoice_date::text AS invoice_date, total_amount, paid_amount, payment_status FROM supplier_invoices WHERE COALESCE(status, 'Posted') <> 'Cancelled'`, []),
+      query(`SELECT expense_date::text AS expense_date, COALESCE(approved_amount, amount) AS amt, status FROM expense_claims WHERE status = 'Approved'`, []),
     ]);
+    if (!qRes || !ordRes || !invRes || !pendInvRes || !payRes || !spRes || !expRes) {
+      throw new Error("Database query failed while aggregating Business Insights.");
+    }
 
-    const quotesFiltered = (qRes?.rows || []).filter((r) => inDateRange(r.date));
-    const ordersFiltered = (ordRes?.rows || []).filter((r) => inDateRange(r.order_date) && r.order_status !== "Cancelled");
-    const invFiltered = (invRes?.rows || []).filter((r) => inDateRange(r.invoice_date));
-    const payFiltered = (payRes?.rows || []).filter((r) => inDateRange(r.payment_date));
-    const spFiltered = (spRes?.rows || []).filter((r) => inDateRange(r.invoice_date));
-    const expFiltered = (expRes?.rows || []).filter((r) => inDateRange(r.expense_date));
+    const quotesFiltered = qRes.rows.filter((r) => inDateRange(r.date));
+    const ordersFiltered = ordRes.rows.filter((r) => inDateRange(r.order_date) && r.order_status !== "Cancelled");
+    const invFiltered = invRes.rows.filter((r) => inDateRange(r.invoice_date));
+    const pendInvFiltered = pendInvRes.rows.filter((r) => !r.invoice_date || inDateRange(r.invoice_date));
+    const postedPayFiltered = payRes.rows.filter((r) => r.status === "Posted" && inDateRange(r.payment_date));
+    const spFiltered = spRes.rows.filter((r) => inDateRange(r.invoice_date));
+    const expFiltered = expRes.rows.filter((r) => inDateRange(r.expense_date));
 
     const totalQuotationValue = quotesFiltered.reduce((s, r) => s + Number(r.total || 0), 0);
     const confirmedOrderValue = ordersFiltered.reduce((s, r) => s + Number(r.total_order_value || 0), 0);
@@ -166,7 +217,8 @@ export async function generateReportsHubPayload(
       if (r.invoice_type === "Proforma Invoice") return s;
       return s + Number(r.total_amount || 0);
     }, 0);
-    const customerReceipts = payFiltered.reduce((s, r) => s + Number(r.amount || 0), 0);
+    const pendingReconAmt = pendInvFiltered.reduce((s, r) => s + Number(r.total_amount || 0), 0);
+    const customerReceipts = postedPayFiltered.reduce((s, r) => s + Number(r.amount || 0), 0);
     const purchaseCosts = spFiltered.reduce((s, r) => s + Number(r.total_amount || 0), 0);
     const approvedExpenses = expFiltered.reduce((s, r) => s + Number(r.amt || 0), 0);
 
@@ -174,13 +226,13 @@ export async function generateReportsHubPayload(
     const allOrdPayMap = await query(
       `SELECT order_id, COALESCE(SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END), 0) AS paid FROM finance_customer_payments GROUP BY order_id`,
       []
-    ).catch(() => null);
+    );
     const paidByOrd = new Map<string, number>();
     for (const r of allOrdPayMap?.rows || []) paidByOrd.set(String(r.order_id), Number(r.paid || 0));
-    const outstandingReceivables = (ordRes?.rows || [])
+    const outstandingReceivables = ordRes.rows
       .filter((o) => o.order_status !== "Cancelled")
       .reduce((s, o) => s + Math.max(0, Number(o.total_order_value || 0) - (paidByOrd.get(String(o.id)) || 0)), 0);
-    const outstandingPayables = (spRes?.rows || []).reduce(
+    const outstandingPayables = spRes.rows.reduce(
       (s, b) => s + Math.max(0, Number(b.total_amount || 0) - Number(b.paid_amount || 0)),
       0
     );
@@ -188,19 +240,23 @@ export async function generateReportsHubPayload(
     const grossProfit = actualSalesTurnover - purchaseCosts;
     const netProfit = grossProfit - approvedExpenses;
 
-    const monthMap = new Map<string, { month: string; invoicedSales: number; receipts: number; purchases: number; expenses: number }>();
-    const touchM = (d?: string) => {
-      const m = String(d || "").slice(0, 7);
+    const monthMap = new Map<string, { month: string; ordersConfirmed: number; invoicedSales: number; receipts: number; purchases: number; expenses: number }>();
+    const touchM = (d: unknown) => {
+      const m = toIsoDateStr(d).slice(0, 7);
       if (!m || m.length !== 7) return null;
-      if (!monthMap.has(m)) monthMap.set(m, { month: m, invoicedSales: 0, receipts: 0, purchases: 0, expenses: 0 });
+      if (!monthMap.has(m)) monthMap.set(m, { month: m, ordersConfirmed: 0, invoicedSales: 0, receipts: 0, purchases: 0, expenses: 0 });
       return monthMap.get(m)!;
     };
+    for (const r of ordersFiltered) {
+      const b = touchM(r.order_date);
+      if (b) b.ordersConfirmed += Number(r.total_order_value || 0);
+    }
     for (const r of invFiltered) {
       if (r.invoice_type === "Proforma Invoice") continue;
       const b = touchM(r.invoice_date);
       if (b) b.invoicedSales += r.invoice_type === "Credit Note" ? -Number(r.total_amount || 0) : Number(r.total_amount || 0);
     }
-    for (const r of payFiltered) {
+    for (const r of postedPayFiltered) {
       const b = touchM(r.payment_date);
       if (b) b.receipts += Number(r.amount || 0);
     }
@@ -216,14 +272,15 @@ export async function generateReportsHubPayload(
 
     return {
       reportType,
-      title: "Business Insights — Confidential Financial Overview",
+      title: "Business Insights - Financial Overview",
       periodLabel,
       columns: [
         { key: "month", label: "Month" },
-        { key: "invoicedSales", label: "Invoiced Sales (₹)", align: "right", isCurrency: true },
-        { key: "receipts", label: "Customer Receipts (₹)", align: "right", isCurrency: true },
-        { key: "purchases", label: "Purchase Bills (₹)", align: "right", isCurrency: true },
-        { key: "expenses", label: "Approved Expenses (₹)", align: "right", isCurrency: true },
+        { key: "ordersConfirmed", label: "Confirmed Orders", align: "right", isCurrency: true },
+        { key: "invoicedSales", label: "Finalized Sales", align: "right", isCurrency: true },
+        { key: "receipts", label: "Customer Receipts", align: "right", isCurrency: true },
+        { key: "purchases", label: "Supplier Bills", align: "right", isCurrency: true },
+        { key: "expenses", label: "Approved Expenses", align: "right", isCurrency: true },
       ],
       rows: monthlyChart,
       allFilteredCount: monthlyChart.length,
@@ -231,26 +288,34 @@ export async function generateReportsHubPayload(
       limit: monthlyChart.length || 12,
       totalPages: 1,
       totals: {
+        ordersConfirmed: confirmedOrderValue,
         invoicedSales: actualSalesTurnover,
         receipts: customerReceipts,
         purchases: purchaseCosts,
         expenses: approvedExpenses,
       },
       summaryCards: [
-        { label: "Quotation Pipeline", value: totalQuotationValue, isCurrency: true, note: "Active proposals" },
-        { label: "Confirmed Orders", value: confirmedOrderValue, isCurrency: true, note: "Commercial backlog" },
-        { label: "Actual Sales Turnover", value: actualSalesTurnover, isCurrency: true, note: "Finalized Tax Invoices" },
-        { label: "Customer Receipts", value: customerReceipts, isCurrency: true },
+        { label: "Quotation Pipeline", value: totalQuotationValue, isCurrency: true, note: `${quotesFiltered.length} quotes` },
+        { label: "Confirmed Orders", value: confirmedOrderValue, isCurrency: true, note: `${ordersFiltered.length} active orders` },
+        { label: "Finalized Tax Sales", value: actualSalesTurnover, isCurrency: true, note: `${invFiltered.length} finalized invoices` },
+        { label: "Pending Reconciliation", value: pendingReconAmt, isCurrency: true, note: `${pendInvFiltered.length} historical TIs awaiting review` },
+        { label: "Customer Receipts", value: customerReceipts, isCurrency: true, note: `${postedPayFiltered.length} posted receipts` },
         { label: "Outstanding Receivables", value: outstandingReceivables, isCurrency: true },
-        { label: "Purchase Costs", value: purchaseCosts, isCurrency: true, note: "Posted supplier bills" },
-        { label: "Approved Expenses", value: approvedExpenses, isCurrency: true },
-        { label: "Outstanding Payables", value: outstandingPayables, isCurrency: true },
-        { label: "Gross Profit", value: grossProfit, isCurrency: true },
-        { label: "Net Profit", value: netProfit, isCurrency: true },
+        { label: "Purchase Costs", value: purchaseCosts, isCurrency: true, note: `${spFiltered.length} supplier bills` },
+        { label: "Approved Expenses", value: approvedExpenses, isCurrency: true, note: `${expFiltered.length} claims` },
+        { label: "Gross Profit", value: grossProfit, isCurrency: true, note: "Finalized Sales - Purchases" },
+        { label: "Net Profit", value: netProfit, isCurrency: true, note: "Gross Profit - Approved Exp." },
       ],
       monthlyChart,
+      pendingReconciliation: pendInvFiltered.length > 0
+        ? {
+            count: pendInvFiltered.length,
+            totalAmount: pendingReconAmt,
+            reasons: Array.from(new Set(pendInvFiltered.map((x: any) => String(x.reconciliation_reason || "Missing GST/date/place of supply details")).filter(Boolean))),
+          }
+        : undefined,
       reconciliationNote:
-        "Pipeline (Quotations), Confirmed Orders, and Actual Invoiced Sales are separated strictly to prevent turnover inflation. Supplier POs are tracked separately from posted Purchase Bills.",
+        "Pipeline (Quotations), Confirmed Orders, Pending Reconciliation TIs, and Finalized Tax Invoices are separated strictly to prevent turnover inflation.",
     };
   }
 
@@ -304,7 +369,7 @@ export async function generateReportsHubPayload(
       return {
         invoice_no: inv.invoice_no,
         invoice_type: inv.invoice_type,
-        invoice_date: String(inv.invoice_date || "").slice(0, 10),
+        invoice_date: toIsoDateStr(inv.invoice_date),
         client_name: inv.client_name,
         gst_type: inv.gst_registration_type || (inv.customer_gstin ? "B2B" : "B2C"),
         customer_gstin: inv.customer_gstin || "Unregistered (B2C)",
@@ -365,7 +430,7 @@ export async function generateReportsHubPayload(
     rows = (res?.rows || [])
       .map((r) => ({
         invoice_no: r.invoice_no,
-        invoice_date: String(r.invoice_date || "").slice(0, 10),
+        invoice_date: toIsoDateStr(r.invoice_date),
         vendor_name: r.vendor_name,
         vendor_gstin: r.vendor_gstin || "Unregistered",
         po_number: r.po_number || "Direct",
@@ -419,7 +484,7 @@ export async function generateReportsHubPayload(
         const billed = Number(r.billed_amount || 0);
         return {
           po_number: r.po_number,
-          po_date: String(r.po_date || "").slice(0, 10),
+          po_date: toIsoDateStr(r.po_date),
           vendor_name: r.vendor_name,
           po_value: poVal,
           billed_amount: billed,
@@ -455,7 +520,7 @@ export async function generateReportsHubPayload(
     rows = (res?.rows || [])
       .map((r) => ({
         challan_no: r.challan_no,
-        challan_date: String(r.challan_date || r.dispatched_at || r.created_at || "").slice(0, 10),
+        challan_date: toIsoDateStr(r.challan_date || r.dispatched_at || r.created_at),
         consignee_name: r.consignee_name || r.client_name,
         order_no: r.order_no || "-",
         purpose: r.purpose || "Material Movement",
@@ -491,7 +556,7 @@ export async function generateReportsHubPayload(
     );
     rows = (res?.rows || [])
       .map((r) => ({
-        payment_date: String(r.payment_date || "").slice(0, 10),
+        payment_date: toIsoDateStr(r.payment_date),
         order_no: r.order_no,
         client_name: r.client_name,
         payment_type: r.payment_type,
@@ -528,7 +593,7 @@ export async function generateReportsHubPayload(
     );
     rows = (res?.rows || [])
       .map((r) => ({
-        payment_date: String(r.payment_date || "").slice(0, 10),
+        payment_date: toIsoDateStr(r.payment_date),
         invoice_no: r.invoice_no,
         vendor_name: r.vendor_name,
         payment_mode: r.payment_mode,
@@ -578,7 +643,7 @@ export async function generateReportsHubPayload(
           order_no: r.order_no,
           client_name: r.client_name,
           billing_status: r.billing_status,
-          due_date: r.payment_due_date ? String(r.payment_due_date).slice(0, 10) : "-",
+          due_date: r.payment_due_date ? toIsoDateStr(r.payment_due_date) : "-",
           invoiced_due: invoicedDue,
           uninvoiced_balance: uninvoicedBal,
           total_outstanding: totalOut,
@@ -621,8 +686,8 @@ export async function generateReportsHubPayload(
         return {
           invoice_no: r.invoice_no,
           vendor_name: r.vendor_name,
-          invoice_date: String(r.invoice_date || "").slice(0, 10),
-          due_date: r.due_date ? String(r.due_date).slice(0, 10) : "-",
+          invoice_date: toIsoDateStr(r.invoice_date),
+          due_date: r.due_date ? toIsoDateStr(r.due_date) : "-",
           total_amount: tot,
           paid_amount: paid,
           outstanding_payable: payable,
@@ -658,7 +723,7 @@ export async function generateReportsHubPayload(
     rows = (res?.rows || [])
       .map((r) => ({
         claim_no: r.claim_no,
-        expense_date: String(r.expense_date || "").slice(0, 10),
+        expense_date: toIsoDateStr(r.expense_date),
         category_name: r.category_name,
         paid_to: r.paid_to,
         description: r.description,

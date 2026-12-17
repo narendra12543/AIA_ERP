@@ -2814,8 +2814,8 @@ export default function Home() {
             data-view={effectiveView}
             className={`flex-1 min-h-0 min-w-0 w-full ${
               effectiveView === "mail" || effectiveView === "connect"
-                ? "flex flex-col overflow-y-auto lg:overflow-hidden"
-                : "overflow-y-auto overscroll-y-contain touch-pan-y"
+                ? "flex flex-col overflow-y-auto lg:overflow-hidden pb-20 lg:pb-0"
+                : "overflow-y-auto overscroll-y-contain touch-pan-y pb-24 lg:pb-8"
             }`}
           >
 

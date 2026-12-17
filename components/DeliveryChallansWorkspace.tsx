@@ -1,20 +1,25 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Camera,
   CheckCircle2,
+  Download,
+  Edit3,
   FileText,
+  Mail,
   Plus,
   Printer,
   RefreshCw,
   Search,
+  Trash2,
   Truck,
   X,
 } from "lucide-react";
 import { notify } from "../lib/notify";
 import { AVEN_SURFACES } from "../lib/design-system";
-import { exportElementsToPdf } from "../lib/pdf-export";
+import DeliveryChallanDocument from "./DeliveryChallanDocument";
+import type { DeliveryChallanLineItem } from "../lib/challan-document";
 import type { CompanyInfo, User } from "../lib/types";
 
 interface DeliveryChallansWorkspaceProps {
@@ -22,6 +27,10 @@ interface DeliveryChallansWorkspaceProps {
   currentUser: User;
   company: CompanyInfo;
   initialOrderId?: string;
+}
+
+interface EditableChallanItem extends DeliveryChallanLineItem {
+  selected?: boolean;
 }
 
 function getTabHeaders(): Record<string, string> {
@@ -49,30 +58,104 @@ export default function DeliveryChallansWorkspace({
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
 
-  // Create Form
+  // Create / Edit Form
   const [showCreate, setShowCreate] = useState(Boolean(initialOrderId));
+  const [editingChallanId, setEditingChallanId] = useState<string | null>(null);
   const [linkedOrderId, setLinkedOrderId] = useState(initialOrderId || "");
+  const [loadingOrderItems, setLoadingOrderItems] = useState(false);
   const [consigneeName, setConsigneeName] = useState("");
   const [consigneeGstin, setConsigneeGstin] = useState("");
   const [deliveryAddress, setDeliveryAddress] = useState("");
-  const [placeOfSupply, setPlaceOfSupply] = useState("27-Maharashtra");
+  const [placeOfSupply, setPlaceOfSupply] = useState(company?.state || "");
   const [purpose, setPurpose] = useState("Material movement for installation");
   const [challanDate, setChallanDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [transporter, setTransporter] = useState("");
   const [vehicleNo, setVehicleNo] = useState("");
   const [lrNo, setLrNo] = useState("");
   const [ewayBill, setEwayBill] = useState("");
-  const [itemDesc, setItemDesc] = useState("");
-  const [itemHsn, setItemHsn] = useState("84798999");
-  const [itemQty, setItemQty] = useState("1");
-  const [itemUnit, setItemUnit] = useState("Set");
-  const [taxableValue, setTaxableValue] = useState("0");
+  const [items, setItems] = useState<EditableChallanItem[]>([
+    {
+      description: "",
+      hsn: "84798999",
+      qty: 1,
+      unit: "Set",
+      rate: 0,
+      approx_value: 0,
+      selected: true,
+    },
+  ]);
+  const [taxableValueOverride, setTaxableValueOverride] = useState<string>("");
   const [remarks, setRemarks] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  // Selected Challan PDF Preview & Acknowledgment
+  // Selected Challan Preview & PDF Download
   const [previewChallan, setPreviewChallan] = useState<any | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
+
+  const computedItemsTotal = useMemo(
+    () =>
+      items
+        .filter((it) => it.selected !== false && Number(it.qty || 0) > 0)
+        .reduce((s, it) => s + Number(it.approx_value || 0), 0),
+    [items]
+  );
+
+  const loadOrderItems = useCallback(
+    async (ordId: string, excludeChallanId?: string, prefillFromChallan?: any[]) => {
+      if (!ordId) return;
+      setLoadingOrderItems(true);
+      try {
+        const qs = new URLSearchParams({ orderItemsFor: ordId });
+        if (excludeChallanId) qs.set("excludeChallanId", excludeChallanId);
+        const res = await fetch(`/api/challans?${qs.toString()}`, {
+          cache: "no-store",
+          headers: getTabHeaders(),
+        });
+        if (!res.ok) return;
+        const j = await res.json();
+        const ord = j.order;
+        if (ord && !prefillFromChallan) {
+          setConsigneeName(ord.client_name || "");
+          setConsigneeGstin(ord.customer_gstin || "");
+          setDeliveryAddress(ord.client_address || "");
+          setPlaceOfSupply(ord.place_of_supply || company?.state || "");
+        }
+        const ordItems = Array.isArray(j.items) ? j.items : [];
+        if (ordItems.length > 0) {
+          const existingMap = new Map<string, any>();
+          if (Array.isArray(prefillFromChallan)) {
+            for (const ei of prefillFromChallan) {
+              if (ei.order_item_id) existingMap.set(String(ei.order_item_id), ei);
+            }
+          }
+          setItems(
+            ordItems.map((oi: any) => {
+              const existing = existingMap.get(String(oi.order_item_id));
+              const remaining = Number(oi.remaining_qty ?? oi.ordered_qty ?? 1);
+              const qty = existing ? Number(existing.qty || 0) : remaining > 0 ? remaining : 0;
+              const rate = Number(oi.rate || 0);
+              return {
+                order_item_id: String(oi.order_item_id),
+                description: String(oi.description || ""),
+                hsn: String(oi.hsn || "-"),
+                ordered_qty: Number(oi.ordered_qty || 1),
+                prev_dispatched_qty: Number(oi.prev_dispatched_qty || 0),
+                qty,
+                remaining_qty: Math.max(0, remaining - qty),
+                unit: String(oi.unit || "Nos"),
+                rate,
+                approx_value: Math.round(rate * qty * 100) / 100,
+                selected: existing ? Number(existing.qty || 0) > 0 : remaining > 0,
+              };
+            })
+          );
+        }
+      } finally {
+        setLoadingOrderItems(false);
+      }
+    },
+    [company?.state]
+  );
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -82,7 +165,9 @@ export default function DeliveryChallansWorkspace({
       if (search.trim()) qs.set("search", search.trim());
       const [cRes, oRes] = await Promise.all([
         fetch(`/api/challans?${qs.toString()}`, { cache: "no-store", headers: getTabHeaders() }),
-        fetch(`/api/finance/orders`, { cache: "no-store", headers: getTabHeaders() }).catch(() => null),
+        fetch(`/api/finance/orders`, { cache: "no-store", headers: getTabHeaders() }).catch(
+          () => null
+        ),
       ]);
       if (cRes.ok) {
         const j = await cRes.json();
@@ -93,47 +178,150 @@ export default function DeliveryChallansWorkspace({
         const ordList = Array.isArray(oj.items) ? oj.items : [];
         setOrders(ordList);
         if (initialOrderId) {
-          const found = ordList.find((x: any) => x.id === initialOrderId);
-          if (found) {
-            setConsigneeName(found.client_name || "");
-            setConsigneeGstin(found.customer_gstin || "");
-            setDeliveryAddress(found.client_address || "");
-            setPlaceOfSupply(found.place_of_supply || "27-Maharashtra");
-            setItemDesc(found.project_name || "");
-          }
+          void loadOrderItems(initialOrderId);
         }
       }
     } finally {
       setLoading(false);
     }
-  }, [statusFilter, search, initialOrderId]);
+  }, [statusFilter, search, initialOrderId, loadOrderItems]);
 
   useEffect(() => {
     const t = setTimeout(() => void loadData(), 150);
     return () => clearTimeout(t);
   }, [loadData]);
 
+  const resetForm = useCallback(() => {
+    setEditingChallanId(null);
+    setLinkedOrderId("");
+    setConsigneeName("");
+    setConsigneeGstin("");
+    setDeliveryAddress("");
+    setPlaceOfSupply(company?.state || "");
+    setPurpose("Material movement for installation");
+    setChallanDate(new Date().toISOString().slice(0, 10));
+    setTransporter("");
+    setVehicleNo("");
+    setLrNo("");
+    setEwayBill("");
+    setTaxableValueOverride("");
+    setRemarks("");
+    setItems([
+      {
+        description: "",
+        hsn: "84798999",
+        qty: 1,
+        unit: "Set",
+        rate: 0,
+        approx_value: 0,
+        selected: true,
+      },
+    ]);
+  }, [company?.state]);
+
   const handleOrderPick = (ordId: string) => {
     setLinkedOrderId(ordId);
-    const o = orders.find((x) => x.id === ordId);
-    if (o) {
-      setConsigneeName(o.client_name || "");
-      setConsigneeGstin(o.customer_gstin || "");
-      setDeliveryAddress(o.client_address || "");
-      setPlaceOfSupply(o.place_of_supply || "27-Maharashtra");
-      if (!itemDesc) setItemDesc(o.project_name || "");
-      if (Number(o.basic_value || 0) > 0) setTaxableValue(String(o.basic_value));
+    if (!ordId) {
+      setItems([
+        {
+          description: "",
+          hsn: "84798999",
+          qty: 1,
+          unit: "Set",
+          rate: 0,
+          approx_value: 0,
+          selected: true,
+        },
+      ]);
+      return;
+    }
+    void loadOrderItems(ordId, editingChallanId || undefined);
+  };
+
+  const handleOpenEdit = async (ch: any) => {
+    setEditingChallanId(ch.id);
+    setShowCreate(true);
+    setLinkedOrderId(ch.finance_order_id || "");
+    setConsigneeName(ch.consignee_name || ch.client_name || "");
+    setConsigneeGstin(ch.consignee_gstin || "");
+    setDeliveryAddress(ch.delivery_address || "");
+    setPlaceOfSupply(ch.place_of_supply || company?.state || "");
+    setPurpose(ch.purpose || "Material movement for installation");
+    setChallanDate(String(ch.challan_date || ch.created_at || "").slice(0, 10) || new Date().toISOString().slice(0, 10));
+    setTransporter(ch.transporter || "");
+    setVehicleNo(ch.vehicle_no || "");
+    setLrNo(ch.lr_no || "");
+    setEwayBill(ch.eway_bill_no || "");
+    setTaxableValueOverride(Number(ch.taxable_value || 0) > 0 ? String(ch.taxable_value) : "");
+    setRemarks(ch.remarks || "");
+
+    const existingItems = Array.isArray(ch.items) ? ch.items : [];
+    if (ch.finance_order_id) {
+      await loadOrderItems(ch.finance_order_id, ch.id, existingItems);
+    } else if (existingItems.length > 0) {
+      setItems(
+        existingItems.map((it: any) => ({
+          order_item_id: it.order_item_id,
+          description: String(it.description || ""),
+          hsn: String(it.hsn || "-"),
+          qty: Math.max(0.01, Number(it.qty || 1)),
+          unit: String(it.unit || "Nos"),
+          rate: Number(it.rate || 0),
+          approx_value: Number(it.approx_value || 0),
+          selected: true,
+        }))
+      );
     }
   };
 
-  const handleCreateChallan = async (e: React.FormEvent) => {
+  const updateItemRow = (index: number, patch: Partial<EditableChallanItem>) => {
+    setItems((prev) =>
+      prev.map((row, idx) => {
+        if (idx !== index) return row;
+        const merged = { ...row, ...patch };
+        if (patch.qty !== undefined || patch.rate !== undefined) {
+          const qty = Math.max(0, Number(merged.qty || 0));
+          const rate = Math.max(0, Number(merged.rate || 0));
+          if (rate > 0) {
+            merged.approx_value = Math.round(rate * qty * 100) / 100;
+          }
+          if (merged.ordered_qty !== undefined) {
+            const avail = Math.max(0, Number(merged.ordered_qty) - Number(merged.prev_dispatched_qty || 0));
+            merged.remaining_qty = Math.max(0, Math.round((avail - qty) * 100) / 100);
+          }
+        }
+        return merged;
+      })
+    );
+  };
+
+  const handleSubmitChallan = async (e: React.FormEvent) => {
     e.preventDefault();
+    const activeItems = items.filter((it) => it.selected !== false && Number(it.qty || 0) > 0 && it.description.trim());
+    if (activeItems.length === 0) {
+      notify.error("Select or enter at least one item with dispatch quantity > 0.");
+      return;
+    }
+    for (const it of activeItems) {
+      if (it.ordered_qty !== undefined) {
+        const maxAllowed = Math.max(0, Number(it.ordered_qty) - Number(it.prev_dispatched_qty || 0));
+        if (Number(it.qty) > maxAllowed + 0.0001) {
+          notify.error(`'${it.description}' exceeds remaining balance (${maxAllowed} ${it.unit || ""}).`);
+          return;
+        }
+      }
+    }
+
     setSubmitting(true);
     try {
+      const payloadValue =
+        taxableValueOverride.trim() !== "" ? Number(taxableValueOverride || 0) : computedItemsTotal;
       const res = await fetch("/api/challans", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...getTabHeaders() },
         body: JSON.stringify({
+          action: editingChallanId ? "update" : "create",
+          id: editingChallanId || undefined,
           finance_order_id: linkedOrderId || undefined,
           consignee_name: consigneeName,
           consignee_gstin: consigneeGstin,
@@ -145,18 +333,23 @@ export default function DeliveryChallansWorkspace({
           vehicle_no: vehicleNo,
           lr_no: lrNo,
           eway_bill_no: ewayBill,
-          taxable_value: Number(taxableValue || 0),
+          taxable_value: payloadValue,
           remarks,
-          items: [{ description: itemDesc || "Automation Material", hsn: itemHsn, qty: Number(itemQty || 1), unit: itemUnit }],
+          items: activeItems.map(({ selected: _sel, ...rest }) => rest),
         }),
       });
       const j = await res.json().catch(() => ({}));
       if (!res.ok) {
-        notify.error(j.error || "Failed to create Delivery Challan.");
+        notify.error(j.error || "Failed to save Delivery Challan.");
         return;
       }
-      notify.success(`Delivery Challan ${j.challan_no} issued!`);
+      notify.success(
+        editingChallanId
+          ? `Delivery Challan ${j.challan_no} updated.`
+          : `Delivery Challan ${j.challan_no} issued.`
+      );
       setShowCreate(false);
+      resetForm();
       await loadData();
     } finally {
       setSubmitting(false);
@@ -205,22 +398,36 @@ export default function DeliveryChallansWorkspace({
     await loadData();
   };
 
-  const handleExportChallanPdf = async (ch: any) => {
-    setPreviewChallan(ch);
+  const handleDownloadChallanPdf = async (ch: any) => {
     setExportingPdf(true);
-    setTimeout(async () => {
-      try {
-        const el = document.getElementById("export_challan_sheet");
-        if (!el) return;
-        const ok = await exportElementsToPdf({
-          fileName: `${String(ch.challan_no || "DC").replace(/[\\/]/g, "-")}_Delivery_Challan.pdf`,
-          elements: [el],
-        });
-        if (ok) notify.success("Delivery Challan PDF exported.");
-      } finally {
-        setExportingPdf(false);
+    try {
+      const res = await fetch(`/api/challans?action=pdf&id=${encodeURIComponent(ch.id)}`, {
+        method: "GET",
+        headers: getTabHeaders(),
+      });
+      if (!res.ok) {
+        const j = await res.json().catch(() => ({}));
+        notify.error(j.error || "Failed to generate Delivery Challan PDF.");
+        return;
       }
-    }, 150);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${String(ch.challan_no || "DC").replace(/[^A-Za-z0-9._-]+/g, "-")}_Delivery_Challan.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      notify.success("Delivery Challan A4 PDF downloaded.");
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const handleEmailChallan = async (ch: any) => {
+    await handleDownloadChallanPdf(ch);
+    notify.info(`Challan ${String(ch.challan_no || "DC")} PDF downloaded. Open aMail -> Compose to attach and send.`);
   };
 
   const cardCls = AVEN_SURFACES.card;
@@ -234,14 +441,32 @@ export default function DeliveryChallansWorkspace({
             <Truck className="w-4 h-4" /> Delivery Challans (Non-Invoice Material Movement)
           </h2>
           <p className={`text-[11.5px] mt-0.5 ${mutedCls}`}>
-            Job work, fabrication, site installation movement, partial deliveries &amp; signed acknowledgments. Never duplicates GST sales turnover.
+            Partial/full order dispatch tracking, Rule 55 A4 PDF export, and site receiver acknowledgments. Never duplicates GST turnover.
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <button type="button" onClick={() => void loadData()} className={AVEN_SURFACES.neutralBtn}>
+          <button
+            type="button"
+            onClick={() => void loadData()}
+            className={AVEN_SURFACES.neutralBtn}
+            title="Refresh challans"
+          >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
           </button>
-          <button type="button" data-testid="create-challan-btn" onClick={() => setShowCreate((v) => !v)} className={AVEN_SURFACES.primaryBtn}>
+          <button
+            type="button"
+            data-testid="create-challan-btn"
+            onClick={() => {
+              if (showCreate) {
+                setShowCreate(false);
+                resetForm();
+              } else {
+                resetForm();
+                setShowCreate(true);
+              }
+            }}
+            className={AVEN_SURFACES.primaryBtn}
+          >
             <Plus className="w-3.5 h-3.5" /> New Delivery Challan
           </button>
         </div>
@@ -259,25 +484,50 @@ export default function DeliveryChallansWorkspace({
             className={AVEN_SURFACES.input + " pl-8"}
           />
         </div>
-        <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className={AVEN_SURFACES.select + " w-auto"}>
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className={AVEN_SURFACES.select + " w-auto"}
+        >
           <option value="ALL">All Statuses</option>
           {["Draft", "Issued", "Dispatched", "Delivered", "Returned", "Cancelled"].map((s) => (
-            <option key={s} value={s} className={isDark ? "bg-[#121216]" : "bg-white"}>{s}</option>
+            <option key={s} value={s} className={isDark ? "bg-[#121216]" : "bg-white"}>
+              {s}
+            </option>
           ))}
         </select>
       </div>
 
-      {/* Create Form */}
+      {/* Create / Edit Form */}
       {showCreate && (
-        <form onSubmit={handleCreateChallan} className={`${cardCls} p-4 space-y-3`}>
+        <form onSubmit={handleSubmitChallan} className={`${cardCls} p-4 space-y-3`}>
           <div className="flex items-center justify-between">
-            <h3 className="text-[13.5px] font-semibold">Issue New Delivery Challan</h3>
-            <button type="button" onClick={() => setShowCreate(false)} className="p-1 cursor-pointer"><X className="w-4 h-4" /></button>
+            <h3 className="text-[13.5px] font-semibold">
+              {editingChallanId ? "Edit Delivery Challan" : "Issue New Delivery Challan"}
+            </h3>
+            <button
+              type="button"
+              onClick={() => {
+                setShowCreate(false);
+                resetForm();
+              }}
+              className="p-1 cursor-pointer"
+              title="Close form"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <div className="sm:col-span-2">
-              <label className={`block text-[11px] mb-1 ${mutedCls}`}>Link Customer Order (Optional — Auto-fills Consignee)</label>
-              <select value={linkedOrderId} onChange={(e) => handleOrderPick(e.target.value)} className={AVEN_SURFACES.select}>
+              <label className={`block text-[11px] mb-1 ${mutedCls}`}>
+                Link Customer Order (Loads Ordered / Dispatched / Remaining Qty)
+              </label>
+              <select
+                value={linkedOrderId}
+                onChange={(e) => handleOrderPick(e.target.value)}
+                className={AVEN_SURFACES.select}
+              >
                 <option value="">Independent Movement / Select Order...</option>
                 {orders.map((o) => (
                   <option key={o.id} value={o.id} className={isDark ? "bg-[#121216]" : "bg-white"}>
@@ -288,19 +538,43 @@ export default function DeliveryChallansWorkspace({
             </div>
             <div>
               <label className={`block text-[11px] mb-1 ${mutedCls}`}>Challan Date</label>
-              <input type="date" value={challanDate} onChange={(e) => setChallanDate(e.target.value)} className={AVEN_SURFACES.input} required />
+              <input
+                type="date"
+                value={challanDate}
+                onChange={(e) => setChallanDate(e.target.value)}
+                className={AVEN_SURFACES.input}
+                required
+              />
             </div>
+
             <div>
               <label className={`block text-[11px] mb-1 ${mutedCls}`}>Consignee Name *</label>
-              <input type="text" value={consigneeName} onChange={(e) => setConsigneeName(e.target.value)} className={AVEN_SURFACES.input} required />
+              <input
+                type="text"
+                value={consigneeName}
+                onChange={(e) => setConsigneeName(e.target.value)}
+                className={AVEN_SURFACES.input}
+                required
+              />
             </div>
             <div>
               <label className={`block text-[11px] mb-1 ${mutedCls}`}>Consignee GSTIN (If Any)</label>
-              <input type="text" value={consigneeGstin} onChange={(e) => setConsigneeGstin(e.target.value.toUpperCase())} maxLength={15} className={AVEN_SURFACES.input} />
+              <input
+                type="text"
+                value={consigneeGstin}
+                onChange={(e) => setConsigneeGstin(e.target.value.toUpperCase())}
+                maxLength={15}
+                placeholder="Optional 15-char GSTIN"
+                className={AVEN_SURFACES.input}
+              />
             </div>
             <div>
               <label className={`block text-[11px] mb-1 ${mutedCls}`}>Movement Purpose</label>
-              <select value={purpose} onChange={(e) => setPurpose(e.target.value)} className={AVEN_SURFACES.select}>
+              <select
+                value={purpose}
+                onChange={(e) => setPurpose(e.target.value)}
+                className={AVEN_SURFACES.select}
+              >
                 {[
                   "Material movement for installation",
                   "Job work",
@@ -309,59 +583,257 @@ export default function DeliveryChallansWorkspace({
                   "Non-supply movement",
                   "Other legally permitted movement",
                 ].map((p) => (
-                  <option key={p} value={p} className={isDark ? "bg-[#121216]" : "bg-white"}>{p}</option>
+                  <option key={p} value={p} className={isDark ? "bg-[#121216]" : "bg-white"}>
+                    {p}
+                  </option>
                 ))}
               </select>
             </div>
+
             <div className="sm:col-span-2">
               <label className={`block text-[11px] mb-1 ${mutedCls}`}>Delivery / Site Address</label>
-              <input type="text" value={deliveryAddress} onChange={(e) => setDeliveryAddress(e.target.value)} className={AVEN_SURFACES.input} />
+              <input
+                type="text"
+                value={deliveryAddress}
+                onChange={(e) => setDeliveryAddress(e.target.value)}
+                className={AVEN_SURFACES.input}
+              />
             </div>
             <div>
               <label className={`block text-[11px] mb-1 ${mutedCls}`}>Place of Supply</label>
-              <input type="text" value={placeOfSupply} onChange={(e) => setPlaceOfSupply(e.target.value)} className={AVEN_SURFACES.input} />
+              <input
+                type="text"
+                value={placeOfSupply}
+                onChange={(e) => setPlaceOfSupply(e.target.value)}
+                placeholder="State code / State name"
+                className={AVEN_SURFACES.input}
+              />
             </div>
+          </div>
+
+          {/* Multi-Item Dispatch Table */}
+          <div className="space-y-1.5 pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-[12px]">
+                Dispatch Items {loadingOrderItems ? "(Loading order balances...)" : ""}
+              </span>
+              {!linkedOrderId && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setItems((prev) => [
+                      ...prev,
+                      {
+                        description: "",
+                        hsn: "84798999",
+                        qty: 1,
+                        unit: "Nos",
+                        rate: 0,
+                        approx_value: 0,
+                        selected: true,
+                      },
+                    ])
+                  }
+                  className={AVEN_SURFACES.neutralBtn}
+                >
+                  <Plus className="w-3 h-3" /> Add Line Item
+                </button>
+              )}
+            </div>
+
+            <div className="overflow-x-auto rounded-lg border border-current/15">
+              <table className="w-full text-left border-collapse min-w-[680px]">
+                <thead>
+                  <tr className={`border-b border-current/15 text-[10.5px] ${mutedCls}`}>
+                    {linkedOrderId ? <th className="p-2 w-8 text-center">Sel</th> : null}
+                    <th className="p-2">Description *</th>
+                    <th className="p-2 w-24">HSN/SAC</th>
+                    {linkedOrderId ? (
+                      <>
+                        <th className="p-2 w-20 text-right">Ordered</th>
+                        <th className="p-2 w-20 text-right">Prev Disp</th>
+                        <th className="p-2 w-20 text-right">Balance</th>
+                      </>
+                    ) : null}
+                    <th className="p-2 w-24 text-right">Dispatch Qty</th>
+                    <th className="p-2 w-20">Unit</th>
+                    <th className="p-2 w-28 text-right">Approx Value</th>
+                    {!linkedOrderId ? <th className="p-2 w-10"></th> : null}
+                  </tr>
+                </thead>
+                <tbody>
+                  {items.map((row, idx) => {
+                    const maxAllowed =
+                      row.ordered_qty !== undefined
+                        ? Math.max(0, Number(row.ordered_qty) - Number(row.prev_dispatched_qty || 0))
+                        : undefined;
+                    return (
+                      <tr key={row.order_item_id || idx} className="border-b border-current/10">
+                        {linkedOrderId ? (
+                          <td className="p-2 text-center">
+                            <input
+                              type="checkbox"
+                              checked={row.selected !== false}
+                              onChange={(e) =>
+                                updateItemRow(idx, { selected: e.target.checked })
+                              }
+                            />
+                          </td>
+                        ) : null}
+                        <td className="p-1.5">
+                          <input
+                            type="text"
+                            value={row.description}
+                            onChange={(e) => updateItemRow(idx, { description: e.target.value })}
+                            placeholder="Material / Equipment description"
+                            className={AVEN_SURFACES.input}
+                            required={row.selected !== false}
+                          />
+                        </td>
+                        <td className="p-1.5">
+                          <input
+                            type="text"
+                            value={row.hsn || ""}
+                            onChange={(e) => updateItemRow(idx, { hsn: e.target.value })}
+                            className={AVEN_SURFACES.input}
+                          />
+                        </td>
+                        {linkedOrderId ? (
+                          <>
+                            <td className="p-2 text-right font-mono">{row.ordered_qty ?? "-"}</td>
+                            <td className="p-2 text-right font-mono">{row.prev_dispatched_qty ?? 0}</td>
+                            <td className="p-2 text-right font-mono">
+                              {maxAllowed !== undefined ? maxAllowed : "-"}
+                            </td>
+                          </>
+                        ) : null}
+                        <td className="p-1.5">
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            max={maxAllowed !== undefined ? maxAllowed : undefined}
+                            value={row.qty}
+                            onChange={(e) => updateItemRow(idx, { qty: Number(e.target.value || 0) })}
+                            className={AVEN_SURFACES.input + " text-right font-mono"}
+                          />
+                        </td>
+                        <td className="p-1.5">
+                          <input
+                            type="text"
+                            value={row.unit || "Nos"}
+                            onChange={(e) => updateItemRow(idx, { unit: e.target.value })}
+                            className={AVEN_SURFACES.input}
+                          />
+                        </td>
+                        <td className="p-1.5">
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            value={row.approx_value ?? 0}
+                            onChange={(e) =>
+                              updateItemRow(idx, { approx_value: Number(e.target.value || 0) })
+                            }
+                            className={AVEN_SURFACES.input + " text-right font-mono"}
+                          />
+                        </td>
+                        {!linkedOrderId ? (
+                          <td className="p-1.5 text-center">
+                            {items.length > 1 ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setItems((prev) => prev.filter((_, i) => i !== idx))
+                                }
+                                className="p-1 opacity-70 hover:opacity-100 cursor-pointer"
+                                title="Remove row"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            ) : null}
+                          </td>
+                        ) : null}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
             <div>
-              <label className={`block text-[11px] mb-1 ${mutedCls}`}>Material Description *</label>
-              <input type="text" value={itemDesc} onChange={(e) => setItemDesc(e.target.value)} className={AVEN_SURFACES.input} required />
-            </div>
-            <div className="grid grid-cols-3 gap-1.5">
-              <div>
-                <label className={`block text-[11px] mb-1 ${mutedCls}`}>HSN</label>
-                <input type="text" value={itemHsn} onChange={(e) => setItemHsn(e.target.value)} className={AVEN_SURFACES.input} />
-              </div>
-              <div>
-                <label className={`block text-[11px] mb-1 ${mutedCls}`}>Qty</label>
-                <input type="number" step="0.01" min="0.01" value={itemQty} onChange={(e) => setItemQty(e.target.value)} className={AVEN_SURFACES.input} />
-              </div>
-              <div>
-                <label className={`block text-[11px] mb-1 ${mutedCls}`}>Unit</label>
-                <input type="text" value={itemUnit} onChange={(e) => setItemUnit(e.target.value)} className={AVEN_SURFACES.input} />
-              </div>
-            </div>
-            <div>
-              <label className={`block text-[11px] mb-1 ${mutedCls}`}>Consignment Value (₹)</label>
-              <input type="number" step="0.01" min="0" value={taxableValue} onChange={(e) => setTaxableValue(e.target.value)} className={AVEN_SURFACES.input} />
+              <label className={`block text-[11px] mb-1 ${mutedCls}`}>
+                Consignment Value (INR)
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={taxableValueOverride || computedItemsTotal}
+                onChange={(e) => setTaxableValueOverride(e.target.value)}
+                className={AVEN_SURFACES.input + " font-mono"}
+              />
             </div>
             <div>
               <label className={`block text-[11px] mb-1 ${mutedCls}`}>Transporter</label>
-              <input type="text" value={transporter} onChange={(e) => setTransporter(e.target.value)} className={AVEN_SURFACES.input} />
+              <input
+                type="text"
+                value={transporter}
+                onChange={(e) => setTransporter(e.target.value)}
+                className={AVEN_SURFACES.input}
+              />
             </div>
             <div>
               <label className={`block text-[11px] mb-1 ${mutedCls}`}>Vehicle No</label>
-              <input type="text" value={vehicleNo} onChange={(e) => setVehicleNo(e.target.value.toUpperCase())} className={AVEN_SURFACES.input} />
+              <input
+                type="text"
+                value={vehicleNo}
+                onChange={(e) => setVehicleNo(e.target.value.toUpperCase())}
+                className={AVEN_SURFACES.input}
+              />
             </div>
             <div>
               <label className={`block text-[11px] mb-1 ${mutedCls}`}>LR / E-Way Bill Ref</label>
-              <input type="text" value={lrNo || ewayBill} onChange={(e) => { setLrNo(e.target.value); setEwayBill(e.target.value); }} className={AVEN_SURFACES.input} />
+              <input
+                type="text"
+                value={lrNo || ewayBill}
+                onChange={(e) => {
+                  setLrNo(e.target.value);
+                  setEwayBill(e.target.value);
+                }}
+                className={AVEN_SURFACES.input}
+              />
             </div>
-            <div className="sm:col-span-3">
-              <input type="text" value={remarks} onChange={(e) => setRemarks(e.target.value)} placeholder="Remarks / handling instructions..." className={AVEN_SURFACES.input} />
+            <div className="sm:col-span-4">
+              <input
+                type="text"
+                value={remarks}
+                onChange={(e) => setRemarks(e.target.value)}
+                placeholder="Remarks / site handling instructions..."
+                className={AVEN_SURFACES.input}
+              />
             </div>
           </div>
+
           <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setShowCreate(false);
+                resetForm();
+              }}
+              className={AVEN_SURFACES.neutralBtn}
+            >
+              Cancel
+            </button>
             <button type="submit" disabled={submitting} className={AVEN_SURFACES.primaryBtn}>
-              {submitting ? "Issuing..." : "Issue Delivery Challan"}
+              {submitting
+                ? "Saving..."
+                : editingChallanId
+                ? "Update Delivery Challan"
+                : "Issue Delivery Challan"}
             </button>
           </div>
         </form>
@@ -375,34 +847,85 @@ export default function DeliveryChallansWorkspace({
       ) : (
         <div className="space-y-2.5">
           {challans.map((ch) => (
-            <div key={ch.id} className={`${cardCls} p-3.5 flex flex-wrap items-center justify-between gap-3`}>
+            <div
+              key={ch.id}
+              className={`${cardCls} p-3.5 flex flex-wrap items-center justify-between gap-3`}
+            >
               <div className="space-y-0.5 min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-semibold text-[13px]">{ch.challan_no}</span>
-                  <span className="px-2 py-0.5 rounded-full border border-current/20 text-[10.5px] font-medium">{ch.status}</span>
-                  {ch.order_no && <span className="px-2 py-0.5 rounded border border-current/15 text-[10.5px]">Order {ch.order_no}</span>}
+                  <span className="px-2 py-0.5 rounded-full border border-current/20 text-[10.5px] font-medium">
+                    {ch.status}
+                  </span>
+                  {ch.order_no && (
+                    <span className="px-2 py-0.5 rounded border border-current/15 text-[10.5px]">
+                      Order {ch.order_no}
+                    </span>
+                  )}
                 </div>
-                <div className="text-[12px] font-medium">{ch.consignee_name || ch.client_name} · {ch.purpose}</div>
+                <div className="text-[12px] font-medium">
+                  {ch.consignee_name || ch.client_name} | {ch.purpose}
+                </div>
                 <div className={`text-[11px] ${mutedCls}`}>
-                  Date: {String(ch.challan_date || ch.created_at || "").slice(0, 10)} · {ch.transporter || "Direct"} {ch.vehicle_no ? `(${ch.vehicle_no})` : ""}
-                  {ch.acknowledgment_name && ` · Ack by: ${ch.acknowledgment_name}`}
+                  Date: {String(ch.challan_date || ch.created_at || "").slice(0, 10)} |{" "}
+                  {ch.transporter || "Direct"} {ch.vehicle_no ? `(${ch.vehicle_no})` : ""}
+                  {ch.acknowledgment_name ? ` | Ack by: ${ch.acknowledgment_name}` : ""}
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
-                <button type="button" onClick={() => setPreviewChallan(ch)} className={AVEN_SURFACES.neutralBtn}>
+                {ch.status !== "Delivered" && ch.status !== "Cancelled" ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenEdit(ch)}
+                    className={AVEN_SURFACES.neutralBtn}
+                    title="Edit challan"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" /> Edit
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setPreviewChallan(ch)}
+                  className={AVEN_SURFACES.neutralBtn}
+                  title="Preview A4 document"
+                >
                   <FileText className="w-3.5 h-3.5" /> Preview
                 </button>
-                <button type="button" disabled={exportingPdf} onClick={() => void handleExportChallanPdf(ch)} className={AVEN_SURFACES.primaryBtn}>
-                  <Printer className="w-3.5 h-3.5" /> Export PDF
+                <button
+                  type="button"
+                  disabled={exportingPdf}
+                  onClick={() => void handleDownloadChallanPdf(ch)}
+                  className={AVEN_SURFACES.primaryBtn}
+                  title="Download genuine A4 PDF"
+                >
+                  <Download className="w-3.5 h-3.5" /> PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleEmailChallan(ch)}
+                  className={AVEN_SURFACES.neutralBtn}
+                  title="Download PDF and open aMail"
+                >
+                  <Mail className="w-3.5 h-3.5" /> Email
                 </button>
                 {ch.status !== "Delivered" && (
-                  <button type="button" onClick={() => void handleAcknowledge(ch)} className={AVEN_SURFACES.neutralBtn}>
-                    <CheckCircle2 className="w-3.5 h-3.5" /> Mark Delivered
+                  <button
+                    type="button"
+                    onClick={() => void handleAcknowledge(ch)}
+                    className={AVEN_SURFACES.neutralBtn}
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" /> Delivered
                   </button>
                 )}
-                <label className={`${AVEN_SURFACES.neutralBtn} cursor-pointer`}>
-                  <Camera className="w-3.5 h-3.5" /> Site Photo
-                  <input type="file" accept="image/*,application/pdf" capture="environment" className="hidden" onChange={(e) => void handleUploadSitePhoto(ch, e.target.files?.[0] || null)} />
+                <label className={`${AVEN_SURFACES.neutralBtn} cursor-pointer`} title="Attach site photo or signed copy">
+                  <Camera className="w-3.5 h-3.5" /> Photo
+                  <input
+                    type="file"
+                    accept="image/*,application/pdf"
+                    capture="environment"
+                    className="hidden"
+                    onChange={(e) => void handleUploadSitePhoto(ch, e.target.files?.[0] || null)}
+                  />
                 </label>
               </div>
             </div>
@@ -412,105 +935,44 @@ export default function DeliveryChallansWorkspace({
 
       {/* Printable A4 Delivery Challan Modal */}
       {previewChallan && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-2 sm:p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-label="Delivery Challan PDF Preview">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-2 sm:p-4 overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Delivery Challan PDF Preview"
+        >
           <div className="w-full max-w-[220mm] space-y-2 my-auto">
-            <div className="flex items-center justify-between bg-[#101014] text-white px-4 py-2.5 rounded-xl no-print">
-              <span className="text-xs font-semibold">Delivery Challan — {previewChallan.challan_no}</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-[#101014] text-white px-4 py-2.5 rounded-xl no-print">
+              <span className="text-xs font-semibold">
+                Delivery Challan — {previewChallan.challan_no}
+              </span>
               <div className="flex items-center gap-2">
-                <button type="button" onClick={() => void handleExportChallanPdf(previewChallan)} className="px-3 py-1 rounded bg-white text-black text-xs font-semibold cursor-pointer">
-                  Download PDF
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="px-2.5 py-1 rounded border border-white/25 text-white text-xs font-medium cursor-pointer flex items-center gap-1"
+                >
+                  <Printer className="w-3.5 h-3.5" /> Print
                 </button>
-                <button type="button" onClick={() => setPreviewChallan(null)} className="p-1 cursor-pointer"><X className="w-4 h-4" /></button>
+                <button
+                  type="button"
+                  disabled={exportingPdf}
+                  onClick={() => void handleDownloadChallanPdf(previewChallan)}
+                  className="px-3 py-1 rounded bg-white text-black text-xs font-semibold cursor-pointer flex items-center gap-1"
+                >
+                  <Download className="w-3.5 h-3.5" /> {exportingPdf ? "Generating..." : "Download PDF"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewChallan(null)}
+                  className="p-1 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
             </div>
-
-            <div
-              id="export_challan_sheet"
-              className="a4-sheet bg-white text-black mx-auto shadow-2xl"
-              style={{ width: "210mm", minHeight: "297mm", padding: "12mm", fontFamily: "Geist, Arial, sans-serif", fontSize: "10px", boxSizing: "border-box" }}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", borderBottom: "2px solid #080808", paddingBottom: "8px", marginBottom: "10px" }}>
-                <div>
-                  <div style={{ fontSize: "16px", fontWeight: 700, letterSpacing: "-0.02em" }}>
-                    {previewChallan.consignor_snapshot?.name || company.name || "Aven Industrial Automation"}
-                  </div>
-                  <div style={{ fontSize: "9.5px", marginTop: "2px", maxWidth: "110mm" }}>
-                    {previewChallan.consignor_snapshot?.address || company.address}
-                  </div>
-                  <div style={{ fontSize: "9.5px", marginTop: "2px" }}>
-                    GSTIN: <strong>{previewChallan.consignor_snapshot?.gstin || company.gstin}</strong>
-                  </div>
-                </div>
-                <div style={{ textAlign: "right" }}>
-                  <div style={{ fontSize: "15px", fontWeight: 700, letterSpacing: "0.04em" }}>DELIVERY CHALLAN</div>
-                  <div style={{ fontSize: "9px", color: "#52525B", marginTop: "2px" }}>(Under Rule 55 of CGST Rules — Not a Tax Invoice)</div>
-                  <div style={{ marginTop: "6px", fontSize: "10.5px" }}>
-                    <strong>No:</strong> {previewChallan.challan_no}
-                  </div>
-                  <div style={{ fontSize: "10px" }}>
-                    <strong>Date:</strong> {String(previewChallan.challan_date || previewChallan.created_at || "").slice(0, 10)}
-                  </div>
-                </div>
-              </div>
-
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px", marginBottom: "12px" }}>
-                <div style={{ border: "1px solid #080808", padding: "8px" }}>
-                  <div style={{ fontSize: "9px", fontWeight: 700, textTransform: "uppercase", marginBottom: "4px" }}>Consignee / Receiver</div>
-                  <div style={{ fontSize: "11px", fontWeight: 700 }}>{previewChallan.consignee_name || previewChallan.client_name}</div>
-                  <div style={{ marginTop: "3px" }}>{previewChallan.delivery_address || "-"}</div>
-                  <div style={{ marginTop: "3px" }}>GSTIN: {previewChallan.consignee_gstin || "Unregistered"}</div>
-                  <div style={{ marginTop: "2px" }}>Place of Supply: {previewChallan.place_of_supply || "-"}</div>
-                </div>
-                <div style={{ border: "1px solid #080808", padding: "8px" }}>
-                  <div style={{ fontSize: "9px", fontWeight: 700, textTransform: "uppercase", marginBottom: "4px" }}>Transport &amp; Reference</div>
-                  <div><strong>Purpose:</strong> {previewChallan.purpose}</div>
-                  <div style={{ marginTop: "2px" }}><strong>Order Ref:</strong> {previewChallan.order_no || "-"}</div>
-                  <div style={{ marginTop: "2px" }}><strong>Transporter:</strong> {previewChallan.transporter || "-"}</div>
-                  <div style={{ marginTop: "2px" }}><strong>Vehicle No:</strong> {previewChallan.vehicle_no || "-"}</div>
-                  <div style={{ marginTop: "2px" }}><strong>LR / E-Way:</strong> {previewChallan.eway_bill_no || previewChallan.lr_no || "-"}</div>
-                </div>
-              </div>
-
-              <table style={{ width: "100%", borderCollapse: "collapse", marginBottom: "14px" }}>
-                <thead>
-                  <tr style={{ background: "#080808", color: "#fff" }}>
-                    <th style={{ padding: "6px", border: "1px solid #080808", textAlign: "left", width: "36px" }}>#</th>
-                    <th style={{ padding: "6px", border: "1px solid #080808", textAlign: "left" }}>Description of Material</th>
-                    <th style={{ padding: "6px", border: "1px solid #080808", textAlign: "center", width: "80px" }}>HSN</th>
-                    <th style={{ padding: "6px", border: "1px solid #080808", textAlign: "right", width: "70px" }}>Qty</th>
-                    <th style={{ padding: "6px", border: "1px solid #080808", textAlign: "center", width: "60px" }}>Unit</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(Array.isArray(previewChallan.items) && previewChallan.items.length > 0 ? previewChallan.items : [{ description: "Automation System / Material Dispatch", hsn: "-", qty: 1, unit: "Lot" }]).map((it: any, idx: number) => (
-                    <tr key={idx}>
-                      <td style={{ padding: "6px", border: "1px solid #080808" }}>{idx + 1}</td>
-                      <td style={{ padding: "6px", border: "1px solid #080808" }}>{it.description || it.product_name || "-"}</td>
-                      <td style={{ padding: "6px", border: "1px solid #080808", textAlign: "center" }}>{it.hsn || "-"}</td>
-                      <td style={{ padding: "6px", border: "1px solid #080808", textAlign: "right" }}>{it.qty ?? 1}</td>
-                      <td style={{ padding: "6px", border: "1px solid #080808", textAlign: "center" }}>{it.unit || "Set"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-
-              <div style={{ border: "1px solid #080808", padding: "8px", marginBottom: "18px" }}>
-                <strong>Approximate Consignment Value:</strong> ₹{Number(previewChallan.taxable_value || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })} ·{" "}
-                <strong>Remarks:</strong> {previewChallan.remarks || "Goods dispatched strictly for specified movement purpose (Not for direct sale)."}
-              </div>
-
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "18px", marginTop: "32px" }}>
-                <div style={{ borderTop: "1px solid #080808", paddingTop: "6px" }}>
-                  <div style={{ fontWeight: 700 }}>Receiver&apos;s Signature &amp; Acknowledgment</div>
-                  <div style={{ marginTop: "4px", color: "#52525B" }}>
-                    {previewChallan.acknowledgment_name ? `Signed by: ${previewChallan.acknowledgment_name} (${previewChallan.acknowledgment_date || ""})` : "Name, Date & Stamp"}
-                  </div>
-                </div>
-                <div style={{ borderTop: "1px solid #080808", paddingTop: "6px", textAlign: "right" }}>
-                  <div style={{ fontWeight: 700 }}>For {previewChallan.consignor_snapshot?.name || company.name || "Aven Industrial Automation"}</div>
-                  <div style={{ marginTop: "4px", color: "#52525B" }}>Authorized Signatory ({previewChallan.authorized_signatory || currentUser.name})</div>
-                </div>
-              </div>
+            <div className="overflow-x-auto rounded-lg">
+              <DeliveryChallanDocument challan={previewChallan} company={company} />
             </div>
           </div>
         </div>

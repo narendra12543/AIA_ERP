@@ -80,6 +80,25 @@ export async function saveGooglePlacesConfig(
     apiKeyEnc: rawKey && !masked ? encryptSecret(rawKey) : curCfg.apiKeyEnc || "",
   };
   const nextBudget = Math.max(0, Math.min(100000, Number(input.monthlyBudgetUnits ?? cur?.monthly_budget_units ?? 0)));
+  const nextIsEnabled = input.isEnabled ?? Boolean(cur?.is_enabled);
+  const nextBillingApproved = input.billingApproved ?? Boolean(cur?.billing_approved);
+  const nextKillSwitch = input.killSwitchActive ?? Boolean(cur?.kill_switch_active);
+  const nextStatus =
+    nextCfg.apiKeyEnc && nextIsEnabled && nextBillingApproved && !nextKillSwitch && nextBudget > 0
+      ? "connected"
+      : nextCfg.apiKeyEnc
+      ? "unconfigured"
+      : String(cur?.last_test_status || "unconfigured");
+  const nextMessage = !nextCfg.apiKeyEnc
+    ? "Google Places API key not configured."
+    : nextKillSwitch
+    ? "Kill switch active (Google Places paused)."
+    : !nextBillingApproved
+    ? "Google Places API key saved, awaiting Admin billing approval."
+    : nextBudget <= 0
+    ? "Billing approved; set monthly request quota above 0."
+    : `Google Places configured (Monthly cap: ${nextBudget} requests).`;
+
   await query(
     `UPDATE aleads_provider_configs
      SET is_enabled = $1,
@@ -87,15 +106,19 @@ export async function saveGooglePlacesConfig(
          kill_switch_active = $3,
          monthly_budget_units = $4,
          config_json = $5::jsonb,
-         updated_by = $6,
+         last_test_status = $6,
+         last_test_message = $7,
+         updated_by = $8,
          updated_at = CURRENT_TIMESTAMP
      WHERE provider_key = 'google_places'`,
     [
-      input.isEnabled ?? Boolean(cur?.is_enabled),
-      input.billingApproved ?? Boolean(cur?.billing_approved),
-      input.killSwitchActive ?? Boolean(cur?.kill_switch_active),
+      nextIsEnabled,
+      nextBillingApproved,
+      nextKillSwitch,
       nextBudget,
       JSON.stringify(nextCfg),
+      nextStatus,
+      nextMessage,
       updatedBy,
     ]
   );
