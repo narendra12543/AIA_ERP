@@ -4,6 +4,7 @@ import { isFeatureEnabled } from "@/lib/feature-flags";
 import { claimAndProcessJobs, enqueueJob } from "@/lib/job-queue";
 import { processCampaignBatchJob } from "@/lib/campaign-runner";
 import { processDueCalendarRemindersJob } from "@/lib/calendar-reminders";
+import { processDuePaymentRemindersJob } from "@/lib/payment-reminders";
 import { processGoogleContactsSyncJob } from "@/lib/google-contacts";
 
 export const dynamic = "force-dynamic";
@@ -45,10 +46,14 @@ export async function GET(req: NextRequest) {
     {
       campaign_dispatch_batch: processCampaignBatchJob,
       calendar_reminder_dispatch: processDueCalendarRemindersJob,
+      payment_followup_dispatch: processDuePaymentRemindersJob,
       google_contacts_sync: processGoogleContactsSyncJob,
     },
     { limit: 15 }
   );
 
-  return NextResponse.json({ ok: true, result });
+  // Also run due payment follow-up notifications idempotently in the daily Vercel cron slot
+  const paymentFollowups = await processDuePaymentRemindersJob().catch(() => ({ triggered: 0 }));
+
+  return NextResponse.json({ ok: true, result, paymentFollowups });
 }

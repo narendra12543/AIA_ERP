@@ -49,168 +49,204 @@ export async function GET(req: NextRequest) {
 
   const items: UnifiedApprovalItem[] = [];
 
-  if (canPo) {
-    const poRes = await query(
-      `SELECT id, po_number, vendor_name, total, submitted_by, created_by, submitted_at, updated_at, approval_status, current_version, issuing_company_id
-       FROM purchase_orders
-       WHERE approval_status IN ('Pending Approval', 'Submitted')
-       ORDER BY submitted_at DESC NULLS LAST, updated_at DESC
-       LIMIT 100`,
-      []
-    ).catch(() => null);
-    for (const r of poRes?.rows || []) {
-      items.push({
-        id: r.id,
-        approvalKind: "purchase_order",
-        entityType: "purchase_order",
-        entityId: r.id,
-        entityRef: r.po_number,
-        title: `Purchase Order ${r.po_number} — ${r.vendor_name || "Vendor"}`,
-        requestedBy: r.submitted_by || r.created_by || "Purchase Team",
-        companyId: r.issuing_company_id || "primary",
-        department: "Procurement",
-        submittedAt: r.submitted_at || r.updated_at || new Date().toISOString(),
-        amount: Number(r.total || 0),
-        version: Number(r.current_version || 1),
-        status: r.approval_status || "Pending Approval",
-        viewTarget: "purchase_orders",
-        summary: `Explicit Admin approval required before supplier dispatch or final PDF export (v${Number(r.current_version || 1)})`,
-      });
+  if (summaryOnly) {
+    const counts = await Promise.all([
+      canPo
+        ? query(`SELECT COUNT(*)::int AS cnt FROM purchase_orders WHERE approval_status IN ('Pending Approval', 'Submitted')`, []).catch(() => null)
+        : Promise.resolve(null),
+      canExpense
+        ? query(`SELECT COUNT(*)::int AS cnt FROM expense_claims WHERE status IN ('Submitted', 'Pending Approval', 'Pending')`, []).catch(() => null)
+        : Promise.resolve(null),
+      canCampaign
+        ? query(`SELECT COUNT(*)::int AS cnt FROM mail_campaigns WHERE status = 'Pending Approval'`, []).catch(() => null)
+        : Promise.resolve(null),
+      canSecurity
+        ? query(`SELECT COUNT(*)::int AS cnt FROM trusted_devices WHERE approval_status IN ('Pending', 'Pending Approval')`, []).catch(() => null)
+        : Promise.resolve(null),
+      canDlpShare
+        ? query(`SELECT COUNT(*)::int AS cnt FROM enterprise_share_links WHERE approval_status = 'Pending' AND revoked_at IS NULL`, []).catch(() => null)
+        : Promise.resolve(null),
+      query(`SELECT approval_kind FROM central_approval_requests WHERE status = 'Pending' LIMIT 100`, []).catch(() => null),
+    ]);
+    let total = 0;
+    for (let i = 0; i < 5; i++) {
+      total += Number(counts[i]?.rows?.[0]?.cnt || 0);
     }
+    for (const r of counts[5]?.rows || []) {
+      const kind = String(r.approval_kind || "");
+      const allowed =
+        isAdmin ||
+        (kind === "stock_adjustment" && canStoreAdj) ||
+        (kind === "drawing" && canDrawing) ||
+        (kind === "leave_request" && canLeave) ||
+        (kind === "whatsapp_campaign" && canCampaign) ||
+        (kind === "purchase_requisition" && hasPermission(auth.user, "purchase_order.approve"));
+      if (allowed) total++;
+    }
+    return NextResponse.json({ pendingCount: total });
   }
 
-  if (canExpense) {
-    const expRes = await query(
-      `SELECT ec.id, ec.claim_no,
-              COALESCE(u.name, ep.full_name, u.email, ec.paid_to) AS employee_name,
-              COALESCE(u.email, '') AS employee_email,
-              ec.category_name AS category,
-              ec.amount AS total_amount,
-              ec.submitted_at,
-              ec.status,
-              COALESCE(ep.department, 'General') AS department
-       FROM expense_claims ec
-       LEFT JOIN users u ON u.id = ec.user_id
-       LEFT JOIN employee_profiles ep ON ep.id = ec.employee_profile_id
-       WHERE ec.status IN ('Submitted', 'Pending Approval', 'Pending')
-       ORDER BY ec.submitted_at DESC NULLS LAST
-       LIMIT 100`,
-      []
-    ).catch(() => null);
-    for (const r of expRes?.rows || []) {
-      items.push({
-        id: r.id,
-        approvalKind: "expense_claim",
-        entityType: "expense_claim",
-        entityId: r.id,
-        entityRef: r.claim_no || r.id,
-        title: `Expense Claim ${r.claim_no || r.id} — ${r.employee_name || r.employee_email}`,
-        requestedBy: r.employee_name || r.employee_email || "Employee",
-        companyId: "primary",
-        department: r.department || "General",
-        submittedAt: r.submitted_at || new Date().toISOString(),
-        amount: Number(r.total_amount || 0),
-        version: 1,
-        status: r.status,
-        viewTarget: "finance",
-        summary: r.category || "Expense claim approval",
-      });
-    }
+  const [poRes, expRes, cmpRes, devRes, dlpRes, cenRes] = await Promise.all([
+    canPo
+      ? query(
+          `SELECT id, po_number, vendor_name, total, submitted_by, created_by, submitted_at, updated_at, approval_status, current_version, issuing_company_id
+           FROM purchase_orders
+           WHERE approval_status IN ('Pending Approval', 'Submitted')
+           ORDER BY submitted_at DESC NULLS LAST, updated_at DESC
+           LIMIT 100`,
+          []
+        ).catch(() => null)
+      : Promise.resolve(null),
+    canExpense
+      ? query(
+          `SELECT ec.id, ec.claim_no,
+                  COALESCE(u.name, ep.full_name, u.email, ec.paid_to) AS employee_name,
+                  COALESCE(u.email, '') AS employee_email,
+                  ec.category_name AS category,
+                  ec.amount AS total_amount,
+                  ec.submitted_at,
+                  ec.status,
+                  COALESCE(ep.department, 'General') AS department
+           FROM expense_claims ec
+           LEFT JOIN users u ON u.id = ec.user_id
+           LEFT JOIN employee_profiles ep ON ep.id = ec.employee_profile_id
+           WHERE ec.status IN ('Submitted', 'Pending Approval', 'Pending')
+           ORDER BY ec.submitted_at DESC NULLS LAST
+           LIMIT 100`,
+          []
+        ).catch(() => null)
+      : Promise.resolve(null),
+    canCampaign
+      ? query(
+          `SELECT id, name, subject, COALESCE(created_by_name, created_by, 'Marketing') AS created_by_email, total_recipients, updated_at, status
+           FROM mail_campaigns
+           WHERE status = 'Pending Approval'
+           ORDER BY updated_at DESC LIMIT 50`,
+          []
+        ).catch(() => null)
+      : Promise.resolve(null),
+    canSecurity
+      ? query(
+          `SELECT td.id, COALESCE(u.email, td.user_id) AS user_email, td.device_name, td.first_login_at AS created_at, td.approval_status AS status
+           FROM trusted_devices td
+           LEFT JOIN users u ON u.id = td.user_id
+           WHERE td.approval_status IN ('Pending', 'Pending Approval')
+           ORDER BY td.first_login_at DESC LIMIT 50`,
+          []
+        ).catch(() => null)
+      : Promise.resolve(null),
+    canDlpShare
+      ? query(
+          `SELECT id, title, resource_ref, COALESCE(created_by_name, created_by, 'Employee') AS created_by_email, created_at, approval_status
+           FROM enterprise_share_links
+           WHERE approval_status = 'Pending' AND revoked_at IS NULL
+           ORDER BY created_at DESC LIMIT 50`,
+          []
+        ).catch(() => null)
+      : Promise.resolve(null),
+    query(`SELECT * FROM central_approval_requests WHERE status = 'Pending' ORDER BY created_at DESC LIMIT 100`, []).catch(() => null),
+  ]);
+
+  for (const r of poRes?.rows || []) {
+    items.push({
+      id: r.id,
+      approvalKind: "purchase_order",
+      entityType: "purchase_order",
+      entityId: r.id,
+      entityRef: r.po_number,
+      title: `Purchase Order ${r.po_number} — ${r.vendor_name || "Vendor"}`,
+      requestedBy: r.submitted_by || r.created_by || "Purchase Team",
+      companyId: r.issuing_company_id || "primary",
+      department: "Procurement",
+      submittedAt: r.submitted_at || r.updated_at || new Date().toISOString(),
+      amount: Number(r.total || 0),
+      version: Number(r.current_version || 1),
+      status: r.approval_status || "Pending Approval",
+      viewTarget: "purchase_orders",
+      summary: `Explicit Admin approval required before supplier dispatch or final PDF export (v${Number(r.current_version || 1)})`,
+    });
   }
 
-  if (canCampaign) {
-    const cmpRes = await query(
-      `SELECT id, name, subject, COALESCE(created_by_name, created_by, 'Marketing') AS created_by_email, total_recipients, updated_at, status
-       FROM mail_campaigns
-       WHERE status = 'Pending Approval'
-       ORDER BY updated_at DESC LIMIT 50`,
-      []
-    ).catch(() => null);
-    for (const r of cmpRes?.rows || []) {
-      items.push({
-        id: r.id,
-        approvalKind: "campaign",
-        entityType: "mail_campaign",
-        entityId: r.id,
-        entityRef: r.name,
-        title: `Campaign Approval: ${r.name}`,
-        requestedBy: r.created_by_email || "Marketing",
-        companyId: "primary",
-        department: "Sales & Marketing",
-        submittedAt: r.updated_at || new Date().toISOString(),
-        amount: 0,
-        version: 1,
-        status: r.status,
-        viewTarget: "marketing",
-        summary: `${r.subject || "Campaign"} · ${Number(r.total_recipients || 0)} consented recipients`,
-      });
-    }
+  for (const r of expRes?.rows || []) {
+    items.push({
+      id: r.id,
+      approvalKind: "expense_claim",
+      entityType: "expense_claim",
+      entityId: r.id,
+      entityRef: r.claim_no || r.id,
+      title: `Expense Claim ${r.claim_no || r.id} — ${r.employee_name || r.employee_email}`,
+      requestedBy: r.employee_name || r.employee_email || "Employee",
+      companyId: "primary",
+      department: r.department || "General",
+      submittedAt: r.submitted_at || new Date().toISOString(),
+      amount: Number(r.total_amount || 0),
+      version: 1,
+      status: r.status,
+      viewTarget: "finance",
+      summary: r.category || "Expense claim approval",
+    });
   }
 
-  if (canSecurity) {
-    const devRes = await query(
-      `SELECT td.id, COALESCE(u.email, td.user_id) AS user_email, td.device_name, td.first_login_at AS created_at, td.approval_status AS status
-       FROM trusted_devices td
-       LEFT JOIN users u ON u.id = td.user_id
-       WHERE td.approval_status IN ('Pending', 'Pending Approval')
-       ORDER BY td.first_login_at DESC LIMIT 50`,
-      []
-    ).catch(() => null);
-    for (const r of devRes?.rows || []) {
-      items.push({
-        id: r.id,
-        approvalKind: "device_request",
-        entityType: "trusted_device",
-        entityId: r.id,
-        entityRef: r.user_email,
-        title: `Device Approval: ${r.device_name || "Browser Device"}`,
-        requestedBy: r.user_email,
-        companyId: "primary",
-        department: "Security",
-        submittedAt: r.created_at || new Date().toISOString(),
-        amount: 0,
-        version: 1,
-        status: r.status || "Pending",
-        viewTarget: "settings",
-        summary: `Login device authorization requested by ${r.user_email}`,
-      });
-    }
+  for (const r of cmpRes?.rows || []) {
+    items.push({
+      id: r.id,
+      approvalKind: "campaign",
+      entityType: "mail_campaign",
+      entityId: r.id,
+      entityRef: r.name,
+      title: `Campaign Approval: ${r.name}`,
+      requestedBy: r.created_by_email || "Marketing",
+      companyId: "primary",
+      department: "Sales & Marketing",
+      submittedAt: r.updated_at || new Date().toISOString(),
+      amount: 0,
+      version: 1,
+      status: r.status,
+      viewTarget: "marketing",
+      summary: `${r.subject || "Campaign"} · ${Number(r.total_recipients || 0)} consented recipients`,
+    });
   }
 
-  if (canDlpShare) {
-    const dlpRes = await query(
-      `SELECT id, title, resource_ref, COALESCE(created_by_name, created_by, 'Employee') AS created_by_email, created_at, approval_status
-       FROM enterprise_share_links
-       WHERE approval_status = 'Pending' AND revoked_at IS NULL
-       ORDER BY created_at DESC LIMIT 50`,
-      []
-    ).catch(() => null);
-    for (const r of dlpRes?.rows || []) {
-      items.push({
-        id: r.id,
-        approvalKind: "share_link",
-        entityType: "share_link",
-        entityId: r.id,
-        entityRef: r.resource_ref || r.id,
-        title: `DLP Share Approval: ${r.title}`,
-        requestedBy: r.created_by_email || "Employee",
-        companyId: "primary",
-        department: "Governance",
-        submittedAt: r.created_at || new Date().toISOString(),
-        amount: 0,
-        version: 1,
-        status: "Pending",
-        viewTarget: "settings",
-        summary: `External restricted document link (${r.resource_ref || r.id})`,
-      });
-    }
+  for (const r of devRes?.rows || []) {
+    items.push({
+      id: r.id,
+      approvalKind: "device_request",
+      entityType: "trusted_device",
+      entityId: r.id,
+      entityRef: r.user_email,
+      title: `Device Approval: ${r.device_name || "Browser Device"}`,
+      requestedBy: r.user_email,
+      companyId: "primary",
+      department: "Security",
+      submittedAt: r.created_at || new Date().toISOString(),
+      amount: 0,
+      version: 1,
+      status: r.status || "Pending",
+      viewTarget: "settings",
+      summary: `Login device authorization requested by ${r.user_email}`,
+    });
   }
 
-  // Generic V3 centralized approval requests (Stock adjustments, Drawings, Leave, PRs, WhatsApp)
-  const cenRes = await query(
-    `SELECT * FROM central_approval_requests WHERE status = 'Pending' ORDER BY created_at DESC LIMIT 100`,
-    []
-  ).catch(() => null);
+  for (const r of dlpRes?.rows || []) {
+    items.push({
+      id: r.id,
+      approvalKind: "share_link",
+      entityType: "share_link",
+      entityId: r.id,
+      entityRef: r.resource_ref || r.id,
+      title: `DLP Share Approval: ${r.title}`,
+      requestedBy: r.created_by_email || "Employee",
+      companyId: "primary",
+      department: "Governance",
+      submittedAt: r.created_at || new Date().toISOString(),
+      amount: 0,
+      version: 1,
+      status: "Pending",
+      viewTarget: "settings",
+      summary: `External restricted document link (${r.resource_ref || r.id})`,
+    });
+  }
+
   for (const r of cenRes?.rows || []) {
     const kind = String(r.approval_kind || "");
     const allowed =
@@ -251,9 +287,6 @@ export async function GET(req: NextRequest) {
 
   items.sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
 
-  if (summaryOnly) {
-    return NextResponse.json({ pendingCount: items.length });
-  }
   return NextResponse.json({ items, pendingCount: items.length });
 }
 
@@ -387,14 +420,75 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Forbidden: Expense approval permission required." }, { status: 403 });
     }
     const nextStatus = action === "approve" ? "Approved" : action === "reject" ? "Rejected" : "Changes Requested";
-    const res = await query(
-      `UPDATE expense_claims SET status = $1, approved_by = $2, approved_at = CURRENT_TIMESTAMP, approval_remarks = $3, updated_at = CURRENT_TIMESTAMP
-       WHERE id = $4 AND status IN ('Submitted', 'Pending Approval', 'Pending') RETURNING *`,
-      [nextStatus, auth.user.email, remarks || null, id]
-    );
-    if (!res || res.rows.length === 0) return NextResponse.json({ error: "Pending expense claim not found." }, { status: 404 });
-    await logAudit(auth.user.userId, `EXPENSE_${nextStatus.toUpperCase()}`, { id, remarks }, { actorName: auth.user.name, module: "expenses", recordRef: id, outcome: "SUCCESS" });
-    return NextResponse.json({ success: true, item: res.rows[0] });
+    const pool = await getDbPool();
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const curRes = await client.query(
+        `SELECT * FROM expense_claims WHERE id = $1 AND status IN ('Submitted', 'Pending Approval', 'Pending') FOR UPDATE`,
+        [id]
+      );
+      if (curRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return NextResponse.json({ error: "Pending expense claim not found." }, { status: 404 });
+      }
+      const claim = curRes.rows[0];
+      const approvedAmt = Number(claim.approved_amount ?? claim.amount ?? 0);
+      const reimbStatus =
+        action === "approve"
+          ? claim.paid_by_company ? "Company Paid" : "Unpaid"
+          : claim.reimbursement_status;
+      const updRes = await client.query(
+        `UPDATE expense_claims
+         SET status = $1, approved_by = $2, approved_at = CURRENT_TIMESTAMP,
+             approved_amount = $3, reimbursement_status = $4,
+             rejection_reason = CASE WHEN $5::text IS NOT NULL AND $1 <> 'Approved' THEN $5::text ELSE rejection_reason END,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $6 RETURNING *`,
+        [nextStatus, auth.user.email, action === "approve" ? approvedAmt : claim.approved_amount, reimbStatus, remarks || null, id]
+      );
+      await client.query(
+        `INSERT INTO expense_approval_history (id, claim_id, action, actor_user_id, actor_email, actor_name, note, previous_status, new_status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [`eah_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, id, action, auth.user.userId, auth.user.email, auth.user.name, remarks || null, claim.status, nextStatus]
+      ).catch(() => {});
+      if (action === "approve" && approvedAmt > 0) {
+        const existingTx = await client.query(
+          `SELECT id FROM finance_transactions WHERE source_record_id = $1 AND tx_type = 'Expense' AND posting_status = 'Posted' LIMIT 1`,
+          [id]
+        );
+        if (existingTx.rows.length === 0) {
+          const txSeq = await client.query(`SELECT nextval('finance_tx_seq')::bigint AS n`, []);
+          await client.query(
+            `INSERT INTO finance_transactions (id, tx_no, tx_date, fy_code, tx_type, category, party, description, amount, source_type, source_record_id, related_order_id, related_employee_id, posting_status, notes, created_by)
+             VALUES ($1, $2, $3, $4, 'Expense', $5, $6, $7, $8, 'expense_claim', $9, $10, $11, 'Posted', $12, $13)`,
+            [
+              `ftx_exp_${id}`,
+              `TX-EXP-${String(txSeq.rows[0]?.n || Date.now()).padStart(6, "0")}`,
+              claim.expense_date || new Date().toISOString().slice(0, 10),
+              claim.fy_code || "2026-27",
+              claim.category_name || "Expense",
+              claim.paid_to || auth.user.email,
+              claim.description || `Approved Expense Claim ${claim.claim_no || id}`,
+              approvedAmt,
+              id,
+              claim.order_id || null,
+              claim.employee_profile_id || null,
+              remarks || null,
+              auth.user.email,
+            ]
+          );
+        }
+      }
+      await client.query("COMMIT");
+      await logAudit(auth.user.userId, `EXPENSE_${nextStatus.toUpperCase()}`, { id, remarks }, { actorName: auth.user.name, module: "expenses", recordRef: claim.claim_no || id, outcome: "SUCCESS" });
+      return NextResponse.json({ success: true, item: updRes.rows[0] });
+    } catch (e: any) {
+      await client.query("ROLLBACK").catch(() => {});
+      return NextResponse.json({ error: e?.message || "Failed to process expense approval." }, { status: 500 });
+    } finally {
+      client.release();
+    }
   }
 
   // 3. Mail Campaigns
@@ -420,8 +514,8 @@ export async function POST(req: NextRequest) {
     }
     const nextStatus = action === "approve" ? "Approved" : "Rejected";
     const res = await query(
-      `UPDATE trusted_devices SET status = $1, approved_by = $2, approved_at = CURRENT_TIMESTAMP
-       WHERE id = $3 AND status = 'Pending' RETURNING *`,
+      `UPDATE trusted_devices SET approval_status = $1, approved_by = $2, approved_at = CURRENT_TIMESTAMP
+       WHERE id = $3 AND approval_status IN ('Pending', 'Pending Approval') RETURNING *`,
       [nextStatus, auth.user.userId, id]
     );
     if (!res || res.rows.length === 0) return NextResponse.json({ error: "Pending device request not found." }, { status: 404 });

@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Bell, BellOff, CheckCheck, ExternalLink, ShieldAlert, SlidersHorizontal, X } from "lucide-react";
+import { notify } from "../lib/notify";
 
 interface NotificationBellProps {
   theme: "dark" | "light";
@@ -16,10 +17,41 @@ export default function NotificationBell({ theme, onNavigateView }: Notification
   const [unreadCount, setUnreadCount] = useState(0);
   const [dndEnabled, setDndEnabled] = useState(false);
   const [browserPush, setBrowserPush] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [vibrationEnabled, setVibrationEnabled] = useState(true);
   const [quietCategories, setQuietCategories] = useState<string[]>([]);
   const [catFilter, setCatFilter] = useState<"all" | "unread" | "security" | "connect" | "calendar" | "approvals">("all");
   const containerRef = useRef<HTMLDivElement>(null);
   const prevTopIdRef = useRef<string | null>(null);
+  const seenIdsRef = useRef<Set<string>>(new Set());
+
+  const playSubtleChime = useCallback(() => {
+    if (typeof window === "undefined") return;
+    if (soundEnabled) {
+      try {
+        const AudioCtx = (window as any).AudioContext || (window as any).webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(880, ctx.currentTime);
+          osc.frequency.exponentialRampToValueAtTime(1174, ctx.currentTime + 0.09);
+          gain.gain.setValueAtTime(0.04, ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.16);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start();
+          osc.stop(ctx.currentTime + 0.17);
+        }
+      } catch {}
+    }
+    if (vibrationEnabled && typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+      try {
+        navigator.vibrate([80, 40, 80]);
+      } catch {}
+    }
+  }, [soundEnabled, vibrationEnabled]);
 
   const fetchNotifications = useCallback(async () => {
     if (typeof document !== "undefined" && document.hidden) return;
@@ -37,7 +69,16 @@ export default function NotificationBell({ theme, onNavigateView }: Notification
       const json = await res.json();
       const nextItems = Array.isArray(json.items) ? json.items : [];
       setItems(nextItems);
-      setUnreadCount(Number(json.unreadCount || 0));
+      const nextUnread = Number(json.unreadCount || 0);
+      setUnreadCount(nextUnread);
+      if (typeof navigator !== "undefined" && typeof (navigator as any).setAppBadge === "function") {
+        void (navigator as any).setAppBadge(nextUnread > 0 ? nextUnread : 0).catch(() => {});
+      }
+      if (json.preferences) {
+        setDndEnabled(Boolean(json.preferences.dnd_enabled));
+        setSoundEnabled(json.preferences.sound_enabled !== false);
+        setVibrationEnabled(json.preferences.vibration_enabled !== false);
+      }
 
       const top = nextItems[0];
       if (
@@ -45,23 +86,72 @@ export default function NotificationBell({ theme, onNavigateView }: Notification
         !top.is_read &&
         prevTopIdRef.current &&
         prevTopIdRef.current !== top.id &&
-        browserPush &&
-        typeof window !== "undefined" &&
-        "Notification" in window &&
-        Notification.permission === "granted"
+        !seenIdsRef.current.has(top.id)
       ) {
-        new Notification(top.title, { body: String(top.message || "").slice(0, 140) });
+        seenIdsRef.current.add(top.id);
+        const isMuted = !top.is_security_critical && (dndEnabled || quietCategories.includes(String(top.category || "")));
+        if (!isMuted) {
+          playSubtleChime();
+          if (browserPush && typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") {
+            new Notification(top.title, {
+              body: String(top.message || "").slice(0, 140),
+              tag: String(top.id),
+              icon: "/icons/aven-icon-192.png",
+            });
+          }
+        }
       }
-      if (top?.id) prevTopIdRef.current = top.id;
+      if (top?.id) {
+        prevTopIdRef.current = top.id;
+        seenIdsRef.current.add(top.id);
+      }
     } catch {}
-  }, [browserPush]);
+  }, [browserPush, dndEnabled, quietCategories, playSubtleChime]);
 
   useEffect(() => {
-    void fetchNotifications();
-    // Single bounded visibility-aware polling loop (30s) — never extends session
+    const onBoot = (ev: Event) => {
+      const cnt = (ev as CustomEvent)?.detail?.unreadNotifications;
+      if (typeof cnt === "number") setUnreadCount(cnt);
+    };
+    window.addEventListener("aven:home-bootstrap", onBoot);
+    // Delay full notification list sync so Home shell paints cleanly first, then sync deltas on focus/online
+    const bootTimer = setTimeout(() => void fetchNotifications(), 1200);
     const t = setInterval(() => void fetchNotifications(), 30000);
-    return () => clearInterval(t);
-  }, [fetchNotifications]);
+    const onReconnect = () => void fetchNotifications();
+    const onSwMessage = (ev: MessageEvent) => {
+      const msg = ev?.data;
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "AVEN_FOREGROUND_PUSH") {
+        if (typeof msg.title === "string" && msg.title) {
+          notify.info(`${msg.title}${msg.body ? `: ${String(msg.body).slice(0, 90)}` : ""}`, {
+            dedupeKey: msg.tag ? `fg_${msg.tag}` : undefined,
+          });
+        }
+        playSubtleChime();
+        void fetchNotifications();
+      } else if (msg.type === "AVEN_PUSH_NAVIGATE") {
+        if (msg.linkView && onNavigateView) {
+          onNavigateView(String(msg.linkView));
+        }
+        void fetchNotifications();
+      }
+    };
+    window.addEventListener("online", onReconnect);
+    window.addEventListener("focus", onReconnect);
+    if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+      navigator.serviceWorker.addEventListener("message", onSwMessage);
+    }
+    return () => {
+      window.removeEventListener("aven:home-bootstrap", onBoot);
+      clearTimeout(bootTimer);
+      clearInterval(t);
+      window.removeEventListener("online", onReconnect);
+      window.removeEventListener("focus", onReconnect);
+      if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+        navigator.serviceWorker.removeEventListener("message", onSwMessage);
+      }
+    };
+  }, [fetchNotifications, onNavigateView, playSubtleChime]);
 
   useEffect(() => {
     if (!open) return;
@@ -132,7 +222,7 @@ export default function NotificationBell({ theme, onNavigateView }: Notification
 
       {open && (
         <div
-          className={`fixed sm:absolute right-2 sm:right-0 top-14 sm:top-10 w-[calc(100vw-16px)] sm:w-88 rounded-[8px] border shadow-xl z-50 overflow-hidden ${
+          className={`fixed sm:absolute right-2 sm:right-0 aven-safe-overlay-top sm:top-10 w-[calc(100vw-16px)] sm:w-88 rounded-[12px] border shadow-xl z-50 overflow-hidden ${
             isDark ? "bg-[#101010] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]"
           }`}
         >

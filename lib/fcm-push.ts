@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { query } from "./db";
+import { decryptSecret } from "./crypto";
 
 export interface FcmServiceAccount {
   project_id: string;
@@ -170,7 +171,7 @@ export async function sendFcmPushToUser(params: {
 
   try {
     const tokensRes = await query(
-      `SELECT DISTINCT ON (token_hash) id, token, platform, device_id
+      `SELECT DISTINCT ON (token_hash) id, token_enc, platform, device_id
        FROM mobile_push_tokens
        WHERE user_id = $1
          AND is_active = true
@@ -203,6 +204,11 @@ export async function sendFcmPushToUser(params: {
 
     for (const row of rows) {
       try {
+        const plainToken = decryptSecret(String(row.token_enc || ""));
+        if (!plainToken || plainToken.length < 16) {
+          failed += 1;
+          continue;
+        }
         const resp = await fetch(endpoint, {
           method: "POST",
           headers: {
@@ -211,7 +217,7 @@ export async function sendFcmPushToUser(params: {
           },
           body: JSON.stringify({
             message: {
-              token: String(row.token),
+              token: plainToken,
               notification: {
                 title: safeText.title,
                 body: safeText.body,

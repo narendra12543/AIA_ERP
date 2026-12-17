@@ -9,6 +9,7 @@ export interface EnterpriseFeatureFlags {
   vendorPortal: boolean;
   doubleEntryAutoPost: boolean;
   externalAiAssist: boolean;
+  aleads: boolean;
 }
 
 function readEnvFlag(names: string[], defaultValue: boolean): boolean {
@@ -47,6 +48,7 @@ export function getFeatureFlags(): EnterpriseFeatureFlags {
     vendorPortal: readEnvFlag(["ENABLE_VENDOR_PORTAL", "NEXT_PUBLIC_ENABLE_VENDOR_PORTAL"], false),
     doubleEntryAutoPost: readEnvFlag(["ENABLE_DOUBLE_ENTRY_AUTO_POST"], false),
     externalAiAssist: readEnvFlag(["ENABLE_EXTERNAL_AI_ASSIST"], false),
+    aleads: readEnvFlag(["ENABLE_ALEADS", "NEXT_PUBLIC_ENABLE_ALEADS"], false),
   };
 }
 

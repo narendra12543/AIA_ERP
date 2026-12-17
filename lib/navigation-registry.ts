@@ -1,7 +1,10 @@
 import type { User } from "./types";
 import type { EnterpriseFeatureFlags } from "./feature-flags";
 import {
+  canAccessALeads,
+  canAccessDeliveryChallans,
   canAccessErpView,
+  canAccessReportsHub,
   getManagementWorkspaceNav,
   hasPermission,
   isCanonicalAdminSubject,
@@ -27,6 +30,7 @@ export interface NavRegistryItem {
   iconKey:
     | "home"
     | "crm"
+    | "aleads"
     | "quote"
     | "marketing"
     | "projects"
@@ -34,6 +38,7 @@ export interface NavRegistryItem {
     | "store"
     | "manufacture"
     | "service"
+    | "challan"
     | "finance"
     | "expense"
     | "people"
@@ -103,6 +108,18 @@ export function resolveAuthorizedNavItems(
       group: "sales",
       iconKey: "crm",
       testId: "sidebar-acrm-btn",
+    });
+  }
+
+  if (flags?.aleads === true && canAccessALeads(user) && canAccessErpView(user, "aleads")) {
+    items.push({
+      id: "aleads",
+      view: "aleads",
+      label: "aLeads",
+      subtitle: "Industrial business discovery, AVEN & EVORA leads",
+      group: "sales",
+      iconKey: "aleads",
+      testId: "sidebar-aleads-btn",
     });
   }
 
@@ -190,6 +207,18 @@ export function resolveAuthorizedNavItems(
     });
   }
 
+  if (canAccessDeliveryChallans(user) && canAccessErpView(user, "challans")) {
+    items.push({
+      id: "achallans",
+      view: "challans",
+      label: "Delivery Challans",
+      subtitle: "Dispatch, job work & site acknowledgments",
+      group: "operations",
+      iconKey: "challan",
+      testId: "sidebar-challans-btn",
+    });
+  }
+
   if (canAccessErpView(user, "finance")) {
     items.push({
       id: "afinance",
@@ -199,6 +228,18 @@ export function resolveAuthorizedNavItems(
       group: "finance",
       iconKey: "finance",
       testId: "sidebar-afinance-btn",
+    });
+  }
+
+  if (canAccessReportsHub(user) && canAccessErpView(user, "reports_hub")) {
+    items.push({
+      id: "areports",
+      view: "reports_hub",
+      label: "aReports",
+      subtitle: "Business Insights, GST & accounting registers",
+      group: "finance",
+      iconKey: "reports",
+      testId: "sidebar-areports-btn",
     });
   }
 

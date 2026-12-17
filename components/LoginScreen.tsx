@@ -5,6 +5,7 @@ import Link from "next/link";
 import { startAuthentication } from "@simplewebauthn/browser";
 import { User } from "../lib/types";
 import { hasLocalDeviceKey, signDeviceAuthChallenge } from "../lib/client-device-key";
+import { getNativeDeviceHeaders } from "../lib/native-bridge";
 import {
   Lock,
   Mail,
@@ -276,9 +277,10 @@ export default function LoginScreen({
           return;
         }
 
+        const devHeaders = await getNativeDeviceHeaders().catch(() => ({}));
         const verifyRes = await fetch("/api/auth/passkey/login/verify", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...devHeaders },
           body: JSON.stringify({
             challengeToken: optData.challengeToken,
             assertion,
@@ -330,9 +332,10 @@ export default function LoginScreen({
     setAuthStatusText("Authenticating… Please wait");
 
     try {
+      const devHeaders = await getNativeDeviceHeaders().catch(() => ({}));
       const res = await fetch("/api/auth/login", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...devHeaders },
         body: JSON.stringify({ email: cleanEmail, password }),
       });
       const data = await res.json().catch(() => ({}));
@@ -503,9 +506,10 @@ export default function LoginScreen({
     setAuthStatusText("Authenticating… Please wait");
 
     try {
+      const devHeaders = await getNativeDeviceHeaders().catch(() => ({}));
       const res = await fetch("/api/auth/mfa", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...devHeaders },
         body: JSON.stringify({
           action: "verify_login",
           challengeToken: mfaChallengeToken,

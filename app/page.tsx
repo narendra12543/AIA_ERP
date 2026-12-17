@@ -16,12 +16,19 @@ import type { StaffPortalTab } from "../components/StaffPortalView";
 import type { PersonalSettingsSection } from "../components/PersonalSettingsWorkspace";
 import { FinancialYearProvider } from "../contexts/FinancialYearContext";
 import { SystemRefreshProvider, CoreRefreshResult } from "../contexts/SystemRefreshContext";
-import Page1Technical from "../components/Page1Technical";
-import CommercialOffer from "../components/CommercialOffer";
-import ProformaInvoice from "../components/ProformaInvoice";
-import TaxInvoice from "../components/TaxInvoice";
-import PurchaseOrderComponent from "../components/PurchaseOrder";
-import LoginScreen from "../components/LoginScreen";
+const Page1Technical = dynamic(() => import("../components/Page1Technical"), { ssr: false });
+const CommercialOffer = dynamic(() => import("../components/CommercialOffer"), { ssr: false });
+const ProformaInvoice = dynamic(() => import("../components/ProformaInvoice"), { ssr: false });
+const TaxInvoice = dynamic(() => import("../components/TaxInvoice"), { ssr: false });
+const PurchaseOrderComponent = dynamic(() => import("../components/PurchaseOrder"), { ssr: false });
+const LoginScreen = dynamic(() => import("../components/LoginScreen"), {
+  ssr: false,
+  loading: () => (
+    <div className="min-h-[100dvh] bg-[var(--background)] flex items-center justify-center">
+      <div className="w-7 h-7 border-2 border-current border-t-transparent rounded-full animate-spin opacity-60" />
+    </div>
+  ),
+});
 
 const WorkspaceFallback = () => (
   <div className="flex items-center justify-center min-h-[240px] text-xs text-[#525252] dark:text-[#B5B5B5]">
@@ -61,13 +68,16 @@ const ApprovalCentreView = dynamic(() => import("../components/ApprovalCentreVie
 const SharedTasksPanel = dynamic(() => import("../components/SharedTasksPanel"), { loading: WorkspaceFallback });
 const StoreInventoryWorkspace = dynamic(() => import("../components/StoreInventoryWorkspace"), { loading: WorkspaceFallback });
 const CrmWorkspace = dynamic(() => import("../components/CrmWorkspace"), { loading: WorkspaceFallback });
+const ALeadsWorkspace = dynamic(() => import("../components/ALeadsWorkspace"), { loading: WorkspaceFallback });
 const MarketingWorkspace = dynamic(() => import("../components/MarketingWorkspace"), { loading: WorkspaceFallback });
 const ProjectsWorkspace = dynamic(() => import("../components/ProjectsWorkspace"), { loading: WorkspaceFallback });
 const ManufactureWorkspace = dynamic(() => import("../components/ManufactureWorkspace"), { loading: WorkspaceFallback });
 const ServiceWorkspace = dynamic(() => import("../components/ServiceWorkspace"), { loading: WorkspaceFallback });
 const PeopleWorkspace = dynamic(() => import("../components/PeopleWorkspace"), { loading: WorkspaceFallback });
+const DeliveryChallansWorkspace = dynamic(() => import("../components/DeliveryChallansWorkspace"), { loading: WorkspaceFallback });
+const ReportsHubWorkspace = dynamic(() => import("../components/ReportsHubWorkspace"), { loading: WorkspaceFallback });
 const GlobalSearchModal = dynamic(() => import("../components/GlobalSearchModal"), { ssr: false });
-import MobileNavCapsule from "../components/MobileNavCapsule";
+const MobileNavCapsule = dynamic(() => import("../components/MobileNavCapsule"), { ssr: false });
 const UserManagementModal = dynamic(() => import("../components/UserManagementModal"), { ssr: false });
 const VendorManagementModal = dynamic(() => import("../components/VendorManagementModal"), { ssr: false });
 const PasswordChangeModal = dynamic(() => import("../components/PasswordChangeModal"), { ssr: false });
@@ -112,7 +122,6 @@ import {
 } from "../lib/permissions";
 import { resolveAuthorizedNavItems } from "../lib/navigation-registry";
 import { initialData } from "../lib/mock-data";
-import { initialVendors } from "../lib/sample-data";
 import {
   buildQuotationPdfName,
   buildPIPdfName,
@@ -188,7 +197,12 @@ function getTabAuthHeaders(): Record<string, string> {
 }
 
 export default function Home() {
-  const [currentView, setCurrentView] = useState<AppView>("quotation");
+  const [currentView, setCurrentView] = useState<AppView>("overview");
+  const [printSheetsMounted, setPrintSheetsMounted] = useState<boolean>(false);
+  const [financeInitialTab, setFinanceInitialTab] = useState<string | undefined>(undefined);
+  const [purchaseInitialTab, setPurchaseInitialTab] = useState<string | undefined>(undefined);
+  const [challanInitialOrderId, setChallanInitialOrderId] = useState<string | undefined>(undefined);
+  const [purchaseInitialOrderId, setPurchaseInitialOrderId] = useState<string | undefined>(undefined);
   const [staffTab, setStaffTab] = useState<StaffPortalTab>("dashboard");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
@@ -214,6 +228,7 @@ export default function Home() {
     vendorPortal: false,
     doubleEntryAutoPost: false,
     externalAiAssist: false,
+    aleads: false,
   });
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState<boolean>(false);
   const [personalSettingsSection, setPersonalSettingsSection] = useState<PersonalSettingsSection>("profile");
@@ -310,18 +325,27 @@ export default function Home() {
       return;
     }
     let cancelled = false;
-    fetch("/api/approvals?summary=1")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (!cancelled && d && typeof d.pendingCount === "number") {
-          setPendingApprovalCount(d.pendingCount);
-        }
-      })
-      .catch(() => {});
+    const onHomeBoot = (ev: Event) => {
+      const cnt = (ev as CustomEvent)?.detail?.pendingPoCount;
+      if (!cancelled && typeof cnt === "number") setPendingApprovalCount(cnt);
+    };
+    window.addEventListener("aven:home-bootstrap", onHomeBoot);
+    const t = setTimeout(() => {
+      fetch("/api/approvals?summary=1")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (!cancelled && d && typeof d.pendingCount === "number") {
+            setPendingApprovalCount(d.pendingCount);
+          }
+        })
+        .catch(() => {});
+    }, currentView === "approvals" ? 0 : 1800);
     return () => {
       cancelled = true;
+      window.removeEventListener("aven:home-bootstrap", onHomeBoot);
+      clearTimeout(t);
     };
-  }, [currentUser, mustChangePassword, onboardingRequired, currentView]);
+  }, [currentUser, mustChangePassword, onboardingRequired]);
 
   // Compact once-per-session 3-second password expiry reminder (respecting verified Passkey exemption)
   useEffect(() => {
@@ -340,7 +364,6 @@ export default function Home() {
   } | null>(null);
   const [specProfiles, setSpecProfiles] = useState<SpecProfile[]>(initialData.spec_profiles);
   const [sessionExpiredMsg, setSessionExpiredMsg] = useState<string>("");
-  const [sessionSecondsLeft, setSessionSecondsLeft] = useState<number>(1200);
   const [showSessionWarning, setShowSessionWarning] = useState<boolean>(false);
   const [showPreExpiryNotice, setShowPreExpiryNotice] = useState<boolean>(false);
   const [coreSessionLocked, setCoreSessionLocked] = useState<boolean>(false);
@@ -445,7 +468,7 @@ export default function Home() {
   }, []);
 
   // Dedicated PO Vendors state - strictly separated from customer/client database
-  const [vendors, setVendors] = useState<Vendor[]>(initialData.vendors || initialVendors);
+  const [vendors, setVendors] = useState<Vendor[]>(initialData.vendors || []);
   const [isVendorModalOpen, setIsVendorModalOpen] = useState(false);
   const [workspacePoData, setWorkspacePoData] = useState<POType>({
     id: `po_${Date.now()}`,
@@ -686,12 +709,10 @@ export default function Home() {
       const role = targetUser ? normalizeRole(targetUser.role) : "";
       const resolvedView = targetView || currentView;
       const viewNeedsQuotes =
-        resolvedView === "overview" ||
         resolvedView === "quotation" ||
         resolvedView === "purchase_orders" ||
         resolvedView === "finance";
       const viewNeedsVendors =
-        resolvedView === "overview" ||
         resolvedView === "quotation" ||
         resolvedView === "purchase_orders";
 
@@ -719,7 +740,9 @@ export default function Home() {
         hasPermission(targetUser, "quotations.view_all") ||
         hasPermission(targetUser, "quotations.view_own")
       ) {
-        void import("../components/QuotationSystem").catch(() => {});
+        setTimeout(() => {
+          void import("../components/QuotationSystem").catch(() => {});
+        }, 2500);
       }
 
       await Promise.allSettled([
@@ -780,7 +803,7 @@ export default function Home() {
     const role = normalizeRole(currentUser.role);
 
     if (
-      (currentView === "overview" || currentView === "quotation" || currentView === "purchase_orders" || currentView === "finance") &&
+      (currentView === "quotation" || currentView === "purchase_orders" || currentView === "finance") &&
       !quotesLoadedRef.current &&
       (hasPermission(currentUser, "quotations.view_all") || hasPermission(currentUser, "quotations.view_own"))
     ) {
@@ -797,7 +820,7 @@ export default function Home() {
     }
 
     if (
-      (currentView === "overview" || currentView === "quotation" || currentView === "purchase_orders") &&
+      (currentView === "quotation" || currentView === "purchase_orders") &&
       !vendorsLoadedRef.current &&
       (role === "Admin" ||
         hasPermission(currentUser, "purchase_order.create") ||
@@ -934,7 +957,6 @@ export default function Home() {
                   const serverExpiresMs = new Date(data.expiresAt).getTime();
                   setSessionExpiresAt(serverExpiresMs);
                   const left = Math.max(0, Math.floor((serverExpiresMs - Date.now()) / 1000));
-                  setSessionSecondsLeft(left);
                   if (gContactsStatus === "connected") {
                     notify.success("Google Contacts connected and synchronized.", {
                       dedupeKey: "gcontacts_oauth_connected",
@@ -1062,26 +1084,23 @@ export default function Home() {
     let warningFired = false;
     let preExpiryFlushFired = false;
 
+    // Threshold monitor every 5s (Header SessionCountdownPill renders live seconds cleanly without re-rendering Home())
     const timer = setInterval(() => {
       const now = Date.now();
       const left = Math.max(0, Math.floor((sessionExpiresAt - now) / 1000));
-      setSessionSecondsLeft(left);
 
-      // 5-minute warning banner (fires once when <= 300s, auto-dismisses after 5s)
       if (left <= 300 && left > 0 && !warningFired) {
         warningFired = true;
         setShowSessionWarning(true);
         setTimeout(() => setShowSessionWarning(false), 5000);
       }
 
-      // 2-minute pre-expiry intelligent draft flush (never alters or extends sessionExpiresAt)
       if (left <= 120 && left > 0 && !preExpiryFlushFired) {
         preExpiryFlushFired = true;
         setShowPreExpiryNotice(true);
         void recoverySchedulerRef.current?.flushAll({ keepalive: true, timeoutMs: 2500 });
       }
 
-      // Auto-lock Core ERP on expiry while safely keeping active Communication / Meeting mode open if eligible
       if (left <= 0 && !coreExpiryTransitionRef.current) {
         coreExpiryTransitionRef.current = true;
         setShowPreExpiryNotice(false);
@@ -1108,7 +1127,7 @@ export default function Home() {
       if (coreSessionLocked) {
         setCommInactivitySecondsLeft((prev) => {
           if (prev === null) return prev;
-          const next = Math.max(0, prev - 1);
+          const next = Math.max(0, prev - 5);
           if (next <= 0 && commSessionMode !== "meeting") {
             clearInterval(timer);
             handleLogout("Communication session locked due to inactivity.");
@@ -1116,7 +1135,7 @@ export default function Home() {
           return next;
         });
       }
-    }, 1000);
+    }, 5000);
 
     return () => {
       clearInterval(timer);
@@ -1194,7 +1213,6 @@ export default function Home() {
       setCommSessionMode("full");
       setCommInactivitySecondsLeft(null);
       setSessionExpiresAt(nextExpMs);
-      setSessionSecondsLeft(Math.max(0, Math.floor((nextExpMs - Date.now()) / 1000)));
       notify.success("Core ERP session unlocked with Passkey.");
     } catch (err: any) {
       if (err?.name !== "NotAllowedError") {
@@ -1791,21 +1809,16 @@ export default function Home() {
         await new Promise((r) => setTimeout(r, 40));
       }
       const activeQuote = currentQuoteRef.current || currentQuote;
-      // Statutory GST Validation Requirement
+      // Statutory GST Validation Requirement: B2B registered requires valid 15-char GSTIN; B2C unregistered allows blank GSTIN
       const clientGstin = (activeQuote.client_gstin || "").trim();
-      if (!clientGstin) {
-        alert(
-          "⚠️ Tax Invoice Generation Blocked: Client GSTIN is missing.\n\nA valid 15-digit GSTIN is mandatory by statutory law to issue an official Tax Invoice.\nPlease update the Client GSTIN in the quotation details before generating this Tax Invoice."
-        );
-        return;
-      }
-
-      const gstinPattern = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/i;
-      if (!gstinPattern.test(clientGstin)) {
-        alert(
-          `⚠️ Tax Invoice Generation Blocked: Client GSTIN '${clientGstin}' is invalid.\n\nA standard GSTIN must be exactly 15 alphanumeric characters (e.g. 27ABLCS1425N1ZX).\nPlease enter a valid Client GSTIN before generating this Tax Invoice.`
-        );
-        return;
+      if (clientGstin) {
+        const gstinPattern = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/i;
+        if (!gstinPattern.test(clientGstin)) {
+          alert(
+            `⚠️ Tax Invoice Generation Blocked: Client GSTIN '${clientGstin}' is invalid.\n\nLeave Client GSTIN blank for Unregistered (B2C) Tax Invoices, or enter a valid 15-character GSTIN (e.g. 27ABLCS1425N1ZX) for B2B Tax Invoices.`
+          );
+          return;
+        }
       }
 
       const fileName = buildTIPdfName(activeQuote.tax_invoice_number, activeQuote.date);
@@ -1973,8 +1986,6 @@ export default function Home() {
       expiresMs = Date.now() + (isAdmin ? 20 * 60 : 15 * 60) * 1000;
     }
     setSessionExpiresAt(expiresMs);
-    const left = Math.max(0, Math.floor((expiresMs - Date.now()) / 1000));
-    setSessionSecondsLeft(left);
 
     if (typeof window !== "undefined") {
       sessionStorage.setItem(
@@ -2395,34 +2406,37 @@ export default function Home() {
     [currentUser]
   );
 
-  // Neutral authorization verification screen (No protected data exposed before authentication)
+  // Mount offscreen PDF export sheets asynchronously after interactive shell paints
+  useEffect(() => {
+    if (!currentUser || mustChangePassword || onboardingRequired) return;
+    if (currentView === "quotation" || currentView === "purchase_orders" || currentView === "finance") {
+      setPrintSheetsMounted(true);
+      return;
+    }
+    const timer = setTimeout(() => setPrintSheetsMounted(true), 400);
+    return () => clearTimeout(timer);
+  }, [currentUser, mustChangePassword, onboardingRequired, currentView]);
+
+  // Premium Minimal Startup Screen (Zero description essay or splash footer; Platinum Light / Obsidian Dark + Safe Areas)
   if (isAuthChecking) {
     return (
-      <div className="min-h-[100dvh] bg-[#050505] flex flex-col justify-between items-center text-[#FFFFFF] px-4 py-6">
-        <div />
-        <div className="flex flex-col items-center text-center max-w-md">
-          <div className="w-8 h-8 border-2 border-[#E5E5E5] border-t-transparent rounded-full animate-spin mb-4" />
-          <p className="text-[#E5E5E5] text-sm font-semibold tracking-tight">AVEN360 ERP</p>
-          <p className="text-[#A8A8A8] text-xs mt-1 leading-relaxed">
-            Enterprise Management System for Aven Industrial Automation covering quotations,
-            procurement, finance, CRM, inventory, and optional Google Contacts &amp; Calendar
-            integrations.
-          </p>
-          <p className="text-[#737373] text-[11px] font-medium tracking-wide mt-3">
-            Verifying authorization...
-          </p>
+      <div
+        data-testid="startup-splash-screen"
+        className="min-h-[100dvh] bg-[#ECEEF2] dark:bg-[#08080A] text-[#080808] dark:text-[#FFFFFF] flex flex-col items-center justify-center px-6 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] select-none"
+      >
+        <div className="flex flex-col items-center text-center gap-3.5">
+          <div className="w-12 h-12 rounded-[14px] bg-[#080808] dark:bg-white/10 border border-black/15 dark:border-white/20 shadow-lg flex items-center justify-center">
+            <svg viewBox="0 0 100 92" fill="none" xmlns="http://www.w3.org/2000/svg" className="w-7 h-7" aria-hidden="true">
+              <path d="M46 6 L57 6 L33 84 L12 84 Z" fill="#FFFFFF" />
+              <path d="M52 6 L66 6 L88 84 L69 84 L57 38 L46 6 Z" fill="#E5E5E5" opacity="0.94" />
+              <path d="M20 71 C36 53 60 47 83 56 L77 69 C57 62 39 66 24 81 Z" fill="#FFFFFF" />
+            </svg>
+          </div>
+          <div className="text-[16px] font-semibold tracking-tight">AVEN360 ERP</div>
+          <div className="w-24 h-1 rounded-full bg-black/10 dark:bg-white/15 overflow-hidden">
+            <div className="h-full w-1/2 rounded-full bg-[#080808] dark:bg-white animate-pulse" />
+          </div>
         </div>
-        <footer className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-[#A8A8A8]">
-          <span>AVEN360 – Aven Industrial Automation</span>
-          <span aria-hidden="true">•</span>
-          <a href="/privacy-policy" className="hover:text-[#FFFFFF] underline underline-offset-4">
-            Privacy Policy
-          </a>
-          <span aria-hidden="true">•</span>
-          <a href="/terms-of-service" className="hover:text-[#FFFFFF] underline underline-offset-4">
-            Terms of Service
-          </a>
-        </footer>
       </div>
     );
   }
@@ -2455,7 +2469,6 @@ export default function Home() {
           setIsPasskeyExpiryExempt(Boolean(unlockedSession.passkeyExpiryExempt));
           const expMs = new Date(unlockedSession.expiresAt).getTime();
           setSessionExpiresAt(expMs);
-          setSessionSecondsLeft(Math.max(0, Math.floor((expMs - Date.now()) / 1000)));
           const nextDefaultView = defaultViewForRole(unlockedUser);
           setCurrentView(nextDefaultView);
           if (typeof window !== "undefined") {
@@ -2492,7 +2505,6 @@ export default function Home() {
             setCurrentUser(updatedUser);
             const expMs = new Date(expiresAt).getTime();
             setSessionExpiresAt(expMs);
-            setSessionSecondsLeft(Math.max(0, Math.floor((expMs - Date.now()) / 1000)));
             if (typeof window !== "undefined") {
               sessionStorage.setItem(
                 "aven_tab_session",
@@ -2655,6 +2667,7 @@ export default function Home() {
           onClose={() => setMobileMenuOpen(false)}
           onOpenVendorManagement={() => setIsVendorModalOpen(true)}
           enableConnect={featureFlags.aconnect}
+          enableALeads={featureFlags.aleads}
         />
 
         {/* Main App Content (Fixed Header + Independently Scrollable Workspace) */}
@@ -2664,6 +2677,7 @@ export default function Home() {
           } transition-[margin-left] duration-250 ease-out flex flex-col min-w-0 min-h-0 h-full w-full overflow-hidden`}
         >
           <Header
+            isHomeView={effectiveView === defaultAuthorizedView}
             canGoBack={effectiveView !== defaultAuthorizedView}
             onBack={() => {
               if (effectiveView === "quotation" && quoteDirtyRef.current) {
@@ -2706,6 +2720,8 @@ export default function Home() {
                 ? "Shared Tasks"
                 : effectiveView === "crm"
                 ? "aCRM"
+                : effectiveView === "aleads"
+                ? "aLeads"
                 : effectiveView === "marketing"
                 ? "aMarketing"
                 : effectiveView === "projects"
@@ -2716,6 +2732,10 @@ export default function Home() {
                 ? "aManufacture"
                 : effectiveView === "service"
                 ? "aService"
+                : effectiveView === "challans"
+                ? "Delivery Challans"
+                : effectiveView === "reports_hub"
+                ? "aReports"
                 : effectiveView === "people"
                 ? "aPeople"
                 : "aQuote"
@@ -2745,6 +2765,8 @@ export default function Home() {
                 ? "Enterprise follow-ups, milestones & employee handovers"
                 : effectiveView === "crm"
                 ? "Leads, enquiries, pipeline & Customer 360"
+                : effectiveView === "aleads"
+                ? "Industrial discovery, verification & branded campaigns (AVEN / EVORA)"
                 : effectiveView === "marketing"
                 ? "Consented Brevo email & WhatsApp campaigns"
                 : effectiveView === "projects"
@@ -2755,6 +2777,10 @@ export default function Home() {
                 ? "BOM, MRP, work orders, QC & dispatch"
                 : effectiveView === "service"
                 ? "Warranty, installed equipment, tickets & AMC"
+                : effectiveView === "challans"
+                ? "Material dispatch, transporter details & acknowledgments"
+                : effectiveView === "reports_hub"
+                ? "Registers, GST summary, P&L & protected Business Insights"
                 : effectiveView === "people"
                 ? "Directory, leave requests, assets & offboarding handover"
                 : "Proposals and scope estimates"
@@ -2765,7 +2791,7 @@ export default function Home() {
             onSearchChange={(s) => setSearchTerm(s)}
             onOpenGlobalSearch={() => setIsGlobalSearchOpen(true)}
             currentUser={currentUser}
-            sessionSecondsLeft={sessionSecondsLeft}
+            sessionExpiresAt={sessionExpiresAt}
             onOpenUserModal={() => {
               refreshUsers();
               setIsUserModalOpen(true);
@@ -3061,16 +3087,8 @@ export default function Home() {
                 quotesError={quotesError}
                 onRetryQuotes={() => void refreshQuotations()}
                 theme={theme}
-                vendors={vendors}
                 currentUser={currentUser}
-                enableReporting={featureFlags.managementReporting}
-                onEmailReport={openMailForReport}
-                canExportPdf={canExportPdf}
-                canSendEmail={canSendEmail}
-                canDeleteQuotation={canDeleteQuotation}
-                canCreateQuotation={canCreateQuotation}
                 externalSearchTerm={searchTerm}
-                enableCalendar={featureFlags.acalendar}
                 onOpenQuotation={(q) => {
                   const cached = hydratedQuoteCacheRef.current.get(q.id);
                   const authVer = authoritativeQuoteVersionRef.current.get(q.id) || 0;
@@ -3089,24 +3107,12 @@ export default function Home() {
                   handleNewQuotation();
                   setCurrentView("quotation");
                 }}
-                onOpenVendorModal={() => setIsVendorModalOpen(true)}
-                onNavigateFinance={canViewFinance ? () => setCurrentView("finance") : undefined}
-                onOpenPurchaseOrders={canViewPurchaseOrders ? () => setCurrentView("purchase_orders") : undefined}
-                onNavigateView={(v) => navigateWithUnsavedGuard(v)}
-                onPrintQuotation={async (q) => {
-                  const full = (await ensureFullQuote(q)) || q;
-                  setCurrentQuote(full);
-                  setTimeout(() => handleExportQuotation(), 100);
-                }}
-                onDeleteQuotation={(q) => handleDeleteQuotation(q.id)}
-                onSendEmail={(q) => openMailForQuotation(q, "quotation")}
-                onSendWhatsApp={(q) => {
-                  applyCurrentQuote(q);
-                  setCurrentView("quotation");
-                  void ensureFullQuote(q).then((full) => {
-                    if (full?.id) applyCurrentQuote(full);
-                  });
-                  setQuoteWaDocKind("quote");
+                onNavigateFinance={canViewFinance ? () => { setFinanceInitialTab("orders"); setCurrentView("finance"); } : undefined}
+                onOpenPurchaseOrders={canViewPurchaseOrders ? () => { setPurchaseInitialTab("orders"); setCurrentView("purchase_orders"); } : undefined}
+                onNavigateView={(v, subTarget) => {
+                  if (v === "finance" && subTarget) setFinanceInitialTab(subTarget);
+                  if (v === "purchase_orders" && subTarget) setPurchaseInitialTab(subTarget);
+                  navigateWithUnsavedGuard(v);
                 }}
               />
             </div>
@@ -3158,6 +3164,8 @@ export default function Home() {
                 }}
                 enableReporting={featureFlags.managementReporting}
                 onEmailReport={openMailForReport}
+                initialTab={purchaseInitialTab}
+                initialOrderId={purchaseInitialOrderId}
               />
             </div>
           ) : effectiveView === "finance" && canViewFinance ? (
@@ -3167,7 +3175,17 @@ export default function Home() {
                 quotations={quotations}
                 theme={theme}
                 enableReporting={featureFlags.managementReporting}
+                initialTab={financeInitialTab}
                 onEmailReport={openMailForReport}
+                onOpenChallanModule={(ordId) => {
+                  setChallanInitialOrderId(ordId);
+                  navigateWithUnsavedGuard("challans");
+                }}
+                onOpenPurchaseModule={(ordId) => {
+                  setPurchaseInitialOrderId(ordId);
+                  setPurchaseInitialTab("bills");
+                  navigateWithUnsavedGuard("purchase_orders");
+                }}
                 recoveredFinancePayload={recoveredFinancePayload}
                 onClearRecoveredFinance={handleClearRecoveredFinance}
                 onFinanceRecoveryChange={handleFinanceRecoveryChange}
@@ -3311,6 +3329,21 @@ export default function Home() {
                 }}
               />
             </div>
+          ) : effectiveView === "aleads" && featureFlags.aleads ? (
+            <div className="w-full min-w-0 max-w-full flex-1">
+              <ALeadsWorkspace
+                theme={theme}
+                currentUser={currentUser}
+                onComposeMail={(seed) => {
+                  setMailSeed({
+                    to: seed.to,
+                    subject: seed.subject,
+                    bodyHtml: seed.bodyHtml,
+                  });
+                  navigateWithUnsavedGuard("mail");
+                }}
+              />
+            </div>
           ) : effectiveView === "marketing" ? (
             <div className="w-full min-w-0 max-w-full flex-1">
               <MarketingWorkspace
@@ -3334,6 +3367,19 @@ export default function Home() {
           ) : effectiveView === "service" ? (
             <div className="w-full min-w-0 max-w-full flex-1">
               <ServiceWorkspace theme={theme} currentUser={currentUser} />
+            </div>
+          ) : effectiveView === "challans" ? (
+            <div className="w-full min-w-0 max-w-full flex-1">
+              <DeliveryChallansWorkspace
+                theme={theme}
+                currentUser={currentUser}
+                company={effectiveQuoteCompany}
+                initialOrderId={challanInitialOrderId}
+              />
+            </div>
+          ) : effectiveView === "reports_hub" ? (
+            <div className="w-full min-w-0 max-w-full flex-1">
+              <ReportsHubWorkspace theme={theme} currentUser={currentUser} />
             </div>
           ) : effectiveView === "people" ? (
             <div className="w-full min-w-0 max-w-full flex-1">
@@ -3807,7 +3853,6 @@ export default function Home() {
               setCurrentUser(updatedUser);
               const expMs = new Date(expiresAt).getTime();
               setSessionExpiresAt(expMs);
-              setSessionSecondsLeft(Math.max(0, Math.floor((expMs - Date.now()) / 1000)));
               if (typeof window !== "undefined") {
                 sessionStorage.setItem(
                   "aven_tab_session",
@@ -3904,7 +3949,21 @@ export default function Home() {
           currentUser={currentUser}
           theme={theme}
           enableConnect={featureFlags.aconnect}
-          onSelectView={navigateWithUnsavedGuard}
+          enableALeads={featureFlags.aleads}
+          onSelectView={(v, subTarget) => {
+            if (v === "finance" && subTarget) setFinanceInitialTab(subTarget);
+            if (v === "purchase_orders" && subTarget) setPurchaseInitialTab(subTarget);
+            if (v === "quotation" && subTarget === "invoices") {
+              setFinanceInitialTab("orders");
+              navigateWithUnsavedGuard("finance");
+              return;
+            }
+            navigateWithUnsavedGuard(v);
+          }}
+          onNewQuotation={() => {
+            handleNewQuotation();
+            navigateWithUnsavedGuard("quotation");
+          }}
           forceHidden={
             mobileMenuOpen ||
             isGlobalSearchOpen ||
@@ -3923,6 +3982,7 @@ export default function Home() {
       {/* 2. DEDICATED HIGH-FIDELITY PRINT & EXPORT ROOT CONTAINER     */}
       {/* Positioned offscreen in screen mode; sole target in @media print */}
       {/* ============================================================ */}
+      {printSheetsMounted && (
       <div id="dedicated_print_root" aria-hidden="true">
         {/* 1. Official 2-Page Quotation */}
         <div id="export_page1">
@@ -3966,6 +4026,7 @@ export default function Home() {
           />
         </div>
       </div>
+      )}
       </SystemRefreshProvider>
     </FinancialYearProvider>
   );

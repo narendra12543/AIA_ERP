@@ -190,26 +190,91 @@ export async function GET(req: NextRequest) {
       }
       return NextResponse.json({ ...row.data, version: Number(row.version || 1) });
     } else {
+      const paginated = searchParams.get("paginated") === "1";
       const fullMode = searchParams.get("full") === "1";
-      const whereSql = scopeClause ? `WHERE 1=1${scopeClause}` : "";
-      const selectSql = fullMode
-        ? `SELECT data, COALESCE(version, 1) AS version FROM quotes ${whereSql} ORDER BY updated_at DESC`
-        : `SELECT (data - 'design_image_path' - 'company_snapshot') AS data, COALESCE(version, 1) AS version, (COALESCE(length(data->>'design_image_path'), 0) > 0) AS has_design_image FROM quotes ${whereSql} ORDER BY updated_at DESC`;
-      const res = await query(selectSql, scopeParams);
-      if (!res) {
-        return dbUnavailableResponse("DATABASE_UNAVAILABLE: Failed to retrieve quotations from persistent storage.");
+      if (!paginated) {
+        const whereSql = scopeClause ? `WHERE 1=1${scopeClause}` : "";
+        const selectSql = fullMode
+          ? `SELECT data, COALESCE(version, 1) AS version FROM quotes ${whereSql} ORDER BY updated_at DESC`
+          : `SELECT (data - 'design_image_path' - 'company_snapshot') AS data, COALESCE(version, 1) AS version, (COALESCE(length(data->>'design_image_path'), 0) > 0) AS has_design_image FROM quotes ${whereSql} ORDER BY updated_at DESC`;
+        const res = await query(selectSql, scopeParams);
+        if (!res) {
+          return dbUnavailableResponse("DATABASE_UNAVAILABLE: Failed to retrieve quotations from persistent storage.");
+        }
+        const quotes = res.rows.map((r) =>
+          fullMode
+            ? { ...r.data, version: Number(r.version || 1) }
+            : {
+                ...r.data,
+                version: Number(r.version || 1),
+                has_design_image: Boolean(r.has_design_image),
+                _lightweight: true,
+              }
+        );
+        return NextResponse.json(quotes);
       }
-      const quotes = res.rows.map((r) =>
-        fullMode
-          ? { ...r.data, version: Number(r.version || 1) }
-          : {
-              ...r.data,
-              version: Number(r.version || 1),
-              has_design_image: Boolean(r.has_design_image),
-              _lightweight: true,
-            }
-      );
-      return NextResponse.json(quotes);
+
+      // Server-side paginated & filtered register mode
+      const page = Math.max(1, parseInt(searchParams.get("page") || "1", 10) || 1);
+      const limit = Math.min(100, Math.max(1, parseInt(searchParams.get("limit") || "25", 10) || 25));
+      const offset = (page - 1) * limit;
+      const fyFilter = (searchParams.get("fy") || "").trim();
+      const monthFilter = (searchParams.get("month") || "").trim();
+      const statusFilter = (searchParams.get("status") || "").trim();
+      const searchFilter = (searchParams.get("search") || "").trim();
+
+      const params = [...scopeParams];
+      let filterSql = scopeClause || "";
+
+      if (statusFilter && statusFilter !== "all") {
+        params.push(statusFilter.toLowerCase());
+        filterSql += ` AND LOWER(COALESCE(data->>'status', 'Draft')) = $${params.length}`;
+      }
+      if (searchFilter) {
+        params.push(`%${searchFilter}%`);
+        filterSql += ` AND (quotation_no ILIKE $${params.length} OR client_name ILIKE $${params.length} OR COALESCE(subject, '') ILIKE $${params.length} OR COALESCE(product_type, '') ILIKE $${params.length})`;
+      }
+      if (fyFilter && fyFilter !== "ALL") {
+        const startYear = parseInt(fyFilter.slice(0, 4), 10);
+        if (Number.isFinite(startYear)) {
+          params.push(`${startYear}-04-01`, `${startYear + 1}-03-31`);
+          filterSql += ` AND COALESCE(NULLIF(date, ''), TO_CHAR(updated_at, 'YYYY-MM-DD')) >= $${params.length - 1} AND COALESCE(NULLIF(date, ''), TO_CHAR(updated_at, 'YYYY-MM-DD')) <= $${params.length}`;
+        }
+      }
+      if (monthFilter && monthFilter !== "all") {
+        params.push(monthFilter);
+        filterSql += ` AND SUBSTRING(COALESCE(NULLIF(date, ''), TO_CHAR(updated_at, 'YYYY-MM-DD')) FROM 1 FOR 7) = $${params.length}`;
+      }
+
+      const whereSql = filterSql ? `WHERE 1=1${filterSql}` : "";
+      const [countRes, rowsRes] = await Promise.all([
+        query(`SELECT COUNT(*)::int AS total FROM quotes ${whereSql}`, params),
+        query(
+          `SELECT (data - 'design_image_path' - 'company_snapshot') AS data,
+                  COALESCE(version, 1) AS version,
+                  (COALESCE(length(data->>'design_image_path'), 0) > 0) AS has_design_image
+           FROM quotes
+           ${whereSql}
+           ORDER BY COALESCE(NULLIF(date, ''), TO_CHAR(updated_at, 'YYYY-MM-DD')) DESC, updated_at DESC
+           LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+          [...params, limit, offset]
+        ),
+      ]);
+
+      const total = Number(countRes?.rows?.[0]?.total || 0);
+      const items = (rowsRes?.rows || []).map((r) => ({
+        ...r.data,
+        version: Number(r.version || 1),
+        has_design_image: Boolean(r.has_design_image),
+        _lightweight: true,
+      }));
+      return NextResponse.json({
+        items,
+        total,
+        page,
+        limit,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      });
     }
   } catch (dbErr: any) {
     console.error("PostgreSQL read failed:", dbErr.message);

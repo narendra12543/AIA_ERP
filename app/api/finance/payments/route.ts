@@ -96,7 +96,7 @@ export async function POST(req: NextRequest) {
           `INSERT INTO finance_customer_payments (
             id, order_id, client_id, payment_date, fy_code, amount, payment_type, payment_mode,
             account_id, transaction_ref, notes, status, reversal_of_id, recorded_by, idempotency_key
-          ) VALUES ($1,$2,$3,$4,$5,$6,'Reversal',$7,$8,$9,$10,'Posted',$11,$12,$13)`,
+          ) VALUES ($1,$2,$3,$4,$5,$6,'Reversal',$7,$8,$9,$10,'Reversal',$11,$12,$13)`,
           [
             revId,
             orig.order_id,
@@ -113,7 +113,66 @@ export async function POST(req: NextRequest) {
             idempotencyKey,
           ]
         );
-        const respBody = { success: true, reversal_id: revId };
+        // Record offsetting negative transaction in finance_transactions so cash balance & registers reconcile
+        const revSeq = await client.query(`SELECT nextval('finance_tx_seq')::bigint AS n`, []);
+        await client.query(
+          `INSERT INTO finance_transactions (
+            id, tx_no, tx_date, fy_code, tx_type, category, party, description, amount,
+            account_id, payment_mode, reference_no, source_type, source_record_id, related_order_id, reversal_of_id, created_by
+          ) VALUES ($1,$2,$3,$4,'Customer Receipt','Customer Payment Reversal',$5,$6,$7,$8,$9,$10,'customer_payment_reversal',$11,$12,$13,$14)`,
+          [
+            `ftx_rev_${revId}`,
+            `TX-REV-${String(revSeq.rows[0]?.n || Date.now()).padStart(6, "0")}`,
+            revDate,
+            revFy,
+            orig.client_id || "Customer",
+            body.reason || `Reversal of payment ${payId}`,
+            -Math.abs(Number(orig.amount)),
+            orig.account_id || "acc_bank_main",
+            orig.payment_mode || "Bank Transfer",
+            orig.transaction_ref || null,
+            revId,
+            orig.order_id,
+            `ftx_pay_${payId}`,
+            auth.user.email,
+          ]
+        ).catch(() => {});
+
+        // Recompute independent payment_status on order & reopen follow-up if needed
+        const balRes = await client.query(
+          `SELECT fo.total_order_value, fo.payment_due_date,
+                  COALESCE(SUM(CASE WHEN fcp.status='Posted' THEN fcp.amount ELSE 0 END), 0)::numeric AS paid
+           FROM finance_orders fo
+           LEFT JOIN finance_customer_payments fcp ON fcp.order_id = fo.id
+           WHERE fo.id = $1
+           GROUP BY fo.id, fo.total_order_value, fo.payment_due_date`,
+          [orig.order_id]
+        );
+        const ordTotal = Number(balRes.rows[0]?.total_order_value || 0);
+        const paidNow = Number(balRes.rows[0]?.paid || 0);
+        const nextPayStatus =
+          paidNow <= 0
+            ? "Unpaid"
+            : paidNow > ordTotal + 1
+            ? "Overpaid"
+            : paidNow + 1 >= ordTotal && ordTotal > 0
+            ? "Fully Paid"
+            : "Partially Paid";
+        await client.query(`UPDATE finance_orders SET payment_status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`, [
+          nextPayStatus,
+          orig.order_id,
+        ]);
+        if (nextPayStatus !== "Fully Paid" && nextPayStatus !== "Overpaid") {
+          await client.query(
+            `UPDATE payment_followups
+             SET status = CASE WHEN due_date IS NOT NULL AND due_date < CURRENT_DATE THEN 'Overdue' ELSE 'Due Today' END,
+                 last_outcome = 'Reopened due to payment reversal',
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE order_id = $1 AND status = 'Completed'`,
+            [orig.order_id]
+          ).catch(() => {});
+        }
+        const respBody = { success: true, reversal_id: revId, payment_status: nextPayStatus };
         await saveIdempotencyResult(client, {
           key: idempotencyKey,
           scope: "finance_payment_reverse",
@@ -239,6 +298,34 @@ export async function POST(req: NextRequest) {
       );
 
       const respBody = { success: true, id: payId };
+      // Synchronize independent finance_orders.payment_status and settle/update payment_followups
+      const balAfter = await client.query(
+        `SELECT COALESCE(SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END), 0)::numeric AS paid
+         FROM finance_customer_payments WHERE order_id = $1`,
+        [orderId]
+      );
+      const totalPaidNow = Number(balAfter.rows[0]?.paid || 0);
+      const ordVal = Number(order.total_order_value || 0);
+      const nextPayStatus =
+        totalPaidNow <= 0
+          ? "Unpaid"
+          : totalPaidNow > ordVal + 1
+          ? "Overpaid"
+          : totalPaidNow + 1 >= ordVal && ordVal > 0
+          ? "Fully Paid"
+          : "Partially Paid";
+      await client.query(`UPDATE finance_orders SET payment_status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`, [
+        nextPayStatus,
+        orderId,
+      ]);
+      if (nextPayStatus === "Fully Paid" || nextPayStatus === "Overpaid") {
+        await client.query(
+          `UPDATE payment_followups
+           SET status = 'Completed', last_outcome = 'Settled on payment receipt', updated_at = CURRENT_TIMESTAMP
+           WHERE order_id = $1 AND status <> 'Completed'`,
+          [orderId]
+        ).catch(() => {});
+      }
       await saveIdempotencyResult(client, {
         key: idempotencyKey,
         scope: "finance_payment",

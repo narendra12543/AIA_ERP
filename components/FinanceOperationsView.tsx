@@ -52,11 +52,14 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 const ReportExportShareDialog = dynamic(() => import("./ReportExportShareDialog"), { ssr: false });
 const LazyWhatsAppQuickShareModal = dynamic(() => import("./WhatsAppQuickShareModal"), { ssr: false });
 const AccountingLedgerPanel = dynamic(() => import("./AccountingLedgerPanel"), { ssr: false });
+const OrderWorkspaceModal = dynamic(() => import("./OrderWorkspaceModal"), { ssr: false });
+const PaymentFollowupsPanel = dynamic(() => import("./PaymentFollowupsPanel"), { ssr: false });
 
 export type FinanceTab =
   | "dashboard"
   | "orders"
   | "payments"
+  | "followups"
   | "expenses"
   | "reimbursements"
   | "accounts"
@@ -69,8 +72,11 @@ interface FinanceOperationsViewProps {
   quotations: Quotation[];
   theme?: "dark" | "light";
   enableReporting?: boolean;
+  initialTab?: string;
   onEmailReport?: (info: { title: string; reportRef: string; periodLabel: string }) => void;
   onOpenAddEmployee?: () => void;
+  onOpenChallanModule?: (orderId: string) => void;
+  onOpenPurchaseModule?: (orderId: string) => void;
   recoveredFinancePayload?: any;
   onFinanceRecoveryChange?: (payload: any | null) => void;
   onClearRecoveredFinance?: () => void;
@@ -93,8 +99,11 @@ export default function FinanceOperationsView({
   quotations,
   theme = "dark",
   enableReporting = true,
+  initialTab,
   onEmailReport,
   onOpenAddEmployee,
+  onOpenChallanModule,
+  onOpenPurchaseModule,
   recoveredFinancePayload,
   onFinanceRecoveryChange,
   onClearRecoveredFinance,
@@ -102,6 +111,8 @@ export default function FinanceOperationsView({
   const isDark = theme === "dark";
   const [reportDialogOpen, setReportDialogOpen] = useState(false);
   const [waReminderOrder, setWaReminderOrder] = useState<any | null>(null);
+  const [workspaceOrderId, setWorkspaceOrderId] = useState<string | null>(null);
+  const [expandedPayOrders, setExpandedPayOrders] = useState<Record<string, boolean>>({});
   const canOpenFinanceReports =
     Boolean(enableReporting) &&
     (hasPermission(currentUser, "reports.view") ||
@@ -109,7 +120,17 @@ export default function FinanceOperationsView({
       hasPermission(currentUser, "finance.reports"));
   const { selectedFY, setSelectedFY, currentFY, resetToCurrentFY } = useFinancialYear();
 
-  const [activeTab, setActiveTab] = useState<FinanceTab>("dashboard");
+  const [activeTab, setActiveTab] = useState<FinanceTab>(() =>
+    initialTab && ["dashboard", "orders", "payments", "followups", "expenses", "reimbursements", "accounts", "accounting", "employees", "reports"].includes(initialTab)
+      ? (initialTab as FinanceTab)
+      : "dashboard"
+  );
+
+  useEffect(() => {
+    if (initialTab && ["dashboard", "orders", "payments", "followups", "expenses", "reimbursements", "accounts", "accounting", "employees", "reports"].includes(initialTab)) {
+      setActiveTab(initialTab as FinanceTab);
+    }
+  }, [initialTab]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const setNotice = useCallback((n: { type: "ok" | "err"; text: string } | null) => {
@@ -1198,6 +1219,7 @@ export default function FinanceOperationsView({
     { id: "dashboard", label: "Dashboard", icon: <TrendingUp className="w-3.5 h-3.5" /> },
     { id: "orders", label: "Orders", icon: <Briefcase className="w-3.5 h-3.5" /> },
     { id: "payments", label: "Payments", icon: <IndianRupee className="w-3.5 h-3.5" /> },
+    { id: "followups", label: "Follow-ups", icon: <AlertCircle className="w-3.5 h-3.5" /> },
     { id: "expenses", label: "Expenses", icon: <Receipt className="w-3.5 h-3.5" /> },
     { id: "reimbursements", label: "Reimbursements", icon: <BadgeIndianRupee className="w-3.5 h-3.5" /> },
     { id: "accounts", label: "Accounts", icon: <Landmark className="w-3.5 h-3.5" /> },
@@ -1472,6 +1494,120 @@ export default function FinanceOperationsView({
             </button>
           </div>
 
+          {/* Order-Wise Grouped Customer Payments (Section 16) */}
+          <div className="space-y-2.5" data-testid="grouped-customer-payments">
+            <h4 className={`text-[13px] font-semibold ${textHeader}`}>Order-Wise Customer Collections ({orders.length})</h4>
+            {orders.map((ord) => {
+              const ordPays = payments.filter((p) => p.order_id === ord.id);
+              const totalOrd = Number(ord.total_order_value || 0);
+              const recv = Number(ord.received_amount || 0);
+              const out = Math.max(0, totalOrd - recv);
+              const pct = totalOrd > 0 ? Math.min(100, Math.round((recv / totalOrd) * 100)) : 0;
+              const isOpen = Boolean(expandedPayOrders[ord.id]);
+              return (
+                <div key={ord.id} className={`rounded-lg border ${cardBg} overflow-hidden`}>
+                  <div className="p-3 flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setExpandedPayOrders((prev) => ({ ...prev, [ord.id]: !prev[ord.id] }))}
+                      className="flex items-center gap-2 text-left flex-1 min-w-[220px] cursor-pointer"
+                    >
+                      {isOpen ? <ChevronUp className="w-4 h-4 shrink-0" /> : <ChevronDown className="w-4 h-4 shrink-0" />}
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[13px] flex flex-wrap items-center gap-2">
+                          <span className="font-mono">{ord.order_no}</span>
+                          <span>{ord.client_name}</span>
+                          <span className="px-2 py-0.5 rounded-full border border-current/20 text-[10px]">{ord.payment_status || "Unpaid"}</span>
+                        </div>
+                        <div className={`text-[11px] ${textMuted} truncate`}>
+                          {ord.project_name} · {ordPays.length} tx · Invoiced: {inr.format(ord.invoiced_amount || ord.tax_invoice_amount || 0)}
+                          {ord.next_followup_date ? ` · Next Follow-up: ${String(ord.next_followup_date).slice(0, 10)}` : ""}
+                        </div>
+                      </div>
+                    </button>
+
+                    <div className="flex flex-wrap items-center gap-3 shrink-0">
+                      <div className="w-28 hidden sm:block">
+                        <div className="flex justify-between text-[10px] mb-0.5">
+                          <span>{pct}% Paid</span>
+                          <span>{inr.format(recv)} / {inr.format(totalOrd)}</span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
+                          <div className="h-full bg-[#080808] dark:bg-white" style={{ width: `${pct}%` }} />
+                        </div>
+                      </div>
+                      <div className="text-right tabular-nums">
+                        <div className="text-[11px] font-semibold">Out: {inr.format(out)}</div>
+                      </div>
+                      {out > 0.01 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPayOrderId(ord.id);
+                            setPayAmount(String(out));
+                          }}
+                          className="h-7 px-2.5 rounded border border-[#080808] dark:border-white bg-[#080808] dark:bg-white text-white dark:text-[#080808] text-[11px] font-medium cursor-pointer"
+                        >
+                          Record Payment
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setWorkspaceOrderId(ord.id)}
+                        className={`h-7 px-2 rounded border text-[11px] cursor-pointer ${subCardBg}`}
+                      >
+                        Order
+                      </button>
+                    </div>
+                  </div>
+
+                  {isOpen && (
+                    <div className={`border-t ${borderCol} p-3 ${subCardBg}`}>
+                      {ordPays.length === 0 ? (
+                        <div className={`text-[11.5px] ${textMuted}`}>No payments recorded yet for this order.</div>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-[12px] text-left">
+                            <thead>
+                              <tr className={`border-b ${borderCol} ${textMuted}`}>
+                                <th className="py-1.5 pr-3">Date</th>
+                                <th className="py-1.5 pr-3">Mode</th>
+                                <th className="py-1.5 pr-3">Account</th>
+                                <th className="py-1.5 pr-3">Reference</th>
+                                <th className="py-1.5 pr-3">Status</th>
+                                <th className="py-1.5 text-right">Amount</th>
+                                <th className="py-1.5 text-right">Action</th>
+                              </tr>
+                            </thead>
+                            <tbody className={`divide-y ${borderCol}`}>
+                              {ordPays.map((p) => (
+                                <tr key={p.id}>
+                                  <td className="py-1.5 pr-3 tabular-nums">{p.payment_date ? String(p.payment_date).slice(0, 10) : "-"}</td>
+                                  <td className="py-1.5 pr-3">{p.payment_mode}</td>
+                                  <td className="py-1.5 pr-3">{p.account_name || "-"}</td>
+                                  <td className="py-1.5 pr-3 font-mono text-[11px]">{p.transaction_ref || "-"}</td>
+                                  <td className="py-1.5 pr-3">{p.status}</td>
+                                  <td className="py-1.5 text-right tabular-nums font-medium">{inr.format(p.amount)}</td>
+                                  <td className="py-1.5 text-right">
+                                    {p.status === "Posted" && Number(p.amount) > 0 && (
+                                      <button onClick={() => handleReversePayment(p.id)} className="text-[11px] text-rose-500 hover:underline cursor-pointer">
+                                        Reverse
+                                      </button>
+                                    )}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
           <div className={`rounded-lg border ${cardBg} overflow-x-auto`}>
             <table className="w-full text-[13px] text-left">
               <thead className={`border-b ${borderCol} ${subCardBg} ${textMuted} text-[12px] font-medium sticky top-0`}>
@@ -1512,6 +1648,14 @@ export default function FinanceOperationsView({
                     <td className="py-2.5 px-3 whitespace-nowrap text-[12px]">{o.payment_status}</td>
                     <td className="py-2.5 px-3 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
+                        <button
+                          onClick={() => setWorkspaceOrderId(o.id)}
+                          data-testid={`open-order-workspace-${o.order_no}`}
+                          className={`px-2 py-1 rounded border text-[11px] font-medium cursor-pointer bg-[#080808] dark:bg-white text-white dark:text-[#080808]`}
+                          title="Open Unified Order Workspace (Invoices, Challans, Purchases & Follow-ups)"
+                        >
+                          Workspace
+                        </button>
                         <button
                           onClick={() => openEditOrderModal(o)}
                           className={`px-2 py-1 rounded border text-[11px] cursor-pointer ${subCardBg}`}
@@ -1658,6 +1802,120 @@ export default function FinanceOperationsView({
             </div>
           </form>
 
+          {/* Order-Wise Grouped Customer Payments (Section 16) */}
+          <div className="space-y-2.5" data-testid="grouped-customer-payments">
+            <h4 className={`text-[13px] font-semibold ${textHeader}`}>Order-Wise Customer Collections ({orders.length})</h4>
+            {orders.map((ord) => {
+              const ordPays = payments.filter((p) => p.order_id === ord.id);
+              const totalOrd = Number(ord.total_order_value || 0);
+              const recv = Number(ord.received_amount || 0);
+              const out = Math.max(0, totalOrd - recv);
+              const pct = totalOrd > 0 ? Math.min(100, Math.round((recv / totalOrd) * 100)) : 0;
+              const isOpen = Boolean(expandedPayOrders[ord.id]);
+              return (
+                <div key={ord.id} className={`rounded-lg border ${cardBg} overflow-hidden`}>
+                  <div className="p-3 flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setExpandedPayOrders((prev) => ({ ...prev, [ord.id]: !prev[ord.id] }))}
+                      className="flex items-center gap-2 text-left flex-1 min-w-[220px] cursor-pointer"
+                    >
+                      {isOpen ? <ChevronUp className="w-4 h-4 shrink-0" /> : <ChevronDown className="w-4 h-4 shrink-0" />}
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[13px] flex flex-wrap items-center gap-2">
+                          <span className="font-mono">{ord.order_no}</span>
+                          <span>{ord.client_name}</span>
+                          <span className="px-2 py-0.5 rounded-full border border-current/20 text-[10px]">{ord.payment_status || "Unpaid"}</span>
+                        </div>
+                        <div className={`text-[11px] ${textMuted} truncate`}>
+                          {ord.project_name} · {ordPays.length} tx · Invoiced: {inr.format(ord.invoiced_amount || ord.tax_invoice_amount || 0)}
+                          {ord.next_followup_date ? ` · Next Follow-up: ${String(ord.next_followup_date).slice(0, 10)}` : ""}
+                        </div>
+                      </div>
+                    </button>
+
+                    <div className="flex flex-wrap items-center gap-3 shrink-0">
+                      <div className="w-28 hidden sm:block">
+                        <div className="flex justify-between text-[10px] mb-0.5">
+                          <span>{pct}% Paid</span>
+                          <span>{inr.format(recv)} / {inr.format(totalOrd)}</span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
+                          <div className="h-full bg-[#080808] dark:bg-white" style={{ width: `${pct}%` }} />
+                        </div>
+                      </div>
+                      <div className="text-right tabular-nums">
+                        <div className="text-[11px] font-semibold">Out: {inr.format(out)}</div>
+                      </div>
+                      {out > 0.01 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPayOrderId(ord.id);
+                            setPayAmount(String(out));
+                          }}
+                          className="h-7 px-2.5 rounded border border-[#080808] dark:border-white bg-[#080808] dark:bg-white text-white dark:text-[#080808] text-[11px] font-medium cursor-pointer"
+                        >
+                          Record Payment
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setWorkspaceOrderId(ord.id)}
+                        className={`h-7 px-2 rounded border text-[11px] cursor-pointer ${subCardBg}`}
+                      >
+                        Order
+                      </button>
+                    </div>
+                  </div>
+
+                  {isOpen && (
+                    <div className={`border-t ${borderCol} p-3 ${subCardBg}`}>
+                      {ordPays.length === 0 ? (
+                        <div className={`text-[11.5px] ${textMuted}`}>No payments recorded yet for this order.</div>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-[12px] text-left">
+                            <thead>
+                              <tr className={`border-b ${borderCol} ${textMuted}`}>
+                                <th className="py-1.5 pr-3">Date</th>
+                                <th className="py-1.5 pr-3">Mode</th>
+                                <th className="py-1.5 pr-3">Account</th>
+                                <th className="py-1.5 pr-3">Reference</th>
+                                <th className="py-1.5 pr-3">Status</th>
+                                <th className="py-1.5 text-right">Amount</th>
+                                <th className="py-1.5 text-right">Action</th>
+                              </tr>
+                            </thead>
+                            <tbody className={`divide-y ${borderCol}`}>
+                              {ordPays.map((p) => (
+                                <tr key={p.id}>
+                                  <td className="py-1.5 pr-3 tabular-nums">{p.payment_date ? String(p.payment_date).slice(0, 10) : "-"}</td>
+                                  <td className="py-1.5 pr-3">{p.payment_mode}</td>
+                                  <td className="py-1.5 pr-3">{p.account_name || "-"}</td>
+                                  <td className="py-1.5 pr-3 font-mono text-[11px]">{p.transaction_ref || "-"}</td>
+                                  <td className="py-1.5 pr-3">{p.status}</td>
+                                  <td className="py-1.5 text-right tabular-nums font-medium">{inr.format(p.amount)}</td>
+                                  <td className="py-1.5 text-right">
+                                    {p.status === "Posted" && Number(p.amount) > 0 && (
+                                      <button onClick={() => handleReversePayment(p.id)} className="text-[11px] text-rose-500 hover:underline cursor-pointer">
+                                        Reverse
+                                      </button>
+                                    )}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
           <div className={`rounded-lg border ${cardBg} overflow-x-auto`}>
             <table className="w-full text-[13px] text-left">
               <thead className={`border-b ${borderCol} ${subCardBg} ${textMuted} text-[12px] font-medium`}>
@@ -1711,6 +1969,22 @@ export default function FinanceOperationsView({
             </table>
           </div>
         </div>
+      )}
+
+      {/* 3B. PAYMENT FOLLOW-UPS */}
+      {activeTab === "followups" && (
+        <PaymentFollowupsPanel
+          theme={theme}
+          orders={orders}
+          onRecordPayment={(ordId) => {
+            const ord = orders.find((o) => o.id === ordId);
+            setPayOrderId(ordId);
+            if (ord) setPayAmount(String(ord.outstanding_amount || ""));
+            setActiveTab("payments");
+          }}
+          onOpenOrder={(ordId) => setWorkspaceOrderId(ordId)}
+          onOpenWhatsApp={(ord) => setWaReminderOrder(ord)}
+        />
       )}
 
       {/* 4. EXPENSE MANAGEMENT & APPROVALS */}
@@ -2635,6 +2909,28 @@ export default function FinanceOperationsView({
               : "financial_summary"
           }
           onEmailReport={onEmailReport}
+        />
+      )}
+      {workspaceOrderId && (
+        <OrderWorkspaceModal
+          orderId={workspaceOrderId}
+          theme={theme}
+          onClose={() => setWorkspaceOrderId(null)}
+          onOrderUpdated={loadFinanceData}
+          onRecordPayment={(ord) => {
+            setWorkspaceOrderId(null);
+            setPayOrderId(ord.id);
+            setPayAmount(String(ord.outstanding_amount || ""));
+            setActiveTab("payments");
+          }}
+          onOpenChallanModule={(ordId) => {
+            setWorkspaceOrderId(null);
+            onOpenChallanModule?.(ordId);
+          }}
+          onOpenPurchaseModule={(ordId) => {
+            setWorkspaceOrderId(null);
+            onOpenPurchaseModule?.(ordId);
+          }}
         />
       )}
       {waReminderOrder && (

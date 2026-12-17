@@ -10,6 +10,7 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  Compass,
   Factory,
   FileText,
   FolderKanban,
@@ -20,6 +21,7 @@ import {
   Receipt,
   Shield,
   ShoppingCart,
+  Truck,
   Users,
   UsersRound,
   Wallet,
@@ -78,6 +80,8 @@ export function renderNavIcon(iconKey: NavRegistryItem["iconKey"], className = "
       return <LayoutDashboard className={className} />;
     case "crm":
       return <UsersRound className={className} />;
+    case "aleads":
+      return <Compass className={className} />;
     case "quote":
       return <FileText className={className} />;
     case "marketing":
@@ -92,6 +96,8 @@ export function renderNavIcon(iconKey: NavRegistryItem["iconKey"], className = "
       return <Factory className={className} />;
     case "service":
       return <Wrench className={className} />;
+    case "challan":
+      return <Truck className={className} />;
     case "finance":
       return <Wallet className={className} />;
     case "expense":

@@ -190,17 +190,20 @@ export async function evaluateTrustedDevice(params: {
     }
   }
 
-  // Fallback match on native install_id only when token wasn't sent yet (still requires Admin Approval if Pending/Revoked/Suspended/Deactivated!)
-  if (!dev && isNativeMobile && mobileMeta.installId) {
+  // Deduplicate repeated logins from the exact same installation/install_id without merging separate devices
+  if (!dev && mobileMeta.installId) {
     const instRes = await query(
       `SELECT id, approval_status, approved_at, first_login_at, expires_at
        FROM trusted_devices
-       WHERE user_id = $1 AND install_id = $2 AND platform = $3
+       WHERE user_id = $1
+         AND install_id = $2
+         AND platform = $3
+         AND approval_status IN ('Approved', 'Pending Approval', 'Suspended')
        ORDER BY first_login_at DESC
        LIMIT 1`,
       [params.userId, mobileMeta.installId, mobileMeta.platform]
     ).catch(() => null);
-    if (instRes?.rows?.[0]) {
+    if (instRes?.rows?.[0] && (isNativeMobile || instRes.rows[0].approval_status === "Pending Approval")) {
       dev = instRes.rows[0];
     }
   }

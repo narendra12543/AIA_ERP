@@ -32,6 +32,7 @@ const LazyReportDialog = dynamic(() => import("./ReportExportShareDialog"), { ss
 const LazyDocShareToConnectModal = dynamic(() => import("./DocShareToConnectModal"), { ssr: false });
 const LazyWhatsAppQuickShareModal = dynamic(() => import("./WhatsAppQuickShareModal"), { ssr: false });
 const LazyProcurementAdvanced = dynamic(() => import("./ProcurementAdvancedPanel"), { ssr: false });
+const LazyPurchaseBillsPanel = dynamic(() => import("./PurchaseBillsPanel"), { ssr: false });
 
 interface PurchaseOrdersWorkspaceProps {
   theme: "dark" | "light";
@@ -51,6 +52,8 @@ interface PurchaseOrdersWorkspaceProps {
   onCompanyProfilesChanged?: () => void;
   onOpenUserManagement?: () => void;
   onOpenAuditLogs?: () => void;
+  initialTab?: string;
+  initialOrderId?: string;
 }
 
 export default function PurchaseOrdersWorkspace({
@@ -71,6 +74,8 @@ export default function PurchaseOrdersWorkspace({
   onCompanyProfilesChanged,
   onOpenUserManagement,
   onOpenAuditLogs,
+  initialTab,
+  initialOrderId,
 }: PurchaseOrdersWorkspaceProps) {
   const isDark = theme === "dark";
   const canonRole = normalizeRole(currentUser?.role);
@@ -87,8 +92,16 @@ export default function PurchaseOrdersWorkspace({
   const mgmtNav = getManagementWorkspaceNav(currentUser);
   const hasIntegratedManagement = mgmtNav.canAccess && mgmtNav.integratedIntoView === "purchase_orders";
   const [workspaceSubTab, setWorkspaceSubTab] = useState<
-    "overview" | "procurement" | "receiving" | "vendors" | "reports" | "management"
-  >("overview");
+    "overview" | "bills" | "supplier_payments" | "procurement" | "receiving" | "vendors" | "reports" | "management"
+  >(() =>
+    initialTab === "bills" ? "bills" : initialTab === "payments" ? "supplier_payments" : "overview"
+  );
+
+  useEffect(() => {
+    if (initialTab === "bills") setWorkspaceSubTab("bills");
+    else if (initialTab === "payments") setWorkspaceSubTab("supplier_payments");
+    else if (initialTab === "orders") setWorkspaceSubTab("overview");
+  }, [initialTab]);
 
   const [poList, setPoList] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
@@ -228,6 +241,8 @@ export default function PurchaseOrdersWorkspace({
           {(
             [
               { id: "overview", label: "Overview (Quick PO)" },
+              { id: "bills", label: "Purchase Bills" },
+              { id: "supplier_payments", label: "Supplier Payments" },
               { id: "procurement", label: "Procurement (PR / RFQ)" },
               { id: "receiving", label: "Receiving (GRN / 3-Way Match)" },
               { id: "vendors", label: "Vendor 360" },
@@ -275,6 +290,12 @@ export default function PurchaseOrdersWorkspace({
           onCompanyProfilesChanged={onCompanyProfilesChanged}
           onOpenUserManagement={onOpenUserManagement || (() => {})}
           onOpenAuditLogs={onOpenAuditLogs || (() => {})}
+        />
+      ) : workspaceSubTab === "bills" || workspaceSubTab === "supplier_payments" ? (
+        <LazyPurchaseBillsPanel
+          mode={workspaceSubTab === "bills" ? "bills" : "payments"}
+          theme={theme}
+          initialOrderId={initialOrderId}
         />
       ) : workspaceSubTab !== "overview" && workspaceSubTab !== "management" ? (
         <LazyProcurementAdvanced

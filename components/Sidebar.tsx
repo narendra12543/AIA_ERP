@@ -72,6 +72,7 @@ interface SidebarProps {
   onOpen?: () => void;
   onClose?: () => void;
   enableConnect?: boolean;
+  enableALeads?: boolean;
 }
 
 export default function Sidebar({
@@ -96,6 +97,7 @@ export default function Sidebar({
   onOpen,
   onClose,
   enableConnect = true,
+  enableALeads = false,
 }: SidebarProps) {
   const isDark = theme === "dark";
   const canonicalRole = normalizeRole(currentUser?.role);
@@ -113,7 +115,7 @@ export default function Sidebar({
   const canOpenSettings = mgmtNav.canAccess && mgmtNav.showSidebarEntry;
   const canOpenPersonalSettings = canAccessPersonalSettings(currentUser);
   const isStaffOnly = isStaffPortalOnlyUser(currentUser);
-  const navGroups = resolveAuthorizedNavGroups(currentUser, { aconnect: enableConnect });
+  const navGroups = resolveAuthorizedNavGroups(currentUser, { aconnect: enableConnect, aleads: enableALeads });
 
   const handleNav = (v: AppView) => {
     if (onSelectSubTarget) onSelectSubTarget(undefined);
@@ -559,33 +561,6 @@ export default function Sidebar({
     };
   }, [isOpen, onClose]);
 
-  const handleEdgeTouchStart = (e: React.TouchEvent) => {
-    if (isOpen || e.touches.length !== 1) return;
-    const t = e.touches[0];
-    swipeRef.current = { startX: t.clientX, startY: t.clientY, startTime: Date.now(), mode: "open", locked: null };
-  };
-
-  const handleEdgeTouchMove = (e: React.TouchEvent) => {
-    const s = swipeRef.current;
-    if (s.mode !== "open" || e.touches.length !== 1) return;
-    const t = e.touches[0];
-    const dx = t.clientX - s.startX;
-    const dy = t.clientY - s.startY;
-    if (!s.locked) {
-      if (Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > 8) {
-        s.locked = "v";
-        return;
-      }
-      if (dx > 16 && Math.abs(dx) > Math.abs(dy) * 1.8 && Math.abs(dy) < 20) {
-        s.locked = "h";
-      }
-    }
-    if (s.locked === "h" && dx > 48 && onOpen) {
-      s.mode = null;
-      onOpen();
-    }
-  };
-
   const handleDrawerTouchStart = (e: React.TouchEvent) => {
     if (!isOpen || e.touches.length !== 1) return;
     const t = e.touches[0];
@@ -657,18 +632,7 @@ export default function Sidebar({
         {renderSidebarBody(collapsed, false)}
       </aside>
 
-      {/* Mobile Safe In-App Left Gesture Area (Swipe Right to Open) */}
-      {!isOpen && onOpen && (
-        <div
-          aria-hidden="true"
-          data-testid="sidebar-swipe-edge"
-          onTouchStart={handleEdgeTouchStart}
-          onTouchMove={handleEdgeTouchMove}
-          className="fixed left-0 top-14 bottom-0 w-5 z-30 md:hidden touch-pan-y"
-        />
-      )}
-
-      {/* Mobile Full-Height Swipeable Frosted-Glass Drawer (Zero overlapping backdrop blur) */}
+      {/* Mobile Full-Height Swipeable Frosted-Glass Drawer (Opens exclusively via menu / Apps control; never overlaps left-edge swipe back) */}
       {isOpen && (
         <div
           className="fixed inset-0 z-50 md:hidden flex"
@@ -688,7 +652,7 @@ export default function Sidebar({
             onTouchMove={handleDrawerTouchMove}
             onTouchEnd={handleDrawerTouchEnd}
             style={{ transform: "translate3d(0, 0, 0)" }}
-            className={`relative z-10 w-[80vw] max-w-[292px] h-full rounded-r-[24px] border-r flex flex-col overflow-hidden shadow-[12px_0_32px_rgba(0,0,0,0.22)] will-change-transform aven-slide-in-left ${
+            className={`relative z-10 w-[80vw] max-w-[292px] h-full rounded-r-[24px] border-r flex flex-col overflow-hidden pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-[12px_0_32px_rgba(0,0,0,0.22)] will-change-transform aven-slide-in-left ${
               isDark ? "aven-glass-capsule-dark text-[#FFFFFF]" : "aven-glass-capsule-light text-[#080808]"
             }`}
           >

@@ -396,10 +396,11 @@ export async function generateManagementReport(
       title = "Finance Account Balances & Cash Position";
       const res = await query(
         `SELECT fa.name, fa.account_type, fa.opening_balance::numeric(14,2) AS opening_balance,
-                COALESCE(SUM(CASE WHEN ft.posting_status='Posted' AND ft.tx_type='Credit' THEN ft.amount ELSE 0 END), 0)::numeric(14,2) AS credits,
-                COALESCE(SUM(CASE WHEN ft.posting_status='Posted' AND ft.tx_type='Debit' THEN ft.amount ELSE 0 END), 0)::numeric(14,2) AS debits,
-                (fa.opening_balance + COALESCE(SUM(CASE WHEN ft.posting_status='Posted' AND ft.tx_type='Credit' THEN ft.amount ELSE 0 END), 0)
-                  - COALESCE(SUM(CASE WHEN ft.posting_status='Posted' AND ft.tx_type='Debit' THEN ft.amount ELSE 0 END), 0))::numeric(14,2) AS closing_balance
+                COALESCE(SUM(CASE WHEN ft.posting_status='Posted' AND ft.tx_type IN ('Customer Receipt', 'Income', 'Credit') THEN ft.amount ELSE 0 END), 0)::numeric(14,2) AS credits,
+                COALESCE(SUM(CASE WHEN ft.posting_status='Posted' AND ft.tx_type IN ('Expense', 'Reimbursement', 'Supplier Payment', 'Refund', 'Debit') THEN ABS(ft.amount) ELSE 0 END), 0)::numeric(14,2) AS debits,
+                (fa.opening_balance
+                  + COALESCE(SUM(CASE WHEN ft.posting_status='Posted' AND ft.tx_type IN ('Customer Receipt', 'Income', 'Credit') THEN ft.amount ELSE 0 END), 0)
+                  - COALESCE(SUM(CASE WHEN ft.posting_status='Posted' AND ft.tx_type IN ('Expense', 'Reimbursement', 'Supplier Payment', 'Refund', 'Debit') THEN ABS(ft.amount) ELSE 0 END), 0))::numeric(14,2) AS closing_balance
          FROM finance_accounts fa
          LEFT JOIN finance_transactions ft ON ft.account_id = fa.id
          WHERE fa.is_active = true

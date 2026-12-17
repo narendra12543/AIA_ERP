@@ -2479,15 +2479,17 @@ export default function QuotationSystem({
         {/* TAB 5: TAX INVOICE                                           */}
         {/* ============================================================ */}
         {activeTab === "ti" && (() => {
-          const isGstinValid = Boolean(
-            currentQuote.client_gstin &&
-            /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/i.test(currentQuote.client_gstin.trim())
+          const rawGstin = (currentQuote.client_gstin || "").trim();
+          const hasGstinInput = Boolean(rawGstin);
+          const isB2bGstinValid = Boolean(
+            rawGstin && /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/i.test(rawGstin)
           );
+          const isGstinValid = !hasGstinInput || isB2bGstinValid;
 
           const handleSaveTiPdf = () => {
             if (!isGstinValid) {
               alert(
-                "⚠️ Tax Invoice Generation Blocked: Client GSTIN is missing or invalid.\n\nA valid 15-digit GSTIN is mandatory by statutory law to issue an official Tax Invoice.\nPlease update the Client GSTIN in the quotation details before generating this Tax Invoice."
+                `⚠️ Tax Invoice Generation Blocked: Client GSTIN '${rawGstin}' is invalid.\n\nLeave Client GSTIN blank for Unregistered (B2C) Tax Invoices, or enter a valid 15-character GSTIN (e.g. 27ABLCS1425N1ZX) for B2B Tax Invoices.`
               );
               return;
             }
@@ -2503,7 +2505,7 @@ export default function QuotationSystem({
                 emailAriaLabel: "Email Tax Invoice PDF via Zoho Mail",
                 onEmail: onEmailDocument ? () => onEmailDocument("ti") : undefined,
                 pdfAriaLabel: "Save Official Tax Invoice PDF",
-                pdfTitle: isGstinValid ? "Save Official Tax Invoice PDF" : "Client GSTIN required to generate Tax Invoice",
+                pdfTitle: !isGstinValid ? "Invalid Client GSTIN format" : hasGstinInput ? "Save B2B Tax Invoice PDF" : "Save Unregistered (B2C) Tax Invoice PDF",
                 onSavePdf: handleSaveTiPdf,
               })}
               <div className={`hidden sm:flex w-full max-w-[210mm] mx-auto flex-row items-center justify-between gap-3 no-print px-3 py-2.5 ${cardBg} border rounded-lg`}>
@@ -2532,7 +2534,7 @@ export default function QuotationSystem({
                           ? "bg-emerald-700 hover:bg-emerald-600 text-white"
                           : "bg-zinc-700 text-zinc-300 hover:bg-zinc-600"
                       }`}
-                      title={isGstinValid ? "Save Official Tax Invoice PDF" : "Client GSTIN required to generate Tax Invoice"}
+                      title={!isGstinValid ? "Invalid Client GSTIN format" : hasGstinInput ? "Save B2B Tax Invoice PDF" : "Save Unregistered (B2C) Tax Invoice PDF"}
                     >
                       <Printer className="w-3.5 h-3.5" />
                       <span>Save Tax Invoice (PDF)</span>
@@ -2541,28 +2543,43 @@ export default function QuotationSystem({
                 </div>
               </div>
 
-              {/* GSTIN Statutory Validation Status Banner */}
+              {/* GSTIN Statutory Validation Status Banner (B2B Registered + B2C Unregistered) */}
               <div className="w-full max-w-[210mm] mx-auto no-print">
-                {isGstinValid ? (
+                {isB2bGstinValid ? (
                   <div className="bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs px-3.5 py-2 rounded-lg flex items-center gap-2">
                     <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
                     <span>
-                      GSTIN Verified: <strong className="font-mono">{currentQuote.client_gstin}</strong> (Statutory registration requirement satisfied)
+                      B2B GSTIN Verified: <strong className="font-mono">{rawGstin}</strong> (Registered Tax Invoice)
                     </span>
+                  </div>
+                ) : !hasGstinInput ? (
+                  <div className="bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-300 text-xs px-3.5 py-2 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                      <span>
+                        <strong>B2C Unregistered Mode:</strong> Ready to generate Tax Invoice without customer GSTIN (add GSTIN anytime in Dashboard for B2B).
+                      </span>
+                    </div>
+                    <button
+                      onClick={() => setActiveTab("dashboard")}
+                      className="text-emerald-700 dark:text-emerald-300 hover:underline font-semibold text-xs shrink-0 cursor-pointer self-start sm:self-auto"
+                    >
+                      Add B2B GSTIN &rarr;
+                    </button>
                   </div>
                 ) : (
                   <div className="bg-red-500/10 border border-red-500/30 text-red-400 text-xs px-3.5 py-2.5 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
                       <span>
-                        <strong>Statutory GSTIN Required:</strong> Tax Invoice cannot be generated without a valid 15-digit Client GSTIN.
+                        <strong>Invalid GSTIN Format:</strong> &apos;{rawGstin}&apos; is invalid. Enter a 15-character GSTIN or leave blank for B2C Unregistered.
                       </span>
                     </div>
                     <button
                       onClick={() => setActiveTab("dashboard")}
                       className="text-amber-400 hover:underline font-bold text-xs shrink-0 cursor-pointer self-start sm:self-auto"
                     >
-                      Enter GSTIN in Dashboard &rarr;
+                      Edit GSTIN in Dashboard &rarr;
                     </button>
                   </div>
                 )}

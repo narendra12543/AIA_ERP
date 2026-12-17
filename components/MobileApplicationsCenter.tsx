@@ -204,6 +204,17 @@ export default function MobileApplicationsCenter({
 
   const androidAuth = getAuthForPlatform("android");
   const iosAuth = getAuthForPlatform("ios");
+  const latestDevice = myDevices[0] || null;
+  const approvedDeviceCount = myDevices.filter((d) => d.approval_status === "Approved").length;
+  const pushPermissionLabel = pushEnv
+    ? pushEnv.permission === "granted"
+      ? "Active"
+      : pushEnv.permission === "denied"
+      ? "Blocked in Browser"
+      : pushEnv.reasonCode === "IOS_ADD_TO_HOME_SCREEN_REQUIRED"
+      ? "Add to Home Screen First"
+      : "Not Enabled"
+    : "Checking";
 
   return (
     <div data-testid="asettings-section-mobile_apps" className="space-y-4 text-xs">
@@ -214,13 +225,13 @@ export default function MobileApplicationsCenter({
             <AvenGrowthEmblem isDark={isDark} />
             <div className="min-w-0">
               <h2 className="text-sm font-semibold flex items-center gap-2">
-                <span>AVEN360 Private Application Center</span>
+                <span>Mobile Applications</span>
                 <span className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold ${pillCls}`}>
-                  Authenticated Only
+                  Signed-In Access
                 </span>
               </h2>
               <p className={`text-[11px] mt-0.5 ${mutedCls}`}>
-                Private employee installer hub for {currentUser.email}. Uses your unified AVEN360 credentials, RBAC permissions, and approved multi-device trust.
+                Install AVEN360 on Android or iPhone/iPad for {currentUser.email}. Uses your same AVEN360 login, permissions, mail, meetings and alerts.
               </p>
             </div>
           </div>
@@ -235,19 +246,34 @@ export default function MobileApplicationsCenter({
           </button>
         </div>
 
-        <div className={`${subCardBg} rounded-lg p-3 flex items-start gap-2.5 text-[11px]`}>
-          <Lock className="w-4 h-4 shrink-0 mt-0.5 opacity-80" />
-          <div className={mutedCls}>
-            <strong className={isDark ? "text-white" : "text-[#080808]"}>Two-Layer Mobile Security Active:</strong>{" "}
-            Layer A requires Administrator download permission to obtain any installer. Layer B independently verifies and approves each signed-in mobile hardware installation before protected ERP data is accessible. Up to{" "}
-            <strong>{policy.max_devices_per_user ?? "Unlimited"}</strong> devices are permitted per account.
+        {/* Independent 4-Dimension Status Strip (Eliminates Contradictory Status Messages) */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className={`${subCardBg} rounded-lg p-2.5`}>
+            <div className={`text-[10px] uppercase tracking-wider ${mutedCls}`}>Download Permission</div>
+            <div className="text-[12px] font-semibold mt-0.5">{androidAuth?.status || "Approval Required"}</div>
+          </div>
+          <div className={`${subCardBg} rounded-lg p-2.5`}>
+            <div className={`text-[10px] uppercase tracking-wider ${mutedCls}`}>Device Approval</div>
+            <div className="text-[12px] font-semibold mt-0.5">
+              {approvedDeviceCount > 0 ? `Approved (${approvedDeviceCount})` : latestDevice?.approval_status || "Pending Sign-In"}
+            </div>
+          </div>
+          <div className={`${subCardBg} rounded-lg p-2.5`}>
+            <div className={`text-[10px] uppercase tracking-wider ${mutedCls}`}>App Installation</div>
+            <div className="text-[12px] font-semibold mt-0.5">
+              {androidRelease ? `v${androidRelease.version_name} Ready` : "Pending Release"}
+            </div>
+          </div>
+          <div className={`${subCardBg} rounded-lg p-2.5`}>
+            <div className={`text-[10px] uppercase tracking-wider ${mutedCls}`}>Push Notifications</div>
+            <div className="text-[12px] font-semibold mt-0.5">{pushPermissionLabel}</div>
           </div>
         </div>
       </div>
 
       {/* Platform Distribution Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* Android Private APK — STRICTLY HIDDEN from unauthorized employees */}
+        {/* Android Private APK */}
         {androidAuth?.status === "Approved" && androidRelease ? (
           <div data-testid="mobile-download-android-section" className={`${cardBg} rounded-xl p-4 sm:p-5 flex flex-col justify-between gap-4`}>
             <div className="space-y-3">
@@ -303,10 +329,12 @@ export default function MobileApplicationsCenter({
               </div>
 
               <div className={`text-[11px] space-y-1 ${mutedCls}`}>
-                <div className="font-medium text-[#080808] dark:text-white">Android Native Capabilities Included:</div>
-                <p>
-                  Android Keystore hardware-backed ECDSA device key, Biometric App Lock, system browser Google/Zoho OAuth, edge-swipe &amp; hardware back navigation, FileProvider PDF sharing, Camera &amp; scoped Contact picker.
-                </p>
+                <div className="font-medium text-[#080808] dark:text-white">How to Install on Android:</div>
+                <ol className="list-decimal pl-4 space-y-0.5">
+                  <li>Tap <strong>Download Authorized APK</strong> below and open the downloaded file.</li>
+                  <li>Allow installation from your browser if prompted, then tap <strong>Install</strong>.</li>
+                  <li>Sign in with your AVEN360 work email — once approved, notifications and files work automatically.</li>
+                </ol>
               </div>
             </div>
 
@@ -327,6 +355,25 @@ export default function MobileApplicationsCenter({
               )}
             </div>
           </div>
+        ) : androidAuth?.status === "Approved" && !androidRelease ? (
+          <div data-testid="mobile-android-access-locked" className={`${cardBg} rounded-xl p-4 sm:p-5 flex flex-col justify-between gap-3`}>
+            <div className="space-y-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-lg border border-black/10 dark:border-white/15 flex items-center justify-center shrink-0">
+                  <Clock className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-semibold">Android Access Approved — Installer Pending</h3>
+                  <p className={`text-[11px] ${mutedCls}`}>
+                    Download Permission: Approved · Release Status: No Android APK published yet
+                  </p>
+                </div>
+              </div>
+              <p className={`text-[11px] ${mutedCls}`}>
+                Your account is already authorized to download the Android app. Once your administrator publishes the next release APK, the download button will appear here automatically.
+              </p>
+            </div>
+          </div>
         ) : (
           <div data-testid="mobile-android-access-locked" className={`${cardBg} rounded-xl p-4 sm:p-5 flex flex-col justify-between gap-3`}>
             <div className="space-y-2">
@@ -335,14 +382,14 @@ export default function MobileApplicationsCenter({
                   <Lock className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-semibold">Mobile App Access Restricted</h3>
+                  <h3 className="text-sm font-semibold">Android Download Approval Required</h3>
                   <p className={`text-[11px] ${mutedCls}`}>
-                    Status: {androidAuth?.status || "Administrator Authorization Required"}
+                    Download Permission: {androidAuth?.status || "Not Requested"}
                   </p>
                 </div>
               </div>
               <p className={`text-[11px] ${mutedCls}`}>
-                Private native application installers and download controls are hidden until an Administrator explicitly authorizes your account. Even after installation, every new mobile device requires Administrator approval before business data can be accessed.
+                Submit a request below to unlock the AVEN360 Android app installer. Up to {policy.max_devices_per_user ?? "Unlimited"} approved devices are permitted per account.
               </p>
             </div>
           </div>
@@ -369,13 +416,12 @@ export default function MobileApplicationsCenter({
             </div>
 
             <div className={`${subCardBg} rounded-lg p-3 space-y-1.5 text-[11px]`}>
-              <div className="font-semibold">Honest Platform Comparison (Zero Paid Apple Account)</div>
-              <p className={mutedCls}>
-                Apple does not allow free permanent sideloading of native <code>.ipa</code> binaries without an Apple Developer membership ($99/yr). The authenticated <strong>iOS PWA</strong> installs immediately at zero cost with full ERP modules, Face ID Passkeys/WebAuthn, TOTP MFA, edge-swipe back, and protected vector PDFs.
-              </p>
-              <p className={mutedCls}>
-                <strong>PWA Limitations vs Native iOS Source:</strong> Native <code>CNContactPicker</code>, Apple Keychain hardware keys, and killed-app <code>APNs</code> wakes require native Xcode signing (`ios/` workspace ready in repo).
-              </p>
+              <div className="font-semibold">Install on iPhone &amp; iPad (Free Web App)</div>
+              <ol className={`list-decimal pl-4 space-y-0.5 ${mutedCls}`}>
+                <li>Open <strong>https://aven360.avenautomation.in</strong> in <strong>Safari</strong> and sign in.</li>
+                <li>Tap <strong>Share</strong> at the bottom of Safari, then choose <strong>Add to Home Screen</strong>.</li>
+                <li>Open the AVEN360 icon from your Home Screen and tap <strong>Enable Push Alerts</strong> below.</li>
+              </ol>
             </div>
 
             {showIosGuide && (

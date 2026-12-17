@@ -1,14 +1,7 @@
 "use client";
 
-import { getApp, getApps, initializeApp, type FirebaseApp } from "firebase/app";
-import {
-  deleteToken,
-  getMessaging,
-  getToken,
-  isSupported as isFirebaseMessagingSupported,
-  onMessage,
-  type Messaging,
-} from "firebase/messaging";
+import type { FirebaseApp } from "firebase/app";
+import type { Messaging } from "firebase/messaging";
 import { getNativeDeviceHeaders, isCapacitorNative, isIosStandalonePwa } from "./native-bridge";
 
 /**
@@ -44,16 +37,19 @@ export interface WebPushSupportState {
   message: string;
 }
 
-function getFirebaseClientApp(): FirebaseApp {
+async function getFirebaseClientApp(): Promise<FirebaseApp> {
+  const { getApp, getApps, initializeApp } = await import("firebase/app");
   return getApps().length > 0 ? getApp() : initializeApp(FIREBASE_WEB_PUBLIC_CONFIG);
 }
 
 async function getFirebaseClientMessaging(): Promise<Messaging | null> {
   if (typeof window === "undefined" || isCapacitorNative()) return null;
   try {
-    const ok = await isFirebaseMessagingSupported();
+    const { getMessaging, isSupported } = await import("firebase/messaging");
+    const ok = await isSupported();
     if (!ok) return null;
-    return getMessaging(getFirebaseClientApp());
+    const app = await getFirebaseClientApp();
+    return getMessaging(app);
   } catch {
     return null;
   }
@@ -120,6 +116,7 @@ export async function detectWebPushEnvironment(): Promise<WebPushSupportState> {
     };
   }
 
+  const { isSupported: isFirebaseMessagingSupported } = await import("firebase/messaging").catch(() => ({ isSupported: async () => false }));
   const sdkSupported = await isFirebaseMessagingSupported().catch(() => false);
   if (!sdkSupported) {
     return {
@@ -210,6 +207,7 @@ export async function registerFirebaseWebPushToken(params: {
       };
     }
 
+    const { getToken } = await import("firebase/messaging");
     const fcmToken = await getToken(messaging, {
       vapidKey: FIREBASE_WEB_VAPID_KEY,
       serviceWorkerRegistration: reg,
@@ -264,6 +262,7 @@ export async function revokeFirebaseWebPushClientToken(): Promise<void> {
   try {
     const messaging = await getFirebaseClientMessaging();
     if (messaging) {
+      const { deleteToken } = await import("firebase/messaging");
       await deleteToken(messaging).catch(() => {});
     }
   } catch {}
@@ -283,6 +282,7 @@ export async function listenForegroundFirebaseMessages(
 ): Promise<() => void> {
   const messaging = await getFirebaseClientMessaging();
   if (!messaging) return () => {};
+  const { onMessage } = await import("firebase/messaging");
   return onMessage(messaging, (payload) => {
     const data = payload?.data || {};
     const tag = String(data.tag || data.notifId || `${data.module || "erp"}_${data.recordRef || ""}`);

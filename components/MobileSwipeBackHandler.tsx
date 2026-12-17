@@ -11,9 +11,10 @@ interface MobileSwipeBackHandlerProps {
   theme: "dark" | "light";
 }
 
-function hasHorizontalScrollAncestor(el: HTMLElement | null): boolean {
-  let cur: HTMLElement | null = el;
-  while (cur && cur !== document.body) {
+function hasHorizontalScrollAncestor(el: EventTarget | null): boolean {
+  let cur: HTMLElement | null =
+    el instanceof HTMLElement ? el : el instanceof Node ? el.parentElement : null;
+  while (cur && cur !== document.body && cur instanceof HTMLElement) {
     const tag = cur.tagName;
     if (["INPUT", "TEXTAREA", "SELECT", "CANVAS"].includes(tag) || cur.isContentEditable) {
       return true;
@@ -24,8 +25,7 @@ function hasHorizontalScrollAncestor(el: HTMLElement | null): boolean {
     const style = window.getComputedStyle(cur);
     if (
       (style.overflowX === "auto" || style.overflowX === "scroll") &&
-      cur.scrollWidth > cur.clientWidth + 6 &&
-      cur.scrollLeft > 2
+      cur.scrollWidth > cur.clientWidth + 6
     ) {
       return true;
     }
@@ -41,16 +41,22 @@ export default function MobileSwipeBackHandler({
   theme,
 }: MobileSwipeBackHandlerProps) {
   const [dragDx, setDragDx] = useState(0);
+  const dragDxRef = useRef(0);
+  const onNavigateBackRef = useRef(onNavigateBack);
+  onNavigateBackRef.current = onNavigateBack;
+  const canGoBackRef = useRef(canGoBack);
+  canGoBackRef.current = canGoBack;
+
   const startRef = useRef<{ x: number; y: number; active: boolean; locked: boolean; cancelled: boolean } | null>(null);
   const lastTriggerAtRef = useRef<number>(0);
   const hapticFiredRef = useRef<boolean>(false);
 
   const safeTriggerBack = () => {
     const now = Date.now();
-    if (now - lastTriggerAtRef.current < 380) return;
+    if (now - lastTriggerAtRef.current < 420) return;
     lastTriggerAtRef.current = now;
     void triggerHaptic("light");
-    onNavigateBack();
+    onNavigateBackRef.current();
   };
 
   useEffect(() => {
@@ -60,13 +66,14 @@ export default function MobileSwipeBackHandler({
       if (window.innerWidth >= 768) return;
       if (e.touches.length !== 1) return;
       const t = e.touches[0];
-      // Strict 24px left-edge activation zone
+      // Strict 24px left-edge activation zone — dedicated exclusively to Back Navigation (never sidebar open)
       if (t.clientX > 24) return;
       const sel = window.getSelection()?.toString();
       if (sel && sel.length > 0) return;
       if (hasHorizontalScrollAncestor(e.target as HTMLElement | null)) return;
 
       hapticFiredRef.current = false;
+      dragDxRef.current = 0;
       startRef.current = { x: t.clientX, y: t.clientY, active: true, locked: false, cancelled: false };
     };
 
@@ -78,12 +85,13 @@ export default function MobileSwipeBackHandler({
       const dy = Math.abs(t.clientY - st.y);
 
       if (!st.locked) {
-        if (dy > 18 && dy > Math.abs(dx)) {
+        if (dy > 16 && dy > Math.abs(dx)) {
           st.cancelled = true;
+          dragDxRef.current = 0;
           setDragDx(0);
           return;
         }
-        if (dx > 22 && dy < dx * 0.48) {
+        if (dx > 20 && dy < dx * 0.45) {
           st.locked = true;
         } else {
           return;
@@ -92,6 +100,7 @@ export default function MobileSwipeBackHandler({
 
       if (dx > 0) {
         const clamped = Math.min(110, dx);
+        dragDxRef.current = clamped;
         setDragDx(clamped);
         if (clamped >= 72 && !hapticFiredRef.current) {
           hapticFiredRef.current = true;
@@ -102,8 +111,9 @@ export default function MobileSwipeBackHandler({
 
     const onTouchEnd = () => {
       const st = startRef.current;
-      const finalDx = dragDx;
+      const finalDx = dragDxRef.current;
       startRef.current = null;
+      dragDxRef.current = 0;
       setDragDx(0);
       if (st && st.locked && !st.cancelled && finalDx >= 72) {
         safeTriggerBack();
@@ -112,6 +122,7 @@ export default function MobileSwipeBackHandler({
 
     const onTouchCancel = () => {
       startRef.current = null;
+      dragDxRef.current = 0;
       setDragDx(0);
     };
 
@@ -122,21 +133,22 @@ export default function MobileSwipeBackHandler({
 
     let removeHwBack: (() => void) | null = null;
     if (isCapacitorNative()) {
-      void import("@capacitor/app").then(({ App }) => {
-        const listenerPromise = App.addListener("backButton", ({ canGoBack: webviewCanGoBack }) => {
-          if (canGoBack || document.querySelector('[role="dialog"][aria-modal="true"]')) {
-            safeTriggerBack();
-          } else if (webviewCanGoBack) {
-            safeTriggerBack();
-          } else {
-            // At root: minimize safely instead of logging user out or closing abruptly
-            void App.minimizeApp().catch(() => {});
-          }
-        });
-        removeHwBack = () => {
-          void listenerPromise.then((h) => h.remove()).catch(() => {});
-        };
-      }).catch(() => {});
+      void import("@capacitor/app")
+        .then(({ App }) => {
+          const listenerPromise = App.addListener("backButton", ({ canGoBack: webviewCanGoBack }) => {
+            if (canGoBackRef.current || document.querySelector('[role="dialog"][aria-modal="true"]')) {
+              safeTriggerBack();
+            } else if (webviewCanGoBack) {
+              safeTriggerBack();
+            } else {
+              void App.minimizeApp().catch(() => {});
+            }
+          });
+          removeHwBack = () => {
+            void listenerPromise.then((h) => h.remove()).catch(() => {});
+          };
+        })
+        .catch(() => {});
     }
 
     return () => {
@@ -146,7 +158,7 @@ export default function MobileSwipeBackHandler({
       window.removeEventListener("touchcancel", onTouchCancel);
       removeHwBack?.();
     };
-  });
+  }, [enabled]);
 
   if (!enabled || dragDx <= 12) return null;
 

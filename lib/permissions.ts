@@ -145,7 +145,20 @@ export type PermissionKey =
   | "workflows.manage"
   | "contacts.google_sync"
   | "contacts.google_write"
-  | "contacts.shared_manage";
+  | "contacts.shared_manage"
+  | "aleads.view"
+  | "aleads.brand_aven"
+  | "aleads.brand_evora"
+  | "aleads.discover"
+  | "aleads.enrich_verify"
+  | "aleads.assign"
+  | "aleads.import"
+  | "aleads.export"
+  | "aleads.campaign_prepare"
+  | "aleads.campaign_send"
+  | "aleads.templates_manage"
+  | "aleads.providers_manage"
+  | "aleads.audit_view";
 
 export interface PermissionGroup {
   category: string;
@@ -327,6 +340,24 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
       { key: "contacts.shared_manage", label: "Manage Shared Business Contacts", description: "Mark synced contacts as shared company directory contacts" },
     ],
   },
+  {
+    category: "aLeads — Business Intelligence & Marketing",
+    items: [
+      { key: "aleads.view", label: "Access aLeads Workspace", description: "Open aLeads discovery, directory, and follow-ups" },
+      { key: "aleads.brand_aven", label: "Access AVEN Leads", description: "View and manage AVEN Industrial Automation leads and campaigns" },
+      { key: "aleads.brand_evora", label: "Access EVORA Leads", description: "View and manage EVORA Industrial Solutions leads and campaigns" },
+      { key: "aleads.discover", label: "Run Lead Discovery", description: "Execute permitted business discovery jobs" },
+      { key: "aleads.enrich_verify", label: "Verify & Enrich Contacts", description: "Verify contacts, merge duplicates, and run permitted website lookups" },
+      { key: "aleads.assign", label: "Assign Leads & Follow-ups", description: "Assign leads and schedule follow-up reminders" },
+      { key: "aleads.import", label: "Authorized Dataset Import", description: "Import XLSX/CSV lead datasets with consent attestation" },
+      { key: "aleads.export", label: "Export Branded Workbooks", description: "Export authorized XLSX/CSV lead workbooks" },
+      { key: "aleads.campaign_prepare", label: "Prepare aLeads Campaigns", description: "Prepare WhatsApp drafts and aMail campaign recipient lists" },
+      { key: "aleads.campaign_send", label: "Trigger Authorized Sending", description: "Confirm and execute authorized campaign sends" },
+      { key: "aleads.templates_manage", label: "Manage Brand Templates", description: "Configure AVEN and EVORA templates, logos, and brochures" },
+      { key: "aleads.providers_manage", label: "Manage Discovery Providers", description: "Configure Google Places API keys, budgets, quotas, and kill switches" },
+      { key: "aleads.audit_view", label: "View aLeads Audit & Usage", description: "Inspect provider usage, budgets, and source provenance" },
+    ],
+  },
 ];
 
 export const ALL_PERMISSIONS: PermissionKey[] = PERMISSION_GROUPS.flatMap((g) => g.items.map((i) => i.key));
@@ -356,6 +387,13 @@ export const DEFAULT_SALES_PERMISSIONS: PermissionKey[] = [
   "reports.submit",
   "whatsapp.manual",
   "contacts.google_sync",
+  "aleads.view",
+  "aleads.brand_aven",
+  "aleads.discover",
+  "aleads.enrich_verify",
+  "aleads.assign",
+  "aleads.export",
+  "aleads.campaign_prepare",
 ];
 
 export const DEFAULT_ACCOUNTS_PERMISSIONS: PermissionKey[] = [
@@ -617,6 +655,7 @@ export type AdminSectionId = "smtp" | "ai" | "infra" | "integrations" | "company
 export type NavigableAppView =
   | "overview"
   | "crm"
+  | "aleads"
   | "quotation"
   | "marketing"
   | "projects"
@@ -624,7 +663,9 @@ export type NavigableAppView =
   | "store"
   | "manufacture"
   | "service"
+  | "challans"
   | "finance"
+  | "reports_hub"
   | "staff_portal"
   | "people"
   | "mail"
@@ -841,6 +882,26 @@ export function canAccessFinance(user: PermissionSubject): boolean {
   );
 }
 
+export function canAccessReportsHub(user: PermissionSubject): boolean {
+  return (
+    isCanonicalAdminSubject(user) ||
+    hasPermission(user, "reports.view") ||
+    hasPermission(user, "finance.reports") ||
+    hasPermission(user, "reports.export") ||
+    hasPermission(user, "reports.confidential")
+  );
+}
+
+export function canAccessDeliveryChallans(user: PermissionSubject): boolean {
+  return (
+    isCanonicalAdminSubject(user) ||
+    hasPermission(user, "dispatch.manage") ||
+    hasPermission(user, "finance.orders") ||
+    hasPermission(user, "manufacture.view") ||
+    hasPermission(user, "store.view")
+  );
+}
+
 export function canAccessOwnExpenses(user: PermissionSubject): boolean {
   return (
     hasPermission(user, "expenses.view_own") ||
@@ -902,6 +963,30 @@ export function isStaffPortalOnlyUser(user: PermissionSubject): boolean {
 
 export function canAccessCrm(user: PermissionSubject): boolean {
   return hasPermission(user, "crm.view") || hasPermission(user, "crm.manage") || hasPermission(user, "crm.assign");
+}
+
+export function canAccessALeads(user: PermissionSubject): boolean {
+  if (!user) return false;
+  if (isCanonicalAdminSubject(user)) return true;
+  const hasBrand = hasPermission(user, "aleads.brand_aven") || hasPermission(user, "aleads.brand_evora");
+  return hasBrand && (hasPermission(user, "aleads.view") || hasPermission(user, "aleads.discover"));
+}
+
+export function getAuthorizedALeadsBrands(user: PermissionSubject): Array<"AVEN" | "EVORA"> {
+  if (!user) return [];
+  if (isCanonicalAdminSubject(user)) return ["AVEN", "EVORA"];
+  const out: Array<"AVEN" | "EVORA"> = [];
+  if (hasPermission(user, "aleads.brand_aven")) out.push("AVEN");
+  if (hasPermission(user, "aleads.brand_evora")) out.push("EVORA");
+  return out;
+}
+
+export function canAccessALeadsBrand(user: PermissionSubject, brand: "AVEN" | "EVORA" | "BOTH"): boolean {
+  if (!user) return false;
+  if (isCanonicalAdminSubject(user)) return true;
+  if (brand === "AVEN") return hasPermission(user, "aleads.brand_aven");
+  if (brand === "EVORA") return hasPermission(user, "aleads.brand_evora");
+  return hasPermission(user, "aleads.brand_aven") && hasPermission(user, "aleads.brand_evora");
 }
 
 export function canAccessMarketing(user: PermissionSubject): boolean {
@@ -986,6 +1071,8 @@ export function canAccessErpView(user: PermissionSubject, view: NavigableAppView
       return canAccessOverview(user);
     case "crm":
       return canAccessCrm(user);
+    case "aleads":
+      return canAccessALeads(user);
     case "quotation":
       return canAccessQuotations(user);
     case "marketing":
@@ -1000,8 +1087,12 @@ export function canAccessErpView(user: PermissionSubject, view: NavigableAppView
       return canAccessManufacture(user);
     case "service":
       return canAccessService(user);
+    case "challans":
+      return canAccessDeliveryChallans(user);
     case "finance":
       return canAccessFinance(user);
+    case "reports_hub":
+      return canAccessReportsHub(user);
     case "staff_portal":
       return canAccessOwnExpenses(user) || isStaffPortalOnlyUser(user);
     case "people":
@@ -1056,6 +1147,12 @@ export function getAuthorizedModuleSummary(user: PermissionSubject): Array<{
   }
   if (canAccessFinance(user)) {
     mods.push({ view: "finance", label: "aFinance", description: "Orders, receivables, accounts & reports" });
+  }
+  if (canAccessReportsHub(user)) {
+    mods.push({ view: "reports_hub", label: "aReports", description: "Registers, GST summary, P&L & Business Insights" });
+  }
+  if (canAccessDeliveryChallans(user)) {
+    mods.push({ view: "challans", label: "Delivery Challans", description: "Material dispatch & acknowledgment challans" });
   }
   if (canAccessOwnExpenses(user) || isStaffPortalOnlyUser(user)) {
     mods.push({ view: "staff_portal", label: "aExpense", description: "Personal expenses & reimbursements" });

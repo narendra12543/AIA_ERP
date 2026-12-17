@@ -98,6 +98,10 @@ export default function CallOverlayManager({
   const prevOutStateRef = useRef<Map<string, string>>(new Map());
   const activeRingingIdRef = useRef<string | null>(null);
 
+  const mutedRingtoneRef = useRef(mutedRingtone);
+  mutedRingtoneRef.current = mutedRingtone;
+  const pollInFlightRef = useRef<boolean>(false);
+
   useEffect(() => {
     setSoundPrefs(loadCallSoundPrefs(currentUserId || undefined));
   }, [currentUserId]);
@@ -109,6 +113,8 @@ export default function CallOverlayManager({
   const pollCalls = useCallback(async () => {
     if (!isActiveSession || !currentUserId) return;
     if (typeof document !== "undefined" && document.hidden) return;
+    if (pollInFlightRef.current) return;
+    pollInFlightRef.current = true;
     try {
       const res = await fetch("/api/connect/calls?mode=active", {
         cache: "no-store",
@@ -154,7 +160,7 @@ export default function CallOverlayManager({
       const activeIncoming = incList[0];
       const activeOutgoing = outList.find((o) => o.status === "ringing" || o.status === "initiating");
 
-      if (activeIncoming && !mutedRingtone) {
+      if (activeIncoming && !mutedRingtoneRef.current) {
         const played = playCallSound(
           activeIncoming.call_mode === "audio" ? "incoming_audio" : "incoming_video",
           { userId: currentUserId, callId: activeIncoming.id }
@@ -162,7 +168,7 @@ export default function CallOverlayManager({
         activeRingingIdRef.current = activeIncoming.id;
         const st = await unlockCallAudio();
         setAudioBlockedNotice(played && st === "suspended");
-      } else if (activeOutgoing && !mutedRingtone) {
+      } else if (activeOutgoing && !mutedRingtoneRef.current) {
         playCallSound("outgoing_ringback", { userId: currentUserId, callId: activeOutgoing.id });
         activeRingingIdRef.current = activeOutgoing.id;
       } else if (activeRingingIdRef.current) {
@@ -171,8 +177,10 @@ export default function CallOverlayManager({
         setAudioBlockedNotice(false);
         setMutedRingtone(false);
       }
-    } catch {}
-  }, [isActiveSession, currentUserId, mutedRingtone]);
+    } catch {} finally {
+      pollInFlightRef.current = false;
+    }
+  }, [isActiveSession, currentUserId]);
 
   useEffect(() => {
     if (!isActiveSession || !currentUserId) {
@@ -181,21 +189,28 @@ export default function CallOverlayManager({
       setOutgoing([]);
       return;
     }
-    void pollCalls();
-    const pollId = setInterval(() => void pollCalls(), 3500);
-    const tickId = setInterval(() => setNowMs(Date.now()), 1000);
+    const initTimer = setTimeout(() => void pollCalls(), 650);
+    const pollId = setInterval(() => void pollCalls(), 5000);
     const onCallInitiated = () => {
       void unlockCallAudio();
       void pollCalls();
     };
     window.addEventListener("aven:calls-refresh", onCallInitiated);
     return () => {
+      clearTimeout(initTimer);
       clearInterval(pollId);
-      clearInterval(tickId);
       window.removeEventListener("aven:calls-refresh", onCallInitiated);
       stopAllCallSounds();
     };
   }, [isActiveSession, currentUserId, pollCalls]);
+
+  // Run 1-second ring timer tick ONLY while an incoming or outgoing call card is actively ringing
+  useEffect(() => {
+    if (incoming.length === 0 && outgoing.length === 0) return;
+    setNowMs(Date.now());
+    const tickId = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(tickId);
+  }, [incoming.length, outgoing.length]);
 
   useEffect(() => {
     const onUnload = () => stopAllCallSounds();
@@ -266,7 +281,7 @@ export default function CallOverlayManager({
 
   return (
     <div
-      className="fixed top-14 right-2 sm:right-4 z-[140] w-[calc(100vw-16px)] sm:w-[360px] flex flex-col gap-2 pointer-events-none"
+      className="fixed aven-safe-overlay-top right-2 sm:right-4 z-[140] w-[calc(100vw-16px)] sm:w-[360px] flex flex-col gap-2 pointer-events-none"
       data-testid="call-overlay-container"
     >
       {/* Incoming Calls */}

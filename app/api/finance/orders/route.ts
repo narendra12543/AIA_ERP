@@ -85,6 +85,65 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ items: [], tableMissing: true });
     }
 
+    const orderId = (req.nextUrl.searchParams.get("orderId") || "").trim();
+    if (orderId) {
+      const ordRes = await query(
+        `SELECT fo.*,
+                COALESCE(p.received, 0)::numeric AS received_amount,
+                GREATEST(0, fo.total_order_value - COALESCE(p.received, 0))::numeric AS outstanding_amount
+         FROM finance_orders fo
+         LEFT JOIN (
+           SELECT order_id, SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END) AS received
+           FROM finance_customer_payments GROUP BY order_id
+         ) p ON p.order_id = fo.id
+         WHERE fo.id = $1 OR fo.order_no = $1
+         LIMIT 1`,
+        [orderId]
+      );
+      if (!ordRes || ordRes.rows.length === 0) {
+        return NextResponse.json({ error: "Order not found." }, { status: 404 });
+      }
+      const order = ordRes.rows[0];
+      const baseQuoteNo = String(order.quotation_no || "").replace(/(?:-R\d+)+$/i, "").trim();
+
+      const [itemsRes, quotesRes, invRes, chRes, payRes, poRes, billsRes, expRes, fuRes] = await Promise.all([
+        query(`SELECT * FROM finance_order_items WHERE order_id = $1 ORDER BY sort_order ASC`, [order.id]).catch(() => null),
+        baseQuoteNo
+          ? query(
+              `SELECT id, quotation_no, date, status, COALESCE(version, 1) AS version, total, client_name
+               FROM quotes WHERE quotation_no = $1 OR quotation_no LIKE $2 ORDER BY date ASC, quotation_no ASC`,
+              [baseQuoteNo, `${baseQuoteNo}-R%`]
+            ).catch(() => null)
+          : Promise.resolve(null),
+        query(`SELECT * FROM customer_invoices WHERE order_id = $1 ORDER BY invoice_date DESC, created_at DESC`, [order.id]).catch(() => null),
+        query(`SELECT * FROM dispatch_challans WHERE finance_order_id = $1 ORDER BY created_at DESC`, [order.id]).catch(() => null),
+        query(
+          `SELECT fcp.*, fa.name AS account_name
+           FROM finance_customer_payments fcp
+           LEFT JOIN finance_accounts fa ON fa.id = fcp.account_id
+           WHERE fcp.order_id = $1
+           ORDER BY fcp.payment_date DESC NULLS LAST, fcp.created_at DESC`,
+          [order.id]
+        ).catch(() => null),
+        query(`SELECT id, po_number, po_date, vendor_name, total, billed_amount, billing_status, approval_status FROM purchase_orders WHERE finance_order_id = $1 ORDER BY po_date DESC`, [order.id]).catch(() => null),
+        query(`SELECT * FROM supplier_invoices WHERE finance_order_id = $1 ORDER BY invoice_date DESC`, [order.id]).catch(() => null),
+        query(`SELECT id, claim_no, expense_date, category_name, paid_to, description, amount, approved_amount, status, reimbursement_status FROM expense_claims WHERE order_id = $1 ORDER BY expense_date DESC`, [order.id]).catch(() => null),
+        query(`SELECT * FROM payment_followups WHERE order_id = $1 ORDER BY next_followup_date ASC`, [order.id]).catch(() => null),
+      ]);
+
+      return NextResponse.json({
+        order: redactOrderConfidentialFields({ ...order, items: itemsRes?.rows || [] }, auth.user.confidentialFields),
+        quotations: quotesRes?.rows || [],
+        invoices: invRes?.rows || [],
+        challans: chRes?.rows || [],
+        payments: payRes?.rows || [],
+        purchaseOrders: poRes?.rows || [],
+        purchaseBills: billsRes?.rows || [],
+        expenses: expRes?.rows || [],
+        followups: fuRes?.rows || [],
+      });
+    }
+
     const fy = req.nextUrl.searchParams.get("fy") || "ALL";
     const status = req.nextUrl.searchParams.get("status") || "ALL";
     const clientId = req.nextUrl.searchParams.get("clientId") || "";
@@ -621,10 +680,14 @@ export async function PUT(req: NextRequest) {
            gst_rate = COALESCE($12, gst_rate),
            gst_amount = COALESCE($13, gst_amount),
            total_order_value = COALESCE($14, total_order_value),
-           updated_by = $15,
+           execution_status = COALESCE($15, execution_status),
+           billing_type = COALESCE($16, billing_type),
+           customer_gstin = COALESCE($17, customer_gstin),
+           place_of_supply = COALESCE($18, place_of_supply),
+           updated_by = $19,
            updated_at = CURRENT_TIMESTAMP,
            version = COALESCE(version, 1) + 1
-         WHERE id = $16
+         WHERE id = $20
          RETURNING version`,
         [
           body.order_status || null,
@@ -641,6 +704,10 @@ export async function PUT(req: NextRequest) {
           nextGstRate,
           nextGstAmt,
           nextTotal,
+          body.execution_status || null,
+          body.billing_type || null,
+          body.customer_gstin !== undefined ? String(body.customer_gstin).trim().toUpperCase() : null,
+          body.place_of_supply || null,
           String(auth.user.email || "").slice(0, 150),
           id,
         ]
