@@ -15,6 +15,7 @@ import {
   companyProfilesTableExists,
   resolveDocumentIssuingSnapshot,
 } from "../../../lib/company-profiles-server";
+import { compareQuotationsDesc, parseQuotationHierarchy, resolveDynamicQuotationStatus } from "../../../lib/quote-ordering";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -247,27 +248,66 @@ export async function GET(req: NextRequest) {
       }
 
       const whereSql = filterSql ? `WHERE 1=1${filterSql}` : "";
-      const [countRes, rowsRes] = await Promise.all([
-        query(`SELECT COUNT(*)::int AS total FROM quotes ${whereSql}`, params),
+      const [rowsRes, allQuoteNosRes, linkedOrdersRes] = await Promise.all([
         query(
-          `SELECT (data - 'design_image_path' - 'company_snapshot') AS data,
+          `SELECT id, quotation_no, date, pi_number, tax_invoice_number, client_po_no,
+                  (data - 'design_image_path' - 'company_snapshot') AS data,
                   COALESCE(version, 1) AS version,
+                  updated_at,
                   (COALESCE(length(data->>'design_image_path'), 0) > 0) AS has_design_image
            FROM quotes
            ${whereSql}
-           ORDER BY COALESCE(NULLIF(date, ''), TO_CHAR(updated_at, 'YYYY-MM-DD')) DESC, updated_at DESC
-           LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
-          [...params, limit, offset]
+           ORDER BY COALESCE(NULLIF(date, ''), TO_CHAR(updated_at, 'YYYY-MM-DD')) DESC, updated_at DESC`,
+          params
         ),
+        query(`SELECT quotation_no FROM quotes`, []).catch(() => null),
+        query(
+          `SELECT DISTINCT quotation_no FROM finance_orders WHERE quotation_no IS NOT NULL AND quotation_no <> '' AND order_status <> 'Cancelled'`,
+          []
+        ).catch(() => null),
       ]);
 
-      const total = Number(countRes?.rows?.[0]?.total || 0);
-      const items = (rowsRes?.rows || []).map((r) => ({
-        ...r.data,
-        version: Number(r.version || 1),
-        has_design_image: Boolean(r.has_design_image),
-        _lightweight: true,
-      }));
+      const maxRevByBase = new Map<string, number>();
+      for (const qn of allQuoteNosRes?.rows || []) {
+        const p = parseQuotationHierarchy(qn.quotation_no);
+        const cur = maxRevByBase.get(p.baseKey) ?? -1;
+        if (p.revNum > cur) maxRevByBase.set(p.baseKey, p.revNum);
+      }
+      const linkedOrderQNos = new Set<string>(
+        (linkedOrdersRes?.rows || []).map((x) => String(x.quotation_no || "").trim()).filter(Boolean)
+      );
+
+      const allItemsSorted = (rowsRes?.rows || [])
+        .map((r) => {
+          const parsed = parseQuotationHierarchy(r.quotation_no || r.data?.quotation_no, r.date || r.data?.date);
+          const hasNewerRevision = (maxRevByBase.get(parsed.baseKey) ?? parsed.revNum) > parsed.revNum;
+          const dynStatus = resolveDynamicQuotationStatus({
+            rawStatus: r.data?.status,
+            quotationNo: r.quotation_no || r.data?.quotation_no,
+            piNumber: r.pi_number || r.data?.pi_number,
+            taxInvoiceNumber: r.tax_invoice_number || r.data?.tax_invoice_number,
+            clientPoNo: r.client_po_no || r.data?.client_po_no,
+            validUntil: r.data?.valid_until,
+            sentAt: r.data?.sent_at,
+            hasLinkedOrder: linkedOrderQNos.has(String(r.quotation_no || "")) || linkedOrderQNos.has(parsed.baseKey),
+            hasNewerRevision,
+          });
+          return {
+            ...r.data,
+            status: dynStatus,
+            version: Number(r.version || 1),
+            updated_at: r.updated_at,
+            has_design_image: Boolean(r.has_design_image),
+            _lightweight: true,
+          };
+        })
+        .sort(compareQuotationsDesc);
+
+      const filteredItems = statusFilter && statusFilter !== "all"
+        ? allItemsSorted.filter((it) => String(it.status || "").toLowerCase() === statusFilter.toLowerCase())
+        : allItemsSorted;
+      const total = filteredItems.length;
+      const items = filteredItems.slice(offset, offset + limit);
       return NextResponse.json({
         items,
         total,

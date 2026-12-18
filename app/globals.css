@@ -899,14 +899,14 @@ html.dark .aven-liquid-glass {
 
 @media screen and (max-width: 767px) {
   #screen_app_root [data-testid="workspace-scroll-container"]:not([data-view="connect"]):not([data-view="mail"]) {
-    padding-bottom: calc(86px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: calc(74px + env(safe-area-inset-bottom, 0px));
     padding-left: env(safe-area-inset-left, 0px);
     padding-right: env(safe-area-inset-right, 0px);
     -webkit-overflow-scrolling: touch;
   }
 
   #screen_app_root [data-testid="workspace-scroll-container"] input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="color"]):not(.a4-sheet *),
-  #screen_app_root [data-testid="workspace-scroll-container"] select:not(.a4-sheet *):not(.aven-mail-rte-toolbar select),
+  #screen_app_root [data-testid="workspace-scroll-container"] select:not(.a4-sheet *):not(.aven-mail-rte-toolbar select):not(.aven-compact-select),
   #screen_app_root [data-testid="workspace-scroll-container"] textarea:not(.a4-sheet *) {
     font-size: 16px;
     min-height: 44px;

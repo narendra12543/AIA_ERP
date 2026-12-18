@@ -4,6 +4,8 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import dynamic from "next/dynamic";
 import { notify } from "../lib/notify";
 import { hasPermission } from "../lib/permissions";
+import DataPaginationBar from "./DataPaginationBar";
+import ReconciliationReviewModal from "./ReconciliationReviewModal";
 import {
   CostingValidationError,
   computeOrderItemCosting,
@@ -158,7 +160,8 @@ export default function FinanceOperationsView({
   const [paymentStatusFilter, setPaymentStatusFilter] = useState("ALL");
   const [orderSort, setOrderSort] = useState<"date_desc" | "date_asc" | "value_desc" | "outstanding_desc">("date_desc");
   const [orderPage, setOrderPage] = useState(1);
-  const orderPageSize = 25;
+  const [orderPageSize, setOrderPageSize] = useState(25);
+  const [reconModalOpen, setReconModalOpen] = useState(false);
 
   // Add / Edit Order Modal
   const [orderModalOpen, setOrderModalOpen] = useState(false);
@@ -1485,6 +1488,18 @@ export default function FinanceOperationsView({
               </select>
             </div>
 
+            {orders.some((o: any) => o.reconciliation_flag) && (
+              <button
+                type="button"
+                data-testid="finance-reconciliation-view-issues-btn"
+                onClick={() => setReconModalOpen(true)}
+                className="h-9 px-3 rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-[12px] font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <AlertCircle className="w-3.5 h-3.5" />
+                <span>Reconcile ({orders.filter((o: any) => o.reconciliation_flag).length})</span>
+              </button>
+            )}
+
             <button
               onClick={() => openNewOrderModal("quotation")}
               className="h-9 px-3.5 rounded-md border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[13px] font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
@@ -1719,20 +1734,21 @@ export default function FinanceOperationsView({
                 )}
               </tbody>
             </table>
-            {totalOrderPages > 1 && (
-              <div className={`px-4 py-2.5 border-t ${borderCol} flex items-center justify-between text-[12px] ${textMuted}`}>
-                <span>
-                  Page {orderPage} of {totalOrderPages} ({filteredOrders.length} orders)
-                </span>
-                <div className="flex gap-2">
-                  <button disabled={orderPage <= 1} onClick={() => setOrderPage((p) => p - 1)} className="px-2 py-1 border rounded cursor-pointer disabled:opacity-40">
-                    Prev
-                  </button>
-                  <button disabled={orderPage >= totalOrderPages} onClick={() => setOrderPage((p) => p + 1)} className="px-2 py-1 border rounded cursor-pointer disabled:opacity-40">
-                    Next
-                  </button>
-                </div>
-              </div>
+            {filteredOrders.length > 0 && (
+              <DataPaginationBar
+                page={orderPage}
+                totalPages={totalOrderPages}
+                totalItems={filteredOrders.length}
+                limit={orderPageSize}
+                onPageChange={(nextPg) => setOrderPage(nextPg)}
+                onLimitChange={(nextLim) => {
+                  setOrderPageSize(nextLim);
+                  setOrderPage(1);
+                }}
+                isDark={isDark}
+                itemLabel="orders"
+                testIdPrefix="finance-orders-pagination"
+              />
             )}
           </div>
         </div>
@@ -2954,6 +2970,12 @@ export default function FinanceOperationsView({
           }}
         />
       )}
+      <ReconciliationReviewModal
+        isOpen={reconModalOpen}
+        onClose={() => setReconModalOpen(false)}
+        onResolved={() => void loadFinanceData()}
+        isDark={isDark}
+      />
     </div>
   );
 }

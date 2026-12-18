@@ -275,21 +275,36 @@ export default function Home() {
   const quoteEditSeqRef = useRef<number>(0);
   const quoteIdAliasRef = useRef<Map<string, string>>(new Map());
   const exportInFlightRef = useRef<boolean>(false);
-  const [navHistory, setNavHistory] = useState<AppView[]>([]);
+  interface NavHistoryEntry {
+    view: AppView;
+    subTarget?: string;
+    financeTab?: string;
+    purchaseTab?: string;
+    quoteId?: string;
+    quoteViewOnly?: boolean;
+    scrollTop?: number;
+  }
+  const [navHistory, setNavHistory] = useState<NavHistoryEntry[]>([]);
+  const navHistoryRef = useRef<NavHistoryEntry[]>([]);
   const [quoteViewOnly, setQuoteViewOnly] = useState<boolean>(false);
+  const currentViewRef = useRef<AppView>(currentView);
+  currentViewRef.current = currentView;
+  const activeSubTargetRef = useRef<string | undefined>(activeSubTarget);
+  activeSubTargetRef.current = activeSubTarget;
+  const financeTabRef = useRef<string>(financeInitialTab);
+  financeTabRef.current = financeInitialTab;
+  const purchaseTabRef = useRef<string>(purchaseInitialTab);
+  purchaseTabRef.current = purchaseInitialTab;
+  const quoteViewOnlyRef = useRef<boolean>(quoteViewOnly);
+  quoteViewOnlyRef.current = quoteViewOnly;
+  const handleUnifiedBackRef = useRef<(opts?: { fromPopState?: boolean }) => boolean>(() => false);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onPopState = (ev: PopStateEvent) => {
-      const target = ev.state?.avenView as AppView | undefined;
-      if (target) {
-        setQuoteViewOnly(false);
-        const u = currentUserRef.current;
-        if (!u || canAccessErpView(u, target)) {
-          setCurrentView(target);
-        } else {
-          setCurrentView(getDefaultAuthorizedView(u));
-        }
+      const stateDepth = typeof ev.state?.avenDepth === "number" ? ev.state.avenDepth : undefined;
+      if (stateDepth === undefined || stateDepth < navHistoryRef.current.length) {
+        handleUnifiedBackRef.current({ fromPopState: true });
       }
     };
     window.addEventListener("popstate", onPopState);
@@ -1970,7 +1985,14 @@ export default function Home() {
     setCurrentUser(user);
     if (sessionInfo?.featureFlags) setFeatureFlags(sessionInfo.featureFlags);
     const nextDefaultView = defaultViewForRole(user);
+    navHistoryRef.current = [];
+    setNavHistory([]);
     setCurrentView(nextDefaultView);
+    if (typeof window !== "undefined") {
+      try {
+        window.history.replaceState({ avenDepth: 0, avenView: nextDefaultView }, "");
+      } catch {}
+    }
     const forcedChange = Boolean(sessionInfo?.mustChangePassword || user.must_change_password);
     const needsOnb = Boolean(sessionInfo?.onboardingRequired || user.onboarding_required);
     setMustChangePassword(forcedChange);
@@ -2037,7 +2059,7 @@ export default function Home() {
       if (!u || !linkView) return;
       const target = linkView as AppView;
       if (canAccessErpView(u, target)) {
-        setCurrentView(target);
+        navigateWithUnsavedGuard(target);
       }
     };
 
@@ -2139,6 +2161,9 @@ export default function Home() {
     setIsPasskeyExpiryExempt(false);
     setIsChangePasswordOpen(false);
     setPersonalSettingsSection("profile");
+    navHistoryRef.current = [];
+    setNavHistory([]);
+    setActiveSubTarget(undefined);
     if (typeof window !== "undefined") {
       sessionStorage.removeItem("aven_tab_session");
       localStorage.removeItem("aven_current_user");
@@ -2539,30 +2564,152 @@ export default function Home() {
       ? currentView
       : defaultAuthorizedView;
 
-  function navigateWithUnsavedGuard(targetView: AppView) {
+  function getActiveScrollTop(): number {
+    if (typeof document === "undefined") return 0;
+    const el = document.querySelector('[data-testid="workspace-scroll-container"]');
+    return el instanceof HTMLElement ? el.scrollTop : 0;
+  }
+
+  function restoreScrollTop(top?: number) {
+    if (typeof document === "undefined" || typeof top !== "number") return;
+    window.requestAnimationFrame(() => {
+      const el = document.querySelector('[data-testid="workspace-scroll-container"]');
+      if (el instanceof HTMLElement) el.scrollTop = Math.max(0, top);
+    });
+  }
+
+  function navigateWithUnsavedGuard(
+    targetView: AppView,
+    opts?: {
+      subTarget?: string;
+      financeTab?: string;
+      purchaseTab?: string;
+      quoteId?: string;
+      quoteViewOnly?: boolean;
+      replaceHistory?: boolean;
+    }
+  ): boolean {
     if (!canAccessErpView(currentUser, targetView)) {
       setMobileMenuOpen(false);
-      return;
+      return false;
     }
     if (effectiveView === "quotation" && targetView !== "quotation" && quoteDirtyRef.current) {
       if (typeof window !== "undefined" && !window.confirm("You have unsaved changes in this quotation. Leave without saving?")) {
         setMobileMenuOpen(false);
-        return;
+        return false;
       }
       quoteDirtyRef.current = false;
     }
-    if (targetView !== effectiveView) {
-      setNavHistory((prev) => [...prev.slice(-15), effectiveView]);
+    const switchingQuote = targetView === "quotation" && Boolean(opts?.quoteId) && opts?.quoteId !== currentQuoteRef.current?.id;
+    const changingSubTab =
+      (opts?.financeTab !== undefined && opts.financeTab !== financeTabRef.current) ||
+      (opts?.purchaseTab !== undefined && opts.purchaseTab !== purchaseTabRef.current) ||
+      (opts?.subTarget !== undefined && opts.subTarget !== activeSubTargetRef.current);
+    if (!opts?.replaceHistory && (targetView !== effectiveView || switchingQuote || changingSubTab)) {
+      const entry: NavHistoryEntry = {
+        view: effectiveView,
+        subTarget: activeSubTargetRef.current,
+        financeTab: financeTabRef.current,
+        purchaseTab: purchaseTabRef.current,
+        quoteId: effectiveView === "quotation" ? currentQuoteRef.current?.id : undefined,
+        quoteViewOnly: quoteViewOnlyRef.current,
+        scrollTop: getActiveScrollTop(),
+      };
+      const nextStack = [...navHistoryRef.current.slice(-24), entry];
+      navHistoryRef.current = nextStack;
+      setNavHistory(nextStack);
       if (typeof window !== "undefined") {
         try {
-          window.history.pushState({ avenView: targetView }, "");
+          window.history.pushState({ avenDepth: nextStack.length, avenView: targetView }, "");
         } catch {}
       }
     }
-    setQuoteViewOnly(false);
+    if (opts?.financeTab !== undefined) setFinanceInitialTab(opts.financeTab);
+    if (opts?.purchaseTab !== undefined) setPurchaseInitialTab(opts.purchaseTab);
+    if (opts?.subTarget !== undefined) setActiveSubTarget(opts.subTarget);
+    setQuoteViewOnly(Boolean(opts?.quoteViewOnly));
     setCurrentView(targetView);
     setMobileMenuOpen(false);
+    restoreScrollTop(0);
+    return true;
   }
+
+  function handleUnifiedBack(opts?: { fromPopState?: boolean }): boolean {
+    if (isGlobalSearchOpen) { setIsGlobalSearchOpen(false); return true; }
+    if (mobileMenuOpen) { setMobileMenuOpen(false); return true; }
+    if (isUserModalOpen) { setIsUserModalOpen(false); return true; }
+    if (isVendorModalOpen) { setIsVendorModalOpen(false); return true; }
+    if (isChangePasswordOpen) { setIsChangePasswordOpen(false); return true; }
+    if (isAuditLogsOpen) { setIsAuditLogsOpen(false); return true; }
+    if (quoteReportDialogOpen) { setQuoteReportDialogOpen(false); return true; }
+    if (quoteShareDocKind) { setQuoteShareDocKind(null); return true; }
+    if (quoteWaDocKind) { setQuoteWaDocKind(null); return true; }
+
+    if (typeof window !== "undefined") {
+      const layerEvent = new CustomEvent("aven:back-layer", { cancelable: true });
+      if (!window.dispatchEvent(layerEvent)) {
+        return true;
+      }
+      const activeDialog = document.querySelector('[role="dialog"][aria-modal="true"]');
+      if (activeDialog) {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        return true;
+      }
+    }
+
+    if (effectiveView === "quotation" && quoteDirtyRef.current) {
+      if (typeof window !== "undefined" && !window.confirm("You have unsaved changes in this quotation. Leave without saving?")) {
+        if (opts?.fromPopState && typeof window !== "undefined") {
+          try {
+            window.history.pushState({ avenDepth: navHistoryRef.current.length, avenView: effectiveView }, "");
+          } catch {}
+        }
+        return false;
+      }
+      quoteDirtyRef.current = false;
+    }
+
+    if (navHistoryRef.current.length > 0) {
+      const prev = navHistoryRef.current[navHistoryRef.current.length - 1];
+      const nextStack = navHistoryRef.current.slice(0, -1);
+      navHistoryRef.current = nextStack;
+      setNavHistory(nextStack);
+
+      const safePrevView = canAccessErpView(currentUser, prev.view) ? prev.view : defaultAuthorizedView;
+      if (prev.financeTab !== undefined) setFinanceInitialTab(prev.financeTab);
+      if (prev.purchaseTab !== undefined) setPurchaseInitialTab(prev.purchaseTab);
+      setActiveSubTarget(prev.subTarget);
+      setQuoteViewOnly(Boolean(prev.quoteViewOnly));
+
+      if (safePrevView === "quotation" && prev.quoteId) {
+        const cached = hydratedQuoteCacheRef.current.get(prev.quoteId) || quotations.find((item) => item.id === prev.quoteId);
+        if (cached) applyCurrentQuote(cached);
+      }
+      setCurrentView(safePrevView);
+      restoreScrollTop(prev.scrollTop);
+      if (!opts?.fromPopState && typeof window !== "undefined") {
+        try {
+          window.history.replaceState({ avenDepth: nextStack.length, avenView: safePrevView }, "");
+        } catch {}
+      }
+      return true;
+    }
+
+    setQuoteViewOnly(false);
+    if (effectiveView !== defaultAuthorizedView) {
+      setCurrentView(defaultAuthorizedView);
+      restoreScrollTop(0);
+      if (!opts?.fromPopState && typeof window !== "undefined") {
+        try {
+          window.history.replaceState({ avenDepth: 0, avenView: defaultAuthorizedView }, "");
+        } catch {}
+      }
+      return true;
+    }
+    return false;
+  }
+
+  handleUnifiedBackRef.current = handleUnifiedBack;
 
   const effectiveQuoteCompany = resolveEffectiveCompany(currentQuote, companyProfiles, company);
   const effectivePoCompany = resolveEffectiveCompany(workspacePoData, companyProfiles, company);
@@ -2595,7 +2742,7 @@ export default function Home() {
       documentType: docTypeMap[docKind],
       autoAttachDoc: docKind,
     });
-    setCurrentView("mail");
+    navigateWithUnsavedGuard("mail");
   }
 
   function openMailForReport(info: { title: string; reportRef: string; periodLabel: string; pdfAttachment?: any }) {
@@ -2606,7 +2753,7 @@ export default function Home() {
       documentType: "General",
       attachments: info.pdfAttachment ? [info.pdfAttachment] : undefined,
     });
-    setCurrentView("mail");
+    navigateWithUnsavedGuard("mail");
   }
 
   return (
@@ -2677,23 +2824,10 @@ export default function Home() {
           } transition-[margin-left] duration-250 ease-out flex flex-col min-w-0 min-h-0 h-full w-full overflow-hidden`}
         >
           <Header
-            isHomeView={effectiveView === defaultAuthorizedView}
-            canGoBack={effectiveView !== defaultAuthorizedView}
+            isHomeView={effectiveView === defaultAuthorizedView && navHistory.length === 0}
+            canGoBack={navHistory.length > 0 || effectiveView !== defaultAuthorizedView}
             onBack={() => {
-              if (effectiveView === "quotation" && quoteDirtyRef.current) {
-                if (typeof window !== "undefined" && !window.confirm("You have unsaved changes in this quotation. Leave without saving?")) {
-                  return;
-                }
-                quoteDirtyRef.current = false;
-              }
-              setQuoteViewOnly(false);
-              if (navHistory.length > 0) {
-                const prev = navHistory[navHistory.length - 1];
-                setNavHistory((h) => h.slice(0, -1));
-                setCurrentView(canAccessErpView(currentUser, prev) ? prev : defaultAuthorizedView);
-              } else {
-                setCurrentView(defaultAuthorizedView);
-              }
+              handleUnifiedBack();
             }}
             title={
               effectiveView === "overview"
@@ -2814,8 +2948,8 @@ export default function Home() {
             data-view={effectiveView}
             className={`flex-1 min-h-0 min-w-0 w-full ${
               effectiveView === "mail" || effectiveView === "connect"
-                ? "flex flex-col overflow-y-auto lg:overflow-hidden pb-20 lg:pb-0"
-                : "overflow-y-auto overscroll-y-contain touch-pan-y pb-24 lg:pb-8"
+                ? "flex flex-col overflow-y-auto lg:overflow-hidden pb-[calc(70px+env(safe-area-inset-bottom,0px))] lg:pb-0"
+                : "overflow-y-auto overscroll-y-contain touch-pan-y md:pb-8"
             }`}
           >
 
@@ -3097,22 +3231,23 @@ export default function Home() {
                       ? cached
                       : q;
                   setQuoteConflict(null);
-                  setQuoteViewOnly(false);
                   quoteDirtyRef.current = false;
                   applyCurrentQuote(target);
-                  setCurrentView("quotation");
+                  navigateWithUnsavedGuard("quotation", { quoteId: target.id, quoteViewOnly: false });
                   void ensureFullQuote(target);
                 }}
                 onNewQuotation={() => {
                   handleNewQuotation();
-                  setCurrentView("quotation");
+                  navigateWithUnsavedGuard("quotation", { quoteViewOnly: false });
                 }}
-                onNavigateFinance={canViewFinance ? () => { setFinanceInitialTab("orders"); setCurrentView("finance"); } : undefined}
-                onOpenPurchaseOrders={canViewPurchaseOrders ? () => { setPurchaseInitialTab("orders"); setCurrentView("purchase_orders"); } : undefined}
+                onNavigateFinance={canViewFinance ? () => navigateWithUnsavedGuard("finance", { financeTab: "orders" }) : undefined}
+                onOpenPurchaseOrders={canViewPurchaseOrders ? () => navigateWithUnsavedGuard("purchase_orders", { purchaseTab: "orders" }) : undefined}
                 onNavigateView={(v, subTarget) => {
-                  if (v === "finance" && subTarget) setFinanceInitialTab(subTarget);
-                  if (v === "purchase_orders" && subTarget) setPurchaseInitialTab(subTarget);
-                  navigateWithUnsavedGuard(v);
+                  navigateWithUnsavedGuard(v, {
+                    financeTab: v === "finance" ? subTarget : undefined,
+                    purchaseTab: v === "purchase_orders" ? subTarget : undefined,
+                    subTarget,
+                  });
                 }}
               />
             </div>
@@ -3160,7 +3295,7 @@ export default function Home() {
                     documentType: "Purchase Order",
                     autoAttachDoc: "po",
                   });
-                  setCurrentView("mail");
+                  navigateWithUnsavedGuard("mail");
                 }}
                 enableReporting={featureFlags.managementReporting}
                 onEmailReport={openMailForReport}
@@ -3325,7 +3460,7 @@ export default function Home() {
                     client_address: prefill.client_address,
                     subject: prefill.subject || prev.subject,
                   }));
-                  setCurrentView("quotation");
+                  navigateWithUnsavedGuard("quotation", { quoteViewOnly: false });
                 }}
               />
             </div>
@@ -3897,38 +4032,12 @@ export default function Home() {
             quoteReportDialogOpen ||
             Boolean(quoteShareDocKind) ||
             Boolean(quoteWaDocKind) ||
+            navHistory.length > 0 ||
             effectiveView !== defaultAuthorizedView
           }
           theme={theme}
           onNavigateBack={() => {
-            if (isGlobalSearchOpen) { setIsGlobalSearchOpen(false); return; }
-            if (mobileMenuOpen) { setMobileMenuOpen(false); return; }
-            if (isUserModalOpen) { setIsUserModalOpen(false); return; }
-            if (isVendorModalOpen) { setIsVendorModalOpen(false); return; }
-            if (isChangePasswordOpen) { setIsChangePasswordOpen(false); return; }
-            if (isAuditLogsOpen) { setIsAuditLogsOpen(false); return; }
-            if (quoteReportDialogOpen) { setQuoteReportDialogOpen(false); return; }
-            if (quoteShareDocKind) { setQuoteShareDocKind(null); return; }
-            if (quoteWaDocKind) { setQuoteWaDocKind(null); return; }
-            const activeDialog = document.querySelector('[role="dialog"][aria-modal="true"]');
-            if (activeDialog) {
-              document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-              return;
-            }
-            if (effectiveView === "quotation" && quoteDirtyRef.current) {
-              if (typeof window !== "undefined" && !window.confirm("You have unsaved changes in this quotation. Leave without saving?")) {
-                return;
-              }
-              quoteDirtyRef.current = false;
-            }
-            setQuoteViewOnly(false);
-            if (navHistory.length > 0) {
-              const prev = navHistory[navHistory.length - 1];
-              setNavHistory((h) => h.slice(0, -1));
-              setCurrentView(canAccessErpView(currentUser, prev) ? prev : defaultAuthorizedView);
-            } else if (effectiveView !== defaultAuthorizedView) {
-              setCurrentView(defaultAuthorizedView);
-            }
+            handleUnifiedBack();
           }}
         />
         <MobileBiometricLock
@@ -3951,14 +4060,15 @@ export default function Home() {
           enableConnect={featureFlags.aconnect}
           enableALeads={featureFlags.aleads}
           onSelectView={(v, subTarget) => {
-            if (v === "finance" && subTarget) setFinanceInitialTab(subTarget);
-            if (v === "purchase_orders" && subTarget) setPurchaseInitialTab(subTarget);
             if (v === "quotation" && subTarget === "invoices") {
-              setFinanceInitialTab("orders");
-              navigateWithUnsavedGuard("finance");
+              navigateWithUnsavedGuard("finance", { financeTab: "orders", subTarget: "invoices" });
               return;
             }
-            navigateWithUnsavedGuard(v);
+            navigateWithUnsavedGuard(v, {
+              financeTab: v === "finance" ? subTarget : undefined,
+              purchaseTab: v === "purchase_orders" ? subTarget : undefined,
+              subTarget,
+            });
           }}
           onNewQuotation={() => {
             handleNewQuotation();

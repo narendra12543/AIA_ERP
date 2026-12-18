@@ -11,94 +11,9 @@ import {
   resolveDocumentIssuingSnapshot,
 } from "@/lib/company-profiles-server";
 import { GSTIN_REGEX } from "@/lib/company-profiles";
+import { detectIntraStateOrNull, normalizeIndianGstStateCode } from "@/lib/gst-state";
 
 export const dynamic = "force-dynamic";
-
-const INDIAN_STATE_NAME_TO_CODE: Record<string, string> = {
-  "JAMMU AND KASHMIR": "01",
-  "JAMMU & KASHMIR": "01",
-  "HIMACHAL PRADESH": "02",
-  "PUNJAB": "03",
-  "CHANDIGARH": "04",
-  "UTTARAKHAND": "05",
-  "UTTARANCHAL": "05",
-  "HARYANA": "06",
-  "DELHI": "07",
-  "NEW DELHI": "07",
-  "NCT OF DELHI": "07",
-  "RAJASTHAN": "08",
-  "UTTAR PRADESH": "09",
-  "BIHAR": "10",
-  "SIKKIM": "11",
-  "ARUNACHAL PRADESH": "12",
-  "NAGALAND": "13",
-  "MANIPUR": "14",
-  "MIZORAM": "15",
-  "TRIPURA": "16",
-  "MEGHALAYA": "17",
-  "ASSAM": "18",
-  "WEST BENGAL": "19",
-  "JHARKHAND": "20",
-  "ODISHA": "21",
-  "ORISSA": "21",
-  "CHHATTISGARH": "22",
-  "MADHYA PRADESH": "23",
-  "GUJARAT": "24",
-  "DAMAN AND DIU": "25",
-  "DAMAN & DIU": "25",
-  "DADRA AND NAGAR HAVELI": "26",
-  "DADRA & NAGAR HAVELI": "26",
-  "DADRA AND NAGAR HAVELI AND DAMAN AND DIU": "26",
-  "MAHARASHTRA": "27",
-  "KARNATAKA": "29",
-  "GOA": "30",
-  "LAKSHADWEEP": "31",
-  "KERALA": "32",
-  "TAMIL NADU": "33",
-  "TAMILNADU": "33",
-  "PUDUCHERRY": "34",
-  "PONDICHERRY": "34",
-  "ANDAMAN AND NICOBAR ISLANDS": "35",
-  "ANDAMAN & NICOBAR": "35",
-  "TELANGANA": "36",
-  "ANDHRA PRADESH": "37",
-  "LADAKH": "38",
-  "OTHER TERRITORY": "97",
-};
-
-const VALID_GST_STATE_CODES = new Set<string>([
-  ...Array.from({ length: 38 }, (_, i) => String(i + 1).padStart(2, "0")),
-  "97",
-]);
-
-function normalizeIndianGstStateCode(raw?: string | null): string | null {
-  const clean = String(raw || "").trim().toUpperCase().replace(/\s+/g, " ");
-  if (!clean) return null;
-  const twoDigit = clean.match(/^(0[1-9]|[12][0-9]|3[0-8]|97)(?:$|[^0-9])/);
-  if (twoDigit && VALID_GST_STATE_CODES.has(twoDigit[1])) return twoDigit[1];
-  const oneDigit = clean.match(/^([1-9])(?:$|[^0-9])/);
-  if (oneDigit) {
-    const padded = `0${oneDigit[1]}`;
-    if (VALID_GST_STATE_CODES.has(padded)) return padded;
-  }
-  return INDIAN_STATE_NAME_TO_CODE[clean] || null;
-}
-
-function detectIntraStateOrNull(
-  placeOfSupply?: string | null,
-  customerGstin?: string | null,
-  issuingGstin?: string | null,
-  issuingStateCode?: string | null
-): boolean | null {
-  const supplierCode =
-    normalizeIndianGstStateCode(issuingGstin) ||
-    normalizeIndianGstStateCode(issuingStateCode);
-  const posCode =
-    normalizeIndianGstStateCode(placeOfSupply) ||
-    (customerGstin && GSTIN_REGEX.test(customerGstin) ? normalizeIndianGstStateCode(customerGstin) : null);
-  if (!supplierCode || !posCode) return null;
-  return supplierCode === posCode;
-}
 
 async function recomputeOrderBillingStatus(client: any, orderId: string): Promise<{
   billingStatus: string;

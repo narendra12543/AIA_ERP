@@ -188,14 +188,37 @@ export async function generateReportsHubPayload(
     return s >= startDate && s <= endDate;
   };
 
+  const targetFyNorm = rawParams.fy && rawParams.fy !== "ALL" ? normalizeFYCode(rawParams.fy) : null;
+  const isFullFyOrAll =
+    !rawParams.periodPreset ||
+    rawParams.periodPreset === "full_fy" ||
+    rawParams.fy === "ALL";
+  const matchesPaymentPeriod = (paymentDate: unknown, rowFy: unknown): boolean => {
+    if (inDateRange(paymentDate)) return true;
+    const hasDate = Boolean(toIsoDateStr(paymentDate));
+    if (!hasDate && isFullFyOrAll) {
+      if (!targetFyNorm) return true;
+      const rFy = rowFy ? normalizeFYCode(String(rowFy)) : "";
+      return rFy === targetFyNorm;
+    }
+    return false;
+  };
+
   if (reportType === "business_insights") {
-    const [qRes, ordRes, invRes, pendInvRes, payRes, spRes, expRes] = await Promise.all([
+    const [qRes, ordRes, invRes, pendInvRes, payRes, spRes, directCostRes, expRes] = await Promise.all([
       query(`SELECT date, COALESCE(total, 0) AS total, COALESCE(data->>'status', 'Draft') AS status FROM quotes`, []),
       query(`SELECT id, order_no, order_date::text AS order_date, total_order_value, order_status FROM finance_orders`, []),
       query(`SELECT id, invoice_date::text AS invoice_date, invoice_type, total_amount, taxable_value, status FROM customer_invoices WHERE status = 'Finalized'`, []),
       query(`SELECT id, invoice_no, invoice_date::text AS invoice_date, total_amount, reconciliation_reason FROM customer_invoices WHERE status = 'Pending Reconciliation'`, []),
-      query(`SELECT payment_date::text AS payment_date, amount, status FROM finance_customer_payments`, []),
-      query(`SELECT invoice_date::text AS invoice_date, total_amount, paid_amount, payment_status FROM supplier_invoices WHERE COALESCE(status, 'Posted') <> 'Cancelled'`, []),
+      query(`SELECT payment_date::text AS payment_date, fy_code, COALESCE(date_missing_flag, false) AS date_missing_flag, amount, status FROM finance_customer_payments`, []),
+      query(`SELECT finance_order_id, invoice_date::text AS invoice_date, total_amount, paid_amount, payment_status FROM supplier_invoices WHERE COALESCE(status, 'Posted') <> 'Cancelled'`, []),
+      query(
+        `SELECT foi.order_id, fo.order_date::text AS order_date, fo.order_status, COALESCE(SUM(foi.total_cost), 0)::numeric AS direct_cost
+         FROM finance_order_items foi
+         JOIN finance_orders fo ON fo.id = foi.order_id
+         GROUP BY foi.order_id, fo.order_date, fo.order_status`,
+        []
+      ).catch(() => ({ rows: [] })),
       query(`SELECT expense_date::text AS expense_date, COALESCE(approved_amount, amount) AS amt, status FROM expense_claims WHERE status = 'Approved'`, []),
     ]);
     if (!qRes || !ordRes || !invRes || !pendInvRes || !payRes || !spRes || !expRes) {
@@ -206,8 +229,19 @@ export async function generateReportsHubPayload(
     const ordersFiltered = ordRes.rows.filter((r) => inDateRange(r.order_date) && r.order_status !== "Cancelled");
     const invFiltered = invRes.rows.filter((r) => inDateRange(r.invoice_date));
     const pendInvFiltered = pendInvRes.rows.filter((r) => !r.invoice_date || inDateRange(r.invoice_date));
-    const postedPayFiltered = payRes.rows.filter((r) => r.status === "Posted" && inDateRange(r.payment_date));
+    const postedPayFiltered = payRes.rows.filter((r) => r.status === "Posted" && matchesPaymentPeriod(r.payment_date, r.fy_code));
+    const undatedReceiptCount = postedPayFiltered.filter((r) => !toIsoDateStr(r.payment_date) || r.date_missing_flag).length;
     const spFiltered = spRes.rows.filter((r) => inDateRange(r.invoice_date));
+    const billedOrderIds = new Set<string>(
+      spRes.rows.map((r: any) => String(r.finance_order_id || "").trim()).filter(Boolean)
+    );
+    const directOrderCostFiltered = (directCostRes?.rows || []).filter(
+      (r: any) =>
+        r.order_status !== "Cancelled" &&
+        inDateRange(r.order_date) &&
+        !billedOrderIds.has(String(r.order_id || "").trim())
+    );
+    const directOrderCosts = directOrderCostFiltered.reduce((s: number, r: any) => s + Number(r.direct_cost || 0), 0);
     const expFiltered = expRes.rows.filter((r) => inDateRange(r.expense_date));
 
     const totalQuotationValue = quotesFiltered.reduce((s, r) => s + Number(r.total || 0), 0);
@@ -219,8 +253,10 @@ export async function generateReportsHubPayload(
     }, 0);
     const pendingReconAmt = pendInvFiltered.reduce((s, r) => s + Number(r.total_amount || 0), 0);
     const customerReceipts = postedPayFiltered.reduce((s, r) => s + Number(r.amount || 0), 0);
-    const purchaseCosts = spFiltered.reduce((s, r) => s + Number(r.total_amount || 0), 0);
+    const billedSupplierCosts = spFiltered.reduce((s, r) => s + Number(r.total_amount || 0), 0);
+    const purchaseCosts = billedSupplierCosts + directOrderCosts;
     const approvedExpenses = expFiltered.reduce((s, r) => s + Number(r.amt || 0), 0);
+    const isProvisional = pendInvFiltered.length > 0 || undatedReceiptCount > 0;
 
     // Outstanding across active orders & supplier bills
     const allOrdPayMap = await query(
@@ -299,12 +335,39 @@ export async function generateReportsHubPayload(
         { label: "Confirmed Orders", value: confirmedOrderValue, isCurrency: true, note: `${ordersFiltered.length} active orders` },
         { label: "Finalized Tax Sales", value: actualSalesTurnover, isCurrency: true, note: `${invFiltered.length} finalized invoices` },
         { label: "Pending Reconciliation", value: pendingReconAmt, isCurrency: true, note: `${pendInvFiltered.length} historical TIs awaiting review` },
-        { label: "Customer Receipts", value: customerReceipts, isCurrency: true, note: `${postedPayFiltered.length} posted receipts` },
+        {
+          label: "Customer Receipts",
+          value: customerReceipts,
+          isCurrency: true,
+          note: `${postedPayFiltered.length} posted receipts${undatedReceiptCount > 0 ? ` (${undatedReceiptCount} undated)` : ""}`,
+        },
         { label: "Outstanding Receivables", value: outstandingReceivables, isCurrency: true },
-        { label: "Purchase Costs", value: purchaseCosts, isCurrency: true, note: `${spFiltered.length} supplier bills` },
+        {
+          label: "Purchase Costs",
+          value: purchaseCosts,
+          isCurrency: true,
+          note:
+            spFiltered.length > 0 && directOrderCosts > 0
+              ? `${spFiltered.length} bills + ${directOrderCostFiltered.length} direct order costs`
+              : directOrderCosts > 0
+              ? `${directOrderCostFiltered.length} direct order cost logs`
+              : `${spFiltered.length} supplier bills`,
+        },
         { label: "Approved Expenses", value: approvedExpenses, isCurrency: true, note: `${expFiltered.length} claims` },
-        { label: "Gross Profit", value: grossProfit, isCurrency: true, note: "Finalized Sales - Purchases" },
-        { label: "Net Profit", value: netProfit, isCurrency: true, note: "Gross Profit - Approved Exp." },
+        {
+          label: isProvisional ? "Gross Profit (Provisional)" : "Gross Profit",
+          value: grossProfit,
+          isCurrency: true,
+          note: isProvisional
+            ? `Provisional: ${pendInvFiltered.length} historical TIs unfinalized`
+            : "Finalized Sales - Purchases",
+        },
+        {
+          label: isProvisional ? "Net Profit (Provisional)" : "Net Profit",
+          value: netProfit,
+          isCurrency: true,
+          note: isProvisional ? "Excludes pending historical TIs" : "Gross Profit - Approved Exp.",
+        },
       ],
       monthlyChart,
       pendingReconciliation: pendInvFiltered.length > 0
@@ -556,7 +619,9 @@ export async function generateReportsHubPayload(
     );
     rows = (res?.rows || [])
       .map((r) => ({
-        payment_date: toIsoDateStr(r.payment_date),
+        payment_date: toIsoDateStr(r.payment_date) || (r.fy_code ? `Undated (${r.fy_code})` : "Undated"),
+        _raw_date: toIsoDateStr(r.payment_date),
+        _fy_code: r.fy_code,
         order_no: r.order_no,
         client_name: r.client_name,
         payment_type: r.payment_type,
@@ -566,9 +631,10 @@ export async function generateReportsHubPayload(
         amount: Number(r.amount || 0),
         status: r.status,
       }))
-      .filter((r) => inDateRange(r.payment_date))
+      .filter((r) => matchesPaymentPeriod(r._raw_date, r._fy_code))
       .filter((r) => !clientFilter || matchesSearchAndText(r.client_name, clientFilter))
-      .filter((r) => !search || [r.order_no, r.client_name, r.transaction_ref].some((x) => matchesSearchAndText(x, search)));
+      .filter((r) => !search || [r.order_no, r.client_name, r.transaction_ref].some((x) => matchesSearchAndText(x, search)))
+      .map(({ _raw_date: _d, _fy_code: _f, ...clean }) => clean);
 
     columns = [
       { key: "payment_date", label: "Date" },
@@ -790,30 +856,52 @@ export async function generateReportsHubPayload(
     reconciliationNote = "Internal GST reconciliation helper based on finalized Tax Invoices and posted supplier bills. Does not perform statutory GST portal filing.";
   } else {
     // profit_and_loss
-    title = "Profit & Loss Statement (Accrual Recognized — Zero Double Counting)";
-    const [invRes, spRes, expRes] = await Promise.all([
+    const [invRes, pendInvRes, spRes, directCostRes, expRes] = await Promise.all([
       query(`SELECT invoice_date, invoice_type, taxable_value FROM customer_invoices WHERE status = 'Finalized' AND invoice_type <> 'Proforma Invoice'`, []),
-      query(`SELECT invoice_date, subtotal, purchase_category FROM supplier_invoices WHERE COALESCE(status, 'Posted') <> 'Cancelled'`, []),
+      query(`SELECT id FROM customer_invoices WHERE status = 'Pending Reconciliation'`, []).catch(() => ({ rows: [] })),
+      query(`SELECT finance_order_id, invoice_date, subtotal, purchase_category FROM supplier_invoices WHERE COALESCE(status, 'Posted') <> 'Cancelled'`, []),
+      query(
+        `SELECT foi.order_id, fo.order_date::text AS order_date, fo.order_status, COALESCE(SUM(foi.total_cost), 0)::numeric AS direct_cost
+         FROM finance_order_items foi
+         JOIN finance_orders fo ON fo.id = foi.order_id
+         GROUP BY foi.order_id, fo.order_date, fo.order_status`,
+        []
+      ).catch(() => ({ rows: [] })),
       query(`SELECT expense_date, COALESCE(approved_amount, amount) AS amt, category_name FROM expense_claims WHERE status = 'Approved'`, []),
     ]);
     const salesTaxable = (invRes?.rows || [])
       .filter((r) => inDateRange(r.invoice_date))
       .reduce((s, r) => s + (r.invoice_type === "Credit Note" ? -Number(r.taxable_value || 0) : Number(r.taxable_value || 0)), 0);
-    const purchasesTaxable = (spRes?.rows || [])
-      .filter((r) => inDateRange(r.invoice_date))
-      .reduce((s, r) => s + Number(r.subtotal || 0), 0);
+    const spRowsInRange = (spRes?.rows || []).filter((r) => inDateRange(r.invoice_date));
+    const billedOrderIds = new Set<string>(
+      (spRes?.rows || []).map((r: any) => String(r.finance_order_id || "").trim()).filter(Boolean)
+    );
+    const billedPurchasesTaxable = spRowsInRange.reduce((s, r) => s + Number(r.subtotal || 0), 0);
+    const directHistoricalPurchases = (directCostRes?.rows || [])
+      .filter(
+        (r: any) =>
+          r.order_status !== "Cancelled" &&
+          inDateRange(r.order_date) &&
+          !billedOrderIds.has(String(r.order_id || "").trim())
+      )
+      .reduce((s: number, r: any) => s + Number(r.direct_cost || 0), 0);
+    const purchasesTaxable = billedPurchasesTaxable + directHistoricalPurchases;
     const operatingExp = (expRes?.rows || [])
       .filter((r) => inDateRange(r.expense_date))
       .reduce((s, r) => s + Number(r.amt || 0), 0);
     const grossProfit = salesTaxable - purchasesTaxable;
     const netProfit = grossProfit - operatingExp;
+    const pnlProvisional = (pendInvRes?.rows?.length || 0) > 0;
+    title = pnlProvisional
+      ? "Profit & Loss Statement (Provisional — Pending Historical TI Review)"
+      : "Profit & Loss Statement (Accrual Recognized — Zero Double Counting)";
 
     rows = [
       { line_item: "1. Recognized Sales Revenue (Excl. GST)", amount: salesTaxable, basis: "Finalized Tax Invoices minus Credit Notes" },
-      { line_item: "2. Direct Material & Purchase Costs (Excl. GST)", amount: purchasesTaxable, basis: "Posted Supplier Purchase Bills (PO commitments excluded)" },
-      { line_item: "3. Gross Profit (1 - 2)", amount: grossProfit, basis: "Sales minus Actual Supplier Purchases" },
-      { line_item: "4. Operating & Site Expenses", amount: operatingExp, basis: "Approved Expense Claims (Supplier payments & reimbursements excluded to prevent double counting)" },
-      { line_item: "5. Net Profit (3 - 4)", amount: netProfit, basis: "Net operating surplus before income tax" },
+      { line_item: "2. Direct Material & Purchase Costs", amount: purchasesTaxable, basis: "Posted Supplier Bills + Unbilled Historical Order Cost Logs (No Double Count)" },
+      { line_item: pnlProvisional ? "3. Gross Profit (Provisional)" : "3. Gross Profit (1 - 2)", amount: grossProfit, basis: pnlProvisional ? "Provisional until historical Tax Invoices are reconciled" : "Sales minus Direct Purchases" },
+      { line_item: "4. Operating & Site Expenses", amount: operatingExp, basis: "Approved Expense Claims (Supplier payments & reimbursements excluded)" },
+      { line_item: pnlProvisional ? "5. Net Profit (Provisional)" : "5. Net Profit (3 - 4)", amount: netProfit, basis: pnlProvisional ? "Provisional net surplus before tax" : "Net operating surplus before income tax" },
     ];
     columns = [
       { key: "line_item", label: "P&L Particulars" },
@@ -823,8 +911,8 @@ export async function generateReportsHubPayload(
     summaryCards = [
       { label: "Recognized Sales", value: salesTaxable, isCurrency: true },
       { label: "Purchase Costs", value: purchasesTaxable, isCurrency: true },
-      { label: "Gross Profit", value: grossProfit, isCurrency: true },
-      { label: "Net Profit", value: netProfit, isCurrency: true },
+      { label: pnlProvisional ? "Gross Profit (Provisional)" : "Gross Profit", value: grossProfit, isCurrency: true },
+      { label: pnlProvisional ? "Net Profit (Provisional)" : "Net Profit", value: netProfit, isCurrency: true },
     ];
     reconciliationNote =
       "Unbilled POs and Supplier Payable payments do not reduce profit. Expenses only count Approved Claims once.";

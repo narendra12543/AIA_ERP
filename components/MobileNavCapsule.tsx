@@ -490,7 +490,7 @@ export default function MobileNavCapsule({
       {!shouldHideCapsule && (
         <div
           data-testid="global-mobile-nav-capsule"
-          className="md:hidden fixed inset-x-0 bottom-0 z-30 flex justify-center px-3 pb-[max(0.6rem,env(safe-area-inset-bottom))] pointer-events-none no-print"
+          className="md:hidden fixed inset-x-0 bottom-0 z-30 flex justify-center px-3 pb-[max(0.35rem,env(safe-area-inset-bottom,0px))] pointer-events-none no-print"
         >
           <nav
             aria-label="Mobile primary navigation"

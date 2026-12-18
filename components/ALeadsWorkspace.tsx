@@ -43,6 +43,7 @@ import {
   hasPermission,
   isCanonicalAdminSubject,
 } from "../lib/permissions";
+import DataPaginationBar from "./DataPaginationBar";
 import { ALEADS_STAGES, ALEADS_VERIFICATION_STATUSES } from "../lib/aleads/types";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { WhatsAppIcon } from "./ui/whatsapp-icon";
@@ -143,8 +144,14 @@ export default function ALeadsWorkspace({
   const [dirItems, setDirItems] = useState<any[]>([]);
   const [dirTotal, setDirTotal] = useState(0);
   const [dirPage, setDirPage] = useState(1);
+  const [dirLimit, setDirLimit] = useState(25);
   const [dirTotalPages, setDirTotalPages] = useState(1);
   const [dirLoading, setDirLoading] = useState(false);
+  const dirPageRef = useRef(1);
+  dirPageRef.current = dirPage;
+  const dirLimitRef = useRef(25);
+  dirLimitRef.current = dirLimit;
+  const dirFilterKeyRef = useRef("");
   const [filters, setFilters] = useState({
     q: "",
     location: "",
@@ -222,13 +229,15 @@ export default function ALeadsWorkspace({
   }, [brandView]);
 
   const loadDirectory = useCallback(
-    async (pageOverride?: number) => {
+    async (pageOverride?: number, limitOverride?: number) => {
+      const targetPage = Math.max(1, pageOverride ?? dirPageRef.current);
+      const targetLimit = limitOverride ?? dirLimitRef.current;
       setDirLoading(true);
       try {
         const qs = new URLSearchParams();
         qs.set("brand", brandView);
-        qs.set("page", String(pageOverride ?? dirPage));
-        qs.set("limit", "20");
+        qs.set("page", String(targetPage));
+        qs.set("limit", String(targetLimit));
         Object.entries(filters).forEach(([k, v]) => {
           if (v && v !== "ALL") qs.set(k, v);
         });
@@ -238,15 +247,17 @@ export default function ALeadsWorkspace({
         });
         if (res.ok) {
           const j = await res.json();
+          const nextPage = Number(j.page || targetPage);
+          dirPageRef.current = nextPage;
           setDirItems(j.items || []);
           setDirTotal(Number(j.total || 0));
-          setDirPage(Number(j.page || 1));
+          setDirPage(nextPage);
           setDirTotalPages(Number(j.totalPages || 1));
         }
       } catch {}
       setDirLoading(false);
     },
-    [brandView, dirPage, filters]
+    [brandView, filters]
   );
 
   const loadCampaigns = useCallback(async () => {
@@ -311,7 +322,12 @@ export default function ALeadsWorkspace({
   }, [loadOverview]);
 
   useEffect(() => {
-    if (tab === "directory") void loadDirectory(1);
+    if (tab === "directory") {
+      const nextFilterKey = JSON.stringify({ brandView, filters, dirLimit });
+      const filtersChanged = dirFilterKeyRef.current !== "" && dirFilterKeyRef.current !== nextFilterKey;
+      dirFilterKeyRef.current = nextFilterKey;
+      void loadDirectory(filtersChanged ? 1 : dirPageRef.current, dirLimit);
+    }
     else if (tab === "campaigns" || tab === "followups") void loadCampaigns();
     else if (tab === "opportunities") void loadOpportunities();
     else if (tab === "history") void loadHistory();
@@ -856,14 +872,17 @@ export default function ALeadsWorkspace({
               <div className={`${AVEN_SURFACES.subTile} p-3 grid grid-cols-1 md:grid-cols-12 gap-3 border border-black/10 dark:border-white/10`}>
                 <div className="md:col-span-3 space-y-1">
                   <label className={AVEN_TYPOGRAPHY.inputLabel}>Search Radius (km)</label>
-                  <input
-                    type="number"
-                    min={2}
-                    max={25}
+                  <select
+                    aria-label="Search Radius (km)"
                     value={discoverRadius}
-                    onChange={(e) => setDiscoverRadius(Number(e.target.value || 12))}
-                    className={AVEN_SURFACES.input}
-                  />
+                    onChange={(e) => setDiscoverRadius(Number(e.target.value || 10))}
+                    className={AVEN_SURFACES.select}
+                  >
+                    <option value={5}>5 km (Tight MIDC Zone)</option>
+                    <option value={10}>10 km (Standard Area)</option>
+                    <option value={15}>15 km (City Corridor)</option>
+                    <option value={25}>25 km (District Wide)</option>
+                  </select>
                 </div>
                 <div className="md:col-span-5 space-y-1">
                   <label className={AVEN_TYPOGRAPHY.inputLabel}>Industry Category Focus (Optional)</label>
@@ -1262,6 +1281,30 @@ export default function ALeadsWorkspace({
                   </>
                 )}
 
+                {canVerify && selectedLeadIds.size > 0 && (
+                  <button
+                    type="button"
+                    data-testid="aleads-batch-enrich-btn"
+                    onClick={async () => {
+                      const r = await fetch("/api/aleads/leads", {
+                        method: "POST",
+                        headers: getTabAuthHeaders({ "Content-Type": "application/json" }),
+                        body: JSON.stringify({ action: "batch_enrich_websites", leadIds: Array.from(selectedLeadIds) }),
+                      });
+                      const j = await r.json().catch(() => ({}));
+                      if (r.ok) {
+                        notify.success(`Checked ${j.checked || 0} websites, added ${j.addedCount || 0} contact(s).`);
+                        void loadDirectory(dirPageRef.current);
+                      } else {
+                        notify.error(j.error || "Could not run website enrichment.");
+                      }
+                    }}
+                    className={AVEN_SURFACES.neutralBtn}
+                  >
+                    <Globe className="w-3.5 h-3.5" /> Enrich Websites
+                  </button>
+                )}
+
                 {canExport && authorizedBrands.includes("AVEN") && (
                   <button
                     type="button"
@@ -1511,30 +1554,30 @@ export default function ALeadsWorkspace({
             })}
           </div>
 
-          {/* Pagination */}
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-[#525252] dark:text-[#A1A1AA]">
-              Page {dirPage} of {dirTotalPages} ({dirTotal} matching leads)
-            </span>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                disabled={dirPage <= 1}
-                onClick={() => void loadDirectory(dirPage - 1)}
-                className={AVEN_SURFACES.neutralBtn}
-              >
-                Previous
-              </button>
-              <button
-                type="button"
-                disabled={dirPage >= dirTotalPages}
-                onClick={() => void loadDirectory(dirPage + 1)}
-                className={AVEN_SURFACES.neutralBtn}
-              >
-                Next
-              </button>
-            </div>
-          </div>
+          {/* Universal Reusable Pagination */}
+          <DataPaginationBar
+            page={dirPage}
+            totalPages={dirTotalPages}
+            totalItems={dirTotal}
+            limit={dirLimit}
+            disabled={dirLoading}
+            onPageChange={(nextPg) => void loadDirectory(nextPg, dirLimit)}
+            onLimitChange={(nextLim) => {
+              dirLimitRef.current = nextLim;
+              dirPageRef.current = 1;
+              setDirLimit(nextLim);
+              setDirPage(1);
+              void loadDirectory(1, nextLim);
+            }}
+            isDark={isDark}
+            itemLabel="leads"
+            selectedCount={selectedLeadIds.size}
+            onClearSelection={() => {
+              setSelectedLeadIds(new Set());
+              setSelectedStats(null);
+            }}
+            testIdPrefix="aleads-directory-pagination"
+          />
         </div>
       )}
 

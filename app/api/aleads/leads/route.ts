@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { checkOriginCsrf, logAudit } from "@/lib/auth";
 import { withTransaction } from "@/lib/db-integrity";
-import { hasPermission, isCanonicalAdminSubject } from "@/lib/permissions";
+import { getAuthorizedALeadsBrands, hasPermission, isCanonicalAdminSubject } from "@/lib/permissions";
 import { requireALeadsAuth } from "@/lib/aleads/server";
 import { ALEADS_STAGES, type ALeadsBrand } from "@/lib/aleads/types";
 import { enrichFromOfficialWebsite, verifyEmailSyntaxAndMx } from "@/lib/aleads/providers/enrichment";
@@ -161,7 +161,7 @@ export async function GET(req: NextRequest) {
        JOIN aleads_branches ab ON ab.id = al.branch_id
        JOIN aleads_companies ac ON ac.id = ab.company_id
        ${whereSql}
-       ORDER BY al.updated_at DESC
+       ORDER BY al.updated_at DESC, al.id DESC
        LIMIT 2000`,
       params
     );
@@ -202,7 +202,7 @@ export async function GET(req: NextRequest) {
        JOIN aleads_branches ab ON ab.id = al.branch_id
        JOIN aleads_companies ac ON ac.id = ab.company_id
        ${whereSql}
-       ORDER BY al.updated_at DESC
+       ORDER BY al.updated_at DESC, al.id DESC
        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
       [...params, limit, offset]
     ),
@@ -429,6 +429,9 @@ export async function POST(req: NextRequest) {
       if (!enr.ok) {
         return NextResponse.json({ error: enr.error || "Website enrichment blocked or failed." }, { status: 400 });
       }
+      if (!lead.official_website && websiteUrl) {
+        await query(`UPDATE aleads_companies SET official_website = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`, [websiteUrl, lead.company_id]).catch(() => {});
+      }
 
       let added = 0;
       let addedPhones = 0;
@@ -470,6 +473,62 @@ export async function POST(req: NextRequest) {
         addedEmails,
         contacts: enr.contacts,
       });
+    }
+
+    if (action === "batch_enrich_websites") {
+      if (!isAdmin && !hasPermission(user, "aleads.enrich_verify")) {
+        return NextResponse.json({ error: "Forbidden: aleads.enrich_verify required." }, { status: 403 });
+      }
+      const leadIds: string[] = Array.isArray(body.leadIds) ? body.leadIds.map((x: any) => String(x)).slice(0, 15) : [];
+      if (leadIds.length === 0) {
+        return NextResponse.json({ error: "Select at least one lead first." }, { status: 400 });
+      }
+      const allowedBrand = !isAdmin ? getAuthorizedALeadsBrands(user) : ["AVEN", "EVORA"];
+      const resLeads = await query(
+        `SELECT al.id, al.brand, al.branch_id, ac.official_website
+         FROM aleads_leads al
+         JOIN aleads_branches ab ON ab.id = al.branch_id
+         JOIN aleads_companies ac ON ac.id = ab.company_id
+         WHERE al.id = ANY($1::text[]) AND al.brand = ANY($2::text[])`,
+        [leadIds, allowedBrand]
+      );
+      let checked = 0;
+      let totalAdded = 0;
+      let skippedNoUrl = 0;
+      for (const row of resLeads?.rows || []) {
+        const wUrl = String(row.official_website || "").trim();
+        if (!wUrl) {
+          skippedNoUrl++;
+          continue;
+        }
+        checked++;
+        const enr = await enrichFromOfficialWebsite(wUrl);
+        if (!enr.ok) continue;
+        for (const ct of enr.contacts) {
+          const ins = await query(
+            `INSERT INTO aleads_contacts (
+               id, branch_id, contact_type, department, contact_value, normalized_value,
+               verification_status, source_name, source_url, last_checked_at,
+               marketing_eligible, consent_basis, whatsapp_consent, email_consent
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,NOW(),false,'Publicly Listed (Not Consented)','unknown','unknown')
+             ON CONFLICT (branch_id, contact_type, normalized_value) DO NOTHING
+             RETURNING id`,
+            [
+              `act_${Date.now().toString(36)}_${crypto.randomBytes(4).toString("hex")}`,
+              row.branch_id,
+              ct.contactType,
+              ct.department,
+              ct.contactValue,
+              ct.normalizedValue,
+              ct.verificationStatus,
+              ct.sourceName,
+              ct.sourceUrl || wUrl,
+            ]
+          );
+          if (ins && ins.rows.length > 0) totalAdded++;
+        }
+      }
+      return NextResponse.json({ success: true, checked, addedCount: totalAdded, skippedNoUrl });
     }
 
     if (action === "update_contact_consent") {

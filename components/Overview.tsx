@@ -26,6 +26,7 @@ import { formatIsoToDdMmYyyy } from "../lib/vba-engine";
 import { AVEN_SURFACES } from "../lib/design-system";
 import { AvenMonogram } from "./PlatinumShieldHero";
 import { notify } from "../lib/notify";
+import DataPaginationBar from "./DataPaginationBar";
 import type { WorkspaceShortcutKey } from "../app/api/dashboard/home/route";
 
 interface DashboardQuoteSummary {
@@ -121,19 +122,43 @@ function IstClockDatePill({ isDark }: { isDark: boolean }) {
     [now]
   );
 
+  const shortDateStr = useMemo(
+    () =>
+      new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Kolkata",
+        weekday: "short",
+        day: "2-digit",
+        month: "short",
+      }).format(now),
+    [now]
+  );
+
+  const ultraShortDateStr = useMemo(
+    () =>
+      new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Kolkata",
+        day: "2-digit",
+        month: "short",
+      }).format(now),
+    [now]
+  );
+
   return (
     <div
-      className={`flex items-center gap-1.5 sm:gap-2.5 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-full border text-[10.5px] sm:text-[12px] font-medium whitespace-nowrap shadow-sm ${
+      data-testid="home-datetime-pill"
+      className={`h-8 inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 rounded-full border text-[11.5px] sm:text-[12px] font-medium whitespace-nowrap shadow-sm min-w-0 ${
         isDark
           ? "bg-white/[0.06] border-white/[0.14] text-[#EAEAEF]"
-          : "bg-white/85 border-white/95 text-[#18181B]"
+          : "bg-white/90 border-black/[0.08] text-[#18181B]"
       }`}
     >
       <Calendar className="w-3 h-3 sm:w-3.5 sm:h-3.5 opacity-70 shrink-0" />
-      <span>{dateStr}</span>
-      <span className="opacity-35">|</span>
+      <span className="min-[375px]:hidden truncate">{ultraShortDateStr}</span>
+      <span className="hidden min-[375px]:inline min-[420px]:hidden truncate">{shortDateStr}</span>
+      <span className="hidden min-[420px]:inline truncate">{dateStr}</span>
+      <span className="opacity-35 shrink-0">|</span>
       <Clock className="w-3 h-3 sm:w-3.5 sm:h-3.5 opacity-70 shrink-0 hidden sm:inline" />
-      <span className="tabular-nums">{timeStr} IST</span>
+      <span className="tabular-nums shrink-0">{timeStr}<span className="hidden sm:inline"> IST</span></span>
     </div>
   );
 }
@@ -236,6 +261,7 @@ export default function Overview({
   const [regMonth, setRegMonth] = useState<string>("all");
   const [regStatus, setRegStatus] = useState<string>("all");
   const [regPage, setRegPage] = useState(1);
+  const [regLimit, setRegLimit] = useState(25);
   const [regItems, setRegItems] = useState<Quotation[]>([]);
   const [regTotal, setRegTotal] = useState(0);
   const [regTotalPages, setRegTotalPages] = useState(1);
@@ -288,6 +314,27 @@ export default function Overview({
     await loadHomeDashboard(signal);
   });
 
+  useEffect(() => {
+    if ((!registerOpen && !customizeOpen) || typeof window === "undefined") return;
+    const closeTopModal = () => {
+      if (customizeOpen) { setCustomizeOpen(false); return true; }
+      if (registerOpen) { setRegisterOpen(false); return true; }
+      return false;
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closeTopModal();
+    };
+    const onLayerBack = (e: Event) => {
+      if (closeTopModal()) e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("aven:back-layer", onLayerBack);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("aven:back-layer", onLayerBack);
+    };
+  }, [registerOpen, customizeOpen]);
+
   // Load paginated quotation register when View All is opened or filters change
   useEffect(() => {
     if (!registerOpen) return;
@@ -298,7 +345,7 @@ export default function Overview({
         const qs = new URLSearchParams({
           paginated: "1",
           page: String(regPage),
-          limit: "20",
+          limit: String(regLimit),
           fy: regFy,
           month: regMonth,
           status: regStatus,
@@ -323,7 +370,7 @@ export default function Overview({
       clearTimeout(timer);
       c.abort();
     };
-  }, [registerOpen, regPage, regFy, regMonth, regStatus, regSearch]);
+  }, [registerOpen, regPage, regLimit, regFy, regMonth, regStatus, regSearch]);
 
   const handleShortcutClick = (key: WorkspaceShortcutKey) => {
     switch (key) {
@@ -419,55 +466,72 @@ export default function Overview({
 
   return (
     <div data-testid="aven-home-dashboard" className="w-full max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 py-3.5 sm:py-5 space-y-4 sm:space-y-5">
-      {/* Row 1: Abstract Platinum Liquid Glass Command Ribbon (Zero Photos, Zero Greetings, Zero Amounts) */}
-      <div className="aven-platinum-ribbon px-3.5 py-2.5 sm:px-5 sm:py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-          <div
-            className={`hidden sm:flex w-8 h-8 rounded-[10px] border items-center justify-center shadow-sm shrink-0 ${
-              isDark ? "bg-white/[0.08] border-white/15" : "bg-[#09090B] border-[#09090B]"
-            }`}
-            aria-hidden="true"
-          >
-            <AvenMonogram className="w-4 h-4 text-white" />
+      {/* Row 1: Abstract Platinum Liquid Glass Command Ribbon (Single Horizontal Date/Time + FY Row) */}
+      <div className="aven-platinum-ribbon px-3 py-2 sm:px-5 sm:py-2.5 flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            <div
+              className={`hidden sm:flex w-8 h-8 rounded-[10px] border items-center justify-center shadow-sm shrink-0 ${
+                isDark ? "bg-white/[0.08] border-white/15" : "bg-[#09090B] border-[#09090B]"
+              }`}
+              aria-hidden="true"
+            >
+              <AvenMonogram className="w-4 h-4 text-white" />
+            </div>
+            <IstClockDatePill isDark={isDark} />
           </div>
-          <IstClockDatePill isDark={isDark} />
-        </div>
 
-        <div className="flex items-center justify-between sm:justify-end gap-1.5 sm:gap-2 w-full sm:w-auto flex-wrap min-[360px]:flex-nowrap">
-          {pendingPoCount > 0 ? (
+          <div className="flex items-center justify-end gap-1.5 sm:gap-2 shrink-0">
+            {pendingPoCount > 0 && (
+              <button
+                type="button"
+                onClick={() => onNavigateView && onNavigateView("approvals")}
+                className={`hidden sm:inline-flex items-center gap-1 h-8 px-3 rounded-full border text-[11.5px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition ${
+                  isDark
+                    ? "bg-amber-500/15 border-amber-500/30 text-amber-200 hover:bg-amber-500/25"
+                    : "bg-amber-500/12 border-amber-600/25 text-amber-900 hover:bg-amber-500/20"
+                }`}
+              >
+                <span>{pendingPoCount} Approval{pendingPoCount > 1 ? "s" : ""} Pending</span>
+                <ChevronRight className="w-3 h-3 shrink-0" />
+              </button>
+            )}
+
+            <select
+              aria-label="Select Financial Year"
+              data-testid="home-fy-select"
+              value={selectedFY}
+              onChange={(e) => setSelectedFY(e.target.value)}
+              className={`aven-compact-select h-8 px-2.5 sm:px-3.5 rounded-full border text-[11.5px] sm:text-[12.5px] font-medium shrink-0 cursor-pointer focus:outline-none shadow-sm ${
+                isDark
+                  ? "bg-white/[0.09] border-white/[0.16] text-white"
+                  : "bg-white/95 border-black/[0.08] text-[#09090B]"
+              }`}
+            >
+              {fys.map((fy) => (
+                <option key={fy} value={fy} className={isDark ? "bg-[#121216] text-white" : "bg-white text-black"}>
+                  {fy === "ALL" ? "All Years" : formatFYLabel(fy)}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        {pendingPoCount > 0 && (
+          <div className="sm:hidden flex items-center justify-end">
             <button
               type="button"
               onClick={() => onNavigateView && onNavigateView("approvals")}
-              className={`inline-flex items-center gap-1 h-7 sm:h-8 px-2.5 sm:px-3 rounded-full border text-[11px] sm:text-[11.5px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition ${
+              className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-full border text-[11px] font-medium whitespace-nowrap cursor-pointer transition ${
                 isDark
-                  ? "bg-amber-500/15 border-amber-500/30 text-amber-200 hover:bg-amber-500/25"
-                  : "bg-amber-500/12 border-amber-600/25 text-amber-900 hover:bg-amber-500/20"
+                  ? "bg-amber-500/15 border-amber-500/30 text-amber-200"
+                  : "bg-amber-500/12 border-amber-600/25 text-amber-900"
               }`}
             >
               <span>{pendingPoCount} Approval{pendingPoCount > 1 ? "s" : ""} Pending</span>
               <ChevronRight className="w-3 h-3 shrink-0" />
             </button>
-          ) : (
-            <span className="sm:hidden" />
-          )}
-
-          <select
-            aria-label="Select Financial Year"
-            value={selectedFY}
-            onChange={(e) => setSelectedFY(e.target.value)}
-            className={`h-7 sm:h-8 px-2.5 sm:px-3.5 rounded-full border text-[11px] sm:text-[12.5px] font-medium shrink-0 cursor-pointer focus:outline-none shadow-sm ${
-              isDark
-                ? "bg-white/[0.09] border-white/[0.16] text-white"
-                : "bg-white/95 border-black/[0.08] text-[#09090B]"
-            }`}
-          >
-            {fys.map((fy) => (
-              <option key={fy} value={fy} className={isDark ? "bg-[#121216] text-white" : "bg-white text-black"}>
-                {fy === "ALL" ? "All Years" : formatFYLabel(fy)}
-              </option>
-            ))}
-          </select>
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Row 2: Workspace Quick Shortcuts Card (Platinum Liquid Glass) */}
@@ -593,8 +657,8 @@ export default function Overview({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-                    <span className={`hidden min-[380px]:inline-flex items-center gap-1 text-[11.5px] tabular-nums ${mutedCls}`}>
+                  <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+                    <span className={`hidden sm:inline-flex items-center gap-1 text-[11.5px] tabular-nums ${mutedCls}`}>
                       <Calendar className="w-3.5 h-3.5 opacity-70" />
                       {q.date ? formatIsoToDdMmYyyy(q.date).slice(0, 5) : "-"}
                     </span>
@@ -844,8 +908,11 @@ export default function Overview({
                   <option value="all">All Status</option>
                   <option value="Draft">Draft</option>
                   <option value="Sent">Sent</option>
+                  <option value="Revised">Revised</option>
                   <option value="Approved">Approved</option>
-                  <option value="Order Confirmed">Order Confirmed</option>
+                  <option value="Converted">Converted</option>
+                  <option value="Rejected">Rejected</option>
+                  <option value="Expired">Expired</option>
                 </select>
               </div>
             </div>
@@ -885,29 +952,20 @@ export default function Overview({
               )}
             </div>
 
-            <div className="px-4 py-2.5 border-t border-current/10 flex items-center justify-between text-xs">
-              <span className={mutedCls}>
-                Page {regPage} of {regTotalPages}
-              </span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={regPage <= 1}
-                  onClick={() => setRegPage((p) => Math.max(1, p - 1))}
-                  className={AVEN_SURFACES.neutralBtn}
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" /> Prev
-                </button>
-                <button
-                  type="button"
-                  disabled={regPage >= regTotalPages}
-                  onClick={() => setRegPage((p) => Math.min(regTotalPages, p + 1))}
-                  className={AVEN_SURFACES.neutralBtn}
-                >
-                  Next <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
+            <DataPaginationBar
+              page={regPage}
+              totalPages={regTotalPages}
+              totalItems={regTotal}
+              limit={regLimit}
+              onPageChange={(nextPg) => setRegPage(nextPg)}
+              onLimitChange={(nextLim) => {
+                setRegLimit(nextLim);
+                setRegPage(1);
+              }}
+              isDark={isDark}
+              itemLabel="quotations"
+              testIdPrefix="home-register-pagination"
+            />
           </div>
         </div>
       )}

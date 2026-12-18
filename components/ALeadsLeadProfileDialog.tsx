@@ -112,6 +112,23 @@ export default function ALeadsLeadProfileDialog({
     void loadDetail();
   }, [loadDetail]);
 
+  useEffect(() => {
+    if (!leadId || typeof window === "undefined") return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    const onBackLayer = (e: Event) => {
+      e.preventDefault();
+      onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("aven:back-layer", onBackLayer);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("aven:back-layer", onBackLayer);
+    };
+  }, [leadId, onClose]);
+
   if (!leadId) return null;
 
   const lead = detail?.lead;

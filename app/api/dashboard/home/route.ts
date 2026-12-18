@@ -12,6 +12,11 @@ import {
 } from "@/lib/permissions";
 import { getCurrentBusinessDate, getCurrentFY } from "@/lib/financial-year";
 import { toIsoDateStr } from "@/lib/payment-reminders";
+import {
+  compareQuotationsDesc,
+  parseQuotationHierarchy,
+  resolveDynamicQuotationStatus,
+} from "@/lib/quote-ordering";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -107,6 +112,8 @@ export async function GET(req: NextRequest) {
 
     const [
       quotesRes,
+      allQuoteNosRes,
+      linkedOrdersRes,
       invoicesRes,
       posRes,
       paymentsRes,
@@ -119,14 +126,26 @@ export async function GET(req: NextRequest) {
       canQuotes
         ? query(
             `SELECT id, quotation_no, date, client_name, subject,
+                    pi_number, tax_invoice_number, client_po_no,
                     COALESCE(data->>'status', 'Draft') AS status,
+                    data->>'valid_until' AS valid_until,
+                    data->>'sent_at' AS sent_at,
                     COALESCE(version, 1) AS version,
                     updated_at
              FROM quotes
              WHERE 1=1 ${qScopeSql} ${qFyClause}
              ORDER BY COALESCE(NULLIF(date, ''), TO_CHAR(updated_at, 'YYYY-MM-DD')) DESC, updated_at DESC
-             LIMIT 7`,
+             LIMIT 40`,
             qParams
+          ).catch((err) => { console.error("[dashboard/home quotesRes error]", err?.message); return null; })
+        : Promise.resolve(null),
+      canQuotes
+        ? query(`SELECT quotation_no FROM quotes WHERE 1=1 ${qScopeSql}`, qParams).catch(() => null)
+        : Promise.resolve(null),
+      canQuotes
+        ? query(
+            `SELECT DISTINCT quotation_no FROM finance_orders WHERE quotation_no IS NOT NULL AND quotation_no <> '' AND order_status <> 'Cancelled'`,
+            []
           ).catch(() => null)
         : Promise.resolve(null),
       canFin
@@ -190,21 +209,60 @@ export async function GET(req: NextRequest) {
         : Promise.resolve(null),
     ]);
 
-    const recentQuotations = (quotesRes?.rows || []).map((r) => {
-      const qNo = String(r.quotation_no || "");
-      const revMatch = qNo.match(/-R(\d+)$/i);
-      return {
-        id: String(r.id),
-        quotation_no: qNo,
-        date: String(r.date || ""),
-        client_name: String(r.client_name || "Customer"),
-        subject: String(r.subject || ""),
-        status: String(r.status || "Draft"),
-        revision: revMatch ? `R${revMatch[1]}` : null,
-        version: Number(r.version || 1),
-        updated_at: r.updated_at,
-      };
-    });
+    const maxRevByBase = new Map<string, number>();
+    for (const r of allQuoteNosRes?.rows || []) {
+      const p = parseQuotationHierarchy(r.quotation_no);
+      const cur = maxRevByBase.get(p.baseKey) ?? -1;
+      if (p.revNum > cur) maxRevByBase.set(p.baseKey, p.revNum);
+    }
+    const linkedOrderQNos = new Set<string>(
+      (linkedOrdersRes?.rows || []).map((r) => String(r.quotation_no || "").trim()).filter(Boolean)
+    );
+    const todayIsoBiz = getCurrentBusinessDate();
+
+    const mappedQuotes = (quotesRes?.rows || [])
+      .map((r) => {
+        const qNo = String(r.quotation_no || "");
+        const parsed = parseQuotationHierarchy(qNo, r.date);
+        const maxRev = maxRevByBase.get(parsed.baseKey) ?? parsed.revNum;
+        const hasNewerRevision = maxRev > parsed.revNum;
+        const dynamicStatus = resolveDynamicQuotationStatus({
+          rawStatus: r.status,
+          quotationNo: qNo,
+          piNumber: r.pi_number,
+          taxInvoiceNumber: r.tax_invoice_number,
+          clientPoNo: r.client_po_no,
+          validUntil: r.valid_until,
+          sentAt: r.sent_at,
+          hasLinkedOrder: linkedOrderQNos.has(qNo) || linkedOrderQNos.has(parsed.baseKey),
+          hasNewerRevision,
+          todayIso: todayIsoBiz,
+        });
+        return {
+          id: String(r.id),
+          quotation_no: qNo,
+          _baseKey: parsed.baseKey,
+          date: String(r.date || ""),
+          client_name: String(r.client_name || "Customer"),
+          subject: String(r.subject || ""),
+          status: dynamicStatus,
+          revision: parsed.revNum > 0 ? `R${parsed.revNum}` : null,
+          version: Number(r.version || 1),
+          updated_at: r.updated_at,
+        };
+      })
+      .sort(compareQuotationsDesc);
+
+    // Group revisions on compact Home list so superseded bases don't crowd out distinct recent deals
+    const seenBaseKeys = new Set<string>();
+    const recentQuotations = [];
+    for (const q of mappedQuotes) {
+      if (seenBaseKeys.has(q._baseKey)) continue;
+      seenBaseKeys.add(q._baseKey);
+      const { _baseKey: _ignored, ...clean } = q;
+      recentQuotations.push(clean);
+      if (recentQuotations.length >= 10) break;
+    }
 
     type ActivityRow = {
       id: string;

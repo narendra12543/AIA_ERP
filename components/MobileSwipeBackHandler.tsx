@@ -164,13 +164,19 @@ export default function MobileSwipeBackHandler({
 
   const isDark = theme === "dark";
   const progress = Math.min(1, dragDx / 72);
+  const reducedMotion =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   return (
     <div
       aria-hidden="true"
       data-testid="mobile-swipe-back-indicator"
       style={{
-        transform: `translate3d(${Math.min(44, dragDx * 0.45)}px, -50%, 0) scale(${0.85 + progress * 0.15})`,
+        transform: reducedMotion
+          ? "translate3d(16px, -50%, 0)"
+          : `translate3d(${Math.min(44, dragDx * 0.45)}px, -50%, 0) scale(${0.85 + progress * 0.15})`,
         opacity: Math.min(1, progress * 1.15),
       }}
       className={`md:hidden fixed left-0 top-1/2 z-[150] w-10 h-10 rounded-full border shadow-xl flex items-center justify-center pointer-events-none transition-none ${

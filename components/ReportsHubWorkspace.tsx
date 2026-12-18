@@ -21,6 +21,8 @@ import { listAvailableFYs, formatFYLabel } from "../lib/financial-year";
 import { hasPermission, isCanonicalAdminSubject } from "../lib/permissions";
 import type { User } from "../lib/types";
 import type { ReportsHubType } from "../lib/reports-hub";
+import DataPaginationBar from "./DataPaginationBar";
+import ReconciliationReviewModal from "./ReconciliationReviewModal";
 
 interface ReportsHubWorkspaceProps {
   theme: "dark" | "light";
@@ -87,6 +89,8 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
   const [paymentStatus, setPaymentStatus] = useState<string>("all");
   const [search, setSearch] = useState<string>("");
   const [page, setPage] = useState<number>(1);
+  const [limit, setLimit] = useState<number>(25);
+  const [reconModalOpen, setReconModalOpen] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [data, setData] = useState<any>(null);
@@ -126,7 +130,7 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
         fy,
         periodPreset,
         page: String(overridePage ?? page),
-        limit: "25",
+        limit: String(limit),
       });
       if (periodPreset === "quarter" && quarter) qs.set("quarter", quarter);
       if (periodPreset === "custom") {
@@ -145,7 +149,7 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
       if (search.trim()) qs.set("search", search.trim());
       return qs.toString();
     },
-    [reportType, fy, periodPreset, page, quarter, month, fromDate, toDate, partyFilter, isSupplierReport, isCustomerReport, gstType, paymentStatus, search]
+    [reportType, fy, periodPreset, page, limit, quarter, month, fromDate, toDate, partyFilter, isSupplierReport, isCustomerReport, gstType, paymentStatus, search]
   );
 
   const loadReport = useCallback(async () => {
@@ -382,15 +386,23 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
         </div>
       )}
 
-      {/* Pending Historical Reconciliation Banner */}
+      {/* Compact Pending Historical Reconciliation Notice + View Issues */}
       {data?.pendingReconciliation && data.pendingReconciliation.count > 0 && (
-        <div className="p-3 rounded-[12px] border border-amber-500/35 bg-amber-500/10 text-xs space-y-1">
-          <div className="font-semibold">
-            Pending Historical Reconciliation ({data.pendingReconciliation.count} invoice(s) totaling {shouldMask ? "₹ ••••••" : formatINR(data.pendingReconciliation.totalAmount)})
-          </div>
-          <div className={mutedCls}>
-            These historical Tax Invoices are excluded from Finalized Sales Turnover until verified: {data.pendingReconciliation.reasons.join("; ")}.
-          </div>
+        <div
+          data-testid="reconciliation-compact-bar"
+          className="px-3.5 py-2 rounded-[10px] border border-amber-500/35 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2 text-[12px]"
+        >
+          <span className="font-medium">
+            {data.pendingReconciliation.count} historical Tax Invoice{data.pendingReconciliation.count > 1 ? "s" : ""} require reconciliation ({shouldMask ? "₹ ••••••" : formatINR(data.pendingReconciliation.totalAmount)})
+          </span>
+          <button
+            type="button"
+            data-testid="reconciliation-view-issues-btn"
+            onClick={() => setReconModalOpen(true)}
+            className={AVEN_SURFACES.neutralBtn + " h-7 px-2.5 text-[11.5px] font-medium"}
+          >
+            View Issues
+          </button>
         </div>
       )}
 
@@ -486,23 +498,31 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
           </table>
         </div>
 
-        {/* Pagination */}
-        {(data?.totalPages || 1) > 1 && (
-          <div className="px-4 py-2.5 border-t border-current/10 flex items-center justify-between text-xs">
-            <span className={mutedCls}>
-              Page {data.page} of {data.totalPages} ({data.allFilteredCount} records)
-            </span>
-            <div className="flex items-center gap-1.5">
-              <button type="button" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))} className={AVEN_SURFACES.neutralBtn}>
-                <ChevronLeft className="w-3.5 h-3.5" /> Prev
-              </button>
-              <button type="button" disabled={page >= data.totalPages} onClick={() => setPage((p) => Math.min(data.totalPages, p + 1))} className={AVEN_SURFACES.neutralBtn}>
-                Next <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
+        {/* Universal Reusable Pagination */}
+        {(data?.allFilteredCount ?? 0) > 0 && (
+          <DataPaginationBar
+            page={data?.page || page}
+            totalPages={data?.totalPages || 1}
+            totalItems={data?.allFilteredCount || 0}
+            limit={limit}
+            onPageChange={(nextPg) => setPage(nextPg)}
+            onLimitChange={(nextLim) => {
+              setLimit(nextLim);
+              setPage(1);
+            }}
+            isDark={isDark}
+            itemLabel="records"
+            testIdPrefix="reports-pagination"
+          />
         )}
       </div>
+
+      <ReconciliationReviewModal
+        isOpen={reconModalOpen}
+        onClose={() => setReconModalOpen(false)}
+        onResolved={() => void loadReport()}
+        isDark={isDark}
+      />
     </div>
   );
 }
