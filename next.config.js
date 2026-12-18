@@ -5,8 +5,11 @@ const nextConfig = {
   ...(process.env.NEXT_OUTPUT_STANDALONE === "true" ? { output: "standalone" } : {}),
   serverExternalPackages: ["puppeteer-core", "@sparticuz/chromium"],
   outputFileTracingIncludes: {
-    "/api/export-pdf": ["./node_modules/@sparticuz/chromium/**/*"],
-  },
+  "/api/export-pdf": ["./node_modules/@sparticuz/chromium/**/*"],
+  "/api/challans": ["./node_modules/@sparticuz/chromium/**/*"],
+  "/api/reports/hub/export": ["./node_modules/@sparticuz/chromium/**/*"],
+  "/api/expenses/export-pdf": ["./node_modules/@sparticuz/chromium/**/*"],
+},
   async headers() {
     return [
       {
