@@ -1,6 +1,7 @@
 import { query } from "./db";
 import { createCentralNotification } from "./notifications";
 import { getCurrentBusinessDate } from "./financial-year";
+import { effectiveCustomerPaymentSql } from "./payment-aggregation";
 
 /** Convert PostgreSQL DATE / ISO value safely to YYYY-MM-DD without Date.toString() corruption. */
 export function toIsoDateStr(val: unknown): string {
@@ -30,7 +31,7 @@ export async function processDuePaymentRemindersJob(): Promise<{ triggered: numb
   const dueRes = await query(
     `SELECT pf.id, pf.order_id, pf.client_name, pf.next_followup_date, pf.responsible_user_id,
             fo.order_no, fo.total_order_value,
-            COALESCE((SELECT SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END) FROM finance_customer_payments fcp WHERE fcp.order_id = pf.order_id), 0) AS paid
+            COALESCE((SELECT SUM(${effectiveCustomerPaymentSql("fcp")}) FROM finance_customer_payments fcp WHERE fcp.order_id = pf.order_id), 0) AS paid
      FROM payment_followups pf
      JOIN finance_orders fo ON fo.id = pf.order_id
      WHERE pf.status <> 'Completed'

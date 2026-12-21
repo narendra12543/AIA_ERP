@@ -19,6 +19,9 @@ interface PurchaseBillsPanelProps {
   mode: "bills" | "payments";
   theme: "dark" | "light";
   initialOrderId?: string;
+  canCreate?: boolean;
+  canPay?: boolean;
+  canVerifyItc?: boolean;
 }
 
 function getTabHeaders(): Record<string, string> {
@@ -33,7 +36,14 @@ function getTabHeaders(): Record<string, string> {
   return {};
 }
 
-export default function PurchaseBillsPanel({ mode, theme, initialOrderId }: PurchaseBillsPanelProps) {
+export default function PurchaseBillsPanel({
+  mode,
+  theme,
+  initialOrderId,
+  canCreate = true,
+  canPay = true,
+  canVerifyItc = true,
+}: PurchaseBillsPanelProps) {
   const isDark = theme === "dark";
   const [loading, setLoading] = useState(true);
   const [bills, setBills] = useState<any[]>([]);
@@ -43,6 +53,9 @@ export default function PurchaseBillsPanel({ mode, theme, initialOrderId }: Purc
 
   // Record Purchase Bill Form
   const [showBillForm, setShowBillForm] = useState(false);
+  const [showAdvancedBill, setShowAdvancedBill] = useState(false);
+  const [showScanDrawer, setShowScanDrawer] = useState(false);
+  const [scanText, setScanText] = useState("");
   const [entryMethod, setEntryMethod] = useState<"po" | "direct">("po");
   const [selectedPoId, setSelectedPoId] = useState("");
   const [vendorName, setVendorName] = useState("");
@@ -51,6 +64,9 @@ export default function PurchaseBillsPanel({ mode, theme, initialOrderId }: Purc
   const [invoiceDate, setInvoiceDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [dueDate, setDueDate] = useState("");
   const [purchaseCategory, setPurchaseCategory] = useState("Project Material Purchase");
+  const [classification, setClassification] = useState("Direct Project");
+  const [tdsAmount, setTdsAmount] = useState("0");
+  const [isReverseCharge, setIsReverseCharge] = useState(false);
   const [itemDesc, setItemDesc] = useState("");
   const [subtotal, setSubtotal] = useState("");
   const [cgst, setCgst] = useState("0");
@@ -60,6 +76,12 @@ export default function PurchaseBillsPanel({ mode, theme, initialOrderId }: Purc
   const [attachmentName, setAttachmentName] = useState("");
   const [uploadingFile, setUploadingFile] = useState(false);
   const [submittingBill, setSubmittingBill] = useState(false);
+  const [reversingPayId, setReversingPayId] = useState<string | null>(null);
+  const [reverseReason, setReverseReason] = useState("");
+  const [noteBill, setNoteBill] = useState<any | null>(null);
+  const [noteAmount, setNoteAmount] = useState("");
+  const [noteTax, setNoteTax] = useState("0");
+  const [noteReason, setNoteReason] = useState("");
 
   // Pay Bill Modal
   const [payingBill, setPayingBill] = useState<any | null>(null);
@@ -91,7 +113,7 @@ export default function PurchaseBillsPanel({ mode, theme, initialOrderId }: Purc
       }
       if (aRes.ok) {
         const aj = await aRes.json();
-        setAccounts(Array.isArray(aj.items) ? aj.items : []);
+        setAccounts(Array.isArray(aj.accounts) ? aj.accounts : []);
       }
     } finally {
       setLoading(false);
@@ -161,6 +183,9 @@ export default function PurchaseBillsPanel({ mode, theme, initialOrderId }: Purc
           invoice_date: invoiceDate,
           due_date: dueDate || undefined,
           purchase_category: purchaseCategory,
+          classification,
+          tds_amount: Number(tdsAmount || 0),
+          is_reverse_charge: isReverseCharge,
           items: itemDesc ? [{ description: itemDesc, amount: subNum }] : [],
           subtotal: subNum,
           cgst_amount: c,
@@ -221,19 +246,97 @@ export default function PurchaseBillsPanel({ mode, theme, initialOrderId }: Purc
   };
 
   const handleReversePayment = async (payId: string) => {
-    const reason = window.prompt("Reason for reversing this supplier payment:");
-    if (!reason) return;
+    if (!reverseReason.trim()) {
+      notify.error("Enter a reason for payment reversal.");
+      return;
+    }
     const res = await fetch("/api/procurement/payments", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...getTabHeaders() },
-      body: JSON.stringify({ action: "reverse", payment_id: payId, reason }),
+      body: JSON.stringify({ action: "reverse", payment_id: payId, reason: reverseReason.trim() }),
     });
     if (res.ok) {
       notify.success("Supplier payment reversed cleanly.");
+      setReversingPayId(null);
+      setReverseReason("");
       await loadData();
     } else {
       const j = await res.json().catch(() => ({}));
       notify.error(j.error || "Reversal failed.");
+    }
+  };
+
+  const handleExtractBill = async () => {
+    if (!scanText.trim()) return;
+    const res = await fetch("/api/procurement/bills", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...getTabHeaders() },
+      body: JSON.stringify({ action: "extract_bill", rawText: scanText }),
+    });
+    const j = await res.json().catch(() => ({}));
+    if (res.ok && j.extracted) {
+      if (j.extracted.vendor_gstin) setVendorGstin(j.extracted.vendor_gstin);
+      if (j.extracted.invoice_no) setInvoiceNo(j.extracted.invoice_no);
+      if (j.extracted.invoice_date) setInvoiceDate(j.extracted.invoice_date);
+      if (j.extracted.subtotal !== null) setSubtotal(String(j.extracted.subtotal));
+      if (j.extracted.cgst_amount !== null) setCgst(String(j.extracted.cgst_amount));
+      if (j.extracted.sgst_amount !== null) setSgst(String(j.extracted.sgst_amount));
+      if (j.extracted.igst_amount !== null) setIgst(String(j.extracted.igst_amount));
+      notify.success(`Extracted fields (${Math.round((j.confidence || 0) * 100)}% match). Review before saving.`);
+      setShowScanDrawer(false);
+    } else {
+      notify.error(j.error || "Could not extract fields from text.");
+    }
+  };
+
+  const handleVerifyItc = async (bill: any) => {
+    const res = await fetch("/api/procurement/bills", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...getTabHeaders() },
+      body: JSON.stringify({
+        action: "update_itc",
+        id: bill.id,
+        itc_status: "Verified Eligible",
+        itc_eligible_amount: Number(bill.tax_amount || 0),
+        itc_claimed_amount: Number(bill.tax_amount || 0),
+      }),
+    });
+    if (res.ok) {
+      notify.success(`ITC verified for bill ${bill.invoice_no}.`);
+      await loadData();
+    } else {
+      const j = await res.json().catch(() => ({}));
+      notify.error(j.error || "Failed to update ITC.");
+    }
+  };
+
+  const handleIssueDebitNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!noteBill) return;
+    const res = await fetch("/api/procurement/bills", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...getTabHeaders() },
+      body: JSON.stringify({
+        action: "create_note",
+        note_type: "Debit Note",
+        supplier_invoice_id: noteBill.id,
+        vendor_id: noteBill.vendor_id,
+        vendor_name: noteBill.vendor_name,
+        taxable_value: Number(noteAmount || 0),
+        igst_amount: Number(noteTax || 0),
+        reason: noteReason || "Supplier Debit Note / Return",
+      }),
+    });
+    const j = await res.json().catch(() => ({}));
+    if (res.ok) {
+      notify.success(`Supplier Debit Note ${j.return_number} issued.`);
+      setNoteBill(null);
+      setNoteAmount("");
+      setNoteTax("0");
+      setNoteReason("");
+      await loadData();
+    } else {
+      notify.error(j.error || "Failed to create Debit Note.");
     }
   };
 
@@ -257,7 +360,7 @@ export default function PurchaseBillsPanel({ mode, theme, initialOrderId }: Purc
           <button type="button" onClick={() => void loadData()} className={AVEN_SURFACES.neutralBtn}>
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
           </button>
-          {mode === "bills" && (
+          {mode === "bills" && canCreate && (
             <button type="button" data-testid="new-purchase-bill-btn" onClick={() => setShowBillForm((v) => !v)} className={AVEN_SURFACES.primaryBtn}>
               <Plus className="w-3.5 h-3.5" /> Record Purchase Bill
             </button>
@@ -354,11 +457,19 @@ export default function PurchaseBillsPanel({ mode, theme, initialOrderId }: Purc
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-current/10">
-            <label className={`${AVEN_SURFACES.neutralBtn} cursor-pointer`}>
-              {uploadingFile ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Camera className="w-3.5 h-3.5" />}
-              <span>{attachmentName || "Attach Bill PDF / Photo"}</span>
-              <input type="file" accept="application/pdf,image/*" capture="environment" className="hidden" onChange={(e) => void handleFileAttach(e.target.files?.[0] || null)} />
-            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className={`${AVEN_SURFACES.neutralBtn} cursor-pointer`}>
+                {uploadingFile ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Camera className="w-3.5 h-3.5" />}
+                <span>{attachmentName || "Attach Bill PDF / Photo"}</span>
+                <input type="file" accept="application/pdf,image/*" capture="environment" className="hidden" onChange={(e) => void handleFileAttach(e.target.files?.[0] || null)} />
+              </label>
+              <button type="button" onClick={() => setShowScanDrawer((v) => !v)} className={AVEN_SURFACES.neutralBtn}>
+                <FileText className="w-3.5 h-3.5" /> Extract Text Fields
+              </button>
+              <button type="button" onClick={() => setShowAdvancedBill((v) => !v)} className={AVEN_SURFACES.neutralBtn}>
+                {showAdvancedBill ? "Hide Tax/TDS" : "Tax / Classification / TDS"}
+              </button>
+            </div>
             <div className="flex gap-2">
               <button type="button" onClick={() => setShowBillForm(false)} className={AVEN_SURFACES.neutralBtn}>Cancel</button>
               <button type="submit" disabled={submittingBill} className={AVEN_SURFACES.primaryBtn}>
@@ -366,6 +477,33 @@ export default function PurchaseBillsPanel({ mode, theme, initialOrderId }: Purc
               </button>
             </div>
           </div>
+          {showAdvancedBill && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-current/10">
+              <div>
+                <label className={`block text-[11px] mb-1 ${mutedCls}`}>Accounting Classification</label>
+                <select value={classification} onChange={(e) => setClassification(e.target.value)} className={AVEN_SURFACES.select}>
+                  <option value="Direct Project">Direct Project Material</option>
+                  <option value="Inventory">Store Inventory</option>
+                  <option value="Expense">Operating Expense</option>
+                  <option value="Fixed Asset">Fixed Asset / Machinery</option>
+                </select>
+              </div>
+              <div>
+                <label className={`block text-[11px] mb-1 ${mutedCls}`}>TDS Deducted (₹ Optional)</label>
+                <input type="number" step="0.01" min="0" value={tdsAmount} onChange={(e) => setTdsAmount(e.target.value)} className={AVEN_SURFACES.input} />
+              </div>
+              <label className="flex items-center gap-2 pt-5 cursor-pointer">
+                <input type="checkbox" checked={isReverseCharge} onChange={(e) => setIsReverseCharge(e.target.checked)} />
+                <span>Reverse Charge Applicable (RCM)</span>
+              </label>
+            </div>
+          )}
+          {showScanDrawer && (
+            <div className="space-y-2 pt-2 border-t border-current/10">
+              <textarea rows={3} value={scanText} onChange={(e) => setScanText(e.target.value)} placeholder="Paste supplier invoice text snippet to extract GSTIN, Invoice No, Date, Taxable, CGST/SGST/IGST..." className={`${AVEN_SURFACES.input} h-auto py-2 w-full`} />
+              <button type="button" onClick={() => void handleExtractBill()} className={AVEN_SURFACES.primaryBtn}>Extract & Review Fields</button>
+            </div>
+          )}
         </form>
       )}
 
@@ -399,7 +537,17 @@ export default function PurchaseBillsPanel({ mode, theme, initialOrderId }: Purc
                       <div className="font-semibold">{formatINR(b.total_amount || 0)}</div>
                       <div className={`text-[10.5px] ${mutedCls}`}>Payable: {formatINR(outstanding)}</div>
                     </div>
-                    {outstanding > 1 && (
+                    {canVerifyItc && Number(b.tax_amount || 0) > 0 && b.itc_status === "Recorded" && (
+                      <button type="button" onClick={() => void handleVerifyItc(b)} className={AVEN_SURFACES.neutralBtn}>
+                        <CheckCircle2 className="w-3.5 h-3.5" /> Verify ITC
+                      </button>
+                    )}
+                    {canCreate && (
+                      <button type="button" onClick={() => { setNoteBill(b); setNoteAmount(String(b.subtotal || "")); }} className={AVEN_SURFACES.neutralBtn}>
+                        Debit Note
+                      </button>
+                    )}
+                    {canPay && outstanding > 1 && (
                       <button
                         type="button"
                         onClick={() => {
@@ -432,14 +580,42 @@ export default function PurchaseBillsPanel({ mode, theme, initialOrderId }: Purc
               <div className="flex items-center gap-2.5">
                 <span className="font-semibold tabular-nums">{formatINR(p.amount || 0)}</span>
                 <span className="px-2 py-0.5 rounded border border-current/20 text-[10.5px]">{p.status}</span>
-                {p.status === "Posted" && (
-                  <button type="button" onClick={() => void handleReversePayment(p.id)} className={AVEN_SURFACES.neutralBtn} title="Reverse supplier payment">
+                {canPay && p.status === "Posted" && Number(p.amount) > 0 && !p.reversal_of_id && p.payment_type !== "Reversal" && (
+                  <button type="button" onClick={() => { setReversingPayId(p.id); setReverseReason(""); }} className={AVEN_SURFACES.neutralBtn} title="Reverse supplier payment">
                     <RotateCcw className="w-3 h-3" />
                   </button>
                 )}
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {reversingPayId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="Reverse Supplier Payment">
+          <div className={`w-full max-w-sm rounded-2xl border p-4 space-y-3 shadow-2xl ${isDark ? "bg-[#121216] border-white/15 text-white" : "bg-white border-black/15 text-[#080808]"}`}>
+            <h4 className="text-[14px] font-semibold">Reverse Supplier Payment</h4>
+            <input type="text" placeholder="Audit reason for reversal *" value={reverseReason} onChange={(e) => setReverseReason(e.target.value)} className={AVEN_SURFACES.input} />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setReversingPayId(null)} className={AVEN_SURFACES.neutralBtn}>Cancel</button>
+              <button type="button" onClick={() => void handleReversePayment(reversingPayId)} className={AVEN_SURFACES.primaryBtn}>Confirm Reversal</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {noteBill && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="Issue Supplier Debit Note">
+          <form onSubmit={handleIssueDebitNote} className={`w-full max-w-sm rounded-2xl border p-4 space-y-3 shadow-2xl ${isDark ? "bg-[#121216] border-white/15 text-white" : "bg-white border-black/15 text-[#080808]"}`}>
+            <h4 className="text-[14px] font-semibold">Debit Note for Bill {noteBill.invoice_no}</h4>
+            <input required type="number" step="0.01" min="1" placeholder="Taxable Return / Adjustment (₹) *" value={noteAmount} onChange={(e) => setNoteAmount(e.target.value)} className={AVEN_SURFACES.input} />
+            <input type="number" step="0.01" min="0" placeholder="GST Reversal (₹)" value={noteTax} onChange={(e) => setNoteTax(e.target.value)} className={AVEN_SURFACES.input} />
+            <input required type="text" placeholder="Reason *" value={noteReason} onChange={(e) => setNoteReason(e.target.value)} className={AVEN_SURFACES.input} />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setNoteBill(null)} className={AVEN_SURFACES.neutralBtn}>Cancel</button>
+              <button type="submit" className={AVEN_SURFACES.primaryBtn}>Issue Debit Note</button>
+            </div>
+          </form>
         </div>
       )}
 

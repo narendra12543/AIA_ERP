@@ -282,6 +282,7 @@ export default function QuotationSystem({
   );
   const [companyInfo, setCompanyInfo] = useState<CompanyInfo>(company);
   const [companySaveStatus, setCompanySaveStatus] = useState("");
+  const [companySaveError, setCompanySaveError] = useState("");
 
   useEffect(() => {
     if (company) {
@@ -292,21 +293,43 @@ export default function QuotationSystem({
   function updateCompanyField<K extends keyof CompanyInfo>(key: K, val: CompanyInfo[K]) {
     const updated = { ...companyInfo, [key]: val };
     setCompanyInfo(updated);
-    onUpdateCompany?.(updated);
+    setCompanySaveStatus("");
+    setCompanySaveError("");
   }
 
   async function handleSaveCompany() {
+    setCompanySaveStatus("");
+    setCompanySaveError("");
     try {
-      await fetch("/api/company", {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      try {
+        const raw = sessionStorage.getItem("aven_tab_session");
+        if (raw) {
+          const tok = JSON.parse(raw)?.token;
+          if (tok) headers["x-tab-session"] = tok;
+        }
+      } catch {}
+
+      const res = await fetch("/api/company", {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify(companyInfo),
       });
-      onUpdateCompany?.(companyInfo);
+      const json = await res.json().catch(() => null);
+      if (!res.ok || json?.success === false || !json?.profile) {
+        const errMsg = String(json?.error || `Save failed (HTTP ${res.status})`);
+        setCompanySaveError(errMsg);
+        return;
+      }
+
+      const savedProfile = json.profile as CompanyInfo;
+      setCompanyInfo(savedProfile);
+      await onUpdateCompany?.(savedProfile);
       setCompanySaveStatus("Saved to database");
       setTimeout(() => setCompanySaveStatus(""), 4000);
-    } catch (e) {
+    } catch (e: any) {
       console.warn("Failed to persist company", e);
+      setCompanySaveError(e?.message || "Network error while saving company profile");
     }
   }
 
@@ -2215,6 +2238,11 @@ export default function QuotationSystem({
                   </h3>
                 </div>
                 <div className="flex items-center gap-2">
+                  {companySaveError && (
+                    <span className="text-[10px] text-rose-500 font-semibold">
+                      {companySaveError}
+                    </span>
+                  )}
                   {companySaveStatus && (
                     <span className="text-[10px] text-emerald-400 font-semibold flex items-center gap-1">
                       <CheckCircle2 className="w-3 h-3" />

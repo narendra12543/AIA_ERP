@@ -56,22 +56,10 @@ export default function DeliveryChallanDocument({
           letterSpacing: "1px",
           color: "#000000",
           textTransform: "uppercase",
-          marginBottom: "2px",
-        }}
-      >
-        DELIVERY CHALLAN
-      </div>
-      <div
-        style={{
-          textAlign: "center",
-          fontWeight: 700,
-          fontSize: "8.5px",
-          letterSpacing: "0.4px",
-          color: "#333333",
           marginBottom: "6px",
         }}
       >
-        (Issued under Rule 55 of CGST Rules, 2017 - Non-Invoice Material Movement)
+        DELIVERY CHALLAN
       </div>
 
       <div
@@ -89,12 +77,12 @@ export default function DeliveryChallanDocument({
           <div
             style={{
               flex: 1,
-              padding: "6px 10px",
+              padding: "7px 10px",
               borderRight: "1px solid #000000",
               fontSize: "8.5px",
               lineHeight: 1.35,
               display: "flex",
-              gap: "8px",
+              gap: "10px",
               alignItems: "flex-start",
             }}
           >
@@ -102,10 +90,10 @@ export default function DeliveryChallanDocument({
               <img
                 src={consignor.logoUrl}
                 alt={consignor.name}
-                style={{ width: "36px", height: "36px", objectFit: "contain", flexShrink: 0 }}
+                style={{ width: "48px", height: "auto", maxHeight: "48px", objectFit: "contain", display: "block", flexShrink: 0 }}
               />
             ) : null}
-            <div style={{ minWidth: 0 }}>
+            <div style={{ minWidth: 0, flex: 1 }}>
               <span
                 style={{
                   fontSize: "7.5px",
@@ -150,7 +138,7 @@ export default function DeliveryChallanDocument({
             </div>
           </div>
 
-          <div style={{ width: "195px", fontSize: "8.5px", fontWeight: 600 }}>
+          <div style={{ width: "215px", flexShrink: 0, fontSize: "8.5px", fontWeight: 600, display: "flex", flexDirection: "column" }}>
             <div style={{ padding: "5px 8px", borderBottom: "1px solid #000000" }}>
               <span style={{ fontSize: "7.5px", display: "block", color: "#444" }}>
                 CHALLAN NUMBER
@@ -167,7 +155,7 @@ export default function DeliveryChallanDocument({
                 {formattedDate} ({challan.status || "Issued"})
               </strong>
             </div>
-            <div style={{ padding: "5px 8px" }}>
+            <div style={{ padding: "5px 8px", flex: 1 }}>
               <span style={{ fontSize: "7.5px", display: "block", color: "#444" }}>
                 ORDER / INVOICE REF
               </span>
@@ -222,7 +210,7 @@ export default function DeliveryChallanDocument({
               | Place of Supply: {challan.place_of_supply || "-"}
             </div>
           </div>
-          <div style={{ width: "235px", padding: "7px 10px", fontSize: "8.5px", lineHeight: 1.45 }}>
+          <div style={{ width: "215px", flexShrink: 0, padding: "7px 10px", fontSize: "8.5px", lineHeight: 1.45 }}>
             <span
               style={{
                 fontSize: "8px",
@@ -760,29 +748,29 @@ export default function DeliveryChallanDocument({
               </div>
             ) : null}
           </div>
-          <div style={{ width: "250px", fontSize: "8.5px" }}>
-            <table style={{ width: "100%", fontSize: "8.5px", borderCollapse: "collapse" }}>
+          <div style={{ width: "215px", flexShrink: 0, fontSize: "8.5px" }}>
+            <table style={{ width: "100%", height: "100%", fontSize: "8.3px", borderCollapse: "collapse" }}>
               <tbody>
-                <tr style={{ borderBottom: "1px solid #000000" }}>
-                  <td style={{ padding: "4px 8px" }}>Consignment Taxable Value</td>
-                  <td style={{ textAlign: "right", fontFamily: "monospace", padding: "4px 8px" }}>
+                <tr>
+                  <td style={{ padding: "4px 8px", borderBottom: "1px solid #000000" }}>Taxable Value</td>
+                  <td style={{ textAlign: "right", fontFamily: "monospace", padding: "4px 8px", borderBottom: "1px solid #000000" }}>
                     {inr.format(taxableValue)}
                   </td>
                 </tr>
-                <tr style={{ borderBottom: "1px solid #000000" }}>
-                  <td style={{ padding: "4px 8px" }}>GST Reference (Non-Taxable DC)</td>
-                  <td style={{ textAlign: "right", fontFamily: "monospace", padding: "4px 8px" }}>
+                <tr>
+                  <td style={{ padding: "4px 8px", borderBottom: "1px solid #000000" }}>GST Reference (DC)</td>
+                  <td style={{ textAlign: "right", fontFamily: "monospace", padding: "4px 8px", borderBottom: "1px solid #000000" }}>
                     {inr.format(taxRefAmount)}
                   </td>
                 </tr>
                 <tr style={{ fontWeight: "bold" }}>
-                  <td style={{ padding: "4px 8px", fontSize: "9.2px" }}>Total Consignment Value</td>
+                  <td style={{ padding: "4px 8px", fontSize: "9px" }}>Total Value</td>
                   <td
                     style={{
                       textAlign: "right",
                       fontFamily: "monospace",
                       padding: "4px 8px",
-                      fontSize: "9.2px",
+                      fontSize: "9px",
                     }}
                   >
                     {inr.format(totalConsignmentValue)}
@@ -838,7 +826,8 @@ export default function DeliveryChallanDocument({
           </div>
           <div
             style={{
-              width: "195px",
+              width: "215px",
+              flexShrink: 0,
               padding: "6px 10px",
               display: "flex",
               flexDirection: "column",
@@ -850,9 +839,7 @@ export default function DeliveryChallanDocument({
             <div style={{ fontWeight: 900, fontSize: "8.8px" }}>For {consignor.legal_name}</div>
             <div style={{ height: "38px" }}></div>
             <div style={{ fontWeight: "bold", fontSize: "8.2px" }}>
-              {challan.authorized_signatory
-                ? `${challan.authorized_signatory} (Authorized Signatory)`
-                : "Authorized Signatory"}
+              Authorized Signatory
             </div>
           </div>
         </div>
@@ -868,7 +855,7 @@ export default function DeliveryChallanDocument({
           background: "#ffffff",
         }}
       >
-        {consignor.name} - Rule 55 Delivery Challan (System Generated Document)
+        This is a system-generated delivery challan.
       </div>
     </div>
   );

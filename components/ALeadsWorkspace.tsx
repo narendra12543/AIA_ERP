@@ -44,6 +44,8 @@ import {
   isCanonicalAdminSubject,
 } from "../lib/permissions";
 import DataPaginationBar from "./DataPaginationBar";
+import ActionOverflowMenu from "./ActionOverflowMenu";
+import CompactFilterPopover from "./CompactFilterPopover";
 import { ALEADS_STAGES, ALEADS_VERIFICATION_STATUSES } from "../lib/aleads/types";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { WhatsAppIcon } from "./ui/whatsapp-icon";
@@ -228,8 +230,13 @@ export default function ALeadsWorkspace({
     setLoadingOverview(false);
   }, [brandView]);
 
+  const dirAbortRef = useRef<AbortController | null>(null);
+
   const loadDirectory = useCallback(
     async (pageOverride?: number, limitOverride?: number) => {
+      dirAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      dirAbortRef.current = ctrl;
       const targetPage = Math.max(1, pageOverride ?? dirPageRef.current);
       const targetLimit = limitOverride ?? dirLimitRef.current;
       setDirLoading(true);
@@ -243,8 +250,10 @@ export default function ALeadsWorkspace({
         });
         const res = await fetch(`/api/aleads/leads?${qs.toString()}`, {
           cache: "no-store",
+          signal: ctrl.signal,
           headers: getTabAuthHeaders(),
         });
+        if (ctrl.signal.aborted) return;
         if (res.ok) {
           const j = await res.json();
           const nextPage = Number(j.page || targetPage);
@@ -254,8 +263,11 @@ export default function ALeadsWorkspace({
           setDirPage(nextPage);
           setDirTotalPages(Number(j.totalPages || 1));
         }
-      } catch {}
-      setDirLoading(false);
+      } catch (e: any) {
+        if (e?.name === "AbortError") return;
+      } finally {
+        if (!ctrl.signal.aborted) setDirLoading(false);
+      }
     },
     [brandView, filters]
   );
@@ -326,7 +338,10 @@ export default function ALeadsWorkspace({
       const nextFilterKey = JSON.stringify({ brandView, filters, dirLimit });
       const filtersChanged = dirFilterKeyRef.current !== "" && dirFilterKeyRef.current !== nextFilterKey;
       dirFilterKeyRef.current = nextFilterKey;
-      void loadDirectory(filtersChanged ? 1 : dirPageRef.current, dirLimit);
+      const t = setTimeout(() => {
+        void loadDirectory(filtersChanged ? 1 : dirPageRef.current, dirLimit);
+      }, filtersChanged ? 220 : 0);
+      return () => clearTimeout(t);
     }
     else if (tab === "campaigns" || tab === "followups") void loadCampaigns();
     else if (tab === "opportunities") void loadOpportunities();
@@ -1141,151 +1156,141 @@ export default function ALeadsWorkspace({
       {/* TAB 3: BUSINESS DIRECTORY */}
       {tab === "directory" && (
         <div className="space-y-3">
-          {/* Compact Filters Bar */}
-          <div className={`${AVEN_SURFACES.card} ${AVEN_LAYOUT.cardPadding} space-y-2.5`}>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2">
-              <input
-                type="text"
-                placeholder="Search company, area, industry..."
-                value={filters.q}
-                onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value }))}
-                className={AVEN_SURFACES.input}
-              />
-              <input
-                type="text"
-                placeholder="Location / MIDC / PIN"
-                value={filters.location}
-                onChange={(e) => setFilters((f) => ({ ...f, location: e.target.value }))}
-                className={AVEN_SURFACES.input}
-              />
-              <select
-                value={filters.phoneAvailable}
-                onChange={(e) => setFilters((f) => ({ ...f, phoneAvailable: e.target.value }))}
-                className={AVEN_SURFACES.select}
-              >
-                <option value="ALL">Phone: All</option>
-                <option value="YES">Has Phone</option>
-                <option value="NO">Missing Phone</option>
-              </select>
-              <select
-                value={filters.emailAvailable}
-                onChange={(e) => setFilters((f) => ({ ...f, emailAvailable: e.target.value }))}
-                className={AVEN_SURFACES.select}
-              >
-                <option value="ALL">Email: All</option>
-                <option value="YES">Has Email</option>
-                <option value="NO">Missing Email</option>
-              </select>
-              <select
-                value={filters.leadStage}
-                onChange={(e) => setFilters((f) => ({ ...f, leadStage: e.target.value }))}
-                className={AVEN_SURFACES.select}
-              >
-                <option value="ALL">Stage: All</option>
-                {ALEADS_STAGES.map((st) => <option key={st} value={st}>{st}</option>)}
-              </select>
-              <div className="flex gap-1.5">
-                <select
-                  value={filters.source}
-                  onChange={(e) => setFilters((f) => ({ ...f, source: e.target.value }))}
-                  className={AVEN_SURFACES.select}
-                >
-                  <option value="ALL">Source: All</option>
-                  <option value="osm_overpass">OpenStreetMap</option>
-                  <option value="google_places">Google Places</option>
-                  <option value="erp_directory">ERP Clients</option>
-                  <option value="authorized_import">Authorized Import</option>
-                </select>
-                <button type="button" onClick={() => void loadDirectory(1)} className={AVEN_SURFACES.primaryBtn}>
-                  Apply
-                </button>
-              </div>
-            </div>
-
-            {/* Bulk Selection & Actions Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = new Set(selectedLeadIds);
-                    dirItems.forEach((i) => next.add(i.id));
-                    setSelectedLeadIds(next);
-                  }}
-                  className={AVEN_SURFACES.neutralBtn}
-                >
-                  Select Page ({dirItems.length})
-                </button>
-                <button type="button" onClick={() => void handleSelectAllMatching()} className={AVEN_SURFACES.neutralBtn}>
-                  Select All Matching ({dirTotal})
-                </button>
-                {selectedLeadIds.size > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedLeadIds(new Set());
-                      setSelectedStats(null);
-                    }}
-                    className={AVEN_SURFACES.neutralBtn}
-                  >
-                    Clear ({selectedLeadIds.size})
-                  </button>
-                )}
-                {selectedLeadIds.size > 0 && (
-                  <span className="text-[11px] font-medium">
-                    {selectedLeadIds.size} selected{selectedStats ? ` (${selectedStats.phone} WA-eligible · ${selectedStats.email} Email-eligible)` : ""}
-                  </span>
-                )}
+          {/* Compact Search, Filters Popover & Three-Dots Overflow */}
+          <div className={`${AVEN_SURFACES.card} ${AVEN_LAYOUT.cardPadding} space-y-2`}>
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+              <div className="relative flex-1 min-w-[180px]">
+                <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 opacity-50" />
+                <input
+                  type="text"
+                  data-testid="aleads-directory-search"
+                  placeholder="Search company, area, industry..."
+                  value={filters.q}
+                  onChange={(e) => setFilters((f) => ({ ...f, q: e.target.value }))}
+                  className={AVEN_SURFACES.input + " pl-8 h-8"}
+                />
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5">
-                {canAssign && selectedLeadIds.size > 0 && (
-                  <div className="flex items-center gap-1">
+              <CompactFilterPopover
+                title="Directory Filters"
+                isDark={theme === "dark"}
+                testIdPrefix="aleads-dir-filter"
+                activeCount={
+                  (filters.location ? 1 : 0) +
+                  (filters.phoneAvailable !== "ALL" ? 1 : 0) +
+                  (filters.emailAvailable !== "ALL" ? 1 : 0) +
+                  (filters.leadStage !== "ALL" ? 1 : 0) +
+                  (filters.source !== "ALL" ? 1 : 0)
+                }
+                onApply={() => void loadDirectory(1)}
+                onClear={() =>
+                  setFilters({
+                    q: "",
+                    location: "",
+                    industry: "",
+                    phoneAvailable: "ALL",
+                    emailAvailable: "ALL",
+                    verificationStatus: "ALL",
+                    leadStage: "ALL",
+                    assignedTo: "ALL",
+                    followupStatus: "ALL",
+                    source: "ALL",
+                  })
+                }
+              >
+                <label className="block space-y-1">
+                  <span className="text-[11px] font-medium opacity-75">Location / MIDC / PIN</span>
+                  <input
+                    type="text"
+                    placeholder="e.g. Chakan MIDC, Pune"
+                    value={filters.location}
+                    onChange={(e) => setFilters((f) => ({ ...f, location: e.target.value }))}
+                    className={AVEN_SURFACES.input}
+                  />
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-medium opacity-75">Phone</span>
                     <select
-                      value={bulkAssignUserId}
-                      onChange={(e) => setBulkAssignUserId(e.target.value)}
-                      className="h-[32px] rounded-[8px] border border-black/15 dark:border-white/15 bg-white/80 dark:bg-black/40 px-2 text-xs"
+                      value={filters.phoneAvailable}
+                      onChange={(e) => setFilters((f) => ({ ...f, phoneAvailable: e.target.value }))}
+                      className={AVEN_SURFACES.select}
                     >
-                      <option value="">Assign Employee...</option>
-                      {assignees.map((u) => <option key={u.id} value={u.id}>{u.name} ({u.role})</option>)}
+                      <option value="ALL">All</option>
+                      <option value="YES">Has Phone</option>
+                      <option value="NO">Missing Phone</option>
                     </select>
-                    <button
-                      type="button"
-                      disabled={!bulkAssignUserId}
-                      onClick={async () => {
-                        const r = await fetch("/api/aleads/leads", {
-                          method: "POST",
-                          headers: getTabAuthHeaders({ "Content-Type": "application/json" }),
-                          body: JSON.stringify({ action: "bulk_assign", leadIds: Array.from(selectedLeadIds), assignedToUserId: bulkAssignUserId }),
-                        });
-                        if (r.ok) {
-                          notify.success("Leads assigned & notification sent.");
-                          void loadDirectory();
-                        }
-                      }}
-                      className={AVEN_SURFACES.neutralBtn}
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-medium opacity-75">Email</span>
+                    <select
+                      value={filters.emailAvailable}
+                      onChange={(e) => setFilters((f) => ({ ...f, emailAvailable: e.target.value }))}
+                      className={AVEN_SURFACES.select}
                     >
-                      Assign
-                    </button>
-                  </div>
-                )}
+                      <option value="ALL">All</option>
+                      <option value="YES">Has Email</option>
+                      <option value="NO">Missing Email</option>
+                    </select>
+                  </label>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-medium opacity-75">Lead Stage</span>
+                    <select
+                      value={filters.leadStage}
+                      onChange={(e) => setFilters((f) => ({ ...f, leadStage: e.target.value }))}
+                      className={AVEN_SURFACES.select}
+                    >
+                      <option value="ALL">All</option>
+                      {ALEADS_STAGES.map((st) => <option key={st} value={st}>{st}</option>)}
+                    </select>
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-medium opacity-75">Source</span>
+                    <select
+                      value={filters.source}
+                      onChange={(e) => setFilters((f) => ({ ...f, source: e.target.value }))}
+                      className={AVEN_SURFACES.select}
+                    >
+                      <option value="ALL">All</option>
+                      <option value="osm_overpass">OpenStreetMap</option>
+                      <option value="google_places">Google Places</option>
+                      <option value="erp_directory">ERP Clients</option>
+                      <option value="authorized_import">Authorized Import</option>
+                    </select>
+                  </label>
+                </div>
+              </CompactFilterPopover>
 
-                {canPrepareCamp && selectedLeadIds.size > 0 && (
-                  <>
-                    <button type="button" onClick={() => void openCampaignPrepFromSelection("whatsapp")} className={AVEN_SURFACES.neutralBtn}>
-                      <WhatsAppIcon className="w-3.5 h-3.5" /> Prepare WhatsApp
-                    </button>
-                    <button type="button" onClick={() => void openCampaignPrepFromSelection("email")} className={AVEN_SURFACES.neutralBtn}>
-                      <Mail className="w-3.5 h-3.5" /> Prepare Email
-                    </button>
-                  </>
-                )}
-
-                {canVerify && selectedLeadIds.size > 0 && (
-                  <button
-                    type="button"
-                    data-testid="aleads-batch-enrich-btn"
-                    onClick={async () => {
+              <ActionOverflowMenu
+                testId="aleads-directory-overflow"
+                isDark={theme === "dark"}
+                label="aLeads actions"
+                items={[
+                  {
+                    id: "export-aven",
+                    label: selectedLeadIds.size > 0 ? "Export Selected AVEN (.xlsx)" : "Export AVEN (.xlsx)",
+                    icon: FileSpreadsheet,
+                    hidden: !canExport || !authorizedBrands.includes("AVEN"),
+                    testId: "aleads-export-aven-xlsx",
+                    onClick: () => handleExportWorkbook("AVEN", "xlsx", selectedLeadIds.size > 0),
+                  },
+                  {
+                    id: "export-evora",
+                    label: selectedLeadIds.size > 0 ? "Export Selected EVORA (.xlsx)" : "Export EVORA (.xlsx)",
+                    icon: FileSpreadsheet,
+                    hidden: !canExport || !authorizedBrands.includes("EVORA"),
+                    testId: "aleads-export-evora-xlsx",
+                    onClick: () => handleExportWorkbook("EVORA", "xlsx", selectedLeadIds.size > 0),
+                  },
+                  {
+                    id: "enrich-selected",
+                    label: "Enrich Websites (Selected)",
+                    icon: Globe,
+                    hidden: !canVerify || selectedLeadIds.size === 0,
+                    testId: "aleads-batch-enrich-btn",
+                    onClick: async () => {
                       const r = await fetch("/api/aleads/leads", {
                         method: "POST",
                         headers: getTabAuthHeaders({ "Content-Type": "application/json" }),
@@ -1298,35 +1303,122 @@ export default function ALeadsWorkspace({
                       } else {
                         notify.error(j.error || "Could not run website enrichment.");
                       }
-                    }}
-                    className={AVEN_SURFACES.neutralBtn}
-                  >
-                    <Globe className="w-3.5 h-3.5" /> Enrich Websites
-                  </button>
-                )}
-
-                {canExport && authorizedBrands.includes("AVEN") && (
-                  <button
-                    type="button"
-                    data-testid="aleads-export-aven-xlsx"
-                    onClick={() => handleExportWorkbook("AVEN", "xlsx", selectedLeadIds.size > 0)}
-                    className={AVEN_SURFACES.neutralBtn}
-                  >
-                    <FileSpreadsheet className="w-3.5 h-3.5" /> AVEN XLSX
-                  </button>
-                )}
-                {canExport && authorizedBrands.includes("EVORA") && (
-                  <button
-                    type="button"
-                    data-testid="aleads-export-evora-xlsx"
-                    onClick={() => handleExportWorkbook("EVORA", "xlsx", selectedLeadIds.size > 0)}
-                    className={AVEN_SURFACES.neutralBtn}
-                  >
-                    <FileSpreadsheet className="w-3.5 h-3.5" /> EVORA XLSX
-                  </button>
-                )}
-              </div>
+                    },
+                  },
+                  {
+                    id: "select-page",
+                    label: `Select Current Page (${dirItems.length})`,
+                    icon: Check,
+                    dividerBefore: true,
+                    onClick: () => {
+                      const next = new Set(selectedLeadIds);
+                      dirItems.forEach((i) => next.add(i.id));
+                      setSelectedLeadIds(next);
+                    },
+                  },
+                  {
+                    id: "select-all",
+                    label: `Select All Matching (${dirTotal})`,
+                    icon: Users,
+                    onClick: () => void handleSelectAllMatching(),
+                  },
+                  {
+                    id: "import",
+                    label: "Import CSV / XLSX",
+                    icon: Upload,
+                    hidden: !canImport,
+                    dividerBefore: true,
+                    onClick: () => {
+                      setTab("discover");
+                      setShowDiscoverAdvanced(true);
+                      setImportOpen(true);
+                    },
+                  },
+                  {
+                    id: "history",
+                    label: "Search History",
+                    icon: History,
+                    onClick: () => setTab("history"),
+                  },
+                  {
+                    id: "refresh",
+                    label: "Refresh Directory",
+                    icon: RefreshCw,
+                    onClick: () => void loadDirectory(dirPageRef.current),
+                  },
+                  {
+                    id: "settings",
+                    label: "aLeads Settings",
+                    icon: Settings,
+                    onClick: () => setTab("settings"),
+                  },
+                ]}
+              />
             </div>
+
+            {selectedLeadIds.size > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-current/10 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11.5px] font-medium">
+                    {selectedLeadIds.size} selected{selectedStats ? ` (${selectedStats.phone} WA-eligible · ${selectedStats.email} Email-eligible)` : ""}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedLeadIds(new Set());
+                      setSelectedStats(null);
+                    }}
+                    className={AVEN_SURFACES.neutralBtn + " h-7 px-2 text-[11px]"}
+                  >
+                    Clear
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {canAssign && (
+                    <div className="flex items-center gap-1">
+                      <select
+                        value={bulkAssignUserId}
+                        onChange={(e) => setBulkAssignUserId(e.target.value)}
+                        className="h-[30px] rounded-[8px] border border-black/15 dark:border-white/15 bg-white/80 dark:bg-black/40 px-2 text-xs"
+                      >
+                        <option value="">Assign Employee...</option>
+                        {assignees.map((u) => <option key={u.id} value={u.id}>{u.name} ({u.role})</option>)}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!bulkAssignUserId}
+                        onClick={async () => {
+                          const r = await fetch("/api/aleads/leads", {
+                            method: "POST",
+                            headers: getTabAuthHeaders({ "Content-Type": "application/json" }),
+                            body: JSON.stringify({ action: "bulk_assign", leadIds: Array.from(selectedLeadIds), assignedToUserId: bulkAssignUserId }),
+                          });
+                          if (r.ok) {
+                            notify.success("Leads assigned & notification sent.");
+                            void loadDirectory(dirPageRef.current);
+                          }
+                        }}
+                        className={AVEN_SURFACES.neutralBtn + " h-[30px]"}
+                      >
+                        Assign
+                      </button>
+                    </div>
+                  )}
+
+                  {canPrepareCamp && (
+                    <>
+                      <button type="button" onClick={() => void openCampaignPrepFromSelection("whatsapp")} className={AVEN_SURFACES.neutralBtn + " h-[30px]"}>
+                        <WhatsAppIcon className="w-3.5 h-3.5" /> Prepare WhatsApp
+                      </button>
+                      <button type="button" onClick={() => void openCampaignPrepFromSelection("email")} className={AVEN_SURFACES.neutralBtn + " h-[30px]"}>
+                        <Mail className="w-3.5 h-3.5" /> Prepare Email
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Desktop Table (>= 1024px) */}

@@ -8,6 +8,7 @@ import { isZohoMockEnabled, zohoFetch } from "@/lib/zoho-mail";
 import { getAuthorizedMailboxes } from "@/lib/mail-auth";
 import { toIsoDateStr } from "@/lib/payment-reminders";
 import { getCurrentBusinessDate } from "@/lib/financial-year";
+import { effectiveCustomerPaymentSql } from "@/lib/payment-aggregation";
 
 export const dynamic = "force-dynamic";
 
@@ -54,8 +55,8 @@ export async function GET(req: NextRequest) {
          JOIN finance_orders fo ON fo.id = pf.order_id
          LEFT JOIN clients c ON LOWER(TRIM(c.name)) = LOWER(TRIM(pf.client_name))
          LEFT JOIN (
-           SELECT order_id, COALESCE(SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END), 0) AS paid
-           FROM finance_customer_payments
+           SELECT order_id, COALESCE(SUM(${effectiveCustomerPaymentSql("fcp")}), 0) AS paid
+           FROM finance_customer_payments fcp
            GROUP BY order_id
          ) pay ON pay.order_id = pf.order_id
          ${whereSql}
@@ -138,7 +139,7 @@ export async function POST(req: NextRequest) {
       const todayIso = getCurrentBusinessDate();
       const dueRes = await query(
         `SELECT pf.*, fo.order_no, fo.total_order_value,
-                COALESCE((SELECT SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END) FROM finance_customer_payments fcp WHERE fcp.order_id = pf.order_id), 0) AS paid
+                COALESCE((SELECT SUM(${effectiveCustomerPaymentSql("fcp")}) FROM finance_customer_payments fcp WHERE fcp.order_id = pf.order_id), 0) AS paid
          FROM payment_followups pf
          JOIN finance_orders fo ON fo.id = pf.order_id
          WHERE pf.status <> 'Completed'
@@ -182,7 +183,7 @@ export async function POST(req: NextRequest) {
       const followupId = String(body.followup_id || "").trim();
       const fRes = await query(
         `SELECT pf.*, fo.order_no, fo.total_order_value, c.email AS client_email,
-                COALESCE((SELECT SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END) FROM finance_customer_payments fcp WHERE fcp.order_id = pf.order_id), 0) AS paid
+                COALESCE((SELECT SUM(${effectiveCustomerPaymentSql("fcp")}) FROM finance_customer_payments fcp WHERE fcp.order_id = pf.order_id), 0) AS paid
          FROM payment_followups pf
          JOIN finance_orders fo ON fo.id = pf.order_id
          LEFT JOIN clients c ON LOWER(TRIM(c.name)) = LOWER(TRIM(pf.client_name))

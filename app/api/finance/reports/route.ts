@@ -3,6 +3,7 @@ import { query, initDb } from "@/lib/db";
 import { authenticateRequest } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { getCurrentFY, normalizeFYCode } from "@/lib/financial-year";
+import { effectiveCustomerPaymentSql } from "@/lib/payment-aggregation";
 
 export const dynamic = "force-dynamic";
 
@@ -93,7 +94,7 @@ export async function GET(req: NextRequest) {
           COALESCE(SUM(COALESCE(oi.gross_profit, fo.basic_value)), 0)::numeric(14,2) AS gross_profit,
           MAX(fo.order_date)::text AS last_order_date
          FROM finance_orders fo
-         LEFT JOIN (SELECT order_id, SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END) AS paid FROM finance_customer_payments GROUP BY order_id) p ON p.order_id = fo.id
+         LEFT JOIN (SELECT order_id, SUM(${effectiveCustomerPaymentSql("fcp")}) AS paid FROM finance_customer_payments fcp GROUP BY order_id) p ON p.order_id = fo.id
          LEFT JOIN (SELECT order_id, SUM(total_cost) AS total_cost, SUM(gross_profit) AS gross_profit FROM finance_order_items GROUP BY order_id) oi ON oi.order_id = fo.id
          ${activeOrderWhere}
          GROUP BY fo.client_name
@@ -136,7 +137,7 @@ export async function GET(req: NextRequest) {
           COALESCE(p.paid, 0)::numeric(14,2) AS received_amount,
           GREATEST(0, fo.total_order_value - COALESCE(p.paid, 0))::numeric(14,2) AS outstanding_amount
          FROM finance_orders fo
-         LEFT JOIN (SELECT order_id, SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END) AS paid FROM finance_customer_payments GROUP BY order_id) p ON p.order_id = fo.id
+         LEFT JOIN (SELECT order_id, SUM(${effectiveCustomerPaymentSql("fcp")}) AS paid FROM finance_customer_payments fcp GROUP BY order_id) p ON p.order_id = fo.id
          WHERE fo.order_status <> 'Cancelled' AND GREATEST(0, fo.total_order_value - COALESCE(p.paid, 0)) > 0 ${isAll ? "" : "AND fo.fy_code = $1"}
          ORDER BY outstanding_amount DESC, fo.order_date DESC`,
         fyParams
@@ -320,7 +321,7 @@ export async function GET(req: NextRequest) {
           COALESCE(oi.total_cost, 0)::numeric(14,2) AS direct_cost,
           COALESCE(oi.gross_profit, fo.basic_value)::numeric(14,2) AS gross_profit
          FROM finance_orders fo
-         LEFT JOIN (SELECT order_id, SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END) AS paid FROM finance_customer_payments GROUP BY order_id) p ON p.order_id = fo.id
+         LEFT JOIN (SELECT order_id, SUM(${effectiveCustomerPaymentSql("fcp")}) AS paid FROM finance_customer_payments fcp GROUP BY order_id) p ON p.order_id = fo.id
          LEFT JOIN (SELECT order_id, SUM(total_cost) AS total_cost, SUM(gross_profit) AS gross_profit FROM finance_order_items GROUP BY order_id) oi ON oi.order_id = fo.id
          ${fyOrderWhere}
          ORDER BY fo.order_date DESC, fo.order_no DESC`,
@@ -357,6 +358,28 @@ export async function GET(req: NextRequest) {
         "direct_cost",
         "gross_profit",
       ];
+    }
+
+    const hideCost = Boolean(auth.user.confidentialFields?.hide_manufacturing_cost);
+    const hideProfit = Boolean(auth.user.confidentialFields?.hide_profit_margins);
+    if (hideCost || hideProfit) {
+      const stripKeys = new Set<string>();
+      if (hideCost) stripKeys.add("direct_cost");
+      if (hideProfit) {
+        stripKeys.add("gross_profit");
+        stripKeys.add("margin_pct");
+        stripKeys.add("maintenance_profit");
+      }
+      if (stripKeys.size > 0) {
+        const keepIndices = keys.map((k, i) => (stripKeys.has(k) ? -1 : i)).filter((i) => i >= 0);
+        headers = keepIndices.map((i) => headers[i]);
+        keys = keepIndices.map((i) => keys[i]);
+        rows = rows.map((row) => {
+          const copy = { ...row };
+          stripKeys.forEach((k) => delete copy[k]);
+          return copy;
+        });
+      }
     }
 
     summary = {

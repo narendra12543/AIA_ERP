@@ -33,41 +33,84 @@ export async function GET(req: NextRequest) {
 
   const q = String(req.nextUrl.searchParams.get("q") || "").trim();
   const warehouseId = String(req.nextUrl.searchParams.get("warehouseId") || "").trim();
+  const orderId = String(req.nextUrl.searchParams.get("orderId") || "").trim();
+  const permittedCompanies = await getPermittedCompanyIdsForUser(auth.user);
+
+  const whWhere = ["is_active = true"];
+  const whParams: any[] = [];
+  if (permittedCompanies) {
+    whParams.push(permittedCompanies);
+    whWhere.push(`company_id = ANY($${whParams.length}::text[])`);
+  }
+
+  const itWhere = ["is_active = true"];
+  const itParams: any[] = [];
+  if (permittedCompanies) {
+    itParams.push(permittedCompanies);
+    itWhere.push(`company_id = ANY($${itParams.length}::text[])`);
+  }
+  if (q) {
+    itParams.push(`%${q}%`);
+    itWhere.push(`(sku ILIKE $${itParams.length} OR name ILIKE $${itParams.length} OR category ILIKE $${itParams.length} OR hsn_sac ILIKE $${itParams.length})`);
+  }
+
+  const sbWhere: string[] = [];
+  const sbParams: any[] = [];
+  if (permittedCompanies) {
+    sbParams.push(permittedCompanies);
+    sbWhere.push(`im.company_id = ANY($${sbParams.length}::text[])`);
+  }
+  if (warehouseId) {
+    sbParams.push(warehouseId);
+    sbWhere.push(`sb.warehouse_id = $${sbParams.length}`);
+  }
+
+  const smWhere: string[] = [];
+  const smParams: any[] = [];
+  if (permittedCompanies) {
+    smParams.push(permittedCompanies);
+    smWhere.push(`sm.company_id = ANY($${smParams.length}::text[])`);
+  }
+  if (orderId) {
+    smParams.push(orderId);
+    smWhere.push(`sm.finance_order_id = $${smParams.length}`);
+  }
 
   const [warehousesRes, itemsRes, balancesRes, movementsRes] = await Promise.all([
-    query(`SELECT * FROM warehouses WHERE is_active = true ORDER BY is_default DESC, name ASC`, []).catch(() => null),
+    query(`SELECT * FROM warehouses WHERE ${whWhere.join(" AND ")} ORDER BY is_default DESC, name ASC`, whParams).catch(() => null),
+    query(`SELECT * FROM items_master WHERE ${itWhere.join(" AND ")} ORDER BY name ASC LIMIT 300`, itParams).catch(() => null),
     query(
-      q
-        ? `SELECT * FROM items_master WHERE is_active = true AND (sku ILIKE $1 OR name ILIKE $1 OR category ILIKE $1) ORDER BY name ASC LIMIT 300`
-        : `SELECT * FROM items_master WHERE is_active = true ORDER BY name ASC LIMIT 300`,
-      q ? [`%${q}%`] : []
-    ).catch(() => null),
-    query(
-      `SELECT sb.*, im.sku, im.name AS item_name, im.uom, im.reorder_level, im.min_stock, im.item_type,
+      `SELECT sb.*, im.sku, im.name AS item_name, im.hsn_sac, im.uom, im.reorder_level, im.min_stock, im.item_type,
               w.code AS warehouse_code, w.name AS warehouse_name
        FROM stock_balances sb
        JOIN items_master im ON im.id = sb.item_id
        JOIN warehouses w ON w.id = sb.warehouse_id
-       ${warehouseId ? "WHERE sb.warehouse_id = $1" : ""}
+       ${sbWhere.length ? `WHERE ${sbWhere.join(" AND ")}` : ""}
        ORDER BY im.name ASC`,
-      warehouseId ? [warehouseId] : []
+      sbParams
     ).catch(() => null),
     query(
       `SELECT sm.*, im.sku, im.name AS item_name, im.uom, w.name AS warehouse_name
        FROM stock_movements sm
        JOIN items_master im ON im.id = sm.item_id
        JOIN warehouses w ON w.id = sm.warehouse_id
+       ${smWhere.length ? `WHERE ${smWhere.join(" AND ")}` : ""}
        ORDER BY sm.created_at DESC
-       LIMIT 150`,
-      []
+       LIMIT 200`,
+      smParams
     ).catch(() => null),
   ]);
 
   const items = itemsRes?.rows || [];
   const balances = balancesRes?.rows || [];
   const totalByItem = new Map<string, number>();
+  let totalInventoryValue = 0;
   for (const b of balances) {
-    totalByItem.set(b.item_id, (totalByItem.get(b.item_id) || 0) + Number(b.quantity_on_hand || 0));
+    const onHand = Number(b.quantity_on_hand || 0);
+    totalByItem.set(b.item_id, (totalByItem.get(b.item_id) || 0) + onHand);
+    if (onHand > 0) {
+      totalInventoryValue += onHand * Number(b.avg_unit_cost || 0);
+    }
   }
   const lowStockAlerts = items
     .map((it: any) => ({
@@ -82,6 +125,8 @@ export async function GET(req: NextRequest) {
     balances,
     movements: movementsRes?.rows || [],
     lowStockAlerts,
+    totalInventoryValue: Number(totalInventoryValue.toFixed(2)),
+    valuationMethod: "Weighted Average",
   });
 }
 
@@ -269,12 +314,14 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      const isOut =
+      const isOrderOut =
+        movementType === "Order Issue" ||
         movementType === "Production Issue" ||
         movementType === "Return" ||
         movementType === "Transfer Out" ||
         qty < 0;
-      const signedDelta = isOut ? -Math.abs(qty) : Math.abs(qty);
+      const isOrderReturn = movementType === "Order Return";
+      const signedDelta = isOrderOut && !isOrderReturn ? -Math.abs(qty) : Math.abs(qty);
 
       const balRes = await client.query(
         `SELECT * FROM stock_balances WHERE warehouse_id = $1 AND item_id = $2 FOR UPDATE`,
@@ -282,7 +329,7 @@ export async function POST(req: NextRequest) {
       );
       const curBal = Number(balRes.rows[0]?.quantity_on_hand || 0);
       const curAvgCost = Number(balRes.rows[0]?.avg_unit_cost || unitCost || 0);
-      const nextBal = curBal + signedDelta;
+      const nextBal = Number((curBal + signedDelta).toFixed(3));
 
       if (nextBal < 0 && !allowNegative) {
         await client.query("ROLLBACK");
@@ -292,10 +339,15 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const nextAvgCost =
-        signedDelta > 0 && unitCost > 0
-          ? Number(((curBal * curAvgCost + signedDelta * unitCost) / Math.max(nextBal, 1)).toFixed(2))
-          : curAvgCost;
+      // Weighted Average Costing without corrupting fractional stock < 1
+      let nextAvgCost = curAvgCost;
+      if (signedDelta > 0 && unitCost > 0) {
+        const prevPositiveQty = Math.max(0, curBal);
+        const totalQtyForAvg = prevPositiveQty + signedDelta;
+        nextAvgCost = totalQtyForAvg > 0
+          ? Number(((prevPositiveQty * curAvgCost + signedDelta * unitCost) / totalQtyForAvg).toFixed(2))
+          : Number(unitCost.toFixed(2));
+      }
 
       const balId = balRes.rows[0]?.id || `sb_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
       await client.query(
@@ -309,12 +361,21 @@ export async function POST(req: NextRequest) {
         [balId, warehouseId, itemId, nextBal, nextAvgCost]
       );
 
+      const effectiveMoveCost = unitCost > 0 ? unitCost : curAvgCost || nextAvgCost;
+      const serialNumbers = Array.isArray(body.serialNumbers)
+        ? body.serialNumbers.map((s: any) => String(s || "").trim()).filter(Boolean)
+        : typeof body.serialNumbers === "string"
+        ? body.serialNumbers.split(/[\n,;]+/).map((s: string) => s.trim()).filter(Boolean)
+        : [];
+      const financeOrderId = body.financeOrderId ? String(body.financeOrderId).trim() : null;
+
       const movId = `sm_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
       await client.query(
         `INSERT INTO stock_movements (
            id, workspace_id, company_id, warehouse_id, to_warehouse_id, item_id, movement_type,
-           qty_delta, unit_cost, reference_type, reference_id, reference_no, idempotency_key, notes, created_by
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+           qty_delta, unit_cost, reference_type, reference_id, reference_no, finance_order_id, serial_numbers,
+           valuation_method, idempotency_key, notes, created_by
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,'Weighted Average',$15,$16,$17)`,
         [
           movId,
           DEFAULT_WORKSPACE_ID,
@@ -324,24 +385,33 @@ export async function POST(req: NextRequest) {
           itemId,
           movementType === "Transfer Out" && toWarehouseId ? "Transfer Out" : movementType,
           signedDelta,
-          unitCost || nextAvgCost,
-          String(body.referenceType || "manual"),
-          String(body.referenceId || ""),
+          effectiveMoveCost,
+          String(body.referenceType || (financeOrderId ? "finance_order" : "manual")),
+          String(body.referenceId || financeOrderId || ""),
           String(body.referenceNo || ""),
+          financeOrderId,
+          JSON.stringify(serialNumbers),
           idempotencyKey,
           String(body.notes || ""),
           auth.user.email,
         ]
       );
 
-      // Atomic paired warehouse transfer destination increment
+      // Atomic paired warehouse transfer destination increment using destination weighted average
       if ((movementType === "Transfer" || movementType === "Transfer Out") && toWarehouseId) {
         const destBalRes = await client.query(
           `SELECT * FROM stock_balances WHERE warehouse_id = $1 AND item_id = $2 FOR UPDATE`,
           [toWarehouseId, itemId]
         );
         const dCur = Number(destBalRes.rows[0]?.quantity_on_hand || 0);
-        const dNext = dCur + Math.abs(qty);
+        const dAvg = Number(destBalRes.rows[0]?.avg_unit_cost || 0);
+        const inQty = Math.abs(qty);
+        const dNext = Number((dCur + inQty).toFixed(3));
+        const dPrevPos = Math.max(0, dCur);
+        const dTotalQty = dPrevPos + inQty;
+        const dNextAvg = dTotalQty > 0
+          ? Number(((dPrevPos * dAvg + inQty * effectiveMoveCost) / dTotalQty).toFixed(2))
+          : effectiveMoveCost;
         const dId = destBalRes.rows[0]?.id || `sb_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
         await client.query(
           `INSERT INTO stock_balances (id, warehouse_id, item_id, quantity_on_hand, available_qty, avg_unit_cost, updated_at)
@@ -351,14 +421,14 @@ export async function POST(req: NextRequest) {
              available_qty = $4 - stock_balances.reserved_qty,
              avg_unit_cost = $5,
              updated_at = CURRENT_TIMESTAMP`,
-          [dId, toWarehouseId, itemId, dNext, nextAvgCost]
+          [dId, toWarehouseId, itemId, dNext, dNextAvg]
         );
         const movInId = `sm_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
         await client.query(
           `INSERT INTO stock_movements (
              id, workspace_id, company_id, warehouse_id, to_warehouse_id, item_id, movement_type,
-             qty_delta, unit_cost, reference_type, reference_id, reference_no, notes, created_by
-           ) VALUES ($1,$2,$3,$4,$5,$6,'Transfer In',$7,$8,'transfer',$9,$10,$11,$12)`,
+             qty_delta, unit_cost, reference_type, reference_id, reference_no, valuation_method, notes, created_by
+           ) VALUES ($1,$2,$3,$4,$5,$6,'Transfer In',$7,$8,'transfer',$9,$10,'Weighted Average',$11,$12)`,
           [
             movInId,
             DEFAULT_WORKSPACE_ID,
@@ -366,8 +436,8 @@ export async function POST(req: NextRequest) {
             toWarehouseId,
             warehouseId,
             itemId,
-            Math.abs(qty),
-            nextAvgCost,
+            inQty,
+            effectiveMoveCost,
             movId,
             String(body.referenceNo || movId),
             String(body.notes || ""),

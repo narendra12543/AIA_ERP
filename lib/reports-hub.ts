@@ -1,6 +1,14 @@
 import { query } from "./db";
 import { getFYDateRange, normalizeFYCode, getCurrentFY } from "./financial-year";
 import { hasPermission, isCanonicalAdminSubject } from "./permissions";
+import {
+  buildPaymentContext,
+  effectiveCustomerPaymentSql,
+  effectiveSupplierPaymentSql,
+  isEffectiveCustomerPaymentRow,
+  sumEffectiveCustomerPayments,
+  sumEffectiveSupplierPayments,
+} from "./payment-aggregation";
 
 export type ReportsHubType =
   | "business_insights"
@@ -8,12 +16,17 @@ export type ReportsHubType =
   | "purchase_register"
   | "po_register"
   | "challan_register"
+  | "import_register"
+  | "stock_valuation"
   | "customer_payment_register"
   | "supplier_payment_register"
+  | "bank_cash_book"
   | "outstanding_receivables"
   | "outstanding_payables"
   | "expense_register"
   | "gst_summary"
+  | "day_book"
+  | "trial_balance"
   | "profit_and_loss";
 
 export interface ReportFilterParams {
@@ -33,6 +46,7 @@ export interface ReportFilterParams {
   search?: string;
   page?: number;
   limit?: number;
+  exportAll?: boolean;
 }
 
 export interface ReportColumnDef {
@@ -46,7 +60,7 @@ export function canAccessSpecificReport(user: any, reportType: ReportsHubType): 
   if (!user) return false;
   if (isCanonicalAdminSubject(user)) return true;
 
-  const confidentialTypes: ReportsHubType[] = ["business_insights", "profit_and_loss", "gst_summary"];
+  const confidentialTypes: ReportsHubType[] = ["business_insights", "profit_and_loss", "gst_summary", "trial_balance", "day_book", "bank_cash_book"];
   if (confidentialTypes.includes(reportType)) {
     return (
       hasPermission(user, "reports.confidential") ||
@@ -54,7 +68,7 @@ export function canAccessSpecificReport(user: any, reportType: ReportsHubType): 
       hasPermission(user, "finance.dashboard")
     );
   }
-  if (reportType === "po_register" || reportType === "purchase_register" || reportType === "supplier_payment_register" || reportType === "outstanding_payables") {
+  if (reportType === "po_register" || reportType === "purchase_register" || reportType === "supplier_payment_register" || reportType === "outstanding_payables" || reportType === "import_register" || reportType === "stock_valuation") {
     return (
       hasPermission(user, "reports.view") ||
       hasPermission(user, "finance.reports") ||
@@ -150,6 +164,21 @@ function matchesSearchAndText(val: unknown, needle?: string): boolean {
   return String(val || "").toLowerCase().includes(needle.toLowerCase());
 }
 
+export function formatReadableReconReason(raw?: string | null): string {
+  const txt = String(raw || "").trim();
+  if (!txt) return "Historical billing record requires verification";
+  const parts = txt.split(/;\s*/).map((p) => {
+    const low = p.toLowerCase();
+    if (low.includes("duplicate")) return "Duplicate or placeholder invoice number";
+    if (low.includes("tax_invoice_amount") || low.includes("amount")) return "Invoice amount missing";
+    if (low.includes("tax_invoice_date") || low.includes("invoice_date") || low.includes("date")) return "Invoice date missing";
+    if (low.includes("place_of_supply") || low.includes("state")) return "Customer state / Place of Supply missing";
+    if (low.includes("gstin")) return "Customer GSTIN incomplete";
+    return p;
+  });
+  return Array.from(new Set(parts)).join(" · ");
+}
+
 export async function generateReportsHubPayload(
   user: any,
   rawParams: ReportFilterParams
@@ -165,14 +194,16 @@ export async function generateReportsHubPayload(
   totalPages: number;
   totals: Record<string, number>;
   summaryCards: Array<{ label: string; value: number; isCurrency?: boolean; note?: string }>;
-  monthlyChart?: Array<{ month: string; invoicedSales: number; receipts: number; purchases: number; expenses: number }>;
+  billingSummaryCards?: Array<{ label: string; value: number; isCurrency?: boolean; note?: string }>;
+  monthlyChart?: Array<{ month: string; ordersConfirmed: number; invoicedSales: number; receipts: number; purchases: number; expenses: number }>;
   reconciliationNote?: string;
   pendingReconciliation?: { count: number; totalAmount: number; reasons: string[] };
 }> {
   const reportType = rawParams.reportType;
   const { startDate, endDate, periodLabel } = resolveDateBounds(rawParams);
   const page = Math.max(1, Number(rawParams.page || 1));
-  const limit = Math.min(200, Math.max(1, Number(rawParams.limit || 25)));
+  const maxLimit = rawParams.exportAll ? 10000 : 200;
+  const limit = Math.min(maxLimit, Math.max(1, Number(rawParams.limit || (rawParams.exportAll ? 10000 : 25))));
   const search = (rawParams.search || "").trim().toLowerCase();
   const clientFilter = (rawParams.client || "").trim().toLowerCase();
   const supplierFilter = (rawParams.supplier || "").trim().toLowerCase();
@@ -196,22 +227,25 @@ export async function generateReportsHubPayload(
   const matchesPaymentPeriod = (paymentDate: unknown, rowFy: unknown): boolean => {
     if (inDateRange(paymentDate)) return true;
     const hasDate = Boolean(toIsoDateStr(paymentDate));
+    // Only attribute undated receipts by FY if fy_code was explicitly recorded on that payment
     if (!hasDate && isFullFyOrAll) {
       if (!targetFyNorm) return true;
-      const rFy = rowFy ? normalizeFYCode(String(rowFy)) : "";
-      return rFy === targetFyNorm;
+      const rawRowFy = String(rowFy || "").trim();
+      if (!rawRowFy) return false;
+      return normalizeFYCode(rawRowFy) === targetFyNorm;
     }
     return false;
   };
 
   if (reportType === "business_insights") {
-    const [qRes, ordRes, invRes, pendInvRes, payRes, spRes, directCostRes, expRes] = await Promise.all([
+    const [qRes, ordRes, invRes, pendInvRes, neverIssuedRes, payRes, spRes, directCostRes, expRes] = await Promise.all([
       query(`SELECT date, COALESCE(total, 0) AS total, COALESCE(data->>'status', 'Draft') AS status FROM quotes`, []),
-      query(`SELECT id, order_no, order_date::text AS order_date, total_order_value, order_status FROM finance_orders`, []),
+      query(`SELECT id, order_no, order_date::text AS order_date, basic_value, total_order_value, order_status FROM finance_orders`, []),
       query(`SELECT id, invoice_date::text AS invoice_date, invoice_type, total_amount, taxable_value, status FROM customer_invoices WHERE status = 'Finalized'`, []),
       query(`SELECT id, invoice_no, invoice_date::text AS invoice_date, total_amount, reconciliation_reason FROM customer_invoices WHERE status = 'Pending Reconciliation'`, []),
-      query(`SELECT payment_date::text AS payment_date, fy_code, COALESCE(date_missing_flag, false) AS date_missing_flag, amount, status FROM finance_customer_payments`, []),
-      query(`SELECT finance_order_id, invoice_date::text AS invoice_date, total_amount, paid_amount, payment_status FROM supplier_invoices WHERE COALESCE(status, 'Posted') <> 'Cancelled'`, []),
+      query(`SELECT COUNT(*)::int AS cnt FROM customer_invoices WHERE status = 'Never Issued'`, []).catch(() => ({ rows: [{ cnt: 0 }] })),
+      query(`SELECT id, order_id, payment_date::text AS payment_date, fy_code, COALESCE(date_missing_flag, false) AS date_missing_flag, amount, status, payment_type, reversal_of_id, notes FROM finance_customer_payments`, []),
+      query(`SELECT finance_order_id, invoice_date::text AS invoice_date, subtotal, total_amount, paid_amount, payment_status FROM supplier_invoices WHERE COALESCE(status, 'Posted') <> 'Cancelled'`, []),
       query(
         `SELECT foi.order_id, fo.order_date::text AS order_date, fo.order_status, COALESCE(SUM(foi.total_cost), 0)::numeric AS direct_cost
          FROM finance_order_items foi
@@ -219,7 +253,7 @@ export async function generateReportsHubPayload(
          GROUP BY foi.order_id, fo.order_date, fo.order_status`,
         []
       ).catch(() => ({ rows: [] })),
-      query(`SELECT expense_date::text AS expense_date, COALESCE(approved_amount, amount) AS amt, status FROM expense_claims WHERE status = 'Approved'`, []),
+      query(`SELECT expense_date::text AS expense_date, COALESCE(approved_amount, amount) AS amt, status FROM expense_claims WHERE status IN ('Approved','Partially Approved','Reimbursed','Settled')`, []),
     ]);
     if (!qRes || !ordRes || !invRes || !pendInvRes || !payRes || !spRes || !expRes) {
       throw new Error("Database query failed while aggregating Business Insights.");
@@ -229,7 +263,9 @@ export async function generateReportsHubPayload(
     const ordersFiltered = ordRes.rows.filter((r) => inDateRange(r.order_date) && r.order_status !== "Cancelled");
     const invFiltered = invRes.rows.filter((r) => inDateRange(r.invoice_date));
     const pendInvFiltered = pendInvRes.rows.filter((r) => !r.invoice_date || inDateRange(r.invoice_date));
-    const postedPayFiltered = payRes.rows.filter((r) => r.status === "Posted" && matchesPaymentPeriod(r.payment_date, r.fy_code));
+    const neverIssuedCount = Number(neverIssuedRes?.rows?.[0]?.cnt || 0);
+    const custPayCtx = buildPaymentContext(payRes.rows);
+    const postedPayFiltered = payRes.rows.filter((r) => isEffectiveCustomerPaymentRow(r, custPayCtx) && matchesPaymentPeriod(r.payment_date, r.fy_code));
     const undatedReceiptCount = postedPayFiltered.filter((r) => !toIsoDateStr(r.payment_date) || r.date_missing_flag).length;
     const spFiltered = spRes.rows.filter((r) => inDateRange(r.invoice_date));
     const billedOrderIds = new Set<string>(
@@ -244,23 +280,30 @@ export async function generateReportsHubPayload(
     const directOrderCosts = directOrderCostFiltered.reduce((s: number, r: any) => s + Number(r.direct_cost || 0), 0);
     const expFiltered = expRes.rows.filter((r) => inDateRange(r.expense_date));
 
-    const totalQuotationValue = quotesFiltered.reduce((s, r) => s + Number(r.total || 0), 0);
     const confirmedOrderValue = ordersFiltered.reduce((s, r) => s + Number(r.total_order_value || 0), 0);
+    const confirmedOrderBasic = ordersFiltered.reduce((s, r) => s + Number(r.basic_value || 0), 0);
     const actualSalesTurnover = invFiltered.reduce((s, r) => {
       if (r.invoice_type === "Credit Note") return s - Number(r.total_amount || 0);
       if (r.invoice_type === "Proforma Invoice") return s;
       return s + Number(r.total_amount || 0);
     }, 0);
+    const actualSalesTaxable = invFiltered.reduce((s, r) => {
+      if (r.invoice_type === "Credit Note") return s - Number(r.taxable_value || 0);
+      if (r.invoice_type === "Proforma Invoice") return s;
+      return s + Number(r.taxable_value || 0);
+    }, 0);
     const pendingReconAmt = pendInvFiltered.reduce((s, r) => s + Number(r.total_amount || 0), 0);
-    const customerReceipts = postedPayFiltered.reduce((s, r) => s + Number(r.amount || 0), 0);
+    const customerReceipts = sumEffectiveCustomerPayments(postedPayFiltered, payRes.rows);
     const billedSupplierCosts = spFiltered.reduce((s, r) => s + Number(r.total_amount || 0), 0);
+    const billedSupplierTaxable = spFiltered.reduce((s, r) => s + Number(r.subtotal ?? r.total_amount ?? 0), 0);
     const purchaseCosts = billedSupplierCosts + directOrderCosts;
     const approvedExpenses = expFiltered.reduce((s, r) => s + Number(r.amt || 0), 0);
-    const isProvisional = pendInvFiltered.length > 0 || undatedReceiptCount > 0;
+    const estimatedOrderProfit = confirmedOrderBasic - billedSupplierTaxable - directOrderCosts - approvedExpenses;
+    const accountingProfit = actualSalesTaxable - billedSupplierTaxable - approvedExpenses;
 
     // Outstanding across active orders & supplier bills
     const allOrdPayMap = await query(
-      `SELECT order_id, COALESCE(SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END), 0) AS paid FROM finance_customer_payments GROUP BY order_id`,
+      `SELECT order_id, COALESCE(SUM(${effectiveCustomerPaymentSql("fcp")}), 0) AS paid FROM finance_customer_payments fcp GROUP BY order_id`,
       []
     );
     const paidByOrd = new Map<string, number>();
@@ -273,8 +316,11 @@ export async function generateReportsHubPayload(
       0
     );
 
-    const grossProfit = actualSalesTurnover - purchaseCosts;
-    const netProfit = grossProfit - approvedExpenses;
+    // Accounting profit kept separate in billingSummaryCards (Domain B)
+    const supplierPayables = spRes.rows.reduce(
+      (s, b) => s + Math.max(0, Number(b.total_amount || 0) - Number(b.paid_amount || 0)),
+      0
+    );
 
     const monthMap = new Map<string, { month: string; ordersConfirmed: number; invoicedSales: number; receipts: number; purchases: number; expenses: number }>();
     const touchM = (d: unknown) => {
@@ -331,42 +377,42 @@ export async function generateReportsHubPayload(
         expenses: approvedExpenses,
       },
       summaryCards: [
-        { label: "Quotation Pipeline", value: totalQuotationValue, isCurrency: true, note: `${quotesFiltered.length} quotes` },
-        { label: "Confirmed Orders", value: confirmedOrderValue, isCurrency: true, note: `${ordersFiltered.length} active orders` },
-        { label: "Finalized Tax Sales", value: actualSalesTurnover, isCurrency: true, note: `${invFiltered.length} finalized invoices` },
-        { label: "Pending Reconciliation", value: pendingReconAmt, isCurrency: true, note: `${pendInvFiltered.length} historical TIs awaiting review` },
+        { label: "Confirmed Orders", value: confirmedOrderValue, isCurrency: true, note: `${ordersFiltered.length} active orders (incl. GST)` },
         {
-          label: "Customer Receipts",
+          label: "Received Payments",
           value: customerReceipts,
           isCurrency: true,
           note: `${postedPayFiltered.length} posted receipts${undatedReceiptCount > 0 ? ` (${undatedReceiptCount} undated)` : ""}`,
         },
-        { label: "Outstanding Receivables", value: outstandingReceivables, isCurrency: true },
+        { label: "Order Outstanding", value: outstandingReceivables, isCurrency: true, note: "Active order balances due" },
         {
-          label: "Purchase Costs",
+          label: "Direct Costs",
           value: purchaseCosts,
           isCurrency: true,
           note:
             spFiltered.length > 0 && directOrderCosts > 0
-              ? `${spFiltered.length} bills + ${directOrderCostFiltered.length} direct order costs`
+              ? `${spFiltered.length} supplier bills + ${directOrderCostFiltered.length} order cost logs (no double count)`
               : directOrderCosts > 0
               ? `${directOrderCostFiltered.length} direct order cost logs`
               : `${spFiltered.length} supplier bills`,
         },
-        { label: "Approved Expenses", value: approvedExpenses, isCurrency: true, note: `${expFiltered.length} claims` },
+        { label: "Business Expenses", value: approvedExpenses, isCurrency: true, note: `${expFiltered.length} approved claims` },
         {
-          label: isProvisional ? "Gross Profit (Provisional)" : "Gross Profit",
-          value: grossProfit,
+          label: "Estimated Order Profit",
+          value: estimatedOrderProfit,
           isCurrency: true,
-          note: isProvisional
-            ? `Provisional: ${pendInvFiltered.length} historical TIs unfinalized`
-            : "Finalized Sales - Purchases",
+          note: "Estimated order margin (Excl. GST; not audited accounting profit)",
         },
+      ],
+      billingSummaryCards: [
+        { label: "Finalized Tax Sales", value: actualSalesTurnover, isCurrency: true, note: `${invFiltered.length} finalized invoices (${invFiltered.length === 0 ? "Order totals shown above" : "incl. GST"})` },
+        { label: "Pending Review TIs", value: pendingReconAmt, isCurrency: true, note: `${pendInvFiltered.length} awaiting check · ${neverIssuedCount} confirmed never issued` },
+        { label: "Supplier Payables", value: supplierPayables, isCurrency: true, note: `${spFiltered.length} posted supplier bills` },
         {
-          label: isProvisional ? "Net Profit (Provisional)" : "Net Profit",
-          value: netProfit,
+          label: pendInvFiltered.length > 0 ? "Accounting Profit (Provisional)" : "Accounting Profit (Tax Invoices)",
+          value: accountingProfit,
           isCurrency: true,
-          note: isProvisional ? "Excludes pending historical TIs" : "Gross Profit - Approved Exp.",
+          note: "Finalized Sales Excl. GST minus Billed Purchases & Expenses",
         },
       ],
       monthlyChart,
@@ -374,11 +420,11 @@ export async function generateReportsHubPayload(
         ? {
             count: pendInvFiltered.length,
             totalAmount: pendingReconAmt,
-            reasons: Array.from(new Set(pendInvFiltered.map((x: any) => String(x.reconciliation_reason || "Missing GST/date/place of supply details")).filter(Boolean))),
+            reasons: Array.from(new Set(pendInvFiltered.map((x: any) => formatReadableReconReason(x.reconciliation_reason)).filter(Boolean))),
           }
         : undefined,
       reconciliationNote:
-        "Pipeline (Quotations), Confirmed Orders, Pending Reconciliation TIs, and Finalized Tax Invoices are separated strictly to prevent turnover inflation.",
+        "Order Overview and Tax Invoice Accounting are separated: orders, advances and direct costs are tracked even when Tax Invoices have not yet been issued.",
     };
   }
 
@@ -402,8 +448,8 @@ export async function generateReportsHubPayload(
         []
       ),
       query(
-        `SELECT order_id, COALESCE(SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END), 0)::numeric AS paid
-         FROM finance_customer_payments GROUP BY order_id`,
+        `SELECT order_id, COALESCE(SUM(${effectiveCustomerPaymentSql("fcp")}), 0)::numeric AS paid
+         FROM finance_customer_payments fcp GROUP BY order_id`,
         []
       ),
     ]);
@@ -617,8 +663,10 @@ export async function generateReportsHubPayload(
        ORDER BY fcp.payment_date DESC, fcp.created_at DESC`,
       []
     );
-    rows = (res?.rows || [])
+    const allPayRows = res?.rows || [];
+    const filteredPayRows = allPayRows
       .map((r) => ({
+        ...r,
         payment_date: toIsoDateStr(r.payment_date) || (r.fy_code ? `Undated (${r.fy_code})` : "Undated"),
         _raw_date: toIsoDateStr(r.payment_date),
         _fy_code: r.fy_code,
@@ -633,9 +681,9 @@ export async function generateReportsHubPayload(
       }))
       .filter((r) => matchesPaymentPeriod(r._raw_date, r._fy_code))
       .filter((r) => !clientFilter || matchesSearchAndText(r.client_name, clientFilter))
-      .filter((r) => !search || [r.order_no, r.client_name, r.transaction_ref].some((x) => matchesSearchAndText(x, search)))
-      .map(({ _raw_date: _d, _fy_code: _f, ...clean }) => clean);
+      .filter((r) => !search || [r.order_no, r.client_name, r.transaction_ref].some((x) => matchesSearchAndText(x, search)));
 
+    rows = filteredPayRows.map(({ _raw_date: _d, _fy_code: _f, ...clean }) => clean);
     columns = [
       { key: "payment_date", label: "Date" },
       { key: "order_no", label: "Order No" },
@@ -646,7 +694,7 @@ export async function generateReportsHubPayload(
       { key: "amount", label: "Amount (₹)", align: "right", isCurrency: true },
       { key: "status", label: "Status" },
     ];
-    totals = { amount: rows.filter((r) => r.status === "Posted").reduce((s, r) => s + r.amount, 0) };
+    totals = { amount: sumEffectiveCustomerPayments(filteredPayRows, allPayRows) };
   } else if (reportType === "supplier_payment_register") {
     title = "Supplier Payment Register";
     const res = await query(
@@ -657,8 +705,10 @@ export async function generateReportsHubPayload(
        ORDER BY sp.payment_date DESC, sp.created_at DESC`,
       []
     );
-    rows = (res?.rows || [])
+    const allSpRows = res?.rows || [];
+    const filteredSpRows = allSpRows
       .map((r) => ({
+        ...r,
         payment_date: toIsoDateStr(r.payment_date),
         invoice_no: r.invoice_no,
         vendor_name: r.vendor_name,
@@ -672,6 +722,7 @@ export async function generateReportsHubPayload(
       .filter((r) => !supplierFilter || matchesSearchAndText(r.vendor_name, supplierFilter))
       .filter((r) => !search || [r.invoice_no, r.vendor_name, r.transaction_ref].some((x) => matchesSearchAndText(x, search)));
 
+    rows = filteredSpRows;
     columns = [
       { key: "payment_date", label: "Date" },
       { key: "invoice_no", label: "Bill No" },
@@ -682,13 +733,13 @@ export async function generateReportsHubPayload(
       { key: "amount", label: "Amount (₹)", align: "right", isCurrency: true },
       { key: "status", label: "Status" },
     ];
-    totals = { amount: rows.filter((r) => r.status === "Posted").reduce((s, r) => s + r.amount, 0) };
+    totals = { amount: sumEffectiveSupplierPayments(filteredSpRows, allSpRows) };
   } else if (reportType === "outstanding_receivables") {
     title = "Outstanding Receivables (Invoiced vs Uninvoiced Separately Identified)";
     const res = await query(
       `SELECT fo.order_no, fo.client_name, fo.order_date, fo.payment_due_date, fo.total_order_value,
               COALESCE(fo.invoiced_amount, 0) AS invoiced_amount, COALESCE(fo.billing_status, 'Not Invoiced') AS billing_status,
-              COALESCE((SELECT SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END) FROM finance_customer_payments fcp WHERE fcp.order_id = fo.id), 0) AS paid
+              COALESCE((SELECT SUM(${effectiveCustomerPaymentSql("fcp")}) FROM finance_customer_payments fcp WHERE fcp.order_id = fo.id), 0) AS paid
        FROM finance_orders fo
        WHERE fo.order_status <> 'Cancelled'
        ORDER BY fo.order_date DESC`,
@@ -738,8 +789,16 @@ export async function generateReportsHubPayload(
   } else if (reportType === "outstanding_payables") {
     title = "Outstanding Payables (Supplier Bill-Wise)";
     const res = await query(
-      `SELECT invoice_no, invoice_date, due_date, vendor_name, total_amount, COALESCE(paid_amount, 0) AS paid_amount
-       FROM supplier_invoices WHERE COALESCE(status, 'Posted') <> 'Cancelled' ORDER BY invoice_date DESC`,
+      `SELECT si.invoice_no, si.invoice_date, si.due_date, si.vendor_name, si.total_amount,
+              COALESCE(sp.paid, si.paid_amount, 0)::numeric AS paid_amount
+       FROM supplier_invoices si
+       LEFT JOIN (
+         SELECT supplier_invoice_id, COALESCE(SUM(${effectiveSupplierPaymentSql("sp", { includeTds: true })}), 0) AS paid
+         FROM supplier_payments sp
+         WHERE sp.supplier_invoice_id IS NOT NULL
+         GROUP BY supplier_invoice_id
+       ) sp ON sp.supplier_invoice_id = si.id
+       WHERE COALESCE(si.status, 'Posted') <> 'Cancelled' ORDER BY si.invoice_date DESC`,
       []
     );
     const today = Date.now();
@@ -760,6 +819,7 @@ export async function generateReportsHubPayload(
           aging_days: dueDt && payable > 1 ? Math.max(0, Math.floor((today - dueDt) / 86400000)) : 0,
         };
       })
+      .filter((r) => inDateRange(r.invoice_date))
       .filter((r) => r.outstanding_payable > 1)
       .filter((r) => !supplierFilter || matchesSearchAndText(r.vendor_name, supplierFilter))
       .filter((r) => !search || [r.invoice_no, r.vendor_name].some((x) => matchesSearchAndText(x, search)));
@@ -783,7 +843,7 @@ export async function generateReportsHubPayload(
     title = "Approved Operating Expense Register";
     const res = await query(
       `SELECT claim_no, expense_date, category_name, paid_to, description, COALESCE(approved_amount, amount) AS amount, status, reimbursement_status
-       FROM expense_claims WHERE status = 'Approved' ORDER BY expense_date DESC`,
+       FROM expense_claims WHERE status IN ('Approved','Partially Approved','Reimbursed','Settled') ORDER BY expense_date DESC`,
       []
     );
     rows = (res?.rows || [])
@@ -810,13 +870,15 @@ export async function generateReportsHubPayload(
     ];
     totals = { amount: rows.reduce((s, r) => s + r.amount, 0) };
   } else if (reportType === "gst_summary") {
-    title = "Internal GST Summary (Output GST vs Recorded/Eligible/Claimed ITC)";
-    const [invRes, spRes] = await Promise.all([
+    title = "Internal GST Summary (Output GST vs Domestic/Import ITC Working)";
+    const [invRes, spRes, boeRes] = await Promise.all([
       query(`SELECT invoice_date, invoice_type, gst_registration_type, taxable_value, cgst_amount, sgst_amount, igst_amount FROM customer_invoices WHERE status = 'Finalized' AND invoice_type <> 'Proforma Invoice'`, []),
-      query(`SELECT invoice_date, subtotal, tax_amount, itc_status, itc_eligible_amount, itc_claimed_amount FROM supplier_invoices WHERE COALESCE(status, 'Posted') <> 'Cancelled'`, []),
+      query(`SELECT invoice_date, subtotal, cgst_amount, sgst_amount, igst_amount, tax_amount, itc_status, itc_eligible_amount, itc_claimed_amount FROM supplier_invoices WHERE COALESCE(status, 'Posted') <> 'Cancelled'`, []),
+      query(`SELECT boe_date, import_igst_amount, itc_status, itc_eligible_amount, itc_claimed_amount FROM import_bills_of_entry WHERE COALESCE(is_estimate, false) = false`, []).catch(() => ({ rows: [] })),
     ]);
     const invF = (invRes?.rows || []).filter((r) => inDateRange(r.invoice_date));
     const spF = (spRes?.rows || []).filter((r) => inDateRange(r.invoice_date));
+    const boeF = (boeRes?.rows || []).filter((r) => !r.boe_date || inDateRange(r.boe_date));
 
     const b2bTaxable = invF.filter((r) => r.gst_registration_type !== "B2C").reduce((s, r) => s + (r.invoice_type === "Credit Note" ? -Number(r.taxable_value || 0) : Number(r.taxable_value || 0)), 0);
     const b2cTaxable = invF.filter((r) => r.gst_registration_type === "B2C").reduce((s, r) => s + (r.invoice_type === "Credit Note" ? -Number(r.taxable_value || 0) : Number(r.taxable_value || 0)), 0);
@@ -825,9 +887,21 @@ export async function generateReportsHubPayload(
     const outIgst = invF.reduce((s, r) => s + (r.invoice_type === "Credit Note" ? -Number(r.igst_amount || 0) : Number(r.igst_amount || 0)), 0);
     const totalOutputGst = outCgst + outSgst + outIgst;
 
-    const recordedInGst = spF.reduce((s, r) => s + Number(r.tax_amount || 0), 0);
-    const eligibleItc = spF.filter((r) => r.itc_status !== "Recorded").reduce((s, r) => s + Number(r.itc_eligible_amount || 0), 0);
-    const claimedItc = spF.reduce((s, r) => s + Number(r.itc_claimed_amount || 0), 0);
+    const domInCgst = spF.reduce((s, r) => s + Number(r.cgst_amount || 0), 0);
+    const domInSgst = spF.reduce((s, r) => s + Number(r.sgst_amount || 0), 0);
+    const domInIgst = spF.reduce((s, r) => s + Number(r.igst_amount || 0), 0);
+    const importIgstPaid = boeF.reduce((s, r) => s + Number(r.import_igst_amount || 0), 0);
+    const recordedInGst = spF.reduce((s, r) => s + Number(r.tax_amount || 0), 0) + importIgstPaid;
+    const eligibleDomItc = spF
+      .filter((r) => ["Verified Eligible", "Claimed", "Reconciled"].includes(String(r.itc_status || "")))
+      .reduce((s, r) => s + Number(r.itc_eligible_amount || 0), 0);
+    const eligibleImportItc = boeF
+      .filter((r) => ["Verified Eligible", "Claimed", "Reconciled"].includes(String(r.itc_status || "")))
+      .reduce((s, r) => s + Number(r.itc_eligible_amount || 0), 0);
+    const eligibleItc = eligibleDomItc + eligibleImportItc;
+    const claimedItc =
+      spF.reduce((s, r) => s + Number(r.itc_claimed_amount || 0), 0) +
+      boeF.reduce((s, r) => s + Number(r.itc_claimed_amount || 0), 0);
     const estNetLiability = Math.max(0, totalOutputGst - eligibleItc);
 
     rows = [
@@ -837,10 +911,12 @@ export async function generateReportsHubPayload(
       { metric: "Output SGST", amount: outSgst, notes: "Intra-state 50%" },
       { metric: "Output IGST", amount: outIgst, notes: "Inter-state 100%" },
       { metric: "Total Output GST Liability", amount: totalOutputGst, notes: "CGST + SGST + IGST" },
-      { metric: "Recorded Purchase Input GST", amount: recordedInGst, notes: "Total GST on posted supplier bills" },
-      { metric: "Verified Eligible ITC", amount: eligibleItc, notes: "Explicitly verified eligible ITC" },
+      { metric: "Domestic Input CGST / SGST / IGST", amount: domInCgst + domInSgst + domInIgst, notes: `CGST ₹${domInCgst.toFixed(2)} | SGST ₹${domInSgst.toFixed(2)} | IGST ₹${domInIgst.toFixed(2)}` },
+      { metric: "Import IGST Paid (Bill of Entry)", amount: importIgstPaid, notes: `${boeF.length} assessed Bills of Entry` },
+      { metric: "Total Recorded Input GST", amount: recordedInGst, notes: "Domestic Purchase GST + Import IGST" },
+      { metric: "Verified Eligible ITC", amount: eligibleItc, notes: "Only Verified Eligible / Claimed / Reconciled bills & BOEs" },
       { metric: "Actually Claimed ITC", amount: claimedItc, notes: "Reconciled / claimed in return" },
-      { metric: "Estimated Net Cash GST Payable", amount: estNetLiability, notes: "Output GST minus Verified Eligible ITC (Internal estimation only)" },
+      { metric: "Estimated Net Cash GST Payable", amount: estNetLiability, notes: "Output GST minus Verified Eligible ITC (Internal estimation; CA review required)" },
     ];
     columns = [
       { key: "metric", label: "GST Component" },
@@ -854,6 +930,200 @@ export async function generateReportsHubPayload(
       { label: "Est. Net GST Liability", value: estNetLiability, isCurrency: true },
     ];
     reconciliationNote = "Internal GST reconciliation helper based on finalized Tax Invoices and posted supplier bills. Does not perform statutory GST portal filing.";
+  } else if (reportType === "import_register") {
+    title = "Direct Import, Customs BOE & Landed Cost Register";
+    const [ciRes, boeRes, lcRes] = await Promise.all([
+      query(`SELECT ci.*, s.shipment_no, s.country_of_origin, s.customs_status FROM import_commercial_invoices ci JOIN import_shipments s ON s.id = ci.shipment_id ORDER BY ci.invoice_date DESC`, []).catch(() => ({ rows: [] })),
+      query(`SELECT shipment_id, boe_no, boe_date, bcd_amount, sws_amount, import_igst_amount, total_customs_duty, itc_status FROM import_bills_of_entry`, []).catch(() => ({ rows: [] })),
+      query(`SELECT shipment_id, SUM(total_landed_cost)::numeric AS landed_cost, SUM(allocated_charges)::numeric AS charges FROM import_landed_costs GROUP BY shipment_id`, []).catch(() => ({ rows: [] })),
+    ]);
+    const boeByShip = new Map<string, any>();
+    for (const b of boeRes?.rows || []) boeByShip.set(b.shipment_id, b);
+    const lcByShip = new Map<string, any>();
+    for (const l of lcRes?.rows || []) lcByShip.set(l.shipment_id, l);
+
+    rows = (ciRes?.rows || [])
+      .filter((r: any) => inDateRange(r.invoice_date))
+      .map((r: any) => {
+        const boe = boeByShip.get(r.shipment_id) || {};
+        const lc = lcByShip.get(r.shipment_id) || {};
+        return {
+          shipment_no: r.shipment_no,
+          vendor_name: r.vendor_name,
+          country: r.country_of_origin || "-",
+          invoice_no: r.invoice_no,
+          invoice_date: toIsoDateStr(r.invoice_date),
+          currency_amt: `${r.currency} ${Number(r.foreign_amount || 0).toFixed(2)} @ ${Number(r.accounting_fx_rate || 1)}`,
+          inr_value: Number(r.inr_value || 0),
+          boe_no: boe.boe_no || "Pending",
+          customs_duty: Number(boe.total_customs_duty || 0),
+          import_igst: Number(boe.import_igst_amount || 0),
+          landed_cost: Number(lc.landed_cost || r.inr_value || 0),
+          paid_inr: Number(r.paid_inr_amount || 0),
+        };
+      })
+      .filter((r: any) => !supplierFilter || matchesSearchAndText(r.vendor_name, supplierFilter))
+      .filter((r: any) => !search || [r.shipment_no, r.vendor_name, r.invoice_no, r.boe_no].some((x) => matchesSearchAndText(x, search)));
+
+    columns = [
+      { key: "shipment_no", label: "Shipment" },
+      { key: "vendor_name", label: "Overseas Supplier" },
+      { key: "invoice_no", label: "Commercial Inv" },
+      { key: "invoice_date", label: "Date" },
+      { key: "currency_amt", label: "FX Value" },
+      { key: "inr_value", label: "INR Booked (₹)", align: "right", isCurrency: true },
+      { key: "boe_no", label: "BOE No" },
+      { key: "import_igst", label: "Import IGST (₹)", align: "right", isCurrency: true },
+      { key: "landed_cost", label: "Landed Cost (₹)", align: "right", isCurrency: true },
+      { key: "paid_inr", label: "Remitted (₹)", align: "right", isCurrency: true },
+    ];
+    totals = {
+      inr_value: rows.reduce((s, r) => s + r.inr_value, 0),
+      import_igst: rows.reduce((s, r) => s + r.import_igst, 0),
+      landed_cost: rows.reduce((s, r) => s + r.landed_cost, 0),
+      paid_inr: rows.reduce((s, r) => s + r.paid_inr, 0),
+    };
+  } else if (reportType === "stock_valuation") {
+    title = "Store Inventory & Weighted-Average Valuation";
+    const res = await query(
+      `SELECT sb.quantity_on_hand, sb.reserved_qty, sb.available_qty, sb.avg_unit_cost,
+              im.sku, im.name AS item_name, im.hsn_sac, im.uom, w.name AS warehouse_name
+       FROM stock_balances sb
+       JOIN items_master im ON im.id = sb.item_id
+       JOIN warehouses w ON w.id = sb.warehouse_id
+       ORDER BY im.name ASC`,
+      []
+    ).catch(() => ({ rows: [] }));
+    rows = (res?.rows || [])
+      .map((r: any) => ({
+        warehouse_name: r.warehouse_name,
+        sku: r.sku,
+        item_name: r.item_name,
+        hsn_sac: r.hsn_sac || "-",
+        uom: r.uom || "Nos",
+        on_hand: Number(r.quantity_on_hand || 0),
+        avg_unit_cost: Number(r.avg_unit_cost || 0),
+        valuation: Number((Number(r.quantity_on_hand || 0) * Number(r.avg_unit_cost || 0)).toFixed(2)),
+      }))
+      .filter((r: any) => !search || [r.sku, r.item_name, r.warehouse_name].some((x) => matchesSearchAndText(x, search)));
+    columns = [
+      { key: "warehouse_name", label: "Warehouse" },
+      { key: "sku", label: "SKU" },
+      { key: "item_name", label: "Item" },
+      { key: "hsn_sac", label: "HSN" },
+      { key: "on_hand", label: "On Hand", align: "right" },
+      { key: "uom", label: "UOM" },
+      { key: "avg_unit_cost", label: "Avg Cost (₹)", align: "right", isCurrency: true },
+      { key: "valuation", label: "Total Value (₹)", align: "right", isCurrency: true },
+    ];
+    totals = { valuation: rows.reduce((s, r) => s + r.valuation, 0) };
+  } else if (reportType === "bank_cash_book") {
+    title = "Bank & Cash Book Register";
+    const res = await query(
+      `SELECT ft.tx_no, ft.tx_date, fa.name AS account_name, ft.tx_type, ft.party, ft.description, ft.reference_no, ft.amount
+       FROM finance_transactions ft
+       LEFT JOIN finance_accounts fa ON fa.id = ft.account_id
+       WHERE ft.posting_status = 'Posted'
+       ORDER BY ft.tx_date DESC, ft.posted_at DESC LIMIT 600`,
+      []
+    ).catch(() => ({ rows: [] }));
+    rows = (res?.rows || [])
+      .map((r: any) => {
+        const isIn = ["Customer Receipt", "Income", "Credit", "Opening Balance", "Transfer In"].includes(r.tx_type);
+        const amt = Number(r.amount || 0);
+        return {
+          tx_no: r.tx_no,
+          tx_date: toIsoDateStr(r.tx_date),
+          account_name: r.account_name || "-",
+          tx_type: r.tx_type,
+          party: r.party || "-",
+          description: r.description || r.reference_no || "-",
+          inflow: isIn ? amt : 0,
+          outflow: isIn ? 0 : amt,
+        };
+      })
+      .filter((r: any) => inDateRange(r.tx_date))
+      .filter((r: any) => !search || [r.tx_no, r.account_name, r.party, r.description].some((x) => matchesSearchAndText(x, search)));
+    columns = [
+      { key: "tx_no", label: "Voucher Ref" },
+      { key: "tx_date", label: "Date" },
+      { key: "account_name", label: "Bank / Cash Account" },
+      { key: "tx_type", label: "Type" },
+      { key: "party", label: "Party" },
+      { key: "description", label: "Particulars" },
+      { key: "inflow", label: "Deposit / In (₹)", align: "right", isCurrency: true },
+      { key: "outflow", label: "Withdrawal / Out (₹)", align: "right", isCurrency: true },
+    ];
+    totals = {
+      inflow: rows.reduce((s, r) => s + r.inflow, 0),
+      outflow: rows.reduce((s, r) => s + r.outflow, 0),
+    };
+  } else if (reportType === "day_book") {
+    title = "Accounting Day Book (Posted Vouchers)";
+    const res = await query(
+      `SELECT voucher_no, entry_date, voucher_type, narration, total_debit, total_credit, status, created_by
+       FROM journal_entries WHERE status = 'Posted' ORDER BY entry_date DESC, created_at DESC LIMIT 500`,
+      []
+    ).catch(() => ({ rows: [] }));
+    rows = (res?.rows || [])
+      .map((r: any) => ({
+        voucher_no: r.voucher_no,
+        entry_date: toIsoDateStr(r.entry_date),
+        voucher_type: r.voucher_type,
+        narration: r.narration,
+        total_debit: Number(r.total_debit || 0),
+        total_credit: Number(r.total_credit || 0),
+        created_by: r.created_by || "-",
+      }))
+      .filter((r: any) => inDateRange(r.entry_date))
+      .filter((r: any) => !search || [r.voucher_no, r.voucher_type, r.narration].some((x) => matchesSearchAndText(x, search)));
+    columns = [
+      { key: "voucher_no", label: "Voucher No" },
+      { key: "entry_date", label: "Date" },
+      { key: "voucher_type", label: "Voucher Type" },
+      { key: "narration", label: "Narration" },
+      { key: "total_debit", label: "Debit (₹)", align: "right", isCurrency: true },
+      { key: "total_credit", label: "Credit (₹)", align: "right", isCurrency: true },
+    ];
+    totals = {
+      total_debit: rows.reduce((s, r) => s + r.total_debit, 0),
+      total_credit: rows.reduce((s, r) => s + r.total_credit, 0),
+    };
+  } else if (reportType === "trial_balance") {
+    title = "General Ledger Trial Balance";
+    const res = await query(
+      `SELECT coa.code, coa.name, coa.account_type, coa.opening_balance,
+              COALESCE(SUM(CASE WHEN je.status='Posted' THEN jl.debit ELSE 0 END), 0)::numeric AS dr,
+              COALESCE(SUM(CASE WHEN je.status='Posted' THEN jl.credit ELSE 0 END), 0)::numeric AS cr
+       FROM chart_of_accounts coa
+       LEFT JOIN journal_lines jl ON jl.account_id = coa.id
+       LEFT JOIN journal_entries je ON je.id = jl.journal_id
+       WHERE coa.is_active = true
+       GROUP BY coa.id, coa.code, coa.name, coa.account_type, coa.opening_balance
+       ORDER BY coa.code ASC`,
+      []
+    ).catch(() => ({ rows: [] }));
+    rows = (res?.rows || []).map((r: any) => {
+      const ob = Number(r.opening_balance || 0);
+      const dr = Number(r.dr || 0);
+      const cr = Number(r.cr || 0);
+      const isDrNorm = r.account_type === "Asset" || r.account_type === "Expense";
+      const net = Number((isDrNorm ? ob + dr - cr : ob + cr - dr).toFixed(2));
+      return { code: r.code, name: r.name, account_type: r.account_type, opening_balance: ob, debit: dr, credit: cr, net };
+    });
+    columns = [
+      { key: "code", label: "Code" },
+      { key: "name", label: "Account" },
+      { key: "account_type", label: "Group" },
+      { key: "opening_balance", label: "Opening (₹)", align: "right", isCurrency: true },
+      { key: "debit", label: "Debit (₹)", align: "right", isCurrency: true },
+      { key: "credit", label: "Credit (₹)", align: "right", isCurrency: true },
+      { key: "net", label: "Closing Balance (₹)", align: "right", isCurrency: true },
+    ];
+    totals = {
+      debit: rows.reduce((s, r) => s + r.debit, 0),
+      credit: rows.reduce((s, r) => s + r.credit, 0),
+    };
   } else {
     // profit_and_loss
     const [invRes, pendInvRes, spRes, directCostRes, expRes] = await Promise.all([
@@ -867,7 +1137,7 @@ export async function generateReportsHubPayload(
          GROUP BY foi.order_id, fo.order_date, fo.order_status`,
         []
       ).catch(() => ({ rows: [] })),
-      query(`SELECT expense_date, COALESCE(approved_amount, amount) AS amt, category_name FROM expense_claims WHERE status = 'Approved'`, []),
+      query(`SELECT expense_date, COALESCE(approved_amount, amount) AS amt, category_name FROM expense_claims WHERE status IN ('Approved','Partially Approved','Reimbursed','Settled')`, []),
     ]);
     const salesTaxable = (invRes?.rows || [])
       .filter((r) => inDateRange(r.invoice_date))

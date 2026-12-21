@@ -13,6 +13,7 @@ import {
   getDefaultCompanyProfileServer,
 } from "./company-profiles-server";
 import { isProfilePermittedForUser } from "./company-profiles";
+import { effectiveCustomerPaymentSql, sumEffectiveCustomerPayments } from "./payment-aggregation";
 
 export type ReportModuleId =
   | "finance"
@@ -266,9 +267,9 @@ export async function generateManagementReport(
 
       const pPay: any[] = [];
       const payRes = await query(
-        `SELECT COALESCE(SUM(fcp.amount), 0)::numeric(14,2) AS received_total
+        `SELECT COALESCE(SUM(${effectiveCustomerPaymentSql("fcp")}), 0)::numeric(14,2) AS received_total
          FROM finance_customer_payments fcp
-         WHERE fcp.status = 'Posted' ${dateCond("fcp.payment_date", pPay)}`,
+         WHERE 1=1 ${dateCond("fcp.payment_date", pPay)}`,
         pPay
       ).catch(() => null);
 
@@ -351,7 +352,7 @@ export async function generateManagementReport(
         title = `Order Statement — ${ord.order_no} (${ord.client_name})`;
         const [itemsRes, payRes] = await Promise.all([
           query(`SELECT product_name, qty, sales_value, total_cost, gross_profit FROM finance_order_items WHERE order_id = $1`, [ord.id]).catch(() => null),
-          query(`SELECT payment_date::text AS payment_date, payment_type, payment_mode, transaction_ref, amount, status FROM finance_customer_payments WHERE order_id = $1 ORDER BY payment_date ASC`, [ord.id]).catch(() => null),
+          query(`SELECT id, order_id, payment_date::text AS payment_date, payment_type, payment_mode, transaction_ref, amount, status, reversal_of_id, notes FROM finance_customer_payments WHERE order_id = $1 ORDER BY payment_date ASC`, [ord.id]).catch(() => null),
         ]);
         const itemRows = (itemsRes?.rows || []).map((it: any) => ({
           entry_type: "Order Line Item",
@@ -367,7 +368,7 @@ export async function generateManagementReport(
           amount: Number(py.amount || 0),
           extra: py.status === "Posted" ? "Credited" : py.status,
         }));
-        const totalPaid = (payRes?.rows || []).filter((p: any) => p.status === "Posted").reduce((s: number, p: any) => s + Number(p.amount || 0), 0);
+        const totalPaid = sumEffectiveCustomerPayments(payRes?.rows || []);
         rows = [
           ...itemRows,
           ...payRows,
@@ -396,11 +397,11 @@ export async function generateManagementReport(
       title = "Finance Account Balances & Cash Position";
       const res = await query(
         `SELECT fa.name, fa.account_type, fa.opening_balance::numeric(14,2) AS opening_balance,
-                COALESCE(SUM(CASE WHEN ft.posting_status='Posted' AND ft.tx_type IN ('Customer Receipt', 'Income', 'Credit') THEN ft.amount ELSE 0 END), 0)::numeric(14,2) AS credits,
-                COALESCE(SUM(CASE WHEN ft.posting_status='Posted' AND ft.tx_type IN ('Expense', 'Reimbursement', 'Supplier Payment', 'Refund', 'Debit') THEN ABS(ft.amount) ELSE 0 END), 0)::numeric(14,2) AS debits,
+                COALESCE(SUM(CASE WHEN ft.posting_status='Posted' AND ft.tx_type IN ('Customer Receipt', 'Income', 'Credit', 'Opening Balance', 'Transfer In') THEN ft.amount ELSE 0 END), 0)::numeric(14,2) AS credits,
+                COALESCE(SUM(CASE WHEN ft.posting_status='Posted' AND ft.tx_type IN ('Expense', 'Reimbursement', 'Supplier Payment', 'Refund', 'Debit', 'Bank Charges', 'Transfer Out') THEN ft.amount ELSE 0 END), 0)::numeric(14,2) AS debits,
                 (fa.opening_balance
-                  + COALESCE(SUM(CASE WHEN ft.posting_status='Posted' AND ft.tx_type IN ('Customer Receipt', 'Income', 'Credit') THEN ft.amount ELSE 0 END), 0)
-                  - COALESCE(SUM(CASE WHEN ft.posting_status='Posted' AND ft.tx_type IN ('Expense', 'Reimbursement', 'Supplier Payment', 'Refund', 'Debit') THEN ABS(ft.amount) ELSE 0 END), 0))::numeric(14,2) AS closing_balance
+                  + COALESCE(SUM(CASE WHEN ft.posting_status='Posted' AND ft.tx_type IN ('Customer Receipt', 'Income', 'Credit', 'Opening Balance', 'Transfer In') THEN ft.amount ELSE 0 END), 0)
+                  - COALESCE(SUM(CASE WHEN ft.posting_status='Posted' AND ft.tx_type IN ('Expense', 'Reimbursement', 'Supplier Payment', 'Refund', 'Debit', 'Bank Charges', 'Transfer Out') THEN ft.amount ELSE 0 END), 0))::numeric(14,2) AS closing_balance
          FROM finance_accounts fa
          LEFT JOIN finance_transactions ft ON ft.account_id = fa.id
          WHERE fa.is_active = true
@@ -458,7 +459,7 @@ export async function generateManagementReport(
                 COALESCE(pay.paid, 0)::numeric(14,2) AS paid_amount,
                 GREATEST(0, fo.total_order_value - COALESCE(pay.paid, 0))::numeric(14,2) AS outstanding_amount
          FROM finance_orders fo
-         LEFT JOIN (SELECT order_id, SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END) AS paid FROM finance_customer_payments GROUP BY order_id) pay ON pay.order_id = fo.id
+         LEFT JOIN (SELECT order_id, SUM(${effectiveCustomerPaymentSql("fcp")}) AS paid FROM finance_customer_payments fcp GROUP BY order_id) pay ON pay.order_id = fo.id
          WHERE fo.order_status <> 'Cancelled'
            AND GREATEST(0, fo.total_order_value - COALESCE(pay.paid, 0)) > 0
            ${dateCond("fo.order_date", p)}
@@ -483,15 +484,18 @@ export async function generateManagementReport(
     } else if (rType === "payment_register") {
       title = "Customer Payment Register";
       const p: any[] = [];
-      const res = await query(
-        `SELECT fcp.payment_date::text AS payment_date, fo.order_no, fo.client_name, fcp.payment_type,
-                fcp.payment_mode, fcp.transaction_ref, fcp.status, fcp.amount::numeric(14,2) AS amount
-         FROM finance_customer_payments fcp
-         JOIN finance_orders fo ON fo.id = fcp.order_id
-         WHERE 1=1 ${dateCond("fcp.payment_date", p)}
-         ORDER BY fcp.payment_date DESC NULLS LAST`,
-        p
-      ).catch(() => null);
+      const [res, ctxRes] = await Promise.all([
+        query(
+          `SELECT fcp.id, fcp.order_id, fcp.payment_date::text AS payment_date, fo.order_no, fo.client_name, fcp.payment_type,
+                  fcp.payment_mode, fcp.transaction_ref, fcp.status, fcp.reversal_of_id, fcp.notes, fcp.amount::numeric(14,2) AS amount
+           FROM finance_customer_payments fcp
+           JOIN finance_orders fo ON fo.id = fcp.order_id
+           WHERE 1=1 ${dateCond("fcp.payment_date", p)}
+           ORDER BY fcp.payment_date DESC NULLS LAST`,
+          p
+        ).catch(() => null),
+        query(`SELECT id, order_id, status, payment_type, reversal_of_id, notes, amount FROM finance_customer_payments`, []).catch(() => null),
+      ]);
       rows = res?.rows || [];
       columns = [
         { key: "payment_date", label: "Date" },
@@ -503,7 +507,7 @@ export async function generateManagementReport(
         { key: "status", label: "Status" },
         { key: "amount", label: "Amount", align: "right", isCurrency: true },
       ];
-      totals = { amount: rows.filter((r) => r.status === "Posted").reduce((s, r) => s + Number(r.amount || 0), 0) };
+      totals = { amount: sumEffectiveCustomerPayments(rows, ctxRes?.rows || rows) };
     } else if (rType === "account_statement" || rType === "transaction_register") {
       title = "Accounts & Cash Flow Transaction Register";
       const p: any[] = [];
@@ -538,7 +542,7 @@ export async function generateManagementReport(
                 COALESCE(SUM(COALESCE(pay.paid, 0)), 0)::numeric(14,2) AS total_received,
                 COALESCE(SUM(GREATEST(0, fo.total_order_value - COALESCE(pay.paid, 0))), 0)::numeric(14,2) AS outstanding
          FROM finance_orders fo
-         LEFT JOIN (SELECT order_id, SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END) AS paid FROM finance_customer_payments GROUP BY order_id) pay ON pay.order_id = fo.id
+         LEFT JOIN (SELECT order_id, SUM(${effectiveCustomerPaymentSql("fcp")}) AS paid FROM finance_customer_payments fcp GROUP BY order_id) pay ON pay.order_id = fo.id
          WHERE fo.order_status <> 'Cancelled' ${dateCond("fo.order_date", p)}
          GROUP BY fo.client_name
          ORDER BY total_billed DESC`,

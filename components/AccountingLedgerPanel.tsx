@@ -18,18 +18,31 @@ export default function AccountingLedgerPanel({ isDark, currentUser }: Accountin
   const [accounts, setAccounts] = useState<any[]>([]);
   const [journals, setJournals] = useState<any[]>([]);
   const [trialBalance, setTrialBalance] = useState<any[]>([]);
+  const [openingBalances, setOpeningBalances] = useState<any[]>([]);
+  const [openingSummary, setOpeningSummary] = useState<any>({ totalDebit: 0, totalCredit: 0, difference: 0 });
+  const [periodLocks, setPeriodLocks] = useState<any[]>([]);
   const [statements, setStatements] = useState<any>(null);
   const [projectCosting, setProjectCosting] = useState<any[]>([]);
-  const [subTab, setSubTab] = useState<"trial_balance" | "journals" | "statements" | "coa" | "projects">("trial_balance");
+  const [subTab, setSubTab] = useState<"trial_balance" | "journals" | "statements" | "coa" | "opening_balances" | "projects">("trial_balance");
 
   const [jvForm, setJvForm] = useState({
+    entryDate: new Date().toISOString().slice(0, 10),
     narration: "",
     voucherType: "Journal",
     debitAccountId: "coa_1010",
     creditAccountId: "coa_4000",
     amount: "",
   });
-  const [coaForm, setCoaForm] = useState({ code: "", name: "", accountType: "Expense" });
+  const [coaForm, setCoaForm] = useState({ code: "", name: "", accountType: "Expense", openingBalance: "0" });
+  const [obForm, setObForm] = useState({
+    entityType: "Customer",
+    entityName: "",
+    accountId: "coa_1100",
+    debitAmount: "",
+    creditAmount: "",
+    asOfDate: new Date().toISOString().slice(0, 10),
+    notes: "",
+  });
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -41,6 +54,9 @@ export default function AccountingLedgerPanel({ isDark, currentUser }: Accountin
         setAccounts(d.accounts || []);
         setJournals(d.journals || []);
         setTrialBalance(d.trialBalance || []);
+        setOpeningBalances(d.openingBalances || []);
+        setOpeningSummary(d.openingBalanceSummary || { totalDebit: 0, totalCredit: 0, difference: 0 });
+        setPeriodLocks(d.periodLocks || []);
         setStatements(d.statements || null);
         setProjectCosting(d.projectCosting || []);
       }
@@ -110,6 +126,9 @@ export default function AccountingLedgerPanel({ isDark, currentUser }: Accountin
                 if (res.ok) {
                   toast.success(next ? "Double-entry ledger mode activated." : "Double-entry ledger mode paused.");
                   await loadData();
+                } else {
+                  const eData = await res.json().catch(() => ({}));
+                  toast.error(eData.error || "Failed to update ledger state.");
                 }
               }}
               className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-[8px] text-[12px] font-medium ${
@@ -139,6 +158,7 @@ export default function AccountingLedgerPanel({ isDark, currentUser }: Accountin
             { id: "journals", label: `Journals (${journals.length})` },
             { id: "statements", label: "P&L & Balance Sheet" },
             { id: "coa", label: `Chart of Accounts (${accounts.length})` },
+            { id: "opening_balances", label: `Opening Balances (${openingBalances.length})` },
             { id: "projects", label: `Project Costing (${projectCosting.length})` },
           ] as const
         ).map((t) => (
@@ -165,8 +185,10 @@ export default function AccountingLedgerPanel({ isDark, currentUser }: Accountin
                 <th className="p-2.5">Code</th>
                 <th className="p-2.5">Account</th>
                 <th className="p-2.5">Type</th>
+                <th className="p-2.5 text-right">Opening</th>
                 <th className="p-2.5 text-right">Total Debit</th>
                 <th className="p-2.5 text-right">Total Credit</th>
+                <th className="p-2.5 text-right">Closing</th>
               </tr>
             </thead>
             <tbody>
@@ -175,8 +197,10 @@ export default function AccountingLedgerPanel({ isDark, currentUser }: Accountin
                   <td className="p-2.5 font-mono text-[11.5px]">{row.code}</td>
                   <td className="p-2.5 font-medium">{row.name}</td>
                   <td className="p-2.5">{row.account_type}</td>
+                  <td className="p-2.5 text-right tabular-nums">₹{Number(row.opening_balance || 0).toFixed(2)}</td>
                   <td className="p-2.5 text-right tabular-nums">₹{Number(row.total_debit).toFixed(2)}</td>
                   <td className="p-2.5 text-right tabular-nums">₹{Number(row.total_credit).toFixed(2)}</td>
+                  <td className="p-2.5 text-right tabular-nums font-medium">₹{Number(row.net_balance || 0).toFixed(2)}</td>
                 </tr>
               ))}
             </tbody>
@@ -193,6 +217,7 @@ export default function AccountingLedgerPanel({ isDark, currentUser }: Accountin
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                   action: "post_journal",
+                  entryDate: jvForm.entryDate,
                   voucherType: jvForm.voucherType,
                   narration: jvForm.narration,
                   lines: [
@@ -203,15 +228,16 @@ export default function AccountingLedgerPanel({ isDark, currentUser }: Accountin
               });
               const d = await res.json().catch(() => ({}));
               if (res.ok) {
-                toast.success(`Voucher ${d.journal?.voucher_no || ""} posted.`);
+                toast.success(`Voucher ${d.voucherNo || ""} posted.`);
                 setJvForm({ ...jvForm, narration: "", amount: "" });
                 await loadData();
               } else {
                 toast.error(d.error || "Failed to post journal.");
               }
             }}
-            className="grid grid-cols-1 sm:grid-cols-5 gap-2"
+            className="grid grid-cols-1 sm:grid-cols-6 gap-2"
           >
+            <input type="date" required value={jvForm.entryDate} onChange={(e) => setJvForm({ ...jvForm, entryDate: e.target.value })} className={inputCls} />
             <input required placeholder="Voucher Narration *" value={jvForm.narration} onChange={(e) => setJvForm({ ...jvForm, narration: e.target.value })} className={inputCls} />
             <select value={jvForm.debitAccountId} onChange={(e) => setJvForm({ ...jvForm, debitAccountId: e.target.value })} className={inputCls}>
               {accounts.map((a) => <option key={a.id} value={a.id}>Dr: {a.code} {a.name}</option>)}
@@ -226,9 +252,28 @@ export default function AccountingLedgerPanel({ isDark, currentUser }: Accountin
           </form>
           <div className="space-y-1.5">
             {journals.map((j) => (
-              <div key={j.id} className="p-2.5 rounded-[9px] border border-black/10 dark:border-white/10 text-[12px] flex justify-between">
-                <span><strong>{j.voucher_no}</strong> ({j.entry_date}) · {j.narration}</span>
-                <span className="font-mono">₹{Number(j.total_debit).toFixed(2)}</span>
+              <div key={j.id} className="p-2.5 rounded-[9px] border border-black/10 dark:border-white/10 text-[12px] flex flex-wrap items-center justify-between gap-2">
+                <span><strong>{j.voucher_no}</strong> ({String(j.entry_date).slice(0, 10)}) · {j.narration} <span className="opacity-60">[{j.status}]</span></span>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono">₹{Number(j.total_debit).toFixed(2)}</span>
+                  {j.status === "Posted" && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await fetch("/api/finance/accounting", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ action: "reverse_journal", journalId: j.id, reason: "User reversal from ledger" }),
+                        });
+                        if (res.ok) { toast.success("Voucher reversed."); await loadData(); }
+                        else { const er = await res.json().catch(() => ({})); toast.error(er.error || "Reversal failed."); }
+                      }}
+                      className="px-2 py-0.5 rounded border border-current/20 text-[11px]"
+                    >
+                      Reverse
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>
@@ -266,17 +311,20 @@ export default function AccountingLedgerPanel({ isDark, currentUser }: Accountin
               const res = await fetch("/api/finance/accounting", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ action: "create_account", ...coaForm }),
+                body: JSON.stringify({ action: "create_account", ...coaForm, openingBalance: Number(coaForm.openingBalance || 0) }),
               });
               if (res.ok) {
                 toast.success("Ledger account added.");
-                setCoaForm({ code: "", name: "", accountType: "Expense" });
+                setCoaForm({ code: "", name: "", accountType: "Expense", openingBalance: "0" });
                 await loadData();
+              } else {
+                const er = await res.json().catch(() => ({}));
+                toast.error(er.error || "Unable to create account.");
               }
             }}
-            className="grid grid-cols-1 sm:grid-cols-4 gap-2"
+            className="grid grid-cols-1 sm:grid-cols-5 gap-2"
           >
-            <input required placeholder="Code (e.g. 5200)" value={coaForm.code} onChange={(e) => setCoaForm({ ...coaForm, code: e.target.value })} className={inputCls} />
+            <input required placeholder="Code (e.g. 5400)" value={coaForm.code} onChange={(e) => setCoaForm({ ...coaForm, code: e.target.value })} className={inputCls} />
             <input required placeholder="Account Name" value={coaForm.name} onChange={(e) => setCoaForm({ ...coaForm, name: e.target.value })} className={inputCls} />
             <select value={coaForm.accountType} onChange={(e) => setCoaForm({ ...coaForm, accountType: e.target.value })} className={inputCls}>
               <option value="Asset">Asset</option>
@@ -285,11 +333,108 @@ export default function AccountingLedgerPanel({ isDark, currentUser }: Accountin
               <option value="Income">Income</option>
               <option value="Expense">Expense</option>
             </select>
+            <input type="number" step="0.01" placeholder="Opening Balance ₹" value={coaForm.openingBalance} onChange={(e) => setCoaForm({ ...coaForm, openingBalance: e.target.value })} className={inputCls} />
             <button type="submit" className={`h-8 px-3 rounded-[8px] text-[12px] font-medium ${isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"}`}>
               <Plus className="w-3.5 h-3.5 inline mr-1" />
               Add Account
             </button>
           </form>
+          <div className="overflow-x-auto">
+            <table className="w-full text-[12px]">
+              <thead>
+                <tr className="border-b border-current/10 text-left opacity-65">
+                  <th className="p-2">Code</th>
+                  <th className="p-2">Account Name</th>
+                  <th className="p-2">Type</th>
+                  <th className="p-2 text-right">Opening Balance</th>
+                </tr>
+              </thead>
+              <tbody>
+                {accounts.map((a) => (
+                  <tr key={a.id} className="border-b border-current/5">
+                    <td className="p-2 font-mono">{a.code}</td>
+                    <td className="p-2 font-medium">{a.name}</td>
+                    <td className="p-2">{a.account_type}</td>
+                    <td className="p-2 text-right">₹{Number(a.opening_balance || 0).toFixed(2)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : subTab === "opening_balances" ? (
+        <div className={cardCls}>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+            <span>Controlled Opening Balances — Dr: <strong>₹{Number(openingSummary.totalDebit || 0).toFixed(2)}</strong> · Cr: <strong>₹{Number(openingSummary.totalCredit || 0).toFixed(2)}</strong></span>
+            {isAdmin && (
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const fyCode = "2025-26";
+                    const curLock = periodLocks.find((l) => l.fy_code === fyCode)?.is_locked;
+                    const r = await fetch("/api/finance/accounting", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ action: "toggle_period_lock", fyCode, lock: !curLock, notes: curLock ? "Reopened by Admin" : "Locked for closing" }),
+                    });
+                    if (r.ok) { toast.success(`FY ${fyCode} ${!curLock ? "locked" : "reopened"}.`); await loadData(); }
+                  }}
+                  className={`h-7 px-2.5 rounded-[7px] border text-[11px] font-medium ${isDark ? "border-white/15" : "border-black/15"}`}
+                >
+                  {periodLocks.find((l) => l.fy_code === "2025-26")?.is_locked ? "Reopen FY 2025-26" : "Lock FY 2025-26"}
+                </button>
+              </div>
+            )}
+          </div>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const res = await fetch("/api/finance/accounting", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  action: "upsert_opening_balance",
+                  ...obForm,
+                  debitAmount: Number(obForm.debitAmount || 0),
+                  creditAmount: Number(obForm.creditAmount || 0),
+                }),
+              });
+              const er = await res.json().catch(() => ({}));
+              if (res.ok) {
+                toast.success("Opening balance recorded.");
+                setObForm((p) => ({ ...p, entityName: "", debitAmount: "", creditAmount: "" }));
+                await loadData();
+              } else {
+                toast.error(er.error || "Failed to save opening balance.");
+              }
+            }}
+            className="grid grid-cols-1 sm:grid-cols-6 gap-2"
+          >
+            <select value={obForm.entityType} onChange={(e) => setObForm({ ...obForm, entityType: e.target.value })} className={inputCls}>
+              <option value="Customer">Customer</option>
+              <option value="Supplier">Supplier</option>
+              <option value="Bank">Bank Account</option>
+              <option value="Cash">Cash</option>
+              <option value="Inventory">Inventory</option>
+              <option value="GL">General Ledger</option>
+            </select>
+            <input required placeholder="Party / Ledger Name *" value={obForm.entityName} onChange={(e) => setObForm({ ...obForm, entityName: e.target.value })} className={inputCls} />
+            <select value={obForm.accountId} onChange={(e) => setObForm({ ...obForm, accountId: e.target.value })} className={inputCls}>
+              {accounts.map((a) => <option key={a.id} value={a.id}>{a.code} {a.name}</option>)}
+            </select>
+            <input type="number" step="0.01" placeholder="Debit ₹" value={obForm.debitAmount} onChange={(e) => setObForm({ ...obForm, debitAmount: e.target.value })} className={inputCls} />
+            <input type="number" step="0.01" placeholder="Credit ₹" value={obForm.creditAmount} onChange={(e) => setObForm({ ...obForm, creditAmount: e.target.value })} className={inputCls} />
+            <button type="submit" className={`h-8 px-3 rounded-[8px] text-[12px] font-medium ${isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"}`}>Save OB</button>
+          </form>
+          <div className="space-y-1.5">
+            {openingBalances.map((o) => (
+              <div key={o.id} className="p-2 rounded-[8px] border border-current/10 text-[12px] flex justify-between">
+                <span><strong>{o.entity_type}</strong> · {o.entity_name} ({String(o.as_of_date).slice(0, 10)})</span>
+                <span className="font-mono">{Number(o.debit_amount) > 0 ? `Dr ₹${Number(o.debit_amount).toFixed(2)}` : `Cr ₹${Number(o.credit_amount).toFixed(2)}`}</span>
+              </div>
+            ))}
+          </div>
         </div>
       ) : (
         <div className={cardCls}>

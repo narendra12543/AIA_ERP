@@ -8,6 +8,8 @@ import {
   generateReportsHubPayload,
   type ReportsHubType,
 } from "@/lib/reports-hub";
+import { sanitizeCsvExcelCell } from "@/lib/accounting-engine";
+import { generateCaConsolidatedWorkbookBuffer } from "@/lib/ca-workbook";
 import { renderHtmlToPdfBuffer } from "@/lib/vector-pdf";
 
 export const dynamic = "force-dynamic";
@@ -60,7 +62,8 @@ export async function GET(req: NextRequest) {
         docStatus: sp.get("docStatus") || undefined,
         search: sp.get("search") || undefined,
         page: 1,
-        limit: 5000,
+        limit: 10000,
+        exportAll: true,
       }),
       query(`SELECT data FROM company_info WHERE id = 'primary' LIMIT 1`, []).catch(() => null),
       query(`SELECT name, gstin, address, city, state, logo_url FROM company_profiles WHERE is_active = true ORDER BY is_default DESC, id ASC LIMIT 1`, []).catch(() => null),
@@ -172,6 +175,25 @@ ${payload.reconciliationNote ? `<div style="margin-top:8px;font-size:8.5px;color
       });
     }
 
+    if (format === "ca_workbook") {
+      if (!isCanonicalAdminSubject(auth.user) && !hasPermission(auth.user, "reports.confidential") && !hasPermission(auth.user, "finance.accounts") && !hasPermission(auth.user, "finance.reports")) {
+        return NextResponse.json({ error: "Forbidden: CA Accounts Workbook requires Finance/Confidential export permission." }, { status: 403 });
+      }
+      const { buffer, filename } = await generateCaConsolidatedWorkbookBuffer({
+        fy: sp.get("fy") || undefined,
+        companyName,
+        companyGstin,
+      });
+      return new NextResponse(new Uint8Array(buffer), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "Content-Disposition": `attachment; filename="${filename}"`,
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+
     // Native .xlsx workbook via ExcelJS
     const wb = new ExcelJS.Workbook();
     wb.creator = "AVEN360 ERP";
@@ -221,7 +243,7 @@ ${payload.reconciliationNote ? `<div style="margin-top:8px;font-size:8.5px;color
           cell.numFmt = "₹#,##0.00";
           cell.alignment = { horizontal: "right" };
         } else {
-          cell.value = val ?? "";
+          cell.value = sanitizeCsvExcelCell(val ?? "");
         }
       });
     });

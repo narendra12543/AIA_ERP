@@ -168,21 +168,12 @@ export default function Header({
     <TooltipProvider delayDuration={150}>
       <header
         data-testid="erp-global-header"
-        className={`relative isolate shrink-0 aven-safe-header sm:px-6 pb-2 border-b ${
+        className={`relative shrink-0 aven-safe-header sm:px-6 pb-2 border-b ${
           isDark
-            ? "border-white/[0.08] text-[#FFFFFF]"
-            : "border-black/[0.07] text-[#080808]"
+            ? "bg-[#101013] border-white/[0.09] text-[#FFFFFF]"
+            : "bg-white border-black/[0.08] text-[#080808]"
         } flex items-center justify-between gap-2 sm:gap-3 z-30 no-print select-none`}
       >
-        {/* Dedicated glass background layer behind header foreground so text, logos, and icons never blur on WebKit/iOS */}
-        <div
-          aria-hidden="true"
-          className={`pointer-events-none absolute inset-0 -z-10 backdrop-blur-xl transition-colors ${
-            isDark
-              ? "bg-[#101013]/95 supports-[backdrop-filter]:bg-[#101013]/82"
-              : "bg-white/95 supports-[backdrop-filter]:bg-white/80"
-          }`}
-        />
         {/* LEFT SECTION */}
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           {/* Desktop: Back & Refresh buttons */}

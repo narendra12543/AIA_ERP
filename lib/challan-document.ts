@@ -78,7 +78,12 @@ export function resolveChallanConsignor(
     gstin: String(snap.gstin || company.gstin || ""),
     pan: String(snap.pan || company.pan || ""),
     state: String(snap.state || company.state || ""),
-    logoUrl: String(snap.logo_url || snap.logoUrl || company.logo_url || ""),
+    logoUrl: String(
+      snap.logo_url ||
+        snap.logoUrl ||
+        company.logo_url ||
+        (!challan.company_id || challan.company_id === "primary" ? "/assets/logo.png" : "")
+    ),
   };
 }
 
@@ -163,7 +168,7 @@ export function renderDeliveryChallanA4Html(
   const itemRowsHtml = items
     .map(
       (it, idx) => `
-      <tr>
+      <tr style="page-break-inside:avoid;break-inside:avoid;">
         <td style="text-align:center;font-weight:bold;padding:4px 2px;border-right:1px solid #000000;border-bottom:1px solid #000000;vertical-align:middle;">${idx + 1}</td>
         <td style="text-align:left;padding:4px 8px;border-right:1px solid #000000;border-bottom:1px solid #000000;vertical-align:middle;font-weight:bold;font-size:8.8px;line-height:1.3;">${escapeChallanHtml(it.description)}</td>
         <td style="text-align:center;font-family:monospace;padding:4px 2px;border-right:1px solid #000000;border-bottom:1px solid #000000;vertical-align:middle;">${escapeChallanHtml(it.hsn || "-")}</td>
@@ -178,7 +183,7 @@ export function renderDeliveryChallanA4Html(
     .join("");
 
   const logoHtml = consignor.logoUrl
-    ? `<img src="${escapeChallanHtml(consignor.logoUrl)}" alt="${escapeChallanHtml(consignor.name)}" style="width:36px;height:36px;object-fit:contain;flex-shrink:0;" />`
+    ? `<img src="${escapeChallanHtml(consignor.logoUrl)}" alt="${escapeChallanHtml(consignor.name)}" style="width:48px;height:auto;max-height:48px;object-fit:contain;display:block;flex-shrink:0;" />`
     : "";
 
   return `<!DOCTYPE html>
@@ -189,19 +194,19 @@ export function renderDeliveryChallanA4Html(
   <style>
     @page { size: A4 portrait; margin: 8mm 10mm; }
     * { box-sizing: border-box; }
-    body { margin: 0; padding: 0; background: #ffffff; color: #000000; font-family: Inter, 'Segoe UI', Arial, sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    body { margin: 0; padding: 0; background: #ffffff; color: #000000; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    table { border-collapse: collapse; }
   </style>
 </head>
 <body>
   <div style="width:100%;background:#ffffff;color:#000000;">
-    <div style="text-align:center;font-weight:900;font-size:14px;letter-spacing:1px;color:#000000;text-transform:uppercase;margin-bottom:2px;">DELIVERY CHALLAN</div>
-    <div style="text-align:center;font-weight:700;font-size:8.5px;letter-spacing:0.4px;color:#333333;margin-bottom:6px;">(Issued under Rule 55 of CGST Rules, 2017 - Non-Invoice Material Movement)</div>
+    <div style="text-align:center;font-weight:900;font-size:14px;letter-spacing:1px;color:#000000;text-transform:uppercase;margin-bottom:6px;">DELIVERY CHALLAN</div>
 
     <div style="border:1px solid #000000;width:100%;background:#ffffff;">
       <div style="display:flex;flex-direction:row;border-bottom:1px solid #000000;">
-        <div style="flex:1;padding:6px 10px;border-right:1px solid #000000;font-size:8.5px;line-height:1.35;display:flex;gap:8px;align-items:flex-start;">
+        <div style="flex:1;padding:7px 10px;border-right:1px solid #000000;font-size:8.5px;line-height:1.35;display:flex;gap:10px;align-items:flex-start;">
           ${logoHtml}
-          <div>
+          <div style="min-width:0;flex:1;">
             <span style="font-size:7.5px;font-weight:bold;text-transform:uppercase;color:#444;display:block;">CONSIGNOR (ISSUED BY):</span>
             <div style="font-weight:900;font-size:11px;text-transform:uppercase;">${escapeChallanHtml(consignor.name)}</div>
             ${brandingTag ? `<div style="font-weight:700;font-size:8.5px;color:#222;">${escapeChallanHtml(brandingTag)}</div>` : ""}
@@ -210,7 +215,7 @@ export function renderDeliveryChallanA4Html(
             <div>${[consignor.gstin ? `GSTIN: <span style="font-family:monospace;">${escapeChallanHtml(consignor.gstin)}</span>` : "", consignor.pan ? `PAN: <span style="font-family:monospace;">${escapeChallanHtml(consignor.pan)}</span>` : "", consignor.state ? `State: ${escapeChallanHtml(consignor.state)}` : ""].filter(Boolean).join(" | ")}</div>
           </div>
         </div>
-        <div style="width:195px;font-size:8.5px;font-weight:600;">
+        <div style="width:215px;flex-shrink:0;font-size:8.5px;font-weight:600;display:flex;flex-direction:column;">
           <div style="padding:5px 8px;border-bottom:1px solid #000000;">
             <span style="font-size:7.5px;display:block;color:#444;">CHALLAN NUMBER</span>
             <strong style="font-size:10px;font-family:monospace;">${escapeChallanHtml(challan.challan_no || "DC-DRAFT")}</strong>
@@ -219,7 +224,7 @@ export function renderDeliveryChallanA4Html(
             <span style="font-size:7.5px;display:block;color:#444;">CHALLAN DATE &amp; STATUS</span>
             <strong style="font-size:9.5px;font-family:monospace;">${escapeChallanHtml(formattedDate)} (${escapeChallanHtml(challan.status || "Issued")})</strong>
           </div>
-          <div style="padding:5px 8px;">
+          <div style="padding:5px 8px;flex:1;">
             <span style="font-size:7.5px;display:block;color:#444;">ORDER / INVOICE REF</span>
             <strong style="font-size:9px;font-family:monospace;">${escapeChallanHtml(challan.order_no || challan.invoice_no || "Independent Movement")}</strong>
           </div>
@@ -233,7 +238,7 @@ export function renderDeliveryChallanA4Html(
           <div style="color:#111111;margin-top:1.5px;">Address: ${escapeChallanHtml(challan.delivery_address || "-")}</div>
           <div style="color:#111111;margin-top:1.5px;">GSTIN: <span style="font-family:monospace;">${escapeChallanHtml(challan.consignee_gstin || "Unregistered / B2C")}</span> | Place of Supply: ${escapeChallanHtml(challan.place_of_supply || "-")}</div>
         </div>
-        <div style="width:235px;padding:7px 10px;font-size:8.5px;line-height:1.45;">
+        <div style="width:215px;flex-shrink:0;padding:7px 10px;font-size:8.5px;line-height:1.45;">
           <span style="font-size:8px;font-weight:bold;text-transform:uppercase;color:#111111;display:block;">DISPATCH &amp; TRANSPORT:</span>
           <div><strong>Purpose:</strong> ${escapeChallanHtml(challan.purpose || "Material movement for installation")}</div>
           <div><strong>Transporter:</strong> ${escapeChallanHtml(challan.transporter || "Direct / Self")}</div>
@@ -258,7 +263,7 @@ export function renderDeliveryChallanA4Html(
         </thead>
         <tbody>
           ${itemRowsHtml}
-          <tr style="font-weight:bold;background:#ffffff;">
+          <tr style="font-weight:bold;background:#ffffff;page-break-inside:avoid;break-inside:avoid;">
             <td colspan="5" style="text-align:left;padding:4.5px 8px;border-right:1px solid #000000;border-bottom:1px solid #000000;">Total Dispatch Quantity / Consignment Subtotal</td>
             <td style="text-align:center;font-family:monospace;padding:4.5px 2px;border-right:1px solid #000000;border-bottom:1px solid #000000;">${escapeChallanHtml(totalDispatchQty)}</td>
             <td colspan="2" style="border-right:1px solid #000000;border-bottom:1px solid #000000;"></td>
@@ -267,52 +272,54 @@ export function renderDeliveryChallanA4Html(
         </tbody>
       </table>
 
-      <div style="display:flex;flex-direction:row;border-bottom:1px solid #000000;">
+      <div style="display:flex;flex-direction:row;border-bottom:1px solid #000000;page-break-inside:avoid;break-inside:avoid;">
         <div style="flex:1;padding:6px 10px;border-right:1px solid #000000;font-size:8px;line-height:1.4;">
           <strong style="font-size:8px;text-transform:uppercase;color:#222;display:block;margin-bottom:2px;">STATUTORY DECLARATION &amp; REMARKS:</strong>
           <div>1. Movement is not by way of sale unless covered under a linked Tax Invoice.</div>
           <div>2. Not a Tax Invoice; no Input Tax Credit can be claimed on this Delivery Challan.</div>
           ${challan.remarks ? `<div style="margin-top:3px;"><strong>Remarks:</strong> ${escapeChallanHtml(challan.remarks)}</div>` : ""}
         </div>
-        <div style="width:250px;font-size:8.5px;">
-          <table style="width:100%;font-size:8.5px;border-collapse:collapse;">
+        <div style="width:215px;flex-shrink:0;font-size:8.5px;">
+          <table style="width:100%;height:100%;font-size:8.3px;border-collapse:collapse;">
             <tbody>
-              <tr style="border-bottom:1px solid #000000;">
-                <td style="padding:4px 8px;">Consignment Taxable Value</td>
-                <td style="text-align:right;font-family:monospace;padding:4px 8px;">${escapeChallanHtml(inr.format(taxableValue))}</td>
+              <tr>
+                <td style="padding:4px 8px;border-bottom:1px solid #000000;">Taxable Value</td>
+                <td style="text-align:right;font-family:monospace;padding:4px 8px;border-bottom:1px solid #000000;">${escapeChallanHtml(inr.format(taxableValue))}</td>
               </tr>
-              <tr style="border-bottom:1px solid #000000;">
-                <td style="padding:4px 8px;">GST Reference (Non-Taxable DC)</td>
-                <td style="text-align:right;font-family:monospace;padding:4px 8px;">${escapeChallanHtml(inr.format(taxRefAmount))}</td>
+              <tr>
+                <td style="padding:4px 8px;border-bottom:1px solid #000000;">GST Reference (DC)</td>
+                <td style="text-align:right;font-family:monospace;padding:4px 8px;border-bottom:1px solid #000000;">${escapeChallanHtml(inr.format(taxRefAmount))}</td>
               </tr>
               <tr style="font-weight:bold;">
-                <td style="padding:4px 8px;font-size:9.2px;">Total Consignment Value</td>
-                <td style="text-align:right;font-family:monospace;padding:4px 8px;font-size:9.2px;">${escapeChallanHtml(inr.format(totalConsignmentValue))}</td>
+                <td style="padding:4px 8px;font-size:9px;">Total Value</td>
+                <td style="text-align:right;font-family:monospace;padding:4px 8px;font-size:9px;">${escapeChallanHtml(inr.format(totalConsignmentValue))}</td>
               </tr>
             </tbody>
           </table>
         </div>
       </div>
 
-      <div style="display:flex;flex-direction:row;font-size:8.5px;">
-        <div style="flex:1;padding:6px 10px;border-right:1px solid #000000;line-height:1.45;">
-          <div style="font-weight:900;font-size:8.5px;">RECEIVER ACKNOWLEDGMENT (SITE / CONSIGNEE)</div>
-          <div style="font-size:7.8px;color:#333;margin-top:2px;">Received goods in good condition &amp; correct quantity as listed above.</div>
-          <div style="margin-top:20px;display:flex;justify-content:space-between;font-size:8px;">
+      <div style="display:flex;flex-direction:row;font-size:8.5px;page-break-inside:avoid;break-inside:avoid;">
+        <div style="flex:1;padding:6px 10px;border-right:1px solid #000000;line-height:1.45;display:flex;flex-direction:column;justify-content:space-between;">
+          <div>
+            <div style="font-weight:900;font-size:8.5px;">RECEIVER ACKNOWLEDGMENT (SITE / CONSIGNEE)</div>
+            <div style="font-size:7.8px;color:#333;margin-top:2px;">Received goods in good condition &amp; correct quantity as listed above.</div>
+          </div>
+          <div style="margin-top:20px;display:flex;justify-content:space-between;font-size:8px;gap:12px;">
             <span>Name: ${escapeChallanHtml(challan.acknowledgment_name || "______________________")}</span>
             <span>Date &amp; Stamp: ${escapeChallanHtml(challan.acknowledgment_date ? formatIsoToDdMmYyyy(String(challan.acknowledgment_date).slice(0, 10)) : "________________")}</span>
           </div>
         </div>
-        <div style="width:195px;padding:6px 10px;display:flex;flex-direction:column;justify-content:space-between;align-items:center;text-align:center;">
+        <div style="width:215px;flex-shrink:0;padding:6px 10px;display:flex;flex-direction:column;justify-content:space-between;align-items:center;text-align:center;">
           <div style="font-weight:900;font-size:8.8px;">For ${escapeChallanHtml(consignor.legal_name)}</div>
           <div style="height:36px;"></div>
-          <div style="font-weight:bold;font-size:8.2px;">${escapeChallanHtml(challan.authorized_signatory ? `${challan.authorized_signatory} (Authorized Signatory)` : "Authorized Signatory")}</div>
+          <div style="font-weight:bold;font-size:8.2px;">Authorized Signatory</div>
         </div>
       </div>
     </div>
 
     <div style="margin-top:3mm;text-align:center;font-size:8pt;color:#555555;">
-      ${escapeChallanHtml(consignor.name)} - Rule 55 Delivery Challan (System Generated Document)
+      This is a system-generated delivery challan.
     </div>
   </div>
 </body>

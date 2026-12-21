@@ -4,7 +4,7 @@
   "protectedFiles": [
     {
       "path": "components/QuotationSystem.tsx",
-      "sha256": "5EF3AABA42064EEA9441EDEAFB0AD8D1419D67D84A7028FFA0C9817F9321CB1B",
+      "sha256": "017C6E36D4E39C95A9ACCDF8F3D2EF6E34B2C5DF6353117520F39806E4A66634",
       "module": "Quotation System UI & Workflow"
     },
     {
@@ -29,7 +29,7 @@
     },
     {
       "path": "components/PurchaseOrder.tsx",
-      "sha256": "F70DD6CC9185253B5C7250FB8E120F2CD00B68E50E638D5315FAE0C264124C39",
+      "sha256": "E41166F782B7499B9DB5BD90E681DB693C18ABAE5999317D42A07BFFE0D13F8A",
       "module": "Purchase Order Template"
     },
     {

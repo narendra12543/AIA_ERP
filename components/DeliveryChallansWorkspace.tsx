@@ -18,7 +18,10 @@ import {
 } from "lucide-react";
 import { notify } from "../lib/notify";
 import { AVEN_SURFACES } from "../lib/design-system";
+import { exportElementsToPdf } from "../lib/pdf-export";
+import { formatIsoToDdMmYyyy } from "../lib/vba-engine";
 import DeliveryChallanDocument from "./DeliveryChallanDocument";
+import ActionOverflowMenu from "./ActionOverflowMenu";
 import type { DeliveryChallanLineItem } from "../lib/challan-document";
 import type { CompanyInfo, User } from "../lib/types";
 
@@ -90,6 +93,7 @@ export default function DeliveryChallansWorkspace({
 
   // Selected Challan Preview & PDF Download
   const [previewChallan, setPreviewChallan] = useState<any | null>(null);
+  const [exportTargetChallan, setExportTargetChallan] = useState<any | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
 
   const computedItemsTotal = useMemo(
@@ -401,6 +405,32 @@ export default function DeliveryChallansWorkspace({
   const handleDownloadChallanPdf = async (ch: any) => {
     setExportingPdf(true);
     try {
+      const cleanNo = String(ch.challan_no || "DC").replace(/[\/\\:]/g, "-");
+      const dateStr = formatIsoToDdMmYyyy(String(ch.challan_date || new Date().toISOString().slice(0, 10)).slice(0, 10));
+      const fileName = `Delivery_Challan_${cleanNo}_${dateStr}.pdf`;
+      const itemCount = Array.isArray(ch.items) ? ch.items.length : 1;
+
+      if (itemCount <= 12 || !ch.id) {
+        setExportTargetChallan(ch);
+        await new Promise((r) => setTimeout(r, 60));
+        const el = document.getElementById("dc_hidden_export_sheet");
+        if (el) {
+          notify.info(`Preparing ${fileName}...`, { dedupeKey: `pdf_prep_${fileName}` });
+          const ok = await exportElementsToPdf({
+            fileName,
+            elements: [el],
+            onProgress: (msg) => {
+              if (msg) notify.info(msg, { dedupeKey: `pdf_stage_${fileName}_${msg.slice(0, 12)}` });
+            },
+          });
+          if (ok) {
+            notify.success(`Saved ${fileName} successfully!`, { dedupeKey: `pdf_done_${fileName}` });
+          }
+          return;
+        }
+      }
+
+      // Multi-page fallback (>12 items) via server Chromium renderer with Save As picker
       const res = await fetch(`/api/challans?action=pdf&id=${encodeURIComponent(ch.id)}`, {
         method: "GET",
         headers: getTabHeaders(),
@@ -411,16 +441,32 @@ export default function DeliveryChallansWorkspace({
         return;
       }
       const blob = await res.blob();
+      if (typeof window !== "undefined" && "showSaveFilePicker" in window) {
+        try {
+          const handle = await (window as any).showSaveFilePicker({
+            suggestedName: fileName,
+            types: [{ description: "PDF Document (*.pdf)", accept: { "application/pdf": [".pdf"] } }],
+          });
+          const writable = await handle.createWritable();
+          await writable.write(blob);
+          await writable.close();
+          notify.success(`Saved ${fileName} successfully!`, { dedupeKey: `pdf_done_${fileName}` });
+          return;
+        } catch (err: any) {
+          if (err?.name === "AbortError") return;
+        }
+      }
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${String(ch.challan_no || "DC").replace(/[^A-Za-z0-9._-]+/g, "-")}_Delivery_Challan.pdf`;
+      a.download = fileName;
       document.body.appendChild(a);
       a.click();
       a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1500);
-      notify.success("Delivery Challan A4 PDF downloaded.");
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      notify.success(`Saved ${fileName} successfully!`);
     } finally {
+      setExportTargetChallan(null);
       setExportingPdf(false);
     }
   };
@@ -433,26 +479,30 @@ export default function DeliveryChallansWorkspace({
   const cardCls = AVEN_SURFACES.card;
   const mutedCls = isDark ? "text-[#A1A1AA]" : "text-[#52525B]";
 
+  useEffect(() => {
+    if (!previewChallan || typeof window === "undefined") return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setPreviewChallan(null); };
+    const onBack = (e: Event) => { e.preventDefault(); setPreviewChallan(null); };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("aven:back-layer", onBack);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("aven:back-layer", onBack);
+    };
+  }, [previewChallan]);
+
   return (
-    <div data-testid="delivery-challans-workspace" className="w-full max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 py-4 space-y-4 text-xs">
-      <div className={`${cardCls} p-4 flex flex-wrap items-center justify-between gap-3`}>
+    <div data-testid="delivery-challans-workspace" className="w-full max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 py-3.5 space-y-3 text-xs">
+      <div className={`${cardCls} p-3 sm:p-4 flex flex-wrap items-center justify-between gap-2.5`}>
         <div>
           <h2 className="text-[15px] font-semibold flex items-center gap-2">
-            <Truck className="w-4 h-4" /> Delivery Challans (Non-Invoice Material Movement)
+            <Truck className="w-4 h-4" /> Delivery Challans
           </h2>
-          <p className={`text-[11.5px] mt-0.5 ${mutedCls}`}>
-            Partial/full order dispatch tracking, Rule 55 A4 PDF export, and site receiver acknowledgments. Never duplicates GST turnover.
+          <p className={`text-[11px] mt-0.5 ${mutedCls}`}>
+            Non-invoice dispatch tracking &amp; Rule 55 A4 PDF export
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void loadData()}
-            className={AVEN_SURFACES.neutralBtn}
-            title="Refresh challans"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-          </button>
           <button
             type="button"
             data-testid="create-challan-btn"
@@ -465,10 +515,23 @@ export default function DeliveryChallansWorkspace({
                 setShowCreate(true);
               }
             }}
-            className={AVEN_SURFACES.primaryBtn}
+            className={AVEN_SURFACES.primaryBtn + " h-8"}
           >
-            <Plus className="w-3.5 h-3.5" /> New Delivery Challan
+            <Plus className="w-3.5 h-3.5" /> New Challan
           </button>
+          <ActionOverflowMenu
+            testId="challans-header-overflow"
+            isDark={isDark}
+            label="Challan workspace actions"
+            items={[
+              {
+                id: "refresh",
+                label: "Refresh List",
+                icon: RefreshCw,
+                onClick: () => void loadData(),
+              },
+            ]}
+          />
         </div>
       </div>
 
@@ -872,21 +935,11 @@ export default function DeliveryChallansWorkspace({
                   {ch.acknowledgment_name ? ` | Ack by: ${ch.acknowledgment_name}` : ""}
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {ch.status !== "Delivered" && ch.status !== "Cancelled" ? (
-                  <button
-                    type="button"
-                    onClick={() => void handleOpenEdit(ch)}
-                    className={AVEN_SURFACES.neutralBtn}
-                    title="Edit challan"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" /> Edit
-                  </button>
-                ) : null}
+              <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => setPreviewChallan(ch)}
-                  className={AVEN_SURFACES.neutralBtn}
+                  className={AVEN_SURFACES.neutralBtn + " h-8"}
                   title="Preview A4 document"
                 >
                   <FileText className="w-3.5 h-3.5" /> Preview
@@ -895,41 +948,69 @@ export default function DeliveryChallansWorkspace({
                   type="button"
                   disabled={exportingPdf}
                   onClick={() => void handleDownloadChallanPdf(ch)}
-                  className={AVEN_SURFACES.primaryBtn}
+                  className={AVEN_SURFACES.primaryBtn + " h-8"}
                   title="Download genuine A4 PDF"
                 >
                   <Download className="w-3.5 h-3.5" /> PDF
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void handleEmailChallan(ch)}
-                  className={AVEN_SURFACES.neutralBtn}
-                  title="Download PDF and open aMail"
-                >
-                  <Mail className="w-3.5 h-3.5" /> Email
-                </button>
-                {ch.status !== "Delivered" && (
-                  <button
-                    type="button"
-                    onClick={() => void handleAcknowledge(ch)}
-                    className={AVEN_SURFACES.neutralBtn}
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" /> Delivered
-                  </button>
-                )}
-                <label className={`${AVEN_SURFACES.neutralBtn} cursor-pointer`} title="Attach site photo or signed copy">
-                  <Camera className="w-3.5 h-3.5" /> Photo
-                  <input
-                    type="file"
-                    accept="image/*,application/pdf"
-                    capture="environment"
-                    className="hidden"
-                    onChange={(e) => void handleUploadSitePhoto(ch, e.target.files?.[0] || null)}
-                  />
-                </label>
+                <ActionOverflowMenu
+                  testId={`challan-row-overflow-${ch.challan_no}`}
+                  isDark={isDark}
+                  label={`Actions for ${ch.challan_no}`}
+                  items={[
+                    {
+                      id: "edit",
+                      label: "Edit Challan",
+                      icon: Edit3,
+                      hidden: ch.status === "Delivered" || ch.status === "Cancelled",
+                      onClick: () => void handleOpenEdit(ch),
+                    },
+                    {
+                      id: "delivered",
+                      label: "Mark Delivered",
+                      icon: CheckCircle2,
+                      hidden: ch.status === "Delivered",
+                      onClick: () => void handleAcknowledge(ch),
+                    },
+                    {
+                      id: "email",
+                      label: "Download & Email via aMail",
+                      icon: Mail,
+                      onClick: () => void handleEmailChallan(ch),
+                    },
+                    {
+                      id: "photo",
+                      label: "Attach Signed Copy / Photo",
+                      icon: Camera,
+                      onClick: () => {
+                        const inp = document.getElementById(`dc-photo-${ch.id}`) as HTMLInputElement | null;
+                        inp?.click();
+                      },
+                    },
+                  ]}
+                />
+                <input
+                  id={`dc-photo-${ch.id}`}
+                  type="file"
+                  accept="image/*,application/pdf"
+                  capture="environment"
+                  className="hidden"
+                  onChange={(e) => void handleUploadSitePhoto(ch, e.target.files?.[0] || null)}
+                />
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Offscreen Print Container reusing standard Quotation/PI/TI/PO Save As & Folder workflow */}
+      {exportTargetChallan && (
+        <div
+          id="dc_hidden_export_sheet"
+          aria-hidden="true"
+          style={{ position: "fixed", left: "-10000px", top: 0, width: "210mm", pointerEvents: "none", zIndex: -1 }}
+        >
+          <DeliveryChallanDocument challan={exportTargetChallan} company={company} />
         </div>
       )}
 

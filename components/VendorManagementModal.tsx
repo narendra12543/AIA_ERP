@@ -93,11 +93,15 @@ export default function VendorManagementModal({
   const [country, setCountry] = useState("India");
 
   // 3. Tax & Registration
+  const [vendorCategory, setVendorCategory] = useState<"Domestic" | "Overseas">("Domestic");
   const [gstType, setGstType] = useState("Regular");
   const [gstin, setGstin] = useState("");
+  const [taxRegNo, setTaxRegNo] = useState("");
   const [pan, setPan] = useState("");
   const [udyamNo, setUdyamNo] = useState("");
   const [cin, setCin] = useState("");
+  const [swiftBic, setSwiftBic] = useState("");
+  const [iban, setIban] = useState("");
 
   // 4. Commercial Info
   const [paymentTerms, setPaymentTerms] = useState("30 Days Credit");
@@ -251,11 +255,15 @@ export default function VendorManagementModal({
       state_code: state.slice(0, 2),
       pincode,
       country,
-      gst_type: gstType,
-      gstin: gstin.toUpperCase(),
+      vendor_category: vendorCategory,
+      gst_type: vendorCategory === "Overseas" ? "Overseas / Exempt" : gstType,
+      gstin: vendorCategory === "Overseas" ? "" : gstin.toUpperCase(),
+      tax_reg_no: taxRegNo,
       pan: pan.toUpperCase(),
       udyam_no: udyamNo,
       cin,
+      swift_bic: swiftBic.toUpperCase(),
+      iban: iban.toUpperCase(),
       payment_terms: paymentTerms,
       credit_period: creditPeriod,
       currency,
@@ -445,16 +453,41 @@ export default function VendorManagementModal({
                   <div className="text-xs font-medium">3. Tax, Registration & Commercial Terms</div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
+                      <label className="block text-[11px] font-semibold mb-1 opacity-75">Vendor Region</label>
+                      <select value={vendorCategory} onChange={(e) => { const v = e.target.value as any; setVendorCategory(v); if (v === "Overseas" && currency === "INR") setCurrency("USD"); }} className={`w-full h-9 px-3 rounded-lg border text-xs ${inputCls}`}>
+                        <option value="Domestic">Domestic (India)</option>
+                        <option value="Overseas">Overseas (Import Supplier)</option>
+                      </select>
+                    </div>
+                    <div>
                       <label className="block text-[11px] font-semibold mb-1 opacity-75">GST Type</label>
                       <select value={gstType} onChange={(e) => setGstType(e.target.value)} className={`w-full h-9 px-3 rounded-lg border text-xs ${inputCls}`}>
                         <option value="Regular">Regular</option>
                         <option value="Composition">Composition</option>
-                        <option value="Unregistered">Unregistered</option>
+                        <option value="Unregistered">Unregistered / Overseas</option>
                       </select>
                     </div>
+                    {vendorCategory === "Domestic" ? (
+                      <div>
+                        <label className="block text-[11px] font-semibold mb-1 opacity-75">GSTIN (Optional for Unregistered)</label>
+                        <input value={gstin} onChange={(e) => setGstin(e.target.value)} className={`w-full h-9 px-3 rounded-lg border text-xs font-mono uppercase ${inputCls}`} />
+                      </div>
+                    ) : (
+                      <div>
+                        <label className="block text-[11px] font-semibold mb-1 opacity-75">Overseas Tax / VAT Reg No</label>
+                        <input value={taxRegNo} onChange={(e) => setTaxRegNo(e.target.value)} className={`w-full h-9 px-3 rounded-lg border text-xs ${inputCls}`} />
+                      </div>
+                    )}
                     <div>
-                      <label className="block text-[11px] font-semibold mb-1 opacity-75">GSTIN (Optional for Unregistered)</label>
-                      <input value={gstin} onChange={(e) => setGstin(e.target.value)} className={`w-full h-9 px-3 rounded-lg border text-xs font-mono uppercase ${inputCls}`} />
+                      <label className="block text-[11px] font-semibold mb-1 opacity-75">Default Currency</label>
+                      <select value={currency} onChange={(e) => setCurrency(e.target.value)} className={`w-full h-9 px-3 rounded-lg border text-xs ${inputCls}`}>
+                        <option value="INR">INR (₹)</option>
+                        <option value="USD">USD ($)</option>
+                        <option value="EUR">EUR (€)</option>
+                        <option value="GBP">GBP (£)</option>
+                        <option value="CNY">CNY (¥)</option>
+                        <option value="JPY">JPY (¥)</option>
+                      </select>
                     </div>
                     <div>
                       <label className="block text-[11px] font-semibold mb-1 opacity-75">PAN</label>
@@ -484,8 +517,14 @@ export default function VendorManagementModal({
                     <input placeholder="Account Holder Name" value={bankHolder} onChange={(e) => setBankHolder(e.target.value)} className={`h-9 px-3 rounded-lg border text-xs ${inputCls}`} />
                     <input placeholder="Bank Name" value={bankName} onChange={(e) => setBankName(e.target.value)} className={`h-9 px-3 rounded-lg border text-xs ${inputCls}`} />
                     <input placeholder="Branch" value={bankBranch} onChange={(e) => setBankBranch(e.target.value)} className={`h-9 px-3 rounded-lg border text-xs ${inputCls}`} />
-                    <input placeholder="Account Number" value={bankAcct} onChange={(e) => setBankAcct(e.target.value)} className={`h-9 px-3 rounded-lg border text-xs font-mono ${inputCls}`} />
+                    <input placeholder="Account Number / IBAN" value={bankAcct} onChange={(e) => setBankAcct(e.target.value)} className={`h-9 px-3 rounded-lg border text-xs font-mono ${inputCls}`} />
                     <input placeholder="IFSC Code" value={bankIfsc} onChange={(e) => setBankIfsc(e.target.value)} className={`h-9 px-3 rounded-lg border text-xs font-mono uppercase ${inputCls}`} />
+                    {vendorCategory === "Overseas" && (
+                      <>
+                        <input placeholder="SWIFT / BIC Code" value={swiftBic} onChange={(e) => setSwiftBic(e.target.value)} className={`h-9 px-3 rounded-lg border text-xs font-mono uppercase ${inputCls}`} />
+                        <input placeholder="IBAN (If applicable)" value={iban} onChange={(e) => setIban(e.target.value)} className={`h-9 px-3 rounded-lg border text-xs font-mono uppercase ${inputCls}`} />
+                      </>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     {["GST Certificate", "PAN Document", "Udyam Certificate", "Cancelled Cheque"].map((dt) => (
@@ -544,9 +583,9 @@ export default function VendorManagementModal({
               </div>
 
               {/* Vendor Master Table */}
-              <div className="border border-zinc-800 rounded-xl overflow-x-auto">
+              <div className={`border rounded-xl overflow-x-auto ${isDark ? "border-zinc-800" : "border-black/10"}`}>
                 <table className="w-full min-w-[920px] text-xs text-left">
-                  <thead className="bg-zinc-950/60 border-b border-zinc-800 text-[10px] uppercase text-zinc-400">
+                  <thead className={`border-b text-[10px] uppercase ${isDark ? "bg-zinc-950/60 border-zinc-800 text-zinc-400" : "bg-[#F4F4F5] border-black/10 text-[#52525B]"}`}>
                     <tr>
                       <th className="py-2.5 px-3">Vendor Code</th>
                       <th className="py-2.5 px-3">Company Name</th>
@@ -555,7 +594,7 @@ export default function VendorManagementModal({
                       <th className="py-2.5 px-3">GSTIN</th>
                       <th className="py-2.5 px-3 text-center">Approval</th>
                       <th className="py-2.5 px-3 text-center">Status</th>
-                      <th className="py-2.5 px-3 text-right sticky right-0 bg-zinc-950">Actions</th>
+                      <th className={`py-2.5 px-3 text-right sticky right-0 ${isDark ? "bg-zinc-950" : "bg-[#F4F4F5]"}`}>Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-800/70">

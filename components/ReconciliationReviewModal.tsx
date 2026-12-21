@@ -155,6 +155,39 @@ export default function ReconciliationReviewModal({
     }
   };
 
+  const handleMarkNeverIssued = async () => {
+    if (!selected || !canApprove) return;
+    if (
+      typeof window !== "undefined" &&
+      !window.confirm(
+        `Exclude "${selected.invoiceNo || selected.orderNo}" as Never Issued? The order and all customer payments will remain completely intact.`
+      )
+    ) {
+      return;
+    }
+    setSavingId(selected.id);
+    try {
+      const res = await fetch("/api/finance/reconciliation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getTabHeaders() },
+        body: JSON.stringify({
+          action: "mark_never_issued",
+          invoiceId: selected.id,
+          note: formState.resolution_note || "Confirmed never issued by owner",
+        }),
+      });
+      const j = await res.json();
+      if (!res.ok) throw new Error(j.error || "Could not update record");
+      notify.success("Excluded as Never Issued. Order & payments preserved.");
+      await loadData();
+      onResolved?.();
+    } catch (e: any) {
+      notify.error(e?.message || "Failed to mark Never Issued.");
+    } finally {
+      setSavingId(null);
+    }
+  };
+
   const handleConfirmPaymentDate = async (paymentId: string) => {
     const dt = (payDateInputs[paymentId] || "").trim();
     if (!dt) {
@@ -459,19 +492,30 @@ export default function ReconciliationReviewModal({
                     </label>
                   </div>
 
-                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-current/10">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-current/10">
                     <button type="button" onClick={onClose} className={AVEN_SURFACES.neutralBtn}>Close</button>
                     {canApprove && (
-                      <button
-                        type="button"
-                        data-testid="recon-approve-btn"
-                        disabled={savingId === selected.id}
-                        onClick={() => void handleApproveFinalize()}
-                        className={AVEN_SURFACES.primaryBtn}
-                      >
-                        <ShieldCheck className="w-3.5 h-3.5" />
-                        <span>{savingId === selected.id ? "Finalizing..." : "Approve & Finalize Invoice"}</span>
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          data-testid="recon-never-issued-btn"
+                          disabled={savingId === selected.id}
+                          onClick={() => void handleMarkNeverIssued()}
+                          className={AVEN_SURFACES.neutralBtn}
+                        >
+                          Never Issued (Exclude)
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="recon-approve-btn"
+                          disabled={savingId === selected.id}
+                          onClick={() => void handleApproveFinalize()}
+                          className={AVEN_SURFACES.primaryBtn}
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          <span>{savingId === selected.id ? "Finalizing..." : "Confirm Issued & Finalize"}</span>
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>

@@ -303,6 +303,11 @@ export interface Vendor {
   payment_terms?: string;
   credit_period?: string;
   currency?: string;
+  vendor_category?: string;
+  tax_reg_no?: string;
+  swift_bic?: string;
+  iban?: string;
+  intermediary_bank?: string;
   lead_time?: string;
   freight_terms?: string;
   preferred?: boolean;

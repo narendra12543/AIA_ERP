@@ -1,13 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { query, initDb } from "@/lib/db";
-import { authenticateRequest, logAudit } from "@/lib/auth";
+import { authenticateRequest, checkOriginCsrf, logAudit } from "@/lib/auth";
 import { getCurrentBusinessDate, getFYDateRange, getFYFromDate, normalizeFYCode } from "@/lib/financial-year";
 import {
   IdempotencyConflictError,
+  TxHttpError,
   checkIdempotency,
   saveIdempotencyResult,
   withTransaction,
 } from "@/lib/db-integrity";
+import { assertPeriodOpen, postBalancedVoucher, roundMoney } from "@/lib/accounting-engine";
+import { effectiveCustomerPaymentSql } from "@/lib/payment-aggregation";
 
 export const dynamic = "force-dynamic";
 
@@ -39,10 +42,10 @@ export async function GET(req: NextRequest) {
 
     const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
     const res = await query(
-      `SELECT fcp.*, fo.order_no, fo.client_name, fo.project_name, fo.total_order_value,
-              fa.name AS account_name
+      `SELECT fcp.*, fo.order_no, COALESCE(fo.client_name, fcp.client_id, 'Customer Advance') AS client_name,
+              fo.project_name, fo.total_order_value, fa.name AS account_name
        FROM finance_customer_payments fcp
-       JOIN finance_orders fo ON fo.id = fcp.order_id
+       LEFT JOIN finance_orders fo ON fo.id = fcp.order_id
        LEFT JOIN finance_accounts fa ON fa.id = fcp.account_id
        ${whereSql}
        ORDER BY fcp.payment_date DESC NULLS LAST, fcp.created_at DESC
@@ -57,6 +60,9 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  if (!checkOriginCsrf(req)) {
+    return NextResponse.json({ error: "Invalid origin (CSRF)." }, { status: 403 });
+  }
   const auth = await authenticateRequest(req, { requiredPermission: "finance.payments" });
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
@@ -85,13 +91,38 @@ export async function POST(req: NextRequest) {
           [payId]
         );
         const orig = origRes.rows[0];
-        if (!orig || orig.status !== "Posted") {
-          return { status: 404, body: { error: "Payment not found or already reversed." } };
+        if (!orig) {
+          return { status: 404, body: { error: "Payment not found." } };
+        }
+        if (orig.status !== "Posted") {
+          return { status: 409, body: { error: `Payment has already been ${String(orig.status || "updated").toLowerCase()}.` } };
+        }
+        if (Boolean(orig.reversal_of_id) || String(orig.payment_type || "").trim().toLowerCase() === "reversal") {
+          return { status: 409, body: { error: "Cannot reverse a reversal entry." } };
+        }
+        const existingRev = await client.query(
+          `SELECT id FROM finance_customer_payments WHERE reversal_of_id = $1 AND status IN ('Posted', 'Reversal') LIMIT 1`,
+          [payId]
+        );
+        if (existingRev.rows.length > 0) {
+          return { status: 409, body: { error: "A linked reversal already exists for this payment." } };
         }
         const revDate = getCurrentBusinessDate();
         const revFy = getFYFromDate(revDate);
+        await assertPeriodOpen(client, revFy, revDate);
         const revId = `fpay_rev_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
         await client.query(`UPDATE finance_customer_payments SET status = 'Reversed' WHERE id = $1`, [payId]);
+        const allocsRes = await client.query(
+          `SELECT invoice_id, allocated_amount FROM customer_payment_allocations WHERE payment_id = $1`,
+          [payId]
+        ).catch(() => ({ rows: [] }));
+        for (const al of allocsRes.rows) {
+          await client.query(
+            `UPDATE customer_invoices SET paid_amount = GREATEST(0, COALESCE(paid_amount, 0) - $1), updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
+            [Number(al.allocated_amount || 0), al.invoice_id]
+          ).catch(() => {});
+        }
+        await client.query(`DELETE FROM customer_payment_allocations WHERE payment_id = $1`, [payId]).catch(() => {});
         await client.query(
           `INSERT INTO finance_customer_payments (
             id, order_id, client_id, payment_date, fy_code, amount, payment_type, payment_mode,
@@ -136,12 +167,27 @@ export async function POST(req: NextRequest) {
             `ftx_pay_${payId}`,
             auth.user.email,
           ]
-        ).catch(() => {});
+        );
+        await postBalancedVoucher(client, {
+          companyId: "primary",
+          entryDate: revDate,
+          fyCode: revFy,
+          voucherType: "Receipt Reversal",
+          voucherPrefix: "RCREV",
+          referenceType: "customer_payment_reversal",
+          referenceId: revId,
+          narration: `Customer receipt reversal for ${payId}`,
+          createdBy: auth.user.email,
+          lines: [
+            { accountId: orig.payment_type === "Advance" ? "coa_2200" : "coa_1100", debit: Math.abs(Number(orig.amount)), partyType: "Customer", partyId: orig.client_id || "", partyName: orig.client_id || "Customer" },
+            { accountId: orig.payment_mode === "Cash" ? "coa_1000" : "coa_1010", credit: Math.abs(Number(orig.amount)) },
+          ],
+        });
 
         // Recompute independent payment_status on order & reopen follow-up if needed
         const balRes = await client.query(
           `SELECT fo.total_order_value, fo.payment_due_date,
-                  COALESCE(SUM(CASE WHEN fcp.status='Posted' THEN fcp.amount ELSE 0 END), 0)::numeric AS paid
+                  COALESCE(SUM(${effectiveCustomerPaymentSql("fcp")}), 0)::numeric AS paid
            FROM finance_orders fo
            LEFT JOIN finance_customer_payments fcp ON fcp.order_id = fo.id
            WHERE fo.id = $1
@@ -193,10 +239,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(txResult.body);
     }
 
-    const orderId = String(body.order_id || body.orderId || "").trim();
-    const amount = Number(body.amount);
-    if (!orderId || !Number.isFinite(amount) || amount === 0) {
-      return NextResponse.json({ error: "Valid order_id and non-zero amount are required." }, { status: 400 });
+    const orderId = String(body.order_id || body.orderId || "").trim() || null;
+    const invoiceAllocations: Array<{ invoice_id: string; allocated_amount: number; tds_amount?: number }> = Array.isArray(body.invoice_allocations)
+      ? body.invoice_allocations
+      : [];
+    const amount = roundMoney(body.amount);
+    const tdsAmount = roundMoney(Math.max(0, Number(body.tds_amount || 0)));
+    if ((!orderId && !body.client_id && !body.client_name && invoiceAllocations.length === 0) || !Number.isFinite(amount) || amount === 0) {
+      return NextResponse.json({ error: "Valid order/customer and non-zero amount are required." }, { status: 400 });
     }
 
     const rawDate = body.payment_date || body.paymentDate;
@@ -208,70 +258,133 @@ export async function POST(req: NextRequest) {
     const payMode = String(body.payment_mode || body.paymentMode || "Bank Transfer");
     const accountId = String(body.account_id || body.accountId || "acc_bank_main");
     const txRef = body.transaction_ref || body.referenceNo || null;
-    const payType = String(body.payment_type || body.paymentType || "Progress Payment");
+    const payType = String(body.payment_type || body.paymentType || (orderId ? "Progress Payment" : "Advance"));
     const notes = body.notes ? String(body.notes).trim() : null;
 
     const txResult = await withTransaction(async (client) => {
+      await assertPeriodOpen(client, fyCode, paymentDate);
+
+      const accCheck = await client.query(`SELECT id, account_type FROM finance_accounts WHERE id = $1 AND is_active = true LIMIT 1`, [accountId]);
+      if (accCheck.rows.length === 0) {
+        return { status: 400 as const, body: { error: `Selected Bank / Cash account (${accountId}) is invalid or inactive.` } };
+      }
+
       const idem = await checkIdempotency(client, idempotencyKey, "finance_payment", auth.user.userId, {
         orderId,
         amount,
+        tdsAmount,
         paymentDate,
         payMode,
         accountId,
         txRef: txRef ? String(txRef).trim() : null,
         payType,
         notes,
+        invoiceAllocations,
       });
       if (idem.replay) {
         return { status: idem.status, body: idem.body, replayed: true };
       }
 
-      const oRes = await client.query(
-        `SELECT id, order_no, client_id, client_name, total_order_value FROM finance_orders WHERE id = $1 FOR UPDATE`,
-        [orderId]
-      );
-      const order = oRes.rows[0];
-      if (!order) {
-        return { status: 404, body: { error: "Financial order not found." } };
-      }
-
-      if (amount > 0 && !body.allowOverpayment) {
-        const paidRes = await client.query(
-          `SELECT COALESCE(SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END), 0)::numeric AS paid FROM finance_customer_payments WHERE order_id = $1`,
+      let order: any = null;
+      if (orderId) {
+        const oRes = await client.query(
+          `SELECT id, order_no, client_id, client_name, total_order_value FROM finance_orders WHERE id = $1 FOR UPDATE`,
           [orderId]
         );
-        const alreadyPaid = Number(paidRes.rows[0]?.paid || 0);
-        const outstanding = Math.max(0, Number(order.total_order_value) - alreadyPaid);
-        if (amount > outstanding + 0.01) {
-          return {
-            status: 400,
-            body: { error: `Payment ₹${amount.toFixed(2)} exceeds remaining order balance ₹${outstanding.toFixed(2)}.`, code: "OVERPAYMENT" },
-          };
+        order = oRes.rows[0];
+        if (!order) {
+          return { status: 404, body: { error: "Financial order not found." } };
+        }
+        if (amount > 0 && !body.allowOverpayment) {
+          const paidRes = await client.query(
+            `SELECT COALESCE(SUM(${effectiveCustomerPaymentSql("fcp")}), 0)::numeric AS paid FROM finance_customer_payments fcp WHERE fcp.order_id = $1`,
+            [orderId]
+          );
+          const alreadyPaid = Number(paidRes.rows[0]?.paid || 0);
+          const outstanding = Math.max(0, Number(order.total_order_value) - alreadyPaid);
+          if (amount + tdsAmount > outstanding + 0.01) {
+            return {
+              status: 400,
+              body: { error: `Payment ₹${(amount + tdsAmount).toFixed(2)} exceeds remaining order balance ₹${outstanding.toFixed(2)}.`, code: "OVERPAYMENT" },
+            };
+          }
         }
       }
+
+      const totalAllocated = roundMoney(invoiceAllocations.reduce((s, a) => s + Number(a.allocated_amount || 0), 0));
+      if (totalAllocated > amount + tdsAmount + 0.01) {
+        return { status: 400, body: { error: "Allocated invoice sum cannot exceed payment total." } };
+      }
+      const unallocatedAmt = Math.max(0, roundMoney(amount + tdsAmount - totalAllocated));
+      const partyName = String(order?.client_name || body.client_name || body.client_id || "Customer");
+      const partyId = order?.client_id || body.client_id || null;
 
       const payId = `fpay_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
       await client.query(
         `INSERT INTO finance_customer_payments (
-          id, order_id, client_id, payment_date, fy_code, amount, payment_type, payment_mode,
-          account_id, transaction_ref, notes, status, recorded_by, idempotency_key
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'Posted',$12,$13)`,
+          id, order_id, invoice_id, client_id, payment_date, fy_code, amount, tds_amount, unallocated_amount,
+          payment_type, payment_mode, account_id, transaction_ref, attachment_url, attachment_name, notes,
+          status, recorded_by, idempotency_key
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,'Posted',$17,$18)`,
         [
           payId,
           orderId,
-          order.client_id,
+          invoiceAllocations[0]?.invoice_id || body.invoice_id || null,
+          partyId,
           paymentDate,
           fyCode,
           amount,
+          tdsAmount,
+          unallocatedAmt,
           payType,
           payMode,
           accountId,
           txRef ? String(txRef).trim() : null,
+          String(body.attachment_url || ""),
+          String(body.attachment_name || ""),
           notes,
           auth.user.email,
           idempotencyKey,
         ]
       );
+
+      for (const alloc of invoiceAllocations) {
+        const allocAmt = roundMoney(alloc.allocated_amount);
+        if (!alloc.invoice_id || allocAmt <= 0) continue;
+        const invLock = await client.query(
+          `SELECT id, invoice_no, invoice_type, status, total_amount, COALESCE(paid_amount, 0) AS paid_amount
+           FROM customer_invoices WHERE id = $1 FOR UPDATE`,
+          [alloc.invoice_id]
+        );
+        const targetInv = invLock.rows[0];
+        if (!targetInv) {
+          throw new TxHttpError(404, { error: `Allocated invoice ${alloc.invoice_id} not found.` });
+        }
+        if (targetInv.status !== "Finalized" || targetInv.invoice_type === "Proforma Invoice") {
+          throw new TxHttpError(400, { error: `Invoice ${targetInv.invoice_no} must be a Finalized Tax Invoice / Debit Note before allocating payment.` });
+        }
+        const remainingInv = Math.max(0, roundMoney(Number(targetInv.total_amount || 0) - Number(targetInv.paid_amount || 0)));
+        if (allocAmt > remainingInv + 0.01) {
+          throw new TxHttpError(409, { error: `Allocation ₹${allocAmt} exceeds remaining balance ₹${remainingInv} on ${targetInv.invoice_no}.` });
+        }
+        await client.query(
+          `INSERT INTO customer_payment_allocations (id, payment_id, invoice_id, order_id, allocated_amount, tds_amount, created_by)
+           VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+          [
+            `cpa_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            payId,
+            alloc.invoice_id,
+            orderId,
+            allocAmt,
+            roundMoney(alloc.tds_amount || 0),
+            auth.user.email,
+          ]
+        );
+        await client.query(
+          `UPDATE customer_invoices SET paid_amount = COALESCE(paid_amount, 0) + $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
+          [allocAmt, alloc.invoice_id]
+        );
+      }
 
       const txSeq = await client.query(`SELECT nextval('finance_tx_seq')::bigint AS n`, []);
       await client.query(
@@ -284,8 +397,8 @@ export async function POST(req: NextRequest) {
           `TX-${fyCode}-${String(txSeq.rows[0]?.n || Date.now()).padStart(6, "0")}`,
           paymentDate,
           fyCode,
-          order.client_name,
-          `Receipt for ${order.order_no}`,
+          partyName,
+          order ? `Receipt for ${order.order_no}` : `On-Account Customer Receipt (${partyName})`,
           amount,
           accountId,
           payMode,
@@ -297,34 +410,63 @@ export async function POST(req: NextRequest) {
         ]
       );
 
-      const respBody = { success: true, id: payId };
-      // Synchronize independent finance_orders.payment_status and settle/update payment_followups
-      const balAfter = await client.query(
-        `SELECT COALESCE(SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END), 0)::numeric AS paid
-         FROM finance_customer_payments WHERE order_id = $1`,
-        [orderId]
-      );
-      const totalPaidNow = Number(balAfter.rows[0]?.paid || 0);
-      const ordVal = Number(order.total_order_value || 0);
-      const nextPayStatus =
-        totalPaidNow <= 0
-          ? "Unpaid"
-          : totalPaidNow > ordVal + 1
-          ? "Overpaid"
-          : totalPaidNow + 1 >= ordVal && ordVal > 0
-          ? "Fully Paid"
-          : "Partially Paid";
-      await client.query(`UPDATE finance_orders SET payment_status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`, [
-        nextPayStatus,
-        orderId,
-      ]);
-      if (nextPayStatus === "Fully Paid" || nextPayStatus === "Overpaid") {
-        await client.query(
-          `UPDATE payment_followups
-           SET status = 'Completed', last_outcome = 'Settled on payment receipt', updated_at = CURRENT_TIMESTAMP
-           WHERE order_id = $1 AND status <> 'Completed'`,
+      const bankCoa = accCheck.rows[0].account_type === "Cash" ? "coa_1000" : "coa_1010";
+      const partyCoa = payType === "Advance" && invoiceAllocations.length === 0 ? "coa_2200" : "coa_1100";
+      const absAmt = Math.abs(amount);
+      await postBalancedVoucher(client, {
+        companyId: "primary",
+        entryDate: paymentDate,
+        fyCode,
+        voucherType: amount < 0 ? "Refund" : "Receipt",
+        voucherPrefix: amount < 0 ? "RFND" : "RCPT",
+        referenceType: "customer_payment",
+        referenceId: payId,
+        narration: `${amount < 0 ? "Refund to" : "Receipt from"} ${partyName}${order ? ` (${order.order_no})` : ""}`,
+        createdBy: auth.user.email,
+        lines:
+          amount < 0
+            ? [
+                { accountId: partyCoa, debit: roundMoney(absAmt + tdsAmount), partyType: "Customer", partyId: partyId || "", partyName },
+                { accountId: bankCoa, credit: absAmt },
+                ...(tdsAmount > 0 ? [{ accountId: "coa_1100", credit: tdsAmount, lineNarration: "Customer TDS adjustment" }] : []),
+              ]
+            : [
+                { accountId: bankCoa, debit: amount },
+                ...(tdsAmount > 0 ? [{ accountId: "coa_1100", debit: tdsAmount, lineNarration: "Customer TDS deducted" }] : []),
+                { accountId: partyCoa, credit: roundMoney(amount + tdsAmount), partyType: "Customer", partyId: partyId || "", partyName },
+              ],
+      });
+
+      const respBody: any = { success: true, id: payId, unallocated_amount: unallocatedAmt };
+      if (orderId && order) {
+        const balAfter = await client.query(
+          `SELECT COALESCE(SUM(${effectiveCustomerPaymentSql("fcp")}), 0)::numeric AS paid
+           FROM finance_customer_payments fcp WHERE fcp.order_id = $1`,
           [orderId]
-        ).catch(() => {});
+        );
+        const totalPaidNow = Number(balAfter.rows[0]?.paid || 0);
+        const ordVal = Number(order.total_order_value || 0);
+        const nextPayStatus =
+          totalPaidNow <= 0
+            ? "Unpaid"
+            : totalPaidNow > ordVal + 1
+            ? "Overpaid"
+            : totalPaidNow + 1 >= ordVal && ordVal > 0
+            ? "Fully Paid"
+            : "Partially Paid";
+        await client.query(`UPDATE finance_orders SET payment_status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`, [
+          nextPayStatus,
+          orderId,
+        ]);
+        if (nextPayStatus === "Fully Paid" || nextPayStatus === "Overpaid") {
+          await client.query(
+            `UPDATE payment_followups
+             SET status = 'Completed', last_outcome = 'Settled on payment receipt', updated_at = CURRENT_TIMESTAMP
+             WHERE order_id = $1 AND status <> 'Completed'`,
+            [orderId]
+          ).catch(() => {});
+        }
+        respBody.payment_status = nextPayStatus;
       }
       await saveIdempotencyResult(client, {
         key: idempotencyKey,
@@ -335,7 +477,7 @@ export async function POST(req: NextRequest) {
         body: respBody,
       });
 
-      return { status: 200, body: respBody, replayed: false, orderNo: order.order_no };
+      return { status: 200, body: respBody, replayed: false, orderNo: order?.order_no || partyName };
     });
 
     if (txResult.status !== 200) {
@@ -346,6 +488,9 @@ export async function POST(req: NextRequest) {
     }
     return NextResponse.json(txResult.body);
   } catch (err: any) {
+    if (err instanceof TxHttpError) {
+      return NextResponse.json(err.body, { status: err.status });
+    }
     if (err instanceof IdempotencyConflictError) {
       return NextResponse.json({ error: err.message, code: err.code }, { status: 409 });
     }

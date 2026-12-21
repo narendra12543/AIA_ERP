@@ -57,6 +57,8 @@ export default function StoreInventoryWorkspace({
     movementType: "Opening",
     qty: "1",
     unitCost: "0",
+    financeOrderId: "",
+    serialNumbers: "",
     notes: "",
   });
 
@@ -280,6 +282,12 @@ export default function StoreInventoryWorkspace({
             className={inputCls}
           />
           <input
+            placeholder="HSN / SAC Code"
+            value={itemForm.hsnSac}
+            onChange={(e) => setItemForm({ ...itemForm, hsnSac: e.target.value })}
+            className={inputCls}
+          />
+          <input
             placeholder="UoM (Nos, Kg, Mtr)"
             value={itemForm.uom}
             onChange={(e) => setItemForm({ ...itemForm, uom: e.target.value })}
@@ -345,11 +353,27 @@ export default function StoreInventoryWorkspace({
             className={inputCls}
           >
             <option value="Opening">Opening Stock</option>
+            <option value="Order Issue">Issue Against Customer Order (-)</option>
+            <option value="Order Return">Return From Customer Order (+)</option>
             <option value="Production Issue">Production Issue (-)</option>
             <option value="Finished Receipt">Finished Goods Receipt (+)</option>
             <option value="Transfer Out">Warehouse Transfer</option>
             <option value="Adjustment">Stock Adjustment (Controlled)</option>
           </select>
+          {(moveForm.movementType === "Order Issue" || moveForm.movementType === "Order Return") && (
+            <input
+              placeholder="Customer Order ID / Ref (Optional)"
+              value={moveForm.financeOrderId}
+              onChange={(e) => setMoveForm({ ...moveForm, financeOrderId: e.target.value })}
+              className={inputCls}
+            />
+          )}
+          <input
+            placeholder="Serial Numbers (comma separated)"
+            value={moveForm.serialNumbers}
+            onChange={(e) => setMoveForm({ ...moveForm, serialNumbers: e.target.value })}
+            className={inputCls}
+          />
           {moveForm.movementType === "Transfer Out" && (
             <select
               required

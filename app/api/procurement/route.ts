@@ -315,9 +315,12 @@ export async function POST(req: NextRequest) {
           const curBal = Number(balRes.rows[0]?.quantity_on_hand || 0);
           const curCost = Number(balRes.rows[0]?.avg_unit_cost || 0);
           const uCost = Number(it.unitCost || curCost || 0);
-          const nextBal = curBal + acceptedQty;
+          const nextBal = Number((curBal + acceptedQty).toFixed(3));
+          const prevPosQty = Math.max(0, curBal);
           const nextCost =
-            uCost > 0 ? Number(((curBal * curCost + acceptedQty * uCost) / Math.max(nextBal, 1)).toFixed(2)) : curCost;
+            uCost > 0 && prevPosQty + acceptedQty > 0
+              ? Number(((prevPosQty * curCost + acceptedQty * uCost) / (prevPosQty + acceptedQty)).toFixed(2))
+              : curCost;
           const balId = balRes.rows[0]?.id || `sb_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
 
           await client.query(
@@ -412,7 +415,12 @@ export async function POST(req: NextRequest) {
     if (body.poId && body.grnId) {
       const poRes = await query(`SELECT total, approval_status FROM purchase_orders WHERE id = $1`, [body.poId]);
       const grnRes = await query(`SELECT status, items FROM purchase_grns WHERE id = $1`, [body.grnId]);
+      const prevBilledRes = await query(
+        `SELECT COALESCE(SUM(total_amount), 0)::numeric AS prev_billed FROM supplier_invoices WHERE po_id = $1 AND COALESCE(status,'Posted') <> 'Cancelled'`,
+        [body.poId]
+      );
       const poTotal = Number(poRes?.rows[0]?.total || 0);
+      const cumulativeBilled = Number(prevBilledRes?.rows[0]?.prev_billed || 0) + totalAmount;
       const grnStatus = grnRes?.rows[0]?.status || "";
       if (poRes?.rows[0]?.approval_status !== "Approved") {
         matchStatus = "Variance";
@@ -420,12 +428,15 @@ export async function POST(req: NextRequest) {
       } else if (grnStatus !== "Accepted") {
         matchStatus = "Variance";
         varianceNotes = `GRN status is ${grnStatus || "Missing"}.`;
-      } else if (Math.abs(totalAmount - poTotal) > 1.0) {
+      } else if (poTotal > 0 && cumulativeBilled > poTotal + 1.0) {
         matchStatus = "Variance";
-        varianceNotes = `Invoice ₹${totalAmount.toFixed(2)} differs from PO ₹${poTotal.toFixed(2)}.`;
+        varianceNotes = `Cumulative billed ₹${cumulativeBilled.toFixed(2)} exceeds PO ₹${poTotal.toFixed(2)}.`;
       } else {
         matchStatus = "Matched";
-        varianceNotes = "3-Way Match passed (PO + Accepted GRN + Invoice totals match within ₹1 rounding).";
+        varianceNotes =
+          poTotal > 0 && cumulativeBilled + 1 < poTotal
+            ? `3-Way Match passed (Partial bill: cumulative ₹${cumulativeBilled.toFixed(2)} / PO ₹${poTotal.toFixed(2)}).`
+            : "3-Way Match passed (PO + Accepted GRN + Invoice totals match within ₹1 rounding).";
       }
     }
 

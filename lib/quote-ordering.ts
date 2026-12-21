@@ -71,14 +71,18 @@ export function resolveDynamicQuotationStatus(input: {
   const hasTi = Boolean(String(input.taxInvoiceNumber || "").trim());
   const hasPo = Boolean(String(input.clientPoNo || "").trim());
   if (hasTi || input.hasLinkedOrder || hasPo || low === "converted" || low === "order confirmed") {
-    return "Converted";
+    return "Order Confirmed";
   }
 
   if (input.hasNewerRevision || low === "revised" || low === "superseded") {
     return "Revised";
   }
 
-  // Only preserve explicit user/workflow Approval; never treat Draft save or PDF export as Approved
+  if (low === "under review") {
+    return "Under Review";
+  }
+
+  // Only preserve explicit user/workflow Approval; never infer Order Confirmed from Approval or PDF export
   if (low === "approved") {
     return "Approved";
   }

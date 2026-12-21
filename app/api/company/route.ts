@@ -50,9 +50,9 @@ export async function GET(req: NextRequest) {
   if (!isDbConfigured()) {
     const def = getFallbackDefaultCompany();
     if (mode === "list") {
-      return NextResponse.json({ profiles: [def], defaultCompany: def });
+      return NextResponse.json({ profiles: [def], defaultCompany: def }, { headers: { "Cache-Control": "no-store, no-cache, must-revalidate" } });
     }
-    return NextResponse.json(def);
+    return NextResponse.json(def, { headers: { "Cache-Control": "no-store, no-cache, must-revalidate" } });
   }
 
   try {
@@ -67,18 +67,18 @@ export async function GET(req: NextRequest) {
       const defaultCompany =
         profiles.find((p) => p.is_default && p.is_active !== false) ||
         (await getDefaultCompanyProfileServer());
-      return NextResponse.json({ profiles, defaultCompany });
+      return NextResponse.json({ profiles, defaultCompany }, { headers: { "Cache-Control": "no-store, no-cache, must-revalidate" } });
     }
 
     const defaultCompany = await getDefaultCompanyProfileServer();
-    return NextResponse.json(defaultCompany);
+    return NextResponse.json(defaultCompany, { headers: { "Cache-Control": "no-store, no-cache, must-revalidate" } });
   } catch (err: any) {
     console.warn("Company profile GET fallback warning:", err?.message || err);
     const def = getFallbackDefaultCompany();
     if (mode === "list") {
-      return NextResponse.json({ profiles: [def], defaultCompany: def });
+      return NextResponse.json({ profiles: [def], defaultCompany: def }, { headers: { "Cache-Control": "no-store, no-cache, must-revalidate" } });
     }
-    return NextResponse.json(def);
+    return NextResponse.json(def, { headers: { "Cache-Control": "no-store, no-cache, must-revalidate" } });
   }
 }
 
@@ -146,7 +146,7 @@ export async function PUT(req: NextRequest) {
   try {
     await initDb();
     const body = await req.json();
-    const targetId = String(body.id || "primary").trim() || "primary";
+    let targetId = String(body.id || "").trim();
 
     const hasTable = await companyProfilesTableExists();
     if (!hasTable) {
@@ -163,7 +163,12 @@ export async function PUT(req: NextRequest) {
            updated_at = CURRENT_TIMESTAMP`,
         [body.name, body.gstin, body.pan, JSON.stringify(body)]
       );
-      return NextResponse.json({ success: true, profile: { ...body, id: "primary" } });
+      return NextResponse.json({ success: true, profile: { ...body, id: "primary" } }, { headers: { "Cache-Control": "no-store, no-cache, must-revalidate" } });
+    }
+
+    if (!targetId) {
+      const def = await getDefaultCompanyProfileServer();
+      targetId = def?.id || "primary";
     }
 
     const updated = await withTransaction(async (client) => {
@@ -182,7 +187,10 @@ export async function PUT(req: NextRequest) {
       { actorName: auth.user.name, module: "company", recordRef: updated.id }
     );
 
-    return NextResponse.json({ success: true, profile: updated });
+    return NextResponse.json(
+      { success: true, profile: updated },
+      { headers: { "Cache-Control": "no-store, no-cache, must-revalidate" } }
+    );
   } catch (err: any) {
     const mapped = extractClientError(err);
     return NextResponse.json({ success: false, error: mapped.message }, { status: mapped.status });

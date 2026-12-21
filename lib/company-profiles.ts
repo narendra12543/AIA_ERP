@@ -254,12 +254,21 @@ export function toCompanySnapshot(company: CompanyInfo): CompanySnapshot {
 
 /**
  * Resolves the effective company branding for a document:
- * 1. If the document carries an immutable `company_snapshot` (historical saved state), ALWAYS use it.
- * 2. Else if `issuing_company_id` matches an active/known profile in `profiles`, use that profile.
- * 3. Else fall back to the default company profile (or primary AVEN profile).
+ * 1. If the document is finalized/issued (Accepted, Sent, Converted, Tax-Invoiced, Approved PO) and carries
+ *    an immutable `company_snapshot`, ALWAYS preserve that historical snapshot.
+ * 2. Else for editable Drafts, resolve dynamically from the latest saved active profile matching
+ *    `issuing_company_id` (or `defaultCompany`) so Company Branding & Banking edits take effect immediately.
+ * 3. Else fall back to `doc.company_snapshot`, `defaultCompany`, or primary AVEN profile.
  */
 export function resolveEffectiveCompany(
-  doc: { issuing_company_id?: string | null; company_snapshot?: CompanySnapshot | null } | null | undefined,
+  doc: {
+    issuing_company_id?: string | null;
+    company_snapshot?: CompanySnapshot | null;
+    status?: string | null;
+    approval_status?: string | null;
+    tax_invoice_number?: string | null;
+    company_snapshot_locked?: boolean | null;
+  } | null | undefined,
   profiles: CompanyInfo[] = [],
   defaultCompany?: CompanyInfo | null
 ): CompanyInfo {
@@ -273,18 +282,34 @@ export function resolveEffectiveCompany(
       (cid === "primary" ? "/assets/logo.png" : "");
     return resolvedLogo ? { ...c, logo_url: resolvedLogo } : c;
   };
-  if (doc?.company_snapshot && doc.company_snapshot.name) {
+  const statusStr = String(doc?.status || "").trim();
+  const isImmutableHistorical =
+    Boolean(doc?.company_snapshot_locked) ||
+    Boolean(String(doc?.tax_invoice_number || "").trim()) ||
+    doc?.approval_status === "Approved" ||
+    statusStr === "Accepted" ||
+    statusStr === "Sent" ||
+    statusStr === "Converted";
+
+  if (isImmutableHistorical && doc?.company_snapshot && doc.company_snapshot.name) {
     return withLogoFallback(doc.company_snapshot, doc.issuing_company_id || doc.company_snapshot.id);
   }
   if (doc?.issuing_company_id && profiles.length > 0) {
     const found = profiles.find((p) => p.id === doc.issuing_company_id);
     if (found) return withLogoFallback(found, doc.issuing_company_id);
   }
-  if (defaultCompany && defaultCompany.name) {
+  if (
+    defaultCompany &&
+    defaultCompany.name &&
+    (!doc?.issuing_company_id || doc.issuing_company_id === defaultCompany.id || doc.issuing_company_id === "primary")
+  ) {
     return withLogoFallback(defaultCompany, defaultCompany.id);
   }
-  const def = profiles.find((p) => p.is_default) || profiles[0];
-  return withLogoFallback(def || getFallbackDefaultCompany(), def?.id || "primary");
+  if (doc?.company_snapshot && doc.company_snapshot.name) {
+    return withLogoFallback(doc.company_snapshot, doc.issuing_company_id || doc.company_snapshot.id);
+  }
+  const def = profiles.find((p) => (p as any).is_default) || profiles[0];
+  return withLogoFallback(defaultCompany?.name ? defaultCompany : def || getFallbackDefaultCompany(), def?.id || defaultCompany?.id || "primary");
 }
 
 export function isProfilePermittedForUser(

@@ -53,8 +53,11 @@ export default function OrderWorkspaceModal({
   const [data, setData] = useState<any>(null);
   const [activeTab, setActiveTab] = useState<"summary" | "invoices" | "procurement" | "deliveries" | "followups">("summary");
 
-  // B2B / B2C Tax Invoice Generator Form
+  // B2B / B2C Tax Invoice / Draft / Credit & Debit Note Form
   const [showInvoiceForm, setShowInvoiceForm] = useState(false);
+  const [invDocType, setInvDocType] = useState<"Tax Invoice" | "Credit Note" | "Debit Note">("Tax Invoice");
+  const [invRefInvoiceId, setInvRefInvoiceId] = useState("");
+  const [invStatusMode, setInvStatusMode] = useState<"Finalized" | "Draft">("Finalized");
   const [invRegType, setInvRegType] = useState<"B2B" | "B2C">("B2B");
   const [invGstin, setInvGstin] = useState("");
   const [invAddress, setInvAddress] = useState("");
@@ -64,6 +67,8 @@ export default function OrderWorkspaceModal({
   const [invDate, setInvDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [invNotes, setInvNotes] = useState("");
   const [submittingInv, setSubmittingInv] = useState(false);
+  const [cancellingInvId, setCancellingInvId] = useState<string | null>(null);
+  const [cancelInvReason, setCancelInvReason] = useState("");
 
   // Follow-up quick scheduler
   const [fuDate, setFuDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -142,7 +147,9 @@ export default function OrderWorkspaceModal({
         headers: { "Content-Type": "application/json", ...getTabHeaders() },
         body: JSON.stringify({
           order_id: ord.id,
-          invoice_type: "Tax Invoice",
+          invoice_type: invDocType,
+          reference_invoice_id: invDocType === "Tax Invoice" ? undefined : invRefInvoiceId || undefined,
+          status: invStatusMode,
           gst_registration_type: invRegType,
           customer_gstin: invRegType === "B2B" ? invGstin.trim().toUpperCase() : "",
           client_id: ord.client_id,
@@ -158,10 +165,10 @@ export default function OrderWorkspaceModal({
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        notify.error(json.error || "Failed to issue Tax Invoice.");
+        notify.error(json.error || `Failed to create ${invDocType}.`);
         return;
       }
-      notify.success(`Tax Invoice ${json.invoice_no} (${json.gst_registration_type}) finalized!`);
+      notify.success(`${invDocType} ${json.invoice_no} (${json.status}) saved!`);
       setShowInvoiceForm(false);
       await loadWorkspace();
       onOrderUpdated?.();
@@ -170,16 +177,36 @@ export default function OrderWorkspaceModal({
     }
   };
 
-  const handleCancelInvoice = async (invoiceId: string) => {
-    const reason = typeof window !== "undefined" ? window.prompt("Enter cancellation reason (audit log required):") : "Cancelled";
-    if (!reason) return;
+  const handleFinalizeDraft = async (invoiceId: string) => {
     const res = await fetch("/api/finance/invoices", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...getTabHeaders() },
-      body: JSON.stringify({ action: "cancel", invoice_id: invoiceId, reason }),
+      body: JSON.stringify({ action: "finalize_draft", invoice_id: invoiceId }),
+    });
+    const j = await res.json().catch(() => ({}));
+    if (res.ok) {
+      notify.success(`Invoice ${j.invoice_no || ""} finalized cleanly.`);
+      await loadWorkspace();
+      onOrderUpdated?.();
+    } else {
+      notify.error(j.error || "Failed to finalize draft invoice.");
+    }
+  };
+
+  const handleCancelInvoice = async (invoiceId: string) => {
+    if (!cancelInvReason.trim()) {
+      notify.error("Enter a cancellation reason.");
+      return;
+    }
+    const res = await fetch("/api/finance/invoices", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...getTabHeaders() },
+      body: JSON.stringify({ action: "cancel", invoice_id: invoiceId, reason: cancelInvReason.trim() }),
     });
     if (res.ok) {
       notify.success("Invoice cancelled and order billing status recalculated.");
+      setCancellingInvId(null);
+      setCancelInvReason("");
       await loadWorkspace();
       onOrderUpdated?.();
     } else {
@@ -374,17 +401,40 @@ export default function OrderWorkspaceModal({
 
                   {showInvoiceForm && (
                     <form onSubmit={handleCreateTaxInvoice} className={`p-3.5 rounded-xl border space-y-3 ${cardCls}`}>
-                      <div className="flex flex-wrap items-center gap-3">
-                        <span className="font-semibold">Customer Registration:</span>
-                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                          <input type="radio" name="regType" checked={invRegType === "B2B"} onChange={() => setInvRegType("B2B")} />
-                          <span>GST Registered (B2B)</span>
-                        </label>
-                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                          <input type="radio" name="regType" checked={invRegType === "B2C"} onChange={() => { setInvRegType("B2C"); setInvGstin(""); }} />
-                          <span>Unregistered (B2C — GSTIN Optional, Tax Still Applies)</span>
-                        </label>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select value={invDocType} onChange={(e) => setInvDocType(e.target.value as any)} className={AVEN_SURFACES.select}>
+                            <option value="Tax Invoice">Tax Invoice</option>
+                            <option value="Credit Note">Credit Note (Sales Return / Disc.)</option>
+                            <option value="Debit Note">Debit Note (Price Diff.)</option>
+                          </select>
+                          <select value={invStatusMode} onChange={(e) => setInvStatusMode(e.target.value as any)} className={AVEN_SURFACES.select}>
+                            <option value="Finalized">Post Finalized</option>
+                            <option value="Draft">Save as Draft</option>
+                          </select>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3">
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input type="radio" name="regType" checked={invRegType === "B2B"} onChange={() => setInvRegType("B2B")} />
+                            <span>B2B (GSTIN)</span>
+                          </label>
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input type="radio" name="regType" checked={invRegType === "B2C"} onChange={() => { setInvRegType("B2C"); setInvGstin(""); }} />
+                            <span>B2C (Unregistered)</span>
+                          </label>
+                        </div>
                       </div>
+                      {invDocType !== "Tax Invoice" && (
+                        <div>
+                          <label className={`block text-[11px] mb-1 ${mutedCls}`}>Original Tax Invoice Reference *</label>
+                          <select required value={invRefInvoiceId} onChange={(e) => setInvRefInvoiceId(e.target.value)} className={AVEN_SURFACES.select}>
+                            <option value="">Select finalized Tax Invoice...</option>
+                            {(data?.invoices || []).filter((i: any) => i.invoice_type === "Tax Invoice" && i.status === "Finalized").map((i: any) => (
+                              <option key={i.id} value={i.id}>{i.invoice_no} ({formatINR(i.total_amount)})</option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                         {invRegType === "B2B" && (
                           <div>
@@ -421,7 +471,7 @@ export default function OrderWorkspaceModal({
                       </div>
                       <div className="flex justify-end gap-2">
                         <button type="submit" disabled={submittingInv} className={AVEN_SURFACES.primaryBtn}>
-                          {submittingInv ? "Finalizing..." : "Finalize Statutory Tax Invoice"}
+                          {submittingInv ? "Saving..." : invStatusMode === "Draft" ? `Save Draft ${invDocType}` : `Finalize ${invDocType}`}
                         </button>
                       </div>
                     </form>
@@ -452,14 +502,29 @@ export default function OrderWorkspaceModal({
                                 Taxable {formatINR(inv.taxable_value || 0)} + GST {formatINR(inv.tax_amount || 0)}
                               </div>
                             </div>
+                            {inv.status === "Draft" && (
+                              <button type="button" onClick={() => void handleFinalizeDraft(inv.id)} className={AVEN_SURFACES.primaryBtn}>
+                                Finalize
+                              </button>
+                            )}
                             {inv.status === "Finalized" && (
-                              <button type="button" onClick={() => void handleCancelInvoice(inv.id)} className="px-2 py-1 rounded border border-rose-500/40 text-rose-500 text-[11px] cursor-pointer">
+                              <button type="button" onClick={() => { setCancellingInvId(inv.id); setCancelInvReason(""); }} className="px-2 py-1 rounded border border-rose-500/40 text-rose-500 text-[11px] cursor-pointer">
                                 Cancel
                               </button>
                             )}
                           </div>
                         </div>
                       ))}
+                      {cancellingInvId && (
+                        <div className={`p-3 rounded-xl border space-y-2 ${cardCls}`}>
+                          <div className="font-semibold">Confirm Statutory Cancellation (Audit Logged)</div>
+                          <div className="flex gap-2">
+                            <input type="text" placeholder="Enter reason for cancelling..." value={cancelInvReason} onChange={(e) => setCancelInvReason(e.target.value)} className={AVEN_SURFACES.input} />
+                            <button type="button" onClick={() => void handleCancelInvoice(cancellingInvId)} className={AVEN_SURFACES.primaryBtn}>Confirm Cancel</button>
+                            <button type="button" onClick={() => setCancellingInvId(null)} className={AVEN_SURFACES.neutralBtn}>Keep</button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { query, initDb } from "@/lib/db";
-import { authenticateRequest, logAudit } from "@/lib/auth";
+import { authenticateRequest, checkOriginCsrf, logAudit } from "@/lib/auth";
 import { canAccessFinance, hasPermission, isCanonicalAdminSubject } from "@/lib/permissions";
 import { withTransaction } from "@/lib/db-integrity";
 import { GSTIN_REGEX } from "@/lib/company-profiles";
 import { detectIntraStateOrNull, normalizePlaceOfSupplyLabel } from "@/lib/gst-state";
 import { assertAndRegisterTaxInvoice } from "@/lib/company-profiles-server";
-import { getFYFromDate } from "@/lib/financial-year";
+import { getFYFromDate, toIsoDate } from "@/lib/financial-year";
+import { formatReadableReconReason } from "@/lib/reports-hub";
+import { effectiveCustomerPaymentFilterSql, effectiveCustomerPaymentSql } from "@/lib/payment-aggregation";
 
 export const dynamic = "force-dynamic";
 
@@ -52,9 +54,9 @@ export async function GET(req: NextRequest) {
         []
       ),
       query(
-        `SELECT order_id, COALESCE(SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END), 0)::numeric AS paid_total,
-                COUNT(*) FILTER (WHERE status='Posted')::int AS posted_count
-         FROM finance_customer_payments
+        `SELECT order_id, COALESCE(SUM(${effectiveCustomerPaymentSql("fcp")}), 0)::numeric AS paid_total,
+                COUNT(*) FILTER (WHERE ${effectiveCustomerPaymentFilterSql("fcp")})::int AS posted_count
+         FROM finance_customer_payments fcp
          GROUP BY order_id`,
         []
       ),
@@ -62,7 +64,7 @@ export async function GET(req: NextRequest) {
         `SELECT fcp.id, fcp.order_id, fo.order_no, fo.client_name, fcp.fy_code, fcp.amount, fcp.payment_mode, fcp.payment_type, fcp.transaction_ref, COALESCE(fcp.notes, '') AS remarks
          FROM finance_customer_payments fcp
          JOIN finance_orders fo ON fo.id = fcp.order_id
-         WHERE fcp.status = 'Posted' AND fcp.payment_date IS NULL
+         WHERE ${effectiveCustomerPaymentFilterSql("fcp")} AND fcp.payment_date IS NULL
          ORDER BY fo.order_no ASC, fcp.id ASC`,
         []
       ),
@@ -120,7 +122,7 @@ export async function GET(req: NextRequest) {
         companyState: String(comp.state || ""),
         clientName: String(r.client_name || ""),
         invoiceNo: invNo,
-        invoiceDate: r.invoice_date ? String(r.invoice_date).slice(0, 10) : "",
+        invoiceDate: toIsoDate(r.invoice_date),
         fyCode: String(r.fy_code || ""),
         gstRegistrationType: String(r.gst_registration_type || "B2C"),
         customerGstin: String(r.customer_gstin || ""),
@@ -133,12 +135,12 @@ export async function GET(req: NextRequest) {
         igstAmount: igst,
         taxAmount: tax,
         totalAmount: Number(r.total_amount || 0),
-        reconciliationReason: String(r.reconciliation_reason || "Pending manual verification"),
+        reconciliationReason: formatReadableReconReason(r.reconciliation_reason),
         notes: String(r.notes || ""),
         missingFields,
         suggestedAction,
         evidence: {
-          orderDate: r.order_date ? String(r.order_date).slice(0, 10) : null,
+          orderDate: r.order_date ? toIsoDate(r.order_date) : null,
           orderBasicValue: Number(r.order_basic_value || 0),
           orderGstRate: Number(r.order_gst_rate || 0),
           orderGstAmount: Number(r.order_gst_amount || 0),
@@ -176,6 +178,9 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  if (!checkOriginCsrf(req)) {
+    return NextResponse.json({ error: "Invalid origin (CSRF)." }, { status: 403 });
+  }
   const auth = await authenticateRequest(req);
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
@@ -204,12 +209,20 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "Payment record not found." }, { status: 404 });
       }
       const derivedFy = getFYFromDate(paymentDate);
-      await query(
-        `UPDATE finance_customer_payments
-         SET payment_date = $1::date, fy_code = $2, date_missing_flag = false
-         WHERE id = $3`,
-        [paymentDate, derivedFy, paymentId]
-      );
+      await withTransaction(async (client) => {
+        await client.query(
+          `UPDATE finance_customer_payments
+           SET payment_date = $1::date, fy_code = $2, date_missing_flag = false, updated_at = CURRENT_TIMESTAMP
+           WHERE id = $3`,
+          [paymentDate, derivedFy, paymentId]
+        );
+        await client.query(
+          `UPDATE finance_transactions
+           SET tx_date = $1::date, fy_code = $2
+           WHERE source_type = 'customer_payment' AND source_record_id = $3`,
+          [paymentDate, derivedFy, paymentId]
+        );
+      });
       await logAudit(
         auth.user.userId,
         "HISTORICAL_PAYMENT_DATE_CONFIRMED",
@@ -245,13 +258,71 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, invoiceId });
     }
 
+    if (action === "mark_never_issued") {
+      const resolutionNote = String(body?.note || "Owner confirmed historical Tax Invoice was never issued").trim();
+      await withTransaction(async (client) => {
+        const updatedNotes = [existingInv.notes, `Excluded (Never Issued) by ${auth.user.name}: ${resolutionNote}`]
+          .filter(Boolean)
+          .join(" | ");
+        await client.query(
+          `UPDATE customer_invoices
+           SET status = 'Never Issued',
+               needs_reconciliation = false,
+               reconciliation_reason = NULL,
+               notes = $1,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = $2`,
+          [updatedNotes, invoiceId]
+        );
+        if (existingInv.order_id) {
+          const sumRes = await client.query(
+            `SELECT
+               COALESCE(SUM(CASE
+                 WHEN status='Finalized' AND invoice_type IN ('Tax Invoice','Debit Note') THEN total_amount
+                 WHEN status='Finalized' AND invoice_type='Credit Note' THEN -total_amount
+                 ELSE 0
+               END), 0)::numeric AS invoiced_total,
+               COUNT(*) FILTER (WHERE status='Pending Reconciliation')::int AS pending_recon_count
+             FROM customer_invoices WHERE order_id = $1`,
+            [existingInv.order_id]
+          );
+          const ordRes = await client.query(`SELECT total_order_value FROM finance_orders WHERE id = $1`, [existingInv.order_id]);
+          const ordTotal = Number(ordRes.rows[0]?.total_order_value || 0);
+          const invoicedTotal = Number(sumRes.rows[0]?.invoiced_total || 0);
+          const pendCount = Number(sumRes.rows[0]?.pending_recon_count || 0);
+          const billingStatus =
+            invoicedTotal <= 0
+              ? "Not Invoiced"
+              : ordTotal > 0 && invoicedTotal + 1 < ordTotal
+              ? "Partially Invoiced"
+              : "Fully Invoiced";
+          await client.query(
+            `UPDATE finance_orders
+             SET invoiced_amount = $1,
+                 billing_status = $2,
+                 reconciliation_flag = $3,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = $4`,
+            [invoicedTotal, billingStatus, pendCount > 0, existingInv.order_id]
+          );
+        }
+      });
+      await logAudit(
+        auth.user.userId,
+        "HISTORICAL_INVOICE_MARKED_NEVER_ISSUED",
+        { entity: "customer_invoice", invoiceId, invoiceNo: existingInv.invoice_no, orderId: existingInv.order_id, note: resolutionNote },
+        { actorName: auth.user.name, module: "FINANCE_RECONCILIATION", recordRef: String(existingInv.invoice_no || invoiceId), outcome: "SUCCESS" }
+      );
+      return NextResponse.json({ success: true, invoiceId, status: "Never Issued" });
+    }
+
     if (action !== "approve_finalize_invoice") {
       return NextResponse.json({ error: "Unsupported reconciliation action." }, { status: 400 });
     }
 
     const upd = body?.updatedFields || {};
     const invoiceNo = String(upd.invoice_no ?? existingInv.invoice_no ?? "").trim();
-    const invoiceDate = String(upd.invoice_date ?? (existingInv.invoice_date ? String(existingInv.invoice_date).slice(0, 10) : "")).trim();
+    const invoiceDate = String(upd.invoice_date ?? toIsoDate(existingInv.invoice_date)).trim();
     const gstRegType = String(upd.gst_registration_type ?? existingInv.gst_registration_type ?? "B2C").toUpperCase() === "B2B" ? "B2B" : "B2C";
     const customerGstin = String(upd.customer_gstin ?? existingInv.customer_gstin ?? "").trim().toUpperCase();
     const normPos = normalizePlaceOfSupplyLabel(upd.place_of_supply ?? existingInv.place_of_supply, customerGstin);
@@ -303,7 +374,7 @@ export async function POST(req: NextRequest) {
 
     await withTransaction(async (client) => {
       await assertAndRegisterTaxInvoice(client, {
-        quoteId: existingInv.quotation_id || invoiceId,
+        quoteId: existingInv.order_id || existingInv.id,
         gstin: String(comp.gstin || ""),
         dateStr: invoiceDate,
         invoiceNo,
@@ -356,7 +427,11 @@ export async function POST(req: NextRequest) {
       if (existingInv.order_id) {
         const sumRes = await client.query(
           `SELECT
-             COALESCE(SUM(CASE WHEN status='Finalized' AND invoice_type='Tax Invoice' THEN total_amount ELSE 0 END), 0)::numeric AS invoiced_total,
+             COALESCE(SUM(CASE
+               WHEN status='Finalized' AND invoice_type IN ('Tax Invoice','Debit Note') THEN total_amount
+               WHEN status='Finalized' AND invoice_type='Credit Note' THEN -total_amount
+               ELSE 0
+             END), 0)::numeric AS invoiced_total,
              COUNT(*) FILTER (WHERE status='Pending Reconciliation')::int AS pending_recon_count,
              MAX(CASE WHEN status='Finalized' AND invoice_type='Tax Invoice' THEN invoice_no END) AS latest_ti_no,
              MAX(CASE WHEN status='Finalized' AND invoice_type='Tax Invoice' THEN invoice_date::text END) AS latest_ti_date

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { query, initDb, isProduction } from "@/lib/db";
-import { authenticateRequest, logAudit } from "@/lib/auth";
+import { authenticateRequest, checkOriginCsrf, logAudit } from "@/lib/auth";
 import { hasPermission, normalizeRole } from "@/lib/permissions";
 import { nextPONumber } from "@/lib/vba-engine";
 import { withTransaction } from "@/lib/db-integrity";
@@ -31,18 +31,23 @@ function hasMaterialPoChange(prev: any, next: any): boolean {
   const normItems = (arr: any[]) =>
     JSON.stringify(
       (Array.isArray(arr) ? arr : []).map((it) => ({
-        name: String(it?.name || ""),
+        name: String(it?.name || it?.description || ""),
         qty: Number(it?.qty || 0),
-        price: Number(it?.price || 0),
+        price: Number(it?.price ?? it?.rate ?? 0),
         amount: Number(it?.amount || 0),
       }))
     );
   return (
     String(prev.vendor_id || "") !== String(next.vendor_id || "") ||
     String(prev.vendor_name || "") !== String(next.vendor_name || "") ||
+    String(prev.currency || "INR") !== String(next.currency || "INR") ||
+    Number(prev.exchange_rate || 1) !== Number(next.exchange_rate || 1) ||
     Number(prev.subtotal || 0) !== Number(next.subtotal || 0) ||
     Number(prev.tax_amount || 0) !== Number(next.tax_amount || 0) ||
     Number(prev.total || 0) !== Number(next.total || 0) ||
+    String(prev.payment_terms || "") !== String(next.payment_terms || "") ||
+    String(prev.delivery_requirements || "") !== String(next.delivery_requirements || "") ||
+    JSON.stringify(prev.gst_breakup || null) !== JSON.stringify(next.gst_breakup || null) ||
     String(prev.terms || "") !== String(next.terms || "") ||
     String(prev.instructions || "") !== String(next.instructions || "") ||
     normItems(prev.items) !== normItems(next.items)
@@ -123,6 +128,9 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  if (!checkOriginCsrf(req)) {
+    return NextResponse.json({ error: "Invalid origin (CSRF)." }, { status: 403 });
+  }
   const auth = await authenticateRequest(req, { requiredPermission: "purchase_order.create" });
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
@@ -143,12 +151,21 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json();
     const hasCompanyProfiles = await companyProfilesTableExists();
-    const existingRes = await query(`SELECT id, po_number, created_by, data FROM purchase_orders`, []);
+    const existingRes = await query(`SELECT id, po_number, created_by, current_version, data FROM purchase_orders`, []);
     const existingRows = existingRes?.rows || [];
 
     const id = String(body.id || "").trim() || `po_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const existingRecord = existingRows.find((r: any) => r.id === id);
     const prevData = existingRecord?.data || null;
+    if (existingRecord && body.expected_version !== undefined && body.expected_version !== null) {
+      const serverVer = Number(existingRecord.current_version || prevData?.current_version || 1);
+      if (Number(body.expected_version) !== serverVer) {
+        return NextResponse.json(
+          { error: `Purchase Order was updated elsewhere (expected v${body.expected_version}, current v${serverVer}).`, code: "VERSION_CONFLICT" },
+          { status: 409 }
+        );
+      }
+    }
 
     const canonRole = normalizeRole(auth.user.role);
     const isAdmin = canonRole === "Admin";
@@ -183,7 +200,10 @@ export async function POST(req: NextRequest) {
             issuing_company_id: prevCompanyId,
             company_snapshot: prevData?.company_snapshot || null,
           },
-          preserveExistingSnapshot: !switchingCompany && Boolean(prevData?.company_snapshot),
+          preserveExistingSnapshot:
+            String(prevData?.approval_status || "") === "Approved" &&
+            !switchingCompany &&
+            Boolean(prevData?.company_snapshot),
           userRole: auth.user.role,
           isAdmin,
           runner: client,
@@ -295,9 +315,12 @@ export async function POST(req: NextRequest) {
       `INSERT INTO purchase_orders (
          id, po_number, po_date, vendor_id, vendor_name, linked_quotation_no, total, status, data,
          created_by, updated_by, approval_status, submitted_by, submitted_at, approved_by, approved_at, approved_version, current_version,
-         issuing_company_id, company_snapshot
+         issuing_company_id, company_snapshot,
+         finance_order_id, po_category, vendor_gstin, payment_terms, delivery_requirements, gst_breakup,
+         pr_id, rfq_id, project_id, attachment_url, attachment_name,
+         po_type, currency, exchange_rate, incoterms, country_of_origin
        )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26::jsonb,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36)
        ON CONFLICT (id) DO UPDATE SET
          po_number = EXCLUDED.po_number,
          po_date = EXCLUDED.po_date,
@@ -317,6 +340,22 @@ export async function POST(req: NextRequest) {
          current_version = EXCLUDED.current_version,
          issuing_company_id = COALESCE(EXCLUDED.issuing_company_id, purchase_orders.issuing_company_id),
          company_snapshot = COALESCE(EXCLUDED.company_snapshot, purchase_orders.company_snapshot),
+         finance_order_id = COALESCE(EXCLUDED.finance_order_id, purchase_orders.finance_order_id),
+         po_category = COALESCE(EXCLUDED.po_category, purchase_orders.po_category),
+         vendor_gstin = COALESCE(EXCLUDED.vendor_gstin, purchase_orders.vendor_gstin),
+         payment_terms = COALESCE(EXCLUDED.payment_terms, purchase_orders.payment_terms),
+         delivery_requirements = COALESCE(EXCLUDED.delivery_requirements, purchase_orders.delivery_requirements),
+         gst_breakup = COALESCE(EXCLUDED.gst_breakup, purchase_orders.gst_breakup),
+         pr_id = COALESCE(EXCLUDED.pr_id, purchase_orders.pr_id),
+         rfq_id = COALESCE(EXCLUDED.rfq_id, purchase_orders.rfq_id),
+         project_id = COALESCE(EXCLUDED.project_id, purchase_orders.project_id),
+         attachment_url = COALESCE(EXCLUDED.attachment_url, purchase_orders.attachment_url),
+         attachment_name = COALESCE(EXCLUDED.attachment_name, purchase_orders.attachment_name),
+         po_type = EXCLUDED.po_type,
+         currency = EXCLUDED.currency,
+         exchange_rate = EXCLUDED.exchange_rate,
+         incoterms = EXCLUDED.incoterms,
+         country_of_origin = EXCLUDED.country_of_origin,
          updated_at = CURRENT_TIMESTAMP`,
       [
         id,
@@ -339,22 +378,35 @@ export async function POST(req: NextRequest) {
         currentVersion,
         issuingCompanyId,
         companySnapshot ? JSON.stringify(companySnapshot) : null,
+        body.finance_order_id ? String(body.finance_order_id).trim() : prevData?.finance_order_id || null,
+        body.po_category ? String(body.po_category) : prevData?.po_category || "Project Material Purchase",
+        body.vendor_gstin ? String(body.vendor_gstin).trim().toUpperCase() : prevData?.vendor_gstin || "",
+        body.payment_terms ? String(body.payment_terms) : prevData?.payment_terms || "",
+        body.delivery_requirements ? String(body.delivery_requirements) : prevData?.delivery_requirements || "",
+        body.gst_breakup ? JSON.stringify(body.gst_breakup) : prevData?.gst_breakup ? JSON.stringify(prevData.gst_breakup) : null,
+        body.pr_id ? String(body.pr_id) : prevData?.pr_id || null,
+        body.rfq_id ? String(body.rfq_id) : prevData?.rfq_id || null,
+        body.project_id ? String(body.project_id) : prevData?.project_id || null,
+        body.attachment_url ? String(body.attachment_url) : prevData?.attachment_url || null,
+        body.attachment_name ? String(body.attachment_name) : prevData?.attachment_name || null,
+        String(body.po_type || prevData?.po_type || "Domestic"),
+        String(body.currency || prevData?.currency || "INR").toUpperCase(),
+        Number(body.exchange_rate ?? prevData?.exchange_rate ?? 1) || 1,
+        String(body.incoterms || prevData?.incoterms || ""),
+        String(body.country_of_origin || prevData?.country_of_origin || ""),
       ]
     ).catch(async () => {
       await query(
-        `INSERT INTO purchase_orders (id, po_number, po_date, vendor_id, vendor_name, linked_quotation_no, total, status, data, created_by, updated_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        `INSERT INTO purchase_orders (
+           id, po_number, po_date, vendor_id, vendor_name, linked_quotation_no, total, status, data,
+           created_by, updated_by, approval_status, submitted_by, submitted_at, approved_by, approved_at, approved_version, current_version,
+           issuing_company_id, company_snapshot
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
          ON CONFLICT (id) DO UPDATE SET
-           po_number = EXCLUDED.po_number,
-           po_date = EXCLUDED.po_date,
-           vendor_id = EXCLUDED.vendor_id,
-           vendor_name = EXCLUDED.vendor_name,
-           linked_quotation_no = EXCLUDED.linked_quotation_no,
-           total = EXCLUDED.total,
-           status = EXCLUDED.status,
-           data = EXCLUDED.data,
-           updated_by = EXCLUDED.updated_by,
-           updated_at = CURRENT_TIMESTAMP`,
+           po_number = EXCLUDED.po_number, po_date = EXCLUDED.po_date, vendor_id = EXCLUDED.vendor_id,
+           vendor_name = EXCLUDED.vendor_name, linked_quotation_no = EXCLUDED.linked_quotation_no,
+           total = EXCLUDED.total, status = EXCLUDED.status, data = EXCLUDED.data,
+           updated_by = EXCLUDED.updated_by, updated_at = CURRENT_TIMESTAMP`,
         [
           id,
           poNo,
@@ -367,6 +419,15 @@ export async function POST(req: NextRequest) {
           JSON.stringify(poRecord),
           poRecord.created_by,
           auth.user.email,
+          approvalStatus,
+          submittedBy,
+          submittedAt,
+          approvedBy,
+          approvedAt,
+          approvedVersion,
+          currentVersion,
+          issuingCompanyId,
+          companySnapshot ? JSON.stringify(companySnapshot) : null,
         ]
       );
     });
@@ -413,6 +474,9 @@ export async function PUT(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
+  if (!checkOriginCsrf(req)) {
+    return NextResponse.json({ error: "Invalid origin (CSRF)." }, { status: 403 });
+  }
   const auth = await authenticateRequest(req, { requiredPermission: "purchase_order.create" });
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
@@ -439,6 +503,17 @@ export async function DELETE(req: NextRequest) {
       if (String(target.data?.approval_status || "Draft") === "Approved") {
         return NextResponse.json({ error: "Forbidden: Approved Purchase Orders cannot be deleted by non-Admin users." }, { status: 403 });
       }
+    }
+    const linkedBills = await query(
+      `SELECT 1 FROM supplier_invoices WHERE po_id = $1 AND COALESCE(status,'Posted') <> 'Cancelled' LIMIT 1`,
+      [target.id]
+    ).catch(() => null);
+    const linkedGrns = await query(`SELECT 1 FROM purchase_grns WHERE po_id = $1 LIMIT 1`, [target.id]).catch(() => null);
+    if ((linkedBills?.rows?.length || 0) > 0 || (linkedGrns?.rows?.length || 0) > 0) {
+      return NextResponse.json(
+        { error: "Cannot delete Purchase Order that has linked GRNs or Supplier Purchase Bills. Cancel or Close it instead." },
+        { status: 409 }
+      );
     }
     await query(`DELETE FROM purchase_orders WHERE id = $1 OR po_number = $1`, [id]);
     await logAudit(auth.user.userId, "PO_DELETED", { id }, { actorName: auth.user.name, module: "purchase_order", recordRef: id, outcome: "SUCCESS" });

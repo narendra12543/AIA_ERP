@@ -26,6 +26,7 @@ import { StatusBadge } from "./ui/status-badge";
 import { AVEN_SURFACES } from "../lib/design-system";
 import { WhatsAppIcon } from "./ui/whatsapp-icon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
+import ActionOverflowMenu from "./ActionOverflowMenu";
 
 const LazyDelegatedManagement = dynamic(() => import("./AdminSettingsView"), { ssr: false });
 const LazyReportDialog = dynamic(() => import("./ReportExportShareDialog"), { ssr: false });
@@ -33,6 +34,7 @@ const LazyDocShareToConnectModal = dynamic(() => import("./DocShareToConnectModa
 const LazyWhatsAppQuickShareModal = dynamic(() => import("./WhatsAppQuickShareModal"), { ssr: false });
 const LazyProcurementAdvanced = dynamic(() => import("./ProcurementAdvancedPanel"), { ssr: false });
 const LazyPurchaseBillsPanel = dynamic(() => import("./PurchaseBillsPanel"), { ssr: false });
+const LazyDirectImportsPanel = dynamic(() => import("./DirectImportsPanel"), { ssr: false });
 
 interface PurchaseOrdersWorkspaceProps {
   theme: "dark" | "light";
@@ -92,14 +94,15 @@ export default function PurchaseOrdersWorkspace({
   const mgmtNav = getManagementWorkspaceNav(currentUser);
   const hasIntegratedManagement = mgmtNav.canAccess && mgmtNav.integratedIntoView === "purchase_orders";
   const [workspaceSubTab, setWorkspaceSubTab] = useState<
-    "overview" | "bills" | "supplier_payments" | "procurement" | "receiving" | "vendors" | "reports" | "management"
+    "overview" | "bills" | "supplier_payments" | "imports" | "procurement" | "receiving" | "vendors" | "reports" | "management"
   >(() =>
-    initialTab === "bills" ? "bills" : initialTab === "payments" ? "supplier_payments" : "overview"
+    initialTab === "bills" ? "bills" : initialTab === "payments" ? "supplier_payments" : initialTab === "imports" ? "imports" : "overview"
   );
 
   useEffect(() => {
     if (initialTab === "bills") setWorkspaceSubTab("bills");
     else if (initialTab === "payments") setWorkspaceSubTab("supplier_payments");
+    else if (initialTab === "imports") setWorkspaceSubTab("imports");
     else if (initialTab === "orders") setWorkspaceSubTab("overview");
   }, [initialTab]);
 
@@ -243,6 +246,7 @@ export default function PurchaseOrdersWorkspace({
               { id: "overview", label: "Overview (Quick PO)" },
               { id: "bills", label: "Purchase Bills" },
               { id: "supplier_payments", label: "Supplier Payments" },
+              { id: "imports", label: "Direct Imports & BOE" },
               { id: "procurement", label: "Procurement (PR / RFQ)" },
               { id: "receiving", label: "Receiving (GRN / 3-Way Match)" },
               { id: "vendors", label: "Vendor 360" },
@@ -291,11 +295,20 @@ export default function PurchaseOrdersWorkspace({
           onOpenUserManagement={onOpenUserManagement || (() => {})}
           onOpenAuditLogs={onOpenAuditLogs || (() => {})}
         />
+      ) : workspaceSubTab === "imports" ? (
+        <LazyDirectImportsPanel
+          isDark={isDark}
+          canManage={canCreatePo}
+          canPay={isAdmin || hasPermission(currentUser, "finance.payments") || canCreatePo}
+        />
       ) : workspaceSubTab === "bills" || workspaceSubTab === "supplier_payments" ? (
         <LazyPurchaseBillsPanel
           mode={workspaceSubTab === "bills" ? "bills" : "payments"}
           theme={theme}
           initialOrderId={initialOrderId}
+          canCreate={canCreatePo || isAdmin || hasPermission(currentUser, "finance.orders")}
+          canPay={isAdmin || hasPermission(currentUser, "finance.payments") || canCreatePo}
+          canVerifyItc={isAdmin || hasPermission(currentUser, "finance.accounts") || hasPermission(currentUser, "finance.reports")}
         />
       ) : workspaceSubTab !== "overview" && workspaceSubTab !== "management" ? (
         <LazyProcurementAdvanced
@@ -319,68 +332,59 @@ export default function PurchaseOrdersWorkspace({
             <StatusBadge status={approvalStatus} />
           }
           actions={
-            <>
-              {canOpenReports && (
+            <div className="flex items-center gap-2">
+              {canSubmitPo && approvalStatus !== "Approved" && approvalStatus !== "Pending Approval" && (
                 <button
                   type="button"
-                  data-testid="po-report-export-btn"
-                  onClick={() => setReportDialogOpen(true)}
-                  className={AVEN_SURFACES.neutralBtn}
+                  onClick={handleSubmitForApproval}
+                  disabled={busyAction}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 h-8 rounded-[8px] border border-[#080808] dark:border-[#FFFFFF] bg-[#080808] dark:bg-[#FFFFFF] hover:bg-[#1A1A1A] dark:hover:bg-[#EAEAEA] text-[#FFFFFF] dark:text-[#080808] text-[12.5px] font-medium cursor-pointer disabled:opacity-50"
                 >
-                  <Share2 className="w-3.5 h-3.5" />
-                  <span>Export &amp; Share</span>
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{busyAction ? "Submitting..." : "Submit for Approval"}</span>
                 </button>
               )}
-              {isApproved && hasPermission(currentUser, "connect.message") && (
-                <button
-                  type="button"
-                  data-testid="po-share-connect-btn"
-                  onClick={() => setShareDocOpen(true)}
-                  className={AVEN_SURFACES.neutralBtn}
-                >
-                  <Share2 className="w-3.5 h-3.5" />
-                  <span>Share PO PDF &rarr; aConnect</span>
-                </button>
-              )}
-              {isApproved && (isAdmin || hasPermission(currentUser, "whatsapp.manual")) && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      aria-label="Share Approved PO via WhatsApp"
-                      data-testid="po-share-whatsapp-btn"
-                      onClick={() => setWaShareOpen(true)}
-                      className={AVEN_SURFACES.neutralBtn}
-                    >
-                      <WhatsAppIcon className="w-3.5 h-3.5" />
-                      <span>WhatsApp</span>
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent>Share Approved PO PDF via WhatsApp (AI Draft + Contact Picker)</TooltipContent>
-                </Tooltip>
-              )}
-              <button
-                type="button"
-                onClick={loadPos}
-              disabled={loading}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] rounded-lg border text-xs font-medium cursor-pointer ${subCardBg}`}
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-              <span>Refresh</span>
-            </button>
 
-            {canSubmitPo && approvalStatus !== "Approved" && approvalStatus !== "Pending Approval" && (
-              <button
-                type="button"
-                onClick={handleSubmitForApproval}
-                disabled={busyAction}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 h-[44px] md:h-[36px] rounded-[6px] border border-[#080808] dark:border-[#FFFFFF] bg-[#080808] dark:bg-[#FFFFFF] hover:bg-[#1A1A1A] dark:hover:bg-[#EAEAEA] text-[#FFFFFF] dark:text-[#080808] text-[13px] font-medium cursor-pointer disabled:opacity-50"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>{busyAction ? "Submitting..." : "Submit for Approval"}</span>
-              </button>
-            )}
-            </>
+              <ActionOverflowMenu
+                testId="po-header-overflow"
+                isDark={isDark}
+                label="Purchase order actions"
+                items={[
+                  {
+                    id: "export-share",
+                    label: "Export & Share Report",
+                    icon: Share2,
+                    hidden: !canOpenReports,
+                    testId: "po-report-export-btn",
+                    onClick: () => setReportDialogOpen(true),
+                  },
+                  {
+                    id: "share-connect",
+                    label: "Share PO PDF to aConnect",
+                    icon: Share2,
+                    hidden: !isApproved || !hasPermission(currentUser, "connect.message"),
+                    testId: "po-share-connect-btn",
+                    onClick: () => setShareDocOpen(true),
+                  },
+                  {
+                    id: "share-whatsapp",
+                    label: "Share PO via WhatsApp",
+                    icon: WhatsAppIcon,
+                    hidden: !isApproved || (!isAdmin && !hasPermission(currentUser, "whatsapp.manual")),
+                    testId: "po-share-whatsapp-btn",
+                    onClick: () => setWaShareOpen(true),
+                  },
+                  {
+                    id: "refresh",
+                    label: "Refresh Purchase Orders",
+                    icon: RefreshCw,
+                    dividerBefore: true,
+                    disabled: loading,
+                    onClick: loadPos,
+                  },
+                ]}
+              />
+            </div>
           }
         />
 

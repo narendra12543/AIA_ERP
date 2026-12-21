@@ -1538,6 +1538,86 @@ export default function Home() {
     }
   }
 
+  const syncEditableDraftsWithProfiles = useCallback(
+    (profilesList: CompanyProfile[], defaultCo: CompanyInfo | null | undefined) => {
+      const resolveForDraft = (issuingId?: string | null): CompanyProfile | CompanyInfo | null => {
+        if (issuingId) {
+          const match = profilesList.find((p) => p.id === issuingId);
+          if (match) return match;
+        }
+        return (
+          profilesList.find((p) => p.is_default && p.is_active !== false) ||
+          (defaultCo?.name ? defaultCo : null) ||
+          profilesList[0] ||
+          null
+        );
+      };
+
+      const isLockedQuote = (q: Quotation | null | undefined): boolean => {
+        if (!q) return false;
+        return Boolean(
+          String(q.tax_invoice_number || "").trim() ||
+            q.status === "Accepted" ||
+            q.status === "Sent" ||
+            String(q.status || "") === "Converted"
+        );
+      };
+
+      const cur = currentQuoteRef.current;
+      if (cur && !isLockedQuote(cur)) {
+        const nextComp = resolveForDraft(cur.issuing_company_id);
+        if (nextComp && nextComp.name) {
+          const nextSnap = toCompanySnapshot(nextComp);
+          const nextQuote = {
+            ...cur,
+            issuing_company_id: (nextComp as any).id || cur.issuing_company_id || "primary",
+            company_snapshot: nextSnap,
+          };
+          currentQuoteRef.current = nextQuote;
+          setCurrentQuote(nextQuote);
+        }
+      }
+
+      hydratedQuoteCacheRef.current.forEach((cached, id) => {
+        if (!isLockedQuote(cached)) {
+          const nextComp = resolveForDraft(cached.issuing_company_id);
+          if (nextComp && nextComp.name) {
+            hydratedQuoteCacheRef.current.set(id, {
+              ...cached,
+              issuing_company_id: (nextComp as any).id || cached.issuing_company_id || "primary",
+              company_snapshot: toCompanySnapshot(nextComp),
+            });
+          }
+        }
+      });
+
+      setQuotations((prev) =>
+        prev.map((q) => {
+          if (isLockedQuote(q)) return q;
+          const nextComp = resolveForDraft(q.issuing_company_id);
+          if (!nextComp || !nextComp.name) return q;
+          return {
+            ...q,
+            issuing_company_id: (nextComp as any).id || q.issuing_company_id || "primary",
+            company_snapshot: toCompanySnapshot(nextComp),
+          };
+        })
+      );
+
+      setWorkspacePoData((prev) => {
+        if (!prev || prev.approval_status === "Approved") return prev;
+        const nextComp = resolveForDraft(prev.issuing_company_id);
+        if (!nextComp || !nextComp.name) return prev;
+        return {
+          ...prev,
+          issuing_company_id: (nextComp as any).id || prev.issuing_company_id || "primary",
+          company_snapshot: toCompanySnapshot(nextComp),
+        };
+      });
+    },
+    []
+  );
+
   const refreshCompanyProfiles = useCallback(async () => {
     try {
       const headers = getTabAuthHeaders();
@@ -1547,30 +1627,62 @@ export default function Home() {
         if (Array.isArray(cpData?.profiles)) {
           setCompanyProfiles(cpData.profiles);
           if (cpData.defaultCompany?.name) setCompany(cpData.defaultCompany);
-          return;
+          syncEditableDraftsWithProfiles(cpData.profiles, cpData.defaultCompany || null);
+          return cpData;
         }
       }
       const cRes = await fetch("/api/company", { cache: "no-store", headers });
       if (cRes.ok) {
         const cData = await cRes.json();
-        if (cData && cData.name) setCompany(cData);
+        if (cData && cData.name) {
+          setCompany(cData);
+          syncEditableDraftsWithProfiles([], cData);
+        }
       }
     } catch {}
-  }, []);
+    return null;
+  }, [syncEditableDraftsWithProfiles]);
 
-  // Centralized Company Profile Update
+  // Centralized Company Profile Update (called after verified DB persistence or direct programmatic save)
   async function handleUpdateCompany(newCompany: CompanyInfo) {
-    setCompany(newCompany);
-    try {
-      await fetch("/api/company", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(newCompany),
-      });
-      await refreshCompanyProfiles();
-    } catch (e) {
-      console.warn("Failed to persist company via API", e);
+    const savedId = (newCompany as any).id || company.id || "primary";
+    const isAlreadySaved = Boolean((newCompany as any).updated_at);
+    let authoritative: CompanyProfile | CompanyInfo = { ...newCompany, id: savedId };
+
+    if (!isAlreadySaved) {
+      try {
+        const res = await fetch("/api/company", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json", ...getTabAuthHeaders() },
+          body: JSON.stringify({ ...newCompany, id: savedId }),
+        });
+        const json = await res.json().catch(() => null);
+        if (!res.ok || json?.success === false) {
+          notify.error(json?.error || "Failed to save company profile to database.");
+          return;
+        }
+        if (json?.profile) {
+          authoritative = json.profile;
+        }
+      } catch (e) {
+        console.warn("Failed to persist company via API", e);
+        notify.error("Network error while saving company profile.");
+        return;
+      }
     }
+
+    setCompany(authoritative);
+    setCompanyProfiles((prev) => {
+      const exists = prev.some((p) => p.id === savedId);
+      const next = exists
+        ? prev.map((p) => (p.id === savedId ? { ...p, ...(authoritative as any) } : p))
+        : prev.length > 0
+        ? prev
+        : [authoritative as CompanyProfile];
+      syncEditableDraftsWithProfiles(next, (authoritative as any).is_default !== false ? authoritative : company);
+      return next;
+    });
+    await refreshCompanyProfiles();
   }
 
   // New Fresh Quotation (Next sequential serial number in current IST FY & Default Issuing Company)
@@ -3508,7 +3620,7 @@ export default function Home() {
               <DeliveryChallansWorkspace
                 theme={theme}
                 currentUser={currentUser}
-                company={effectiveQuoteCompany}
+                company={companyProfiles.find((p) => p.is_default && p.is_active !== false) || company}
                 initialOrderId={challanInitialOrderId}
               />
             </div>

@@ -722,7 +722,10 @@ export async function PUT(req: NextRequest) {
               issuing_company_id: prevCompanyId,
               company_snapshot: companySnapshot,
             },
-            preserveExistingSnapshot: !switchingCompany && Boolean(companySnapshot),
+            preserveExistingSnapshot:
+              (isFinalized || ["Sent", "Converted"].includes(String(row.data?.status || ""))) &&
+              !switchingCompany &&
+              Boolean(companySnapshot),
             userRole: auth.user.role,
             isAdmin,
             runner: client,

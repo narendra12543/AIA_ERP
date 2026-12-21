@@ -99,6 +99,12 @@ export function parseYmdParts(
 /**
  * Formats any date or ISO timestamp as Indian dd-mm-yyyy without UTC timezone shift.
  */
+export function toIsoDate(input?: string | Date | null): string {
+  const p = parseYmdParts(input);
+  if (!p) return "";
+  return `${p.year}-${String(p.month).padStart(2, "0")}-${String(p.day).padStart(2, "0")}`;
+}
+
 export function formatIndianDate(input?: string | Date | null): string {
   const p = parseYmdParts(input);
   if (!p) return "";

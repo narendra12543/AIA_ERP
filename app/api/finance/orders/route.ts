@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { query, initDb, isDbConfigured } from "@/lib/db";
 import { authenticateRequest, logAudit } from "@/lib/auth";
 import { getCurrentBusinessDate, getFYDateRange, getFYFromDate, normalizeFYCode } from "@/lib/financial-year";
+import { effectiveCustomerPaymentSql } from "@/lib/payment-aggregation";
 import {
   ConcurrencyConflictError,
   IdempotencyConflictError,
@@ -93,8 +94,8 @@ export async function GET(req: NextRequest) {
                 GREATEST(0, fo.total_order_value - COALESCE(p.received, 0))::numeric AS outstanding_amount
          FROM finance_orders fo
          LEFT JOIN (
-           SELECT order_id, SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END) AS received
-           FROM finance_customer_payments GROUP BY order_id
+           SELECT order_id, SUM(${effectiveCustomerPaymentSql("fcp")}) AS received
+           FROM finance_customer_payments fcp GROUP BY order_id
          ) p ON p.order_id = fo.id
          WHERE fo.id = $1 OR fo.order_no = $1
          LIMIT 1`,
@@ -181,8 +182,8 @@ export async function GET(req: NextRequest) {
               (COALESCE(oi.gross_profit, 0) + COALESCE(mr.maint_profit, 0))::numeric AS total_project_profit
        FROM finance_orders fo
        LEFT JOIN (
-         SELECT order_id, SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END) AS received
-         FROM finance_customer_payments GROUP BY order_id
+         SELECT order_id, SUM(${effectiveCustomerPaymentSql("fcp")}) AS received
+         FROM finance_customer_payments fcp GROUP BY order_id
        ) p ON p.order_id = fo.id
        LEFT JOIN (
          SELECT order_id, SUM(total_cost) AS total_cost, SUM(gross_profit) AS gross_profit
@@ -651,7 +652,7 @@ export async function PUT(req: NextRequest) {
 
       if (body.order_status === "Financially Closed") {
         const pRes = await client.query(
-          `SELECT COALESCE(SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END), 0)::numeric AS paid FROM finance_customer_payments WHERE order_id=$1`,
+          `SELECT COALESCE(SUM(${effectiveCustomerPaymentSql("fcp")}), 0)::numeric AS paid FROM finance_customer_payments fcp WHERE fcp.order_id=$1`,
           [id]
         );
         const paid = Number(pRes.rows[0]?.paid || 0);

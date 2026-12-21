@@ -95,20 +95,34 @@ export default function PurchaseOrderComponent({ po, company }: PurchaseOrderPro
       >
         {/* Header Row */}
         <div style={{ display: "flex", flexDirection: "row", borderBottom: "1px solid #000000" }}>
-          <div style={{ flex: 1, padding: "6px 10px", borderRight: "1px solid #000000", fontSize: "8.5px", lineHeight: 1.3 }}>
-            <span style={{ fontSize: "7.5px", fontWeight: "bold", textTransform: "uppercase", color: "#444", display: "block" }}>
-              ISSUED BY:
-            </span>
-            <div style={{ fontWeight: 900, fontSize: "11px", textTransform: "uppercase" }}>{company.name}</div>
-            {formatLegalBranding(company.tagline) && (
-              <div style={{ fontWeight: 700, fontSize: "8.5px", color: "#222" }}>
-                {formatLegalBranding(company.tagline)}
+          <div style={{ flex: 1, padding: "6px 10px", borderRight: "1px solid #000000", fontSize: "8.5px", lineHeight: 1.3, display: "flex", gap: "10px", alignItems: "flex-start" }}>
+            {(!company.id || company.id === "primary" || company.logo_url) && (
+              <div style={{ width: "54px", flexShrink: 0, display: "flex", alignItems: "flex-start", justifyContent: "flex-start" }}>
+                <img
+                  src={company.logo_url || "/assets/logo.png"}
+                  alt={company.name ? `${company.name} Logo` : "Company Logo"}
+                  style={{ width: "54px", height: "auto", maxHeight: "50px", objectFit: "contain", display: "block" }}
+                  onError={(e) => {
+                    (e.target as HTMLElement).style.display = "none";
+                  }}
+                />
               </div>
             )}
-            <div>{company.address}</div>
-            <div>Phone: {company.phone} | Email: {company.email}</div>
-            <div>
-              GSTIN: <span style={{ fontFamily: "monospace" }}>{company.gstin}</span> | PAN: <span style={{ fontFamily: "monospace" }}>{company.pan}</span> | State: {company.state}
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <span style={{ fontSize: "7.5px", fontWeight: "bold", textTransform: "uppercase", color: "#444", display: "block" }}>
+                ISSUED BY:
+              </span>
+              <div style={{ fontWeight: 900, fontSize: "11px", textTransform: "uppercase" }}>{company.name}</div>
+              {formatLegalBranding(company.tagline) && (
+                <div style={{ fontWeight: 700, fontSize: "8.5px", color: "#222" }}>
+                  {formatLegalBranding(company.tagline)}
+                </div>
+              )}
+              <div>{company.address}</div>
+              <div>Phone: {company.phone} | Email: {company.email}</div>
+              <div>
+                GSTIN: <span style={{ fontFamily: "monospace" }}>{company.gstin}</span> | PAN: <span style={{ fontFamily: "monospace" }}>{company.pan}</span> | State: {company.state}
+              </div>
             </div>
           </div>
 

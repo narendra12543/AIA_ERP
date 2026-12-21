@@ -23,6 +23,17 @@ export class IdempotencyConflictError extends Error {
   }
 }
 
+export class TxHttpError extends Error {
+  readonly status: number;
+  readonly body: any;
+  constructor(status: number, body: any) {
+    super(String(body?.error || "Transaction aborted"));
+    this.name = "TxHttpError";
+    this.status = status;
+    this.body = body;
+  }
+}
+
 export async function withTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
   const pool = getDbPool();
   if (!pool) {

@@ -3,6 +3,7 @@ import { query, initDb } from "@/lib/db";
 import { authenticateRequest } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { getCurrentFY, getFYDateRange, normalizeFYCode } from "@/lib/financial-year";
+import { effectiveCustomerPaymentSql } from "@/lib/payment-aggregation";
 
 export const dynamic = "force-dynamic";
 
@@ -108,9 +109,9 @@ export async function GET(req: NextRequest) {
         fyParams
       ),
       query(
-        `SELECT COALESCE(SUM(fcp.amount), 0)::numeric AS received_in_fy
+        `SELECT COALESCE(SUM(${effectiveCustomerPaymentSql("fcp")}), 0)::numeric AS received_in_fy
          FROM finance_customer_payments fcp
-         WHERE fcp.status = 'Posted' ${
+         WHERE 1=1 ${
            fyRange ? `AND (fcp.fy_code = $3 OR (fcp.payment_date >= $1 AND fcp.payment_date <= $2))` : ""
          }`,
         fyRange ? [fyRange.startDate, fyRange.endDate, fyRange.fy] : []
@@ -123,8 +124,8 @@ export async function GET(req: NextRequest) {
            COALESCE(SUM(GREATEST(0, fo.total_order_value - COALESCE(p.paid, 0))), 0)::numeric AS lifetime_outstanding
          FROM finance_orders fo
          LEFT JOIN (
-           SELECT order_id, SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END) AS paid
-           FROM finance_customer_payments GROUP BY order_id
+           SELECT order_id, SUM(${effectiveCustomerPaymentSql("fcp")}) AS paid
+           FROM finance_customer_payments fcp GROUP BY order_id
          ) p ON p.order_id = fo.id
          WHERE fo.order_status <> 'Cancelled'`,
         fyParams
@@ -133,8 +134,8 @@ export async function GET(req: NextRequest) {
         `SELECT
            COALESCE(SUM(CASE WHEN ft.tx_type = 'Expense' AND ft.posting_status = 'Posted' THEN ft.amount ELSE 0 END), 0)::numeric AS operating_expenses,
            COALESCE(SUM(CASE WHEN ft.tx_type = 'Income' AND ft.posting_status = 'Posted' THEN ft.amount ELSE 0 END), 0)::numeric AS other_income,
-           COALESCE(SUM(CASE WHEN ft.tx_type IN ('Customer Receipt','Income','Opening Balance') AND ft.posting_status = 'Posted' THEN ft.amount ELSE 0 END), 0)::numeric AS cash_inflows,
-           COALESCE(SUM(CASE WHEN (ft.tx_type IN ('Reimbursement','Supplier Payment','Refund') OR (ft.tx_type = 'Expense' AND ft.account_id IS NOT NULL)) AND ft.posting_status = 'Posted' THEN ft.amount ELSE 0 END), 0)::numeric AS cash_outflows
+           COALESCE(SUM(CASE WHEN ft.tx_type IN ('Customer Receipt','Income','Opening Balance','Transfer In') AND ft.posting_status = 'Posted' THEN ft.amount ELSE 0 END), 0)::numeric AS cash_inflows,
+           COALESCE(SUM(CASE WHEN (ft.tx_type IN ('Reimbursement','Supplier Payment','Refund','Bank Charges','Transfer Out') OR (ft.tx_type = 'Expense' AND ft.account_id IS NOT NULL)) AND ft.posting_status = 'Posted' THEN ft.amount ELSE 0 END), 0)::numeric AS cash_outflows
          FROM finance_transactions ft
          WHERE 1=1 ${txDateCond}`,
         fyParams
@@ -155,7 +156,7 @@ export async function GET(req: NextRequest) {
       query(
         `SELECT ec.category_name AS category, COALESCE(SUM(COALESCE(ec.approved_amount, ec.amount)), 0)::numeric AS total, COUNT(*)::int AS count
          FROM expense_claims ec
-         WHERE ec.status = 'Approved' ${expDateCond}
+         WHERE ec.status IN ('Approved','Partially Approved','Reimbursed','Settled') ${expDateCond}
          GROUP BY ec.category_name
          ORDER BY total DESC`,
         fyParams
@@ -173,7 +174,7 @@ export async function GET(req: NextRequest) {
            COALESCE(SUM(COALESCE(oi.total_cost, 0)), 0)::numeric AS total_cost,
            MAX(fo.order_date) AS last_order_date
          FROM finance_orders fo
-         LEFT JOIN (SELECT order_id, SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END) AS paid FROM finance_customer_payments GROUP BY order_id) p ON p.order_id = fo.id
+         LEFT JOIN (SELECT order_id, SUM(${effectiveCustomerPaymentSql("fcp")}) AS paid FROM finance_customer_payments fcp GROUP BY order_id) p ON p.order_id = fo.id
          LEFT JOIN (SELECT order_id, SUM(total_cost) AS total_cost FROM finance_order_items GROUP BY order_id) oi ON oi.order_id = fo.id
          WHERE fo.order_status <> 'Cancelled' ${orderDateCond}
          GROUP BY COALESCE(fo.client_id, fo.client_name), fo.client_name
@@ -204,8 +205,8 @@ export async function GET(req: NextRequest) {
                 GREATEST(0, fo.total_order_value - COALESCE(p.paid, 0))::numeric AS outstanding
          FROM finance_orders fo
          LEFT JOIN (
-           SELECT order_id, SUM(CASE WHEN status='Posted' THEN amount ELSE 0 END) AS paid
-           FROM finance_customer_payments GROUP BY order_id
+           SELECT order_id, SUM(${effectiveCustomerPaymentSql("fcp")}) AS paid
+           FROM finance_customer_payments fcp GROUP BY order_id
          ) p ON p.order_id = fo.id
          WHERE fo.order_status <> 'Cancelled' ${orderDateCond}
            AND GREATEST(0, fo.total_order_value - COALESCE(p.paid, 0)) > 0
@@ -256,7 +257,7 @@ export async function GET(req: NextRequest) {
     const operatingExpenses = Number(tx.operating_expenses || 0);
     const otherIncome = Number(tx.other_income || 0);
     const netProfit = grossProfit - operatingExpenses + otherIncome;
-    const cashBalance = openBal + recvFy + Number(tx.cash_inflows || 0) - Number(tx.cash_outflows || 0);
+    const cashBalance = Number((openBal + Number(tx.cash_inflows || 0) - Number(tx.cash_outflows || 0)).toFixed(2));
 
     const hideCost = Boolean(auth.user.confidentialFields?.hide_manufacturing_cost);
     const hideProfit = Boolean(auth.user.confidentialFields?.hide_profit_margins);

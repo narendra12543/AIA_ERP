@@ -23,6 +23,9 @@ import type { User } from "../lib/types";
 import type { ReportsHubType } from "../lib/reports-hub";
 import DataPaginationBar from "./DataPaginationBar";
 import ReconciliationReviewModal from "./ReconciliationReviewModal";
+import ActionOverflowMenu from "./ActionOverflowMenu";
+import CompactFilterPopover from "./CompactFilterPopover";
+import GstCompliancePanel from "./GstCompliancePanel";
 
 interface ReportsHubWorkspaceProps {
   theme: "dark" | "light";
@@ -46,13 +49,18 @@ const REPORT_CATALOG: Array<{ id: ReportsHubType; label: string; confidential?: 
   { id: "sales_register", label: "Sales Register (Tax Invoices)" },
   { id: "purchase_register", label: "Purchase Register (Supplier Bills)" },
   { id: "po_register", label: "Purchase Order Register" },
+  { id: "import_register", label: "Imports, BOE & Landed Cost Register" },
+  { id: "stock_valuation", label: "Inventory & Stock Valuation" },
   { id: "challan_register", label: "Delivery Challan Register" },
   { id: "customer_payment_register", label: "Customer Payment Register" },
   { id: "supplier_payment_register", label: "Supplier Payment Register" },
+  { id: "bank_cash_book", label: "Bank & Cash Book", confidential: true },
   { id: "outstanding_receivables", label: "Outstanding Receivables" },
   { id: "outstanding_payables", label: "Outstanding Payables" },
   { id: "expense_register", label: "Approved Expense Register" },
-  { id: "gst_summary", label: "GST Summary & ITC Reconciliation", confidential: true },
+  { id: "gst_summary", label: "GST Compliance (GSTR-1 / 3B / 2B & ITC)", confidential: true },
+  { id: "day_book", label: "Accounting Day Book", confidential: true },
+  { id: "trial_balance", label: "General Ledger Trial Balance", confidential: true },
   { id: "profit_and_loss", label: "Profit & Loss Statement", confidential: true },
 ];
 
@@ -152,14 +160,21 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
     [reportType, fy, periodPreset, page, limit, quarter, month, fromDate, toDate, partyFilter, isSupplierReport, isCustomerReport, gstType, paymentStatus, search]
   );
 
+  const abortRef = React.useRef<AbortController | null>(null);
+
   const loadReport = useCallback(async () => {
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     setLoading(true);
     setErrorMsg(null);
     try {
       const res = await fetch(`/api/reports/hub?${buildQueryString()}`, {
         cache: "no-store",
+        signal: ctrl.signal,
         headers: getTabHeaders(),
       });
+      if (ctrl.signal.aborted) return;
       if (res.ok) {
         setData(await res.json());
       } else {
@@ -169,20 +184,24 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
         setData(null);
         notify.error(err);
       }
-    } catch {
+    } catch (e: any) {
+      if (e?.name === "AbortError") return;
       setErrorMsg("Network error loading financial report.");
       setData(null);
     } finally {
-      setLoading(false);
+      if (!ctrl.signal.aborted) setLoading(false);
     }
   }, [buildQueryString]);
 
   useEffect(() => {
-    const t = setTimeout(() => void loadReport(), 140);
-    return () => clearTimeout(t);
+    const t = setTimeout(() => void loadReport(), 220);
+    return () => {
+      clearTimeout(t);
+      abortRef.current?.abort();
+    };
   }, [loadReport]);
 
-  const handleDownload = async (format: "xlsx" | "pdf") => {
+  const handleDownload = async (format: "xlsx" | "pdf" | "ca_workbook") => {
     if (!canExport) {
       notify.error("Export permission is required.");
       return;
@@ -198,18 +217,20 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
     const objUrl = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = objUrl;
-    a.download = `aven360_${reportType}_${fy}.${format}`;
+    a.download = format === "ca_workbook" ? `AVEN360_Accounts_${fy}.xlsx` : `aven360_${reportType}_${fy}.${format}`;
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
-    notify.success(`${format === "pdf" ? "PDF report" : "Excel workbook"} downloaded.`);
+    notify.success(
+      format === "pdf" ? "PDF report downloaded." : format === "ca_workbook" ? "CA Consolidated Accounts Workbook downloaded." : "Excel workbook downloaded."
+    );
   };
 
   const cardCls = AVEN_SURFACES.card;
   const mutedCls = isDark ? "text-[#A1A1AA]" : "text-[#52525B]";
   const fys = useMemo(() => ["ALL", ...listAvailableFYs()], []);
-  const isConfidentialReport = ["business_insights", "profit_and_loss", "gst_summary"].includes(reportType);
+  const isConfidentialReport = ["business_insights", "profit_and_loss", "gst_summary", "trial_balance", "day_book", "bank_cash_book"].includes(reportType);
   const shouldMask = isConfidentialReport && !insightsRevealed;
 
   const displayAmount = (val: unknown, isCurrency?: boolean) => {
@@ -218,169 +239,226 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
     return formatINR(Number(val || 0));
   };
 
+  const activeFilterCount =
+    (periodPreset !== "full_fy" ? 1 : 0) +
+    (partyFilter.trim() ? 1 : 0) +
+    (gstType !== "all" ? 1 : 0) +
+    (paymentStatus !== "all" ? 1 : 0);
+
   return (
-    <div data-testid="areports-hub-workspace" className="w-full max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 py-4 space-y-4 text-xs">
-      {/* Header & Report Selector */}
-      <div className={`${cardCls} p-4 space-y-3`}>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-[15px] font-semibold flex items-center gap-2">
-              <BarChart3 className="w-4 h-4" /> aReports — Unified Financial &amp; Operational Registers
-            </h2>
-            <p className={`text-[11px] mt-0.5 ${mutedCls}`}>
-              Server-filtered reporting with complete grand totals, GST breakup, and Excel/PDF exports.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
+    <div data-testid="areports-hub-workspace" className="w-full max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 py-3.5 space-y-3 text-xs">
+      {/* Compact Header & Essential Controls */}
+      <div className={`${cardCls} p-3 sm:p-4 space-y-2.5`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-[15px] sm:text-[16px] font-semibold flex items-center gap-2 tracking-tight">
+            <BarChart3 className="w-4 h-4 shrink-0" />
+            <span>aReports</span>
+          </h2>
+          <div className="flex items-center gap-1.5">
             {isConfidentialReport && (
               <button
                 type="button"
                 data-testid="toggle-business-insights-privacy"
                 onClick={() => setInsightsRevealed((v) => !v)}
-                className={AVEN_SURFACES.neutralBtn}
-                title={insightsRevealed ? "Hide Confidential Figures" : "Reveal Confidential Figures"}
+                className={AVEN_SURFACES.neutralBtn + " h-8"}
+                title={insightsRevealed ? "Mask Confidential Figures" : "Reveal Confidential Figures"}
               >
                 {insightsRevealed ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                <span>{insightsRevealed ? "Mask Figures" : "Reveal Figures"}</span>
+                <span>{insightsRevealed ? "Mask" : "Reveal"}</span>
               </button>
             )}
-            <button type="button" onClick={() => void loadReport()} className={AVEN_SURFACES.neutralBtn} title="Refresh report">
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-            </button>
-            {canExport && (
-              <>
-                <button type="button" data-testid="areports-export-excel" onClick={() => void handleDownload("xlsx")} className={AVEN_SURFACES.neutralBtn}>
-                  <Download className="w-3.5 h-3.5" /> Excel (.xlsx)
-                </button>
-                <button type="button" data-testid="areports-export-pdf" onClick={() => void handleDownload("pdf")} className={AVEN_SURFACES.primaryBtn}>
-                  <Printer className="w-3.5 h-3.5" /> Download PDF
-                </button>
-              </>
-            )}
+            <ActionOverflowMenu
+              testId="areports-overflow"
+              isDark={isDark}
+              label="Report actions"
+              items={[
+                {
+                  id: "pdf",
+                  label: "Download PDF",
+                  icon: Printer,
+                  hidden: !canExport,
+                  testId: "areports-export-pdf",
+                  onClick: () => void handleDownload("pdf"),
+                },
+                {
+                  id: "xlsx",
+                  label: "Export Excel (.xlsx)",
+                  icon: Download,
+                  hidden: !canExport,
+                  testId: "areports-export-excel",
+                  onClick: () => void handleDownload("xlsx"),
+                },
+                {
+                  id: "ca_workbook",
+                  label: "CA Accounts Workbook (23 Sheets)",
+                  icon: Download,
+                  hidden: !canExport || !canConfidential,
+                  testId: "areports-export-ca-workbook",
+                  onClick: () => void handleDownload("ca_workbook"),
+                },
+                {
+                  id: "refresh",
+                  label: "Refresh Report",
+                  icon: RefreshCw,
+                  onClick: () => void loadReport(),
+                },
+                {
+                  id: "reconciliation",
+                  label: "Historical Reconciliation",
+                  icon: Lock,
+                  dividerBefore: true,
+                  onClick: () => setReconModalOpen(true),
+                },
+              ]}
+            />
           </div>
         </div>
 
-        {/* Universal Filters Bar — hides irrelevant date inputs when Full FY is selected */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-2 pt-1">
-          <div className="sm:col-span-2">
-            <label className={`block text-[10.5px] mb-1 ${mutedCls}`}>Report</label>
-            <select
-              data-testid="areports-selector"
-              value={reportType}
-              onChange={(e) => {
-                setReportType(e.target.value as ReportsHubType);
-                setPage(1);
-                setPartyFilter("");
-                setInsightsRevealed(false);
-              }}
-              className={AVEN_SURFACES.select}
-            >
-              {permittedReports.map((r) => (
-                <option key={r.id} value={r.id} className={isDark ? "bg-[#121216]" : "bg-white"}>
-                  {r.label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className={`block text-[10.5px] mb-1 ${mutedCls}`}>Financial Year</label>
-            <select value={fy} onChange={(e) => { setFy(e.target.value); setPage(1); }} className={AVEN_SURFACES.select}>
-              {fys.map((f) => (
-                <option key={f} value={f} className={isDark ? "bg-[#121216]" : "bg-white"}>
-                  {f === "ALL" ? "All Years" : formatFYLabel(f)}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className={`block text-[10.5px] mb-1 ${mutedCls}`}>Reporting Period</label>
-            <select
-              value={periodPreset}
-              onChange={(e) => {
-                const v = e.target.value as any;
-                setPeriodPreset(v);
-                setPage(1);
-                if (v === "quarter" && !quarter) setQuarter("Q1");
-              }}
-              className={AVEN_SURFACES.select}
-            >
-              <option value="full_fy">Full FY</option>
-              <option value="this_month">This Month</option>
-              <option value="last_month">Last Month</option>
-              <option value="quarter">Quarter</option>
-              <option value="custom">Custom Date Range</option>
-            </select>
-          </div>
-          {periodPreset === "quarter" && (
-            <div>
-              <label className={`block text-[10.5px] mb-1 ${mutedCls}`}>Quarter</label>
-              <select value={quarter || "Q1"} onChange={(e) => { setQuarter(e.target.value); setPage(1); }} className={AVEN_SURFACES.select}>
-                <option value="Q1">Q1 (Apr-Jun)</option>
-                <option value="Q2">Q2 (Jul-Sep)</option>
-                <option value="Q3">Q3 (Oct-Dec)</option>
-                <option value="Q4">Q4 (Jan-Mar)</option>
-              </select>
-            </div>
-          )}
-          {periodPreset === "custom" && (
-            <>
-              <div>
-                <label className={`block text-[10.5px] mb-1 ${mutedCls}`}>From Date</label>
-                <input type="date" value={fromDate} onChange={(e) => { setFromDate(e.target.value); setMonth(""); setPage(1); }} className={AVEN_SURFACES.input} />
-              </div>
-              <div>
-                <label className={`block text-[10.5px] mb-1 ${mutedCls}`}>To Date</label>
-                <input type="date" value={toDate} onChange={(e) => { setToDate(e.target.value); setMonth(""); setPage(1); }} className={AVEN_SURFACES.input} />
-              </div>
-            </>
-          )}
-          {(isCustomerReport || isSupplierReport) && (
-            <div>
-              <label className={`block text-[10.5px] mb-1 ${mutedCls}`}>{isSupplierReport ? "Supplier" : "Customer"}</label>
-              <input
-                type="text"
-                value={partyFilter}
-                onChange={(e) => { setPartyFilter(e.target.value); setPage(1); }}
-                placeholder={isSupplierReport ? "Filter supplier..." : "Filter customer..."}
-                className={AVEN_SURFACES.input}
-              />
-            </div>
-          )}
-          <div>
-            <label className={`block text-[10.5px] mb-1 ${mutedCls}`}>Search</label>
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 opacity-50" />
-              <input type="text" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="Party, doc no..." className={AVEN_SURFACES.input + " pl-8"} />
-            </div>
+        {/* Compact Single-Row Primary Controls: Report Selector + FY + Search + Secondary Filters Popover */}
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+          <select
+            aria-label="Select report"
+            data-testid="areports-selector"
+            value={reportType}
+            onChange={(e) => {
+              setReportType(e.target.value as ReportsHubType);
+              setPage(1);
+              setPartyFilter("");
+              setInsightsRevealed(false);
+            }}
+            className={AVEN_SURFACES.select + " flex-1 min-w-[180px] h-8"}
+          >
+            {permittedReports.map((r) => (
+              <option key={r.id} value={r.id} className={isDark ? "bg-[#121216]" : "bg-white"}>
+                {r.label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Financial Year"
+            value={fy}
+            onChange={(e) => { setFy(e.target.value); setPage(1); }}
+            className={AVEN_SURFACES.select + " w-auto min-w-[116px] h-8"}
+          >
+            {fys.map((f) => (
+              <option key={f} value={f} className={isDark ? "bg-[#121216]" : "bg-white"}>
+                {f === "ALL" ? "All Years" : formatFYLabel(f)}
+              </option>
+            ))}
+          </select>
+
+          <div className="relative flex-1 min-w-[150px] sm:max-w-[220px]">
+            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 opacity-50" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+              placeholder="Search party, doc no..."
+              className={AVEN_SURFACES.input + " pl-8 h-8"}
+            />
           </div>
 
-          {reportType === "sales_register" && (
-            <>
-              <div>
-                <label className={`block text-[10.5px] mb-1 ${mutedCls}`}>GST Type</label>
-                <select value={gstType} onChange={(e) => { setGstType(e.target.value); setPage(1); }} className={AVEN_SURFACES.select}>
-                  <option value="all">All (B2B + B2C)</option>
-                  <option value="B2B">B2B Registered</option>
-                  <option value="B2C">B2C Unregistered</option>
+          <CompactFilterPopover
+            title="Report Filters"
+            activeCount={activeFilterCount}
+            isDark={isDark}
+            testIdPrefix="areports-filter"
+            onApply={() => void loadReport()}
+            onClear={() => {
+              setPeriodPreset("full_fy");
+              setQuarter("");
+              setMonth("");
+              setFromDate("");
+              setToDate("");
+              setPartyFilter("");
+              setGstType("all");
+              setPaymentStatus("all");
+              setPage(1);
+            }}
+          >
+            <label className="block space-y-1">
+              <span className={`text-[11px] font-medium ${mutedCls}`}>Reporting Period</span>
+              <select
+                value={periodPreset}
+                onChange={(e) => {
+                  const v = e.target.value as any;
+                  setPeriodPreset(v);
+                  setPage(1);
+                  if (v === "quarter" && !quarter) setQuarter("Q1");
+                }}
+                className={AVEN_SURFACES.select}
+              >
+                <option value="full_fy">Full FY</option>
+                <option value="this_month">This Month</option>
+                <option value="last_month">Last Month</option>
+                <option value="quarter">Quarter</option>
+                <option value="custom">Custom Date Range</option>
+              </select>
+            </label>
+            {periodPreset === "quarter" && (
+              <label className="block space-y-1">
+                <span className={`text-[11px] font-medium ${mutedCls}`}>Quarter</span>
+                <select value={quarter || "Q1"} onChange={(e) => { setQuarter(e.target.value); setPage(1); }} className={AVEN_SURFACES.select}>
+                  <option value="Q1">Q1 (Apr-Jun)</option>
+                  <option value="Q2">Q2 (Jul-Sep)</option>
+                  <option value="Q3">Q3 (Oct-Dec)</option>
+                  <option value="Q4">Q4 (Jan-Mar)</option>
                 </select>
+              </label>
+            )}
+            {periodPreset === "custom" && (
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block space-y-1">
+                  <span className={`text-[11px] font-medium ${mutedCls}`}>From Date</span>
+                  <input type="date" value={fromDate} onChange={(e) => { setFromDate(e.target.value); setMonth(""); setPage(1); }} className={AVEN_SURFACES.input} />
+                </label>
+                <label className="block space-y-1">
+                  <span className={`text-[11px] font-medium ${mutedCls}`}>To Date</span>
+                  <input type="date" value={toDate} onChange={(e) => { setToDate(e.target.value); setMonth(""); setPage(1); }} className={AVEN_SURFACES.input} />
+                </label>
               </div>
-              <div>
-                <label className={`block text-[10.5px] mb-1 ${mutedCls}`}>Payment Status</label>
-                <select value={paymentStatus} onChange={(e) => { setPaymentStatus(e.target.value); setPage(1); }} className={AVEN_SURFACES.select}>
-                  <option value="all">All</option>
-                  <option value="paid">Paid</option>
-                  <option value="partially paid">Partially Paid</option>
-                  <option value="unpaid">Unpaid</option>
-                </select>
+            )}
+            {(isCustomerReport || isSupplierReport) && (
+              <label className="block space-y-1">
+                <span className={`text-[11px] font-medium ${mutedCls}`}>{isSupplierReport ? "Supplier" : "Customer"}</span>
+                <input
+                  type="text"
+                  value={partyFilter}
+                  onChange={(e) => { setPartyFilter(e.target.value); setPage(1); }}
+                  placeholder={isSupplierReport ? "Filter supplier..." : "Filter customer..."}
+                  className={AVEN_SURFACES.input}
+                />
+              </label>
+            )}
+            {reportType === "sales_register" && (
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block space-y-1">
+                  <span className={`text-[11px] font-medium ${mutedCls}`}>GST Type</span>
+                  <select value={gstType} onChange={(e) => { setGstType(e.target.value); setPage(1); }} className={AVEN_SURFACES.select}>
+                    <option value="all">All (B2B + B2C)</option>
+                    <option value="B2B">B2B Registered</option>
+                    <option value="B2C">B2C Unregistered</option>
+                  </select>
+                </label>
+                <label className="block space-y-1">
+                  <span className={`text-[11px] font-medium ${mutedCls}`}>Payment Status</span>
+                  <select value={paymentStatus} onChange={(e) => { setPaymentStatus(e.target.value); setPage(1); }} className={AVEN_SURFACES.select}>
+                    <option value="all">All</option>
+                    <option value="paid">Paid</option>
+                    <option value="partially paid">Partially Paid</option>
+                    <option value="unpaid">Unpaid</option>
+                  </select>
+                </label>
               </div>
-            </>
-          )}
+            )}
+          </CompactFilterPopover>
         </div>
       </div>
 
       {/* Explicit API Error State (never masked as zero records) */}
       {errorMsg && (
-        <div data-testid="areports-error-banner" className="p-3.5 rounded-[12px] border border-rose-500/40 bg-rose-500/10 text-xs flex flex-wrap items-center justify-between gap-2">
+        <div data-testid="areports-error-banner" className="p-3 rounded-[10px] border border-rose-500/40 bg-rose-500/10 text-xs flex flex-wrap items-center justify-between gap-2">
           <span><strong>Report Error:</strong> {errorMsg}</span>
           <button type="button" onClick={() => void loadReport()} className={AVEN_SURFACES.neutralBtn}>Retry</button>
         </div>
@@ -393,7 +471,7 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
           className="px-3.5 py-2 rounded-[10px] border border-amber-500/35 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2 text-[12px]"
         >
           <span className="font-medium">
-            {data.pendingReconciliation.count} historical Tax Invoice{data.pendingReconciliation.count > 1 ? "s" : ""} require reconciliation ({shouldMask ? "₹ ••••••" : formatINR(data.pendingReconciliation.totalAmount)})
+            {data.pendingReconciliation.count} historical Tax Invoice{data.pendingReconciliation.count > 1 ? "s" : ""} require review ({shouldMask ? "₹ ••••••" : formatINR(data.pendingReconciliation.totalAmount)})
           </span>
           <button
             type="button"
@@ -406,28 +484,49 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
         </div>
       )}
 
-      {/* Confidential Figures Privacy Banner */}
-      {isConfidentialReport && (
-        <div className={`${cardCls} px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11.5px]`}>
-          <span className="flex items-center gap-2">
-            <Lock className="w-3.5 h-3.5" />
-            <span>
-              Confidential figures are masked by default for screen privacy. Use Reveal Figures above when needed.
-            </span>
-          </span>
+      {/* Domain A: Business & Order Financial Overview (Independent of Tax Invoice Issuance) */}
+      {Array.isArray(data?.summaryCards) && data.summaryCards.length > 0 && (
+        <div className="space-y-1.5">
+          {Array.isArray(data?.billingSummaryCards) && data.billingSummaryCards.length > 0 && (
+            <div className="flex items-center justify-between px-0.5">
+              <h3 className="text-[12.5px] font-semibold tracking-tight">Business &amp; Order Overview</h3>
+              {shouldMask && <span className={`text-[11px] ${mutedCls}`}>Masked — use Reveal above</span>}
+            </div>
+          )}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+            {data.summaryCards.map((c: any) => (
+              <div key={c.label} className={`${cardCls} p-3`}>
+                <div className={`text-[11px] font-medium truncate ${mutedCls}`}>{c.label}</div>
+                <div className="text-[17px] sm:text-[18px] font-semibold mt-0.5 tabular-nums tracking-tight">
+                  {displayAmount(c.value, c.isCurrency)}
+                </div>
+                {c.note && <div className={`text-[10.5px] mt-0.5 line-clamp-2 ${mutedCls}`}>{c.note}</div>}
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
-      {/* Summary KPI Cards */}
-      {Array.isArray(data?.summaryCards) && data.summaryCards.length > 0 && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
-          {data.summaryCards.map((c: any) => (
-            <div key={c.label} className={`${cardCls} p-3`}>
-              <div className={`text-[10.5px] ${mutedCls}`}>{c.label}</div>
-              <div className="text-[15px] font-semibold mt-1 tabular-nums">{displayAmount(c.value, c.isCurrency)}</div>
-              {c.note && <div className={`text-[10px] mt-0.5 ${mutedCls}`}>{c.note}</div>}
-            </div>
-          ))}
+      {/* Domain B: Billing, Accounting & GST Overview (Strictly Tax-Invoice Basis) */}
+      {reportType === "gst_summary" && canConfidential && (
+        <GstCompliancePanel isDark={isDark} fy={fy} />
+      )}
+      {Array.isArray(data?.billingSummaryCards) && data.billingSummaryCards.length > 0 && (
+        <div data-testid="areports-billing-domain" className="space-y-1.5">
+          <div className="flex items-center justify-between px-0.5">
+            <h3 className="text-[12.5px] font-semibold tracking-tight">Billing, Accounting &amp; GST (Tax Invoice Basis)</h3>
+          </div>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+            {data.billingSummaryCards.map((c: any) => (
+              <div key={c.label} className={`${cardCls} p-3`}>
+                <div className={`text-[11px] font-medium truncate ${mutedCls}`}>{c.label}</div>
+                <div className="text-[16px] font-semibold mt-0.5 tabular-nums tracking-tight">
+                  {displayAmount(c.value, c.isCurrency)}
+                </div>
+                {c.note && <div className={`text-[10.5px] mt-0.5 line-clamp-2 ${mutedCls}`}>{c.note}</div>}
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

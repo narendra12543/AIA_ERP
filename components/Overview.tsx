@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   BarChart3,
   Calendar,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -11,6 +12,7 @@ import {
   FilePlus2,
   LayoutGrid,
   Receipt,
+  RefreshCw,
   Search,
   ShoppingCart,
   SlidersHorizontal,
@@ -27,6 +29,7 @@ import { AVEN_SURFACES } from "../lib/design-system";
 import { AvenMonogram } from "./PlatinumShieldHero";
 import { notify } from "../lib/notify";
 import DataPaginationBar from "./DataPaginationBar";
+import ActionOverflowMenu from "./ActionOverflowMenu";
 import type { WorkspaceShortcutKey } from "../app/api/dashboard/home/route";
 
 interface DashboardQuoteSummary {
@@ -497,23 +500,26 @@ export default function Overview({
               </button>
             )}
 
-            <select
-              aria-label="Select Financial Year"
-              data-testid="home-fy-select"
-              value={selectedFY}
-              onChange={(e) => setSelectedFY(e.target.value)}
-              className={`aven-compact-select h-8 px-2.5 sm:px-3.5 rounded-full border text-[11.5px] sm:text-[12.5px] font-medium shrink-0 cursor-pointer focus:outline-none shadow-sm ${
-                isDark
-                  ? "bg-white/[0.09] border-white/[0.16] text-white"
-                  : "bg-white/95 border-black/[0.08] text-[#09090B]"
-              }`}
-            >
-              {fys.map((fy) => (
-                <option key={fy} value={fy} className={isDark ? "bg-[#121216] text-white" : "bg-white text-black"}>
-                  {fy === "ALL" ? "All Years" : formatFYLabel(fy)}
-                </option>
-              ))}
-            </select>
+            <div className="relative inline-flex items-center shrink-0">
+              <select
+                aria-label="Select Financial Year"
+                data-testid="home-fy-select"
+                value={selectedFY}
+                onChange={(e) => setSelectedFY(e.target.value)}
+                className={`aven-compact-select appearance-none h-8 pl-2.5 sm:pl-3.5 pr-7 sm:pr-8 rounded-full border text-[11.5px] sm:text-[12.5px] font-medium leading-none shrink-0 cursor-pointer focus:outline-none shadow-sm ${
+                  isDark
+                    ? "bg-white/[0.09] border-white/[0.16] text-white"
+                    : "bg-white/95 border-black/[0.08] text-[#09090B]"
+                }`}
+              >
+                {fys.map((fy) => (
+                  <option key={fy} value={fy} className={isDark ? "bg-[#121216] text-white" : "bg-white text-black"}>
+                    {fy === "ALL" ? "All Years" : formatFYLabel(fy)}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="w-3.5 h-3.5 pointer-events-none absolute right-2.5 opacity-70" />
+            </div>
           </div>
         </div>
         {pendingPoCount > 0 && (
@@ -543,24 +549,40 @@ export default function Overview({
             </div>
             <h2 className="text-[15px] sm:text-[16px] font-semibold tracking-tight">Workspace</h2>
           </div>
-          {availableShortcuts.length > 0 && (
-            <button
-              type="button"
-              data-testid="workspace-customize-btn"
-              onClick={() => {
-                setDraftShortcuts([...shortcuts]);
-                setCustomizeOpen(true);
-              }}
-              className={`inline-flex items-center gap-1.5 text-[12px] font-medium px-3 py-1 rounded-full border cursor-pointer transition shadow-sm ${
-                isDark
-                  ? "border-white/15 bg-white/[0.07] hover:bg-white/[0.13] text-[#E4E4E7]"
-                  : "border-black/[0.08] bg-white/85 hover:bg-white text-[#18181B]"
-              }`}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>Customize</span>
-            </button>
-          )}
+          <ActionOverflowMenu
+            testId="dashboard-workspace-overflow"
+            isDark={isDark}
+            label="Workspace actions"
+            items={[
+              {
+                id: "customize",
+                label: "Customize Shortcuts",
+                icon: SlidersHorizontal,
+                hidden: availableShortcuts.length === 0,
+                testId: "workspace-customize-btn",
+                onClick: () => {
+                  setDraftShortcuts([...shortcuts]);
+                  setCustomizeOpen(true);
+                },
+              },
+              {
+                id: "refresh",
+                label: "Refresh Dashboard",
+                icon: RefreshCw,
+                onClick: () => void loadHomeDashboard(),
+              },
+              {
+                id: "register",
+                label: "Open Quotation Register",
+                icon: FileCheck2,
+                onClick: () => {
+                  setRegFy(selectedFY || currentFY);
+                  setRegPage(1);
+                  setRegisterOpen(true);
+                },
+              },
+            ]}
+          />
         </div>
 
         <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5 sm:gap-3.5">
@@ -908,9 +930,10 @@ export default function Overview({
                   <option value="all">All Status</option>
                   <option value="Draft">Draft</option>
                   <option value="Sent">Sent</option>
+                  <option value="Under Review">Under Review</option>
                   <option value="Revised">Revised</option>
                   <option value="Approved">Approved</option>
-                  <option value="Converted">Converted</option>
+                  <option value="Order Confirmed">Order Confirmed</option>
                   <option value="Rejected">Rejected</option>
                   <option value="Expired">Expired</option>
                 </select>

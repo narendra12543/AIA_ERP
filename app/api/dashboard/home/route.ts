@@ -17,6 +17,7 @@ import {
   parseQuotationHierarchy,
   resolveDynamicQuotationStatus,
 } from "@/lib/quote-ordering";
+import { effectiveCustomerPaymentFilterSql } from "@/lib/payment-aggregation";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -170,7 +171,7 @@ export async function GET(req: NextRequest) {
             `SELECT fp.id, fo.order_no, fp.payment_date, fp.status, fp.created_at
              FROM finance_customer_payments fp
              JOIN finance_orders fo ON fo.id = fp.order_id
-             WHERE fp.status = 'Posted'
+             WHERE ${effectiveCustomerPaymentFilterSql("fp")}
              ORDER BY fp.created_at DESC LIMIT 4`,
             []
           ).catch(() => null)
