@@ -5,7 +5,7 @@ import { ArrowLeft, Search, Moon, Sun, Menu, Clock, KeyRound, RefreshCw, X, More
 import { User } from "../lib/types";
 import { useSystemRefresh } from "../contexts/SystemRefreshContext";
 import NotificationBell from "./NotificationBell";
-import { AvenMonogram } from "./PlatinumShieldHero";
+import { AvenGrowthEmblem } from "./SidebarGroupedNav";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/tooltip";
 import {
   DropdownMenu,
@@ -231,9 +231,7 @@ export default function Header({
           {/* Mobile: On Home = Branded AVEN360 Emblem + Title | On internal pages = Back + Module Title */}
           {isHomeView ? (
             <div className="flex md:hidden items-center gap-2 min-w-0">
-              <div className="w-7 h-7 rounded-[9px] bg-[#080808] dark:bg-white/15 border border-black/15 dark:border-white/20 flex items-center justify-center shrink-0 shadow-sm">
-                <AvenMonogram className="w-4 h-4" metallic={true} />
-              </div>
+              <AvenGrowthEmblem isDark={isDark} />
               <div className="min-w-0">
                 <div className="text-[14px] leading-[17px] font-semibold tracking-[-0.015em] truncate">
                   AVEN360 ERP

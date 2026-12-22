@@ -187,7 +187,7 @@ export async function GET(req: NextRequest) {
 
   if (want("project") && (isAdmin || hasPermission(auth.user, "projects.view") || hasPermission(auth.user, "projects.manage")) && presentTables.has("erp_projects")) {
     const pRes = await query(
-      `SELECT id, project_no, title, client_name, stage FROM erp_projects
+      `SELECT id, project_no, title, client_name, status FROM erp_projects
        WHERE project_no ILIKE $1 OR title ILIKE $1 OR COALESCE(client_name,'') ILIKE $1
        ORDER BY updated_at DESC LIMIT 6`,
       [likeQ]
@@ -198,7 +198,7 @@ export async function GET(req: NextRequest) {
         entityType: "project",
         refNo: r.project_no,
         title: `${r.project_no} — ${r.title}`,
-        subtitle: `${r.stage} · ${r.client_name || ""}`,
+        subtitle: `${r.status || "Active"} · ${r.client_name || ""}`,
         view: "projects",
         badge: "aProject",
       });
@@ -208,7 +208,7 @@ export async function GET(req: NextRequest) {
   if (want("item") && (isAdmin || hasPermission(auth.user, "store.view")) && presentTables.has("items_master")) {
     const iRes = await query(
       `SELECT id, sku, name, category, uom FROM items_master
-       WHERE sku ILIKE $1 OR name ILIKE $1 OR COALESCE(hsn,'') ILIKE $1
+       WHERE sku ILIKE $1 OR name ILIKE $1 OR COALESCE(hsn_sac,'') ILIKE $1
        ORDER BY name ASC LIMIT 6`,
       [likeQ]
     ).catch(() => null);
@@ -227,8 +227,8 @@ export async function GET(req: NextRequest) {
 
   if (want("service_ticket") && (isAdmin || hasPermission(auth.user, "service.view") || hasPermission(auth.user, "service.manage")) && presentTables.has("service_tickets")) {
     const sRes = await query(
-      `SELECT id, ticket_no, customer_name, subject, status FROM service_tickets
-       WHERE ticket_no ILIKE $1 OR customer_name ILIKE $1 OR subject ILIKE $1
+      `SELECT id, ticket_no, client_name, subject, status FROM service_tickets
+       WHERE ticket_no ILIKE $1 OR COALESCE(client_name,'') ILIKE $1 OR subject ILIKE $1
        ORDER BY updated_at DESC LIMIT 6`,
       [likeQ]
     ).catch(() => null);
@@ -238,7 +238,7 @@ export async function GET(req: NextRequest) {
         entityType: "service_ticket",
         refNo: r.ticket_no,
         title: `${r.ticket_no} — ${r.subject}`,
-        subtitle: `${r.status} · ${r.customer_name || ""}`,
+        subtitle: `${r.status} · ${r.client_name || ""}`,
         view: "service",
         badge: "aService",
       });
@@ -246,10 +246,18 @@ export async function GET(req: NextRequest) {
   }
 
   if (want("employee") && (isAdmin || hasPermission(auth.user, "employees.manage")) && presentTables.has("users")) {
+    const hasDesig = presentTables.has("designations");
+    const hasEmpProf = presentTables.has("employee_profiles");
+    const desigExpr = [hasDesig ? "d.name" : null, hasEmpProf ? "ep.designation" : null, "''"]
+      .filter(Boolean)
+      .join(", ");
     const eRes = await query(
-      `SELECT id, name, email, role, designation FROM users
-       WHERE (name ILIKE $1 OR email ILIKE $1) AND COALESCE(status, 'active') = 'active'
-       ORDER BY name ASC LIMIT 6`,
+      `SELECT u.id, u.name, u.email, u.role, COALESCE(${desigExpr}) AS designation
+       FROM users u
+       ${hasDesig ? "LEFT JOIN designations d ON d.id = u.designation_id" : ""}
+       ${hasEmpProf ? "LEFT JOIN employee_profiles ep ON ep.user_id = u.id" : ""}
+       WHERE (u.name ILIKE $1 OR u.email ILIKE $1) AND COALESCE(u.status, 'active') = 'active'
+       ORDER BY u.name ASC LIMIT 6`,
       [likeQ]
     ).catch(() => null);
     for (const r of eRes?.rows || []) {

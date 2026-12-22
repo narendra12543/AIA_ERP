@@ -10,6 +10,7 @@ interface IssuingCompanySelectorProps {
   selectedCompanyId?: string | null;
   effectiveCompany: CompanyInfo;
   isLocked?: boolean;
+  needsReview?: boolean;
   lockReason?: string;
   label?: string;
   className?: string;
@@ -22,6 +23,7 @@ export default function IssuingCompanySelector({
   selectedCompanyId,
   effectiveCompany,
   isLocked = false,
+  needsReview = false,
   lockReason,
   label = "Issuing Company Profile",
   className = "mx-3 sm:mx-6 mt-3 mb-1",
@@ -78,10 +80,19 @@ export default function IssuingCompanySelector({
             )}
             {isLocked && (
               <span
-                className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 inline-flex items-center gap-1"
-                title={lockReason || "Company snapshot locked on finalized document"}
+                className={`text-[10px] font-medium px-1.5 py-0.5 rounded inline-flex items-center gap-1 ${
+                  needsReview
+                    ? "bg-orange-500/15 text-orange-400 border border-orange-500/30"
+                    : "bg-amber-500/15 text-amber-400 border border-amber-500/30"
+                }`}
+                title={
+                  lockReason ||
+                  (needsReview
+                    ? "Populated Tax Invoice number without finalized issuance record — review required"
+                    : "Company snapshot locked on finalized document")
+                }
               >
-                <Lock className="w-2.5 h-2.5" /> Snapshot Locked
+                <Lock className="w-2.5 h-2.5" /> {needsReview ? "Issuance Review Required" : "Snapshot Locked"}
               </span>
             )}
           </div>

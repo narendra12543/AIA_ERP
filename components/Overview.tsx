@@ -191,7 +191,7 @@ function formatActivityTime(iso: string): string {
 
 function statusPillClass(status: string, isDark: boolean): string {
   const s = status.toLowerCase();
-  if (s.includes("approv") || s.includes("final") || s.includes("paid") || s.includes("deliver") || s.includes("compl")) {
+  if (s.includes("approv") || s.includes("confirm") || s.includes("final") || s.includes("paid") || s.includes("deliver") || s.includes("compl")) {
     return isDark
       ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
       : "bg-emerald-500/12 text-emerald-700 border-emerald-600/20";
@@ -684,9 +684,11 @@ export default function Overview({
                       <Calendar className="w-3.5 h-3.5 opacity-70" />
                       {q.date ? formatIsoToDdMmYyyy(q.date).slice(0, 5) : "-"}
                     </span>
-                    <span className={`px-2.5 py-0.5 rounded-full border text-[11.5px] font-medium whitespace-nowrap ${statusPillClass(q.status, isDark)}`}>
-                      {q.status || "Draft"}
-                    </span>
+                    {q.status === "Order Confirmed" && (
+                      <span className={`px-2.5 py-0.5 rounded-full border text-[11.5px] font-medium whitespace-nowrap ${statusPillClass("Order Confirmed", isDark)}`}>
+                        Order Confirmed
+                      </span>
+                    )}
                     <ChevronRight className="w-4 h-4 opacity-45" />
                   </div>
                 </button>
@@ -965,9 +967,11 @@ export default function Overview({
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
-                      <span className={`px-2 py-0.5 rounded-full border text-[11px] font-medium ${statusPillClass(q.status || "Draft", isDark)}`}>
-                        {q.status || "Draft"}
-                      </span>
+                      {q.status === "Order Confirmed" && (
+                        <span className={`px-2 py-0.5 rounded-full border text-[11px] font-medium ${statusPillClass("Order Confirmed", isDark)}`}>
+                          Order Confirmed
+                        </span>
+                      )}
                       <ChevronRight className="w-4 h-4 opacity-50" />
                     </div>
                   </button>

@@ -252,11 +252,127 @@ export function toCompanySnapshot(company: CompanyInfo): CompanySnapshot {
   };
 }
 
+export type SnapshotLockState = "editable" | "locked" | "review_required";
+
+export interface QuotationIssuanceEvidence {
+  hasFinalizedCustomerInvoice?: boolean;
+  hasDraftCustomerInvoice?: boolean;
+  hasIssuedFinanceOrderTi?: boolean;
+  hasConfirmedFinanceOrder?: boolean;
+}
+
+export interface SnapshotLockEvaluation {
+  state: SnapshotLockState;
+  isLocked: boolean;
+  needsReview: boolean;
+  reason: string;
+}
+
+/**
+ * Authoritatively determines whether a quotation/document's issuing company snapshot
+ * should be locked, editable, or flagged for issuance review.
+ * - Non-empty pi_number or tax_invoice_number alone NEVER locks a document.
+ * - Order confirmation alone NEVER locks an editable commercial quotation.
+ * - Ambiguous TI evidence flags `review_required` and safely preserves the snapshot.
+ */
+export function evaluateQuotationSnapshotLock(
+  doc: {
+    company_snapshot_locked?: boolean | null;
+    ti_issued?: boolean | null;
+    tax_invoice_number?: string | null;
+    tax_invoice_no?: string | null;
+    tax_invoice_date?: string | null;
+    approval_status?: string | null;
+    status?: string | null;
+    _raw_status?: string | null;
+    sent_at?: string | null;
+    client_po_no?: string | null;
+    client_po_number?: string | null;
+    snapshot_lock_state?: SnapshotLockState | null;
+    snapshot_review_required?: boolean | null;
+    snapshot_lock_reason?: string | null;
+  } | null | undefined,
+  evidence?: QuotationIssuanceEvidence
+): SnapshotLockEvaluation {
+  if (!doc) {
+    return { state: "editable", isLocked: false, needsReview: false, reason: "" };
+  }
+
+  const rawStatus = String(doc._raw_status || doc.status || "").trim();
+  const hasExplicitLock = Boolean(doc.company_snapshot_locked) || Boolean(doc.ti_issued);
+  const hasTiNumber = Boolean(String(doc.tax_invoice_number || doc.tax_invoice_no || "").trim());
+  const hasTiDate = Boolean(String(doc.tax_invoice_date || "").trim());
+  const hasClientPo = Boolean(String(doc.client_po_no || doc.client_po_number || "").trim());
+  const isApprovedDoc = doc.approval_status === "Approved";
+  const isFinalizedStatus = rawStatus === "Accepted" || rawStatus === "Converted";
+
+  if (
+    hasExplicitLock ||
+    isApprovedDoc ||
+    isFinalizedStatus ||
+    evidence?.hasFinalizedCustomerInvoice ||
+    evidence?.hasIssuedFinanceOrderTi ||
+    (hasTiNumber && hasTiDate)
+  ) {
+    const reason = evidence?.hasFinalizedCustomerInvoice
+      ? "Finalized Tax Invoice issued"
+      : evidence?.hasIssuedFinanceOrderTi
+      ? "Tax Invoice issued on linked Finance Order"
+      : hasTiNumber && hasTiDate
+      ? "Tax Invoice number and issuance date recorded"
+      : isFinalizedStatus
+      ? `Document finalized (${rawStatus})`
+      : isApprovedDoc
+      ? "Approved document snapshot locked"
+      : "Company snapshot locked on finalized document";
+    return { state: "locked", isLocked: true, needsReview: false, reason };
+  }
+
+  if (!evidence && doc.snapshot_lock_state === "locked") {
+    return {
+      state: "locked",
+      isLocked: true,
+      needsReview: false,
+      reason: doc.snapshot_lock_reason || "Finalized document snapshot locked",
+    };
+  }
+
+  if (!evidence && (doc.snapshot_lock_state === "review_required" || doc.snapshot_review_required)) {
+    return {
+      state: "review_required",
+      isLocked: true,
+      needsReview: true,
+      reason:
+        doc.snapshot_lock_reason ||
+        "Tax Invoice number is populated without finalized issuance record — review required",
+    };
+  }
+
+  if (
+    hasTiNumber &&
+    (evidence?.hasDraftCustomerInvoice ||
+      evidence?.hasConfirmedFinanceOrder ||
+      Boolean(doc.sent_at) ||
+      hasClientPo ||
+      (rawStatus !== "" && rawStatus !== "Draft" && rawStatus !== "Order Confirmed"))
+  ) {
+    return {
+      state: "review_required",
+      isLocked: true,
+      needsReview: true,
+      reason:
+        "Populated Tax Invoice number lacks a finalized issuance record — flagged for review while preserving snapshot",
+    };
+  }
+
+  return { state: "editable", isLocked: false, needsReview: false, reason: "" };
+}
+
 /**
  * Resolves the effective company branding for a document:
- * 1. If the document is finalized/issued (Accepted, Sent, Converted, Tax-Invoiced, Approved PO) and carries
+ * 1. If the document is genuinely finalized/locked (or flagged for issuance review) and carries
  *    an immutable `company_snapshot`, ALWAYS preserve that historical snapshot.
- * 2. Else for editable Drafts, resolve dynamically from the latest saved active profile matching
+ * 2. Else for editable Drafts/Confirmed Orders without finalized TI, resolve dynamically from the latest saved active profile matching
  *    `issuing_company_id` (or `defaultCompany`) so Company Branding & Banking edits take effect immediately.
  * 3. Else fall back to `doc.company_snapshot`, `defaultCompany`, or primary AVEN profile.
  */
@@ -265,9 +381,19 @@ export function resolveEffectiveCompany(
     issuing_company_id?: string | null;
     company_snapshot?: CompanySnapshot | null;
     status?: string | null;
+    _raw_status?: string | null;
     approval_status?: string | null;
     tax_invoice_number?: string | null;
+    tax_invoice_no?: string | null;
+    tax_invoice_date?: string | null;
+    ti_issued?: boolean | null;
+    sent_at?: string | null;
+    client_po_no?: string | null;
+    client_po_number?: string | null;
     company_snapshot_locked?: boolean | null;
+    snapshot_lock_state?: SnapshotLockState | null;
+    snapshot_review_required?: boolean | null;
+    snapshot_lock_reason?: string | null;
   } | null | undefined,
   profiles: CompanyInfo[] = [],
   defaultCompany?: CompanyInfo | null
@@ -282,16 +408,9 @@ export function resolveEffectiveCompany(
       (cid === "primary" ? "/assets/logo.png" : "");
     return resolvedLogo ? { ...c, logo_url: resolvedLogo } : c;
   };
-  const statusStr = String(doc?.status || "").trim();
-  const isImmutableHistorical =
-    Boolean(doc?.company_snapshot_locked) ||
-    Boolean(String(doc?.tax_invoice_number || "").trim()) ||
-    doc?.approval_status === "Approved" ||
-    statusStr === "Accepted" ||
-    statusStr === "Sent" ||
-    statusStr === "Converted";
 
-  if (isImmutableHistorical && doc?.company_snapshot && doc.company_snapshot.name) {
+  const lockEval = evaluateQuotationSnapshotLock(doc);
+  if (lockEval.isLocked && doc?.company_snapshot && doc.company_snapshot.name) {
     return withLogoFallback(doc.company_snapshot, doc.issuing_company_id || doc.company_snapshot.id);
   }
   if (doc?.issuing_company_id && profiles.length > 0) {

@@ -180,8 +180,10 @@ export async function syncPrimaryLegacyCompanyInfo(
   client: QueryRunner
 ): Promise<void> {
   if (profile.id !== "primary" && !profile.is_default) return;
-  if (profile.id === "primary") {
+  // Keep legacy company_info synced with the active default company profile (or primary when no override)
+  if (profile.is_default || profile.id === "primary") {
     const legacyPayload = {
+      id: profile.id,
       name: profile.name,
       legal_name: profile.legal_name,
       tagline: profile.tagline,
@@ -402,7 +404,9 @@ export async function createCompanyProfileServer(
     ]
   );
 
-  return rowToCompanyProfile(res.rows[0]);
+  const created = rowToCompanyProfile(res.rows[0]);
+  await syncPrimaryLegacyCompanyInfo(created, client);
+  return created;
 }
 
 export async function updateCompanyProfileServer(

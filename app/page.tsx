@@ -10,7 +10,7 @@ import Sidebar, { AppView } from "../components/Sidebar";
 import Header from "../components/Header";
 import RecordPresenceBanner from "../components/RecordPresenceBanner";
 import IssuingCompanySelector from "../components/IssuingCompanySelector";
-import { resolveEffectiveCompany, toCompanySnapshot } from "../lib/company-profiles";
+import { evaluateQuotationSnapshotLock, resolveEffectiveCompany, toCompanySnapshot } from "../lib/company-profiles";
 import type { MailComposeSeed } from "../components/MailCenter";
 import type { StaffPortalTab } from "../components/StaffPortalView";
 import type { PersonalSettingsSection } from "../components/PersonalSettingsWorkspace";
@@ -133,8 +133,6 @@ import {
 import {
   getCurrentFY,
   nextFYQuotationNo,
-  nextFYPINumber,
-  nextFYTaxInvoiceNumber,
 } from "../lib/financial-year";
 import { exportElementsToPdf } from "../lib/pdf-export";
 
@@ -249,6 +247,8 @@ export default function Home() {
   // Business state
   const [company, setCompany] = useState<CompanyInfo>(initialData.company);
   const [companyProfiles, setCompanyProfiles] = useState<CompanyProfile[]>([]);
+  const companyProfilesRef = useRef<CompanyProfile[]>([]);
+  companyProfilesRef.current = companyProfiles;
   const [quotations, setQuotations] = useState<Quotation[]>([]);
   const [quotesLoading, setQuotesLoading] = useState<boolean>(true);
   const [quotesError, setQuotesError] = useState<string>("");
@@ -764,19 +764,24 @@ export default function Home() {
         ...(allowQuotes ? [refreshQuotations(headers)] : []),
         (async () => {
           try {
-            const cpRes = await fetch("/api/company?mode=list", { headers });
+            const cpRes = await fetch("/api/company?mode=list", { cache: "no-store", headers });
             if (cpRes.ok) {
               const cpData = await cpRes.json();
               if (Array.isArray(cpData?.profiles)) {
+                companyProfilesRef.current = cpData.profiles;
                 setCompanyProfiles(cpData.profiles);
                 if (cpData.defaultCompany?.name) setCompany(cpData.defaultCompany);
+                syncEditableDraftsWithProfiles(cpData.profiles, cpData.defaultCompany || null);
                 return;
               }
             }
-            const cRes = await fetch("/api/company", { headers });
+            const cRes = await fetch("/api/company", { cache: "no-store", headers });
             if (cRes.ok) {
               const cData = await cRes.json();
-              if (cData && cData.name) setCompany(cData);
+              if (cData && cData.name) {
+                setCompany(cData);
+                syncEditableDraftsWithProfiles([], cData);
+              }
             }
           } catch (e) {
             console.warn("Could not load company from API", e);
@@ -1553,19 +1558,18 @@ export default function Home() {
         );
       };
 
-      const isLockedQuote = (q: Quotation | null | undefined): boolean => {
-        if (!q) return false;
-        return Boolean(
-          String(q.tax_invoice_number || "").trim() ||
-            q.status === "Accepted" ||
-            q.status === "Sent" ||
-            String(q.status || "") === "Converted"
-        );
-      };
+      const isLockedQuote = (q: Quotation | null | undefined): boolean =>
+        evaluateQuotationSnapshotLock(q).isLocked;
 
       const cur = currentQuoteRef.current;
       if (cur && !isLockedQuote(cur)) {
-        const nextComp = resolveForDraft(cur.issuing_company_id);
+        const isUntouchedNewDraft =
+          (cur.id === "q_new_draft" || !persistedQuoteIdsRef.current.has(cur.id)) &&
+          !quoteDirtyRef.current &&
+          !(cur as any)._userSelectedCompany;
+        const nextComp = isUntouchedNewDraft
+          ? resolveForDraft(null)
+          : resolveForDraft(cur.issuing_company_id);
         if (nextComp && nextComp.name) {
           const nextSnap = toCompanySnapshot(nextComp);
           const nextQuote = {
@@ -1573,8 +1577,7 @@ export default function Home() {
             issuing_company_id: (nextComp as any).id || cur.issuing_company_id || "primary",
             company_snapshot: nextSnap,
           };
-          currentQuoteRef.current = nextQuote;
-          setCurrentQuote(nextQuote);
+          applyCurrentQuote(nextQuote);
         }
       }
 
@@ -1671,17 +1674,20 @@ export default function Home() {
       }
     }
 
-    setCompany(authoritative);
-    setCompanyProfiles((prev) => {
-      const exists = prev.some((p) => p.id === savedId);
-      const next = exists
-        ? prev.map((p) => (p.id === savedId ? { ...p, ...(authoritative as any) } : p))
-        : prev.length > 0
-        ? prev
-        : [authoritative as CompanyProfile];
-      syncEditableDraftsWithProfiles(next, (authoritative as any).is_default !== false ? authoritative : company);
-      return next;
-    });
+    const nextDefault = (authoritative as any).is_default !== false ? authoritative : company;
+    if ((authoritative as any).is_default !== false || savedId === (company as any).id) {
+      setCompany(authoritative);
+    }
+    const prevProfiles = companyProfilesRef.current;
+    const exists = prevProfiles.some((p) => p.id === savedId);
+    const nextProfiles = exists
+      ? prevProfiles.map((p) => (p.id === savedId ? { ...p, ...(authoritative as any) } : p))
+      : prevProfiles.length > 0
+      ? prevProfiles
+      : [authoritative as CompanyProfile];
+    companyProfilesRef.current = nextProfiles;
+    setCompanyProfiles(nextProfiles);
+    syncEditableDraftsWithProfiles(nextProfiles, nextDefault);
     await refreshCompanyProfiles();
   }
 
@@ -1696,8 +1702,6 @@ export default function Home() {
     const defaultSnap = toCompanySnapshot(defaultCo);
 
     const nextNo = nextFYQuotationNo(quotations, activeFy);
-    const nextPI = nextFYPINumber(quotations, activeFy);
-    const nextTI = nextFYTaxInvoiceNumber(quotations, activeFy);
     const newId = "q_" + Date.now();
     const todayStr = new Date().toISOString().slice(0, 10);
 
@@ -1747,8 +1751,8 @@ export default function Home() {
       amount_words: "",
       status: "Draft",
       is_maharashtra: true,
-      pi_number: nextPI,
-      tax_invoice_number: nextTI,
+      pi_number: "",
+      tax_invoice_number: "",
       issuing_company_id: defaultCoId,
       company_snapshot: defaultSnap,
       design_image_path: "",
@@ -1780,8 +1784,6 @@ export default function Home() {
               ? {
                   ...prev,
                   quotation_no: preview.quotation_no || prev.quotation_no,
-                  pi_number: preview.pi_number || prev.pi_number,
-                  tax_invoice_number: preview.tax_invoice_number || prev.tax_invoice_number,
                 }
               : prev
           );
@@ -1791,8 +1793,6 @@ export default function Home() {
                 ? {
                     ...item,
                     quotation_no: preview.quotation_no || item.quotation_no,
-                    pi_number: preview.pi_number || item.pi_number,
-                    tax_invoice_number: preview.tax_invoice_number || item.tax_invoice_number,
                   }
                 : item
             )
@@ -3782,11 +3782,19 @@ export default function Home() {
                   profiles={companyProfiles}
                   selectedCompanyId={currentQuote.issuing_company_id}
                   effectiveCompany={effectiveQuoteCompany}
-                  isLocked={
-                    persistedQuoteIdsRef.current.has(currentQuote.id) &&
-                    (currentQuote.status === "Accepted" || Boolean(currentQuote.tax_invoice_number))
-                  }
-                  lockReason="This quotation is finalized / Tax-Invoiced; company snapshot is locked."
+                  {...(() => {
+                    const isPersisted = persistedQuoteIdsRef.current.has(currentQuote.id);
+                    const lockEval = isPersisted
+                      ? evaluateQuotationSnapshotLock(currentQuote)
+                      : { state: "editable" as const, isLocked: false, needsReview: false, reason: "" };
+                    return {
+                      isLocked: lockEval.isLocked,
+                      needsReview: lockEval.needsReview,
+                      lockReason:
+                        lockEval.reason ||
+                        "This quotation is finalized / Tax-Invoiced; company snapshot is locked.",
+                    };
+                  })()}
                   label="Issuing Company Profile (Quotation / PI / Tax Invoice)"
                   className="aquote-bottom-company-selector mx-3 sm:mx-5 mt-0 mb-4"
                   onSelect={async (profile) => {
@@ -3795,14 +3803,15 @@ export default function Home() {
                       ...currentQuote,
                       issuing_company_id: profile.id,
                       company_snapshot: snap,
-                    };
+                      ...(!persistedQuoteIdsRef.current.has(currentQuote.id) ? { _userSelectedCompany: true } : {}),
+                    } as Quotation;
                     quoteDirtyRef.current = true;
-                    setCurrentQuote(updatedQuote);
+                    applyCurrentQuote(updatedQuote);
                     setQuotations((prev) =>
                       prev.map((q) => (q.id === currentQuote.id ? updatedQuote : q))
                     );
 
-                    // For unsaved drafts, refresh document number previews matching the chosen company's series
+                    // For unsaved drafts, refresh quotation number preview matching the chosen company's series
                     if (!persistedQuoteIdsRef.current.has(currentQuote.id)) {
                       try {
                         let token = "";
@@ -3819,10 +3828,8 @@ export default function Home() {
                           const numberedQuote: Quotation = {
                             ...updatedQuote,
                             quotation_no: preview.quotation_no || updatedQuote.quotation_no,
-                            pi_number: preview.pi_number || updatedQuote.pi_number,
-                            tax_invoice_number: preview.tax_invoice_number || updatedQuote.tax_invoice_number,
                           };
-                          setCurrentQuote(numberedQuote);
+                          applyCurrentQuote(numberedQuote);
                           setQuotations((prev) =>
                             prev.map((q) => (q.id === currentQuote.id ? numberedQuote : q))
                           );

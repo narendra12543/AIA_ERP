@@ -30,8 +30,11 @@ let cachedMailSchemaMeta: {
   hasHistoryQuoteNo: boolean;
   hasHistoryDocType: boolean;
   hasHistoryBcc: boolean;
+  hasHistoryProviderMsgId: boolean;
+  hasHistorySentBy: boolean;
   hasTplSubjectTemplate: boolean;
   hasTplIsDefault: boolean;
+  hasTplCreatedBy: boolean;
 } | null = null;
 
 async function getMailSchemaMeta() {
@@ -55,8 +58,11 @@ async function getMailSchemaMeta() {
       hasHistoryQuoteNo: histCols.has("quotation_no"),
       hasHistoryDocType: histCols.has("document_type"),
       hasHistoryBcc: histCols.has("bcc_emails"),
+      hasHistoryProviderMsgId: histCols.has("provider_message_id"),
+      hasHistorySentBy: histCols.has("sent_by"),
       hasTplSubjectTemplate: tplCols.has("subject_template"),
       hasTplIsDefault: tplCols.has("is_default"),
+      hasTplCreatedBy: tplCols.has("created_by"),
     };
     return cachedMailSchemaMeta;
   } catch {
@@ -64,8 +70,11 @@ async function getMailSchemaMeta() {
       hasHistoryQuoteNo: true,
       hasHistoryDocType: true,
       hasHistoryBcc: true,
+      hasHistoryProviderMsgId: true,
+      hasHistorySentBy: true,
       hasTplSubjectTemplate: true,
       hasTplIsDefault: true,
+      hasTplCreatedBy: true,
     };
   }
 }
@@ -77,17 +86,19 @@ async function ensureDefaultTemplatesSeeded() {
     if ((existing?.rows[0]?.cnt || 0) === 0) {
       const meta = await getMailSchemaMeta();
       const subjCol = meta.hasTplSubjectTemplate ? "subject_template" : "subject";
+      const cols = ["id", "name", "category", subjCol, "body_html"];
+      const vals = ["$1", "$2", "$3", "$4", "$5"];
+      if (meta.hasTplIsDefault) {
+        cols.push("is_default");
+        vals.push("true");
+      }
+      if (meta.hasTplCreatedBy) {
+        cols.push("created_by");
+        vals.push("'system'");
+      }
+      const insertSql = `INSERT INTO email_templates (${cols.join(", ")}) VALUES (${vals.join(", ")}) ON CONFLICT (id) DO NOTHING`;
       for (const tpl of DEFAULT_EMAIL_TEMPLATES) {
-        await query(
-          meta.hasTplIsDefault
-            ? `INSERT INTO email_templates (id, name, category, ${subjCol}, body_html, is_default, created_by)
-               VALUES ($1, $2, $3, $4, $5, true, 'system')
-               ON CONFLICT (id) DO NOTHING`
-            : `INSERT INTO email_templates (id, name, category, ${subjCol}, body_html, created_by)
-               VALUES ($1, $2, $3, $4, $5, 'system')
-               ON CONFLICT (id) DO NOTHING`,
-          [tpl.id, tpl.name, tpl.category, tpl.subject_template, tpl.body_html]
-        ).catch(() => {});
+        await query(insertSql, [tpl.id, tpl.name, tpl.category, tpl.subject_template, tpl.body_html]).catch(() => {});
       }
     }
     defaultTemplatesSeeded = true;
@@ -163,31 +174,41 @@ export async function GET(req: NextRequest) {
     const histQuoteExpr = mailMeta.hasHistoryQuoteNo ? "quotation_no" : "NULL::text AS quotation_no";
     const histDocTypeExpr = mailMeta.hasHistoryDocType ? "document_type" : "'General'::text AS document_type";
     const histBccExpr = mailMeta.hasHistoryBcc ? "bcc_emails" : "''::text AS bcc_emails";
+    const histProviderMsgExpr = mailMeta.hasHistoryProviderMsgId ? "provider_message_id" : "NULL::text AS provider_message_id";
+    const histSentByExpr = mailMeta.hasHistorySentBy ? "sent_by" : "''::text AS sent_by";
     const histMbxExpr = hasHistMailboxCol ? "mailbox_id" : "NULL::text AS mailbox_id";
     const draftBccExpr = draftCols.has("bcc_emails") ? "bcc_emails" : "''::text AS bcc_emails";
     const tplSubjExpr = mailMeta.hasTplSubjectTemplate ? "subject_template" : "subject AS subject_template";
     const tplDefaultExpr = mailMeta.hasTplIsDefault ? "is_default" : "true AS is_default";
     const tplOrderExpr = mailMeta.hasTplIsDefault ? "ORDER BY is_default DESC, name ASC" : "ORDER BY name ASC";
 
+    const histConds: string[] = [];
+    const histParams: any[] = [];
+    if (!isAdmin) {
+      if (mailMeta.hasHistorySentBy) {
+        histParams.push(auth.user.email);
+        histConds.push(`LOWER(sent_by) = LOWER($${histParams.length})`);
+      }
+      if (hasHistMailboxCol && allowedMailboxIds && allowedMailboxIds.length > 0) {
+        histParams.push(allowedMailboxIds);
+        histConds.push(`mailbox_id = ANY($${histParams.length}::text[])`);
+      }
+    }
+    const histWhereSql = histConds.length > 0 ? `WHERE ${histConds.join(" AND ")}` : "";
+
     const historyPromise = !isAdmin && (!allowedMailboxIds || allowedMailboxIds.length === 0)
       ? Promise.resolve({ rows: [] })
+      : !isAdmin && histConds.length === 0
+      ? Promise.resolve({ rows: [] })
       : query(
-          isAdmin
-            ? `SELECT id, ${histMbxExpr}, ${histQuoteExpr}, ${histDocTypeExpr}, from_email, to_emails, cc_emails, ${histBccExpr},
-                      subject, ''::text AS body_html, '[]'::jsonb AS attachments, status, error_message, provider_message_id,
-                      sent_by, sent_at
-               FROM email_history
-               ORDER BY sent_at DESC
-               LIMIT 100`
-            : `SELECT id, ${histMbxExpr}, ${histQuoteExpr}, ${histDocTypeExpr}, from_email, to_emails, cc_emails, ${histBccExpr},
-                      subject, ''::text AS body_html, '[]'::jsonb AS attachments, status, error_message, provider_message_id,
-                      sent_by, sent_at
-               FROM email_history
-               WHERE LOWER(sent_by) = LOWER($1)
-                 ${hasHistMailboxCol ? "AND mailbox_id = ANY($2::text[])" : ""}
-               ORDER BY sent_at DESC
-               LIMIT 100`,
-          isAdmin ? [] : hasHistMailboxCol ? [auth.user.email, allowedMailboxIds] : [auth.user.email]
+          `SELECT id, ${histMbxExpr}, ${histQuoteExpr}, ${histDocTypeExpr}, from_email, to_emails, cc_emails, ${histBccExpr},
+                  subject, ''::text AS body_html, '[]'::jsonb AS attachments, status, error_message, ${histProviderMsgExpr},
+                  ${histSentByExpr}, sent_at
+           FROM email_history
+           ${histWhereSql}
+           ORDER BY sent_at DESC
+           LIMIT 100`,
+          histParams
         ).catch(() => null);
 
     const [historyRes, draftsRes, templatesRes] = await Promise.all([

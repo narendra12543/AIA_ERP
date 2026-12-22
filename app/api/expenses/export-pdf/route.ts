@@ -4,6 +4,7 @@ import path from "path";
 import { query, initDb } from "@/lib/db";
 import { authenticateRequest, logAudit } from "@/lib/auth";
 import { initialCompany } from "@/lib/sample-data";
+import { formatLegalBranding } from "@/lib/branding";
 import {
   formatIndianDate,
   getCurrentBusinessDate,
@@ -177,15 +178,24 @@ export async function POST(req: NextRequest) {
     );
     const items = expRes?.rows || [];
 
-    // Fetch dynamic Company Profile
+    // Fetch dynamic Company Profile (default active profile first, then legacy company_info)
     let company = { ...initialCompany };
     try {
-      const cRes = await query(`SELECT data FROM company_info WHERE id = 1 LIMIT 1`, []).catch(() => null);
-      if (cRes?.rows?.[0]?.data) {
-        company = { ...company, ...cRes.rows[0].data };
+      const cpRes = await query(
+        `SELECT name, legal_name, tagline, address, phone, email, website, gstin, pan, state, logo_url, bank_name, account_name, account_no, ifsc, branch
+         FROM company_profiles
+         WHERE is_active = true
+         ORDER BY is_default DESC, created_at ASC
+         LIMIT 1`,
+        []
+      ).catch(() => null);
+      if (cpRes?.rows?.[0]?.name) {
+        company = { ...company, ...cpRes.rows[0] };
       } else {
-        const c2 = await query(`SELECT data FROM company WHERE id = 1 LIMIT 1`, []).catch(() => null);
-        if (c2?.rows?.[0]?.data) company = { ...company, ...c2.rows[0].data };
+        const cRes = await query(`SELECT data FROM company_info WHERE id = 'primary' LIMIT 1`, []).catch(() => null);
+        if (cRes?.rows?.[0]?.data) {
+          company = { ...company, ...cRes.rows[0].data };
+        }
       }
     } catch {}
 
@@ -319,7 +329,7 @@ export async function POST(req: NextRequest) {
     <div class="letterhead">
       <div>
         <div class="company-name">${esc(company.name)}</div>
-        <div class="parent-line">(A brand of SPARECONN SOLUTIONS PVT. LTD)</div>
+        ${formatLegalBranding(company.tagline) ? `<div class="parent-line">${esc(formatLegalBranding(company.tagline))}</div>` : ""}
         <div class="meta-line">${esc(company.address)}</div>
         <div class="meta-line">Phone: ${esc(company.phone)} | Email: ${esc(company.email)}</div>
         <div class="meta-line"><strong>GSTIN:</strong> ${esc(company.gstin)} | <strong>PAN No:</strong> ${esc(company.pan)} | <strong>State:</strong> ${esc(company.state)}</div>

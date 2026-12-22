@@ -207,7 +207,7 @@ export default function Sidebar({
           } flex items-center gap-2.5 shrink-0`}
         >
           <div className="flex items-center gap-2.5 min-w-0">
-            {!isMobileSheet && <AvenGrowthEmblem isDark={isDark} />}
+            <AvenGrowthEmblem isDark={isDark} />
             {!isCollapsed && (
               <div className="flex-1 min-w-0">
                 <span

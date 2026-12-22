@@ -133,7 +133,14 @@ export interface Quotation {
   revision_history?: Array<{ date: string; quote_no: string; note?: string }>;
   issuing_company_id?: string | null;
   company_snapshot?: CompanySnapshot | null;
-  status?: "Draft" | "Sent" | "Accepted" | "Rejected";
+  company_snapshot_locked?: boolean;
+  ti_issued?: boolean;
+  sent_at?: string | null;
+  snapshot_lock_state?: "editable" | "locked" | "review_required";
+  snapshot_review_required?: boolean;
+  snapshot_lock_reason?: string;
+  _raw_status?: string;
+  status?: "Draft" | "Sent" | "Accepted" | "Rejected" | "Order Confirmed" | "Converted";
 }
 
 export interface User {

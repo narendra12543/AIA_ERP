@@ -13,6 +13,7 @@ import {
 import { getCurrentBusinessDate, getCurrentFY } from "@/lib/financial-year";
 import { toIsoDateStr } from "@/lib/payment-reminders";
 import {
+  RECOGNIZED_CONFIRMED_ORDER_STATUSES_SQL,
   compareQuotationsDesc,
   parseQuotationHierarchy,
   resolveDynamicQuotationStatus,
@@ -103,6 +104,7 @@ export async function GET(req: NextRequest) {
         qScopeSql = ` AND department_id = $${qParams.length}`;
       }
     }
+    const qScopeParams = [...qParams];
 
     let qFyClause = "";
     const startYear = parseInt(fy.slice(0, 4), 10);
@@ -141,11 +143,15 @@ export async function GET(req: NextRequest) {
           ).catch((err) => { console.error("[dashboard/home quotesRes error]", err?.message); return null; })
         : Promise.resolve(null),
       canQuotes
-        ? query(`SELECT quotation_no FROM quotes WHERE 1=1 ${qScopeSql}`, qParams).catch(() => null)
+        ? query(`SELECT quotation_no FROM quotes WHERE 1=1 ${qScopeSql}`, qScopeParams).catch(() => null)
         : Promise.resolve(null),
       canQuotes
         ? query(
-            `SELECT DISTINCT quotation_no FROM finance_orders WHERE quotation_no IS NOT NULL AND quotation_no <> '' AND order_status <> 'Cancelled'`,
+            `SELECT DISTINCT quotation_no
+             FROM finance_orders
+             WHERE quotation_no IS NOT NULL
+               AND TRIM(quotation_no) <> ''
+               AND ${RECOGNIZED_CONFIRMED_ORDER_STATUSES_SQL}`,
             []
           ).catch(() => null)
         : Promise.resolve(null),
@@ -219,6 +225,11 @@ export async function GET(req: NextRequest) {
     const linkedOrderQNos = new Set<string>(
       (linkedOrdersRes?.rows || []).map((r) => String(r.quotation_no || "").trim()).filter(Boolean)
     );
+    const linkedOrderBaseKeys = new Set<string>(
+      (linkedOrdersRes?.rows || [])
+        .map((r) => parseQuotationHierarchy(String(r.quotation_no || "").trim()).baseKey)
+        .filter(Boolean)
+    );
     const todayIsoBiz = getCurrentBusinessDate();
 
     const mappedQuotes = (quotesRes?.rows || [])
@@ -235,7 +246,7 @@ export async function GET(req: NextRequest) {
           clientPoNo: r.client_po_no,
           validUntil: r.valid_until,
           sentAt: r.sent_at,
-          hasLinkedOrder: linkedOrderQNos.has(qNo) || linkedOrderQNos.has(parsed.baseKey),
+          hasLinkedOrder: linkedOrderQNos.has(qNo) || linkedOrderBaseKeys.has(parsed.baseKey),
           hasNewerRevision,
           todayIso: todayIsoBiz,
         });

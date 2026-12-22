@@ -15,7 +15,155 @@ import {
   companyProfilesTableExists,
   resolveDocumentIssuingSnapshot,
 } from "../../../lib/company-profiles-server";
-import { compareQuotationsDesc, parseQuotationHierarchy, resolveDynamicQuotationStatus } from "../../../lib/quote-ordering";
+import { RECOGNIZED_CONFIRMED_ORDER_STATUSES_SQL, compareQuotationsDesc, parseQuotationHierarchy, resolveDynamicQuotationStatus } from "../../../lib/quote-ordering";
+import { evaluateQuotationSnapshotLock, type QuotationIssuanceEvidence } from "../../../lib/company-profiles";
+
+const FINALIZED_CUSTOMER_INVOICE_STATUSES = new Set(["finalized", "issued", "submitted"]);
+
+interface OrderAndInvoiceEvidenceSets {
+  confirmedOrderQNos: Set<string>;
+  confirmedOrderBaseKeys: Set<string>;
+  issuedOrderTiQNos: Set<string>;
+  finalizedInvIds: Set<string>;
+  finalizedInvQNos: Set<string>;
+  draftInvIds: Set<string>;
+  draftInvQNos: Set<string>;
+}
+
+function buildEvidenceSets(
+  orderRows: Array<{
+    quotation_no?: string | null;
+    tax_invoice_number?: string | null;
+    tax_invoice_date?: string | null;
+    invoice_status?: string | null;
+    is_confirmed?: boolean | null;
+  }>,
+  invoiceRows: Array<{
+    quotation_id?: string | null;
+    quotation_no?: string | null;
+    status?: string | null;
+  }>
+): OrderAndInvoiceEvidenceSets {
+  const confirmedOrderQNos = new Set<string>();
+  const confirmedOrderBaseKeys = new Set<string>();
+  const issuedOrderTiQNos = new Set<string>();
+
+  for (const r of orderRows) {
+    const qNo = String(r.quotation_no || "").trim();
+    if (!qNo) continue;
+    const baseKey = parseQuotationHierarchy(qNo).baseKey;
+    if (r.is_confirmed) {
+      confirmedOrderQNos.add(qNo);
+      if (baseKey) confirmedOrderBaseKeys.add(baseKey);
+    }
+    const hasOrderTi = Boolean(String(r.tax_invoice_number || "").trim());
+    const orderTiIssued =
+      hasOrderTi &&
+      (String(r.invoice_status || "").trim().toLowerCase() === "issued" || Boolean(r.tax_invoice_date));
+    if (orderTiIssued) {
+      issuedOrderTiQNos.add(qNo);
+    }
+  }
+
+  const finalizedInvIds = new Set<string>();
+  const finalizedInvQNos = new Set<string>();
+  const draftInvIds = new Set<string>();
+  const draftInvQNos = new Set<string>();
+
+  for (const inv of invoiceRows) {
+    const st = String(inv.status || "").trim().toLowerCase();
+    const qId = String(inv.quotation_id || "").trim();
+    const qNo = String(inv.quotation_no || "").trim();
+    if (FINALIZED_CUSTOMER_INVOICE_STATUSES.has(st)) {
+      if (qId) finalizedInvIds.add(qId);
+      if (qNo) finalizedInvQNos.add(qNo);
+    } else {
+      if (qId) draftInvIds.add(qId);
+      if (qNo) draftInvQNos.add(qNo);
+    }
+  }
+
+  return {
+    confirmedOrderQNos,
+    confirmedOrderBaseKeys,
+    issuedOrderTiQNos,
+    finalizedInvIds,
+    finalizedInvQNos,
+    draftInvIds,
+    draftInvQNos,
+  };
+}
+
+function getEvidenceForQuotation(
+  sets: OrderAndInvoiceEvidenceSets,
+  quoteId: string,
+  qNo: string,
+  baseKey: string
+): QuotationIssuanceEvidence {
+  return {
+    hasFinalizedCustomerInvoice: Boolean(
+      (quoteId && sets.finalizedInvIds.has(quoteId)) || (qNo && sets.finalizedInvQNos.has(qNo))
+    ),
+    hasDraftCustomerInvoice: Boolean(
+      (quoteId && sets.draftInvIds.has(quoteId)) || (qNo && sets.draftInvQNos.has(qNo))
+    ),
+    hasIssuedFinanceOrderTi: Boolean(qNo && sets.issuedOrderTiQNos.has(qNo)),
+    hasConfirmedFinanceOrder: Boolean(
+      (qNo && sets.confirmedOrderQNos.has(qNo)) || (baseKey && sets.confirmedOrderBaseKeys.has(baseKey))
+    ),
+  };
+}
+
+async function fetchOrderAndInvoiceEvidence(
+  runner: { query: (sql: string, params?: any[]) => Promise<{ rows: any[] } | null> },
+  singleFilter?: { quoteId: string; qNo: string; baseKey: string }
+): Promise<OrderAndInvoiceEvidenceSets> {
+  const [ordRes, invRes] = singleFilter
+    ? await Promise.all([
+        runner
+          .query(
+            `SELECT quotation_no, tax_invoice_number, tax_invoice_date, invoice_status,
+                    (${RECOGNIZED_CONFIRMED_ORDER_STATUSES_SQL}) AS is_confirmed
+             FROM finance_orders
+             WHERE quotation_no IS NOT NULL AND TRIM(quotation_no) <> ''
+               AND (quotation_no = $1 OR quotation_no = $2 OR quotation_no LIKE $3)`,
+            [singleFilter.qNo, singleFilter.baseKey, `${singleFilter.baseKey}-R%`]
+          )
+          .catch(() => null),
+        runner
+          .query(
+            `SELECT quotation_id, quotation_no, status
+             FROM customer_invoices
+             WHERE COALESCE(invoice_type, 'Tax Invoice') = 'Tax Invoice'
+               AND COALESCE(status, '') NOT IN ('Cancelled', 'Never Issued')
+               AND (quotation_id = $1 OR quotation_no = $2)`,
+            [singleFilter.quoteId, singleFilter.qNo]
+          )
+          .catch(() => null),
+      ])
+    : await Promise.all([
+        runner
+          .query(
+            `SELECT quotation_no, tax_invoice_number, tax_invoice_date, invoice_status,
+                    (${RECOGNIZED_CONFIRMED_ORDER_STATUSES_SQL}) AS is_confirmed
+             FROM finance_orders
+             WHERE quotation_no IS NOT NULL AND TRIM(quotation_no) <> ''`,
+            []
+          )
+          .catch(() => null),
+        runner
+          .query(
+            `SELECT quotation_id, quotation_no, status
+             FROM customer_invoices
+             WHERE COALESCE(invoice_type, 'Tax Invoice') = 'Tax Invoice'
+               AND COALESCE(status, '') NOT IN ('Cancelled', 'Never Issued')`,
+            []
+          )
+          .catch(() => null),
+      ]);
+
+  return buildEvidenceSets(ordRes?.rows || [], invRes?.rows || []);
+}
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -189,29 +337,111 @@ export async function GET(req: NextRequest) {
           { status: 403 }
         );
       }
-      return NextResponse.json({ ...row.data, version: Number(row.version || 1) });
+      const qData = row.data || {};
+      const qNo = String(qData.quotation_no || "");
+      const parsed = parseQuotationHierarchy(qNo, qData.date);
+      const [famRes, evidenceSets] = await Promise.all([
+        query(`SELECT quotation_no FROM quotes WHERE quotation_no LIKE $1`, [`${parsed.baseKey}-R%`]).catch(() => null),
+        fetchOrderAndInvoiceEvidence({ query }, { quoteId: String(row.id || ""), qNo, baseKey: parsed.baseKey }),
+      ]);
+      const maxRev = (famRes?.rows || []).reduce(
+        (m, r) => Math.max(m, parseQuotationHierarchy(r.quotation_no).revNum),
+        parsed.revNum
+      );
+      const evidence = getEvidenceForQuotation(evidenceSets, String(row.id || ""), qNo, parsed.baseKey);
+      const resolvedStatus = resolveDynamicQuotationStatus({
+        rawStatus: qData.status,
+        quotationNo: qNo,
+        piNumber: qData.pi_number,
+        taxInvoiceNumber: qData.tax_invoice_number,
+        clientPoNo: qData.client_po_no || qData.client_po_number,
+        validUntil: qData.valid_until,
+        sentAt: qData.sent_at,
+        hasLinkedOrder: Boolean(evidence.hasConfirmedFinanceOrder),
+        hasNewerRevision: maxRev > parsed.revNum,
+      });
+      const lockEval = evaluateQuotationSnapshotLock(
+        {
+          ...qData,
+          _raw_status: qData.status,
+        },
+        evidence
+      );
+      return NextResponse.json({
+        ...qData,
+        id: row.id || qData.id,
+        status: resolvedStatus,
+        _raw_status: qData.status || "Draft",
+        snapshot_lock_state: lockEval.state,
+        snapshot_review_required: lockEval.needsReview,
+        snapshot_lock_reason: lockEval.reason,
+        version: Number(row.version || 1),
+      });
     } else {
       const paginated = searchParams.get("paginated") === "1";
       const fullMode = searchParams.get("full") === "1";
       if (!paginated) {
         const whereSql = scopeClause ? `WHERE 1=1${scopeClause}` : "";
         const selectSql = fullMode
-          ? `SELECT data, COALESCE(version, 1) AS version FROM quotes ${whereSql} ORDER BY updated_at DESC`
-          : `SELECT (data - 'design_image_path' - 'company_snapshot') AS data, COALESCE(version, 1) AS version, (COALESCE(length(data->>'design_image_path'), 0) > 0) AS has_design_image FROM quotes ${whereSql} ORDER BY updated_at DESC`;
-        const res = await query(selectSql, scopeParams);
+          ? `SELECT id, data, COALESCE(version, 1) AS version FROM quotes ${whereSql} ORDER BY updated_at DESC`
+          : `SELECT id, (data - 'design_image_path' - 'company_snapshot') AS data, COALESCE(version, 1) AS version, (COALESCE(length(data->>'design_image_path'), 0) > 0) AS has_design_image FROM quotes ${whereSql} ORDER BY updated_at DESC`;
+        const [res, allQuoteNosRes, evidenceSets] = await Promise.all([
+          query(selectSql, scopeParams),
+          query(`SELECT quotation_no FROM quotes`, []).catch(() => null),
+          fetchOrderAndInvoiceEvidence({ query }),
+        ]);
         if (!res) {
           return dbUnavailableResponse("DATABASE_UNAVAILABLE: Failed to retrieve quotations from persistent storage.");
         }
-        const quotes = res.rows.map((r) =>
-          fullMode
-            ? { ...r.data, version: Number(r.version || 1) }
+        const maxRevByBase = new Map<string, number>();
+        for (const qn of allQuoteNosRes?.rows || []) {
+          const p = parseQuotationHierarchy(qn.quotation_no);
+          const cur = maxRevByBase.get(p.baseKey) ?? -1;
+          if (p.revNum > cur) maxRevByBase.set(p.baseKey, p.revNum);
+        }
+        const quotes = res.rows.map((r) => {
+          const d = r.data || {};
+          const qNo = String(d.quotation_no || "");
+          const qId = String(r.id || d.id || "");
+          const parsed = parseQuotationHierarchy(qNo, d.date);
+          const hasNewerRevision = (maxRevByBase.get(parsed.baseKey) ?? parsed.revNum) > parsed.revNum;
+          const evidence = getEvidenceForQuotation(evidenceSets, qId, qNo, parsed.baseKey);
+          const dynStatus = resolveDynamicQuotationStatus({
+            rawStatus: d.status,
+            quotationNo: qNo,
+            piNumber: d.pi_number,
+            taxInvoiceNumber: d.tax_invoice_number,
+            clientPoNo: d.client_po_no || d.client_po_number,
+            validUntil: d.valid_until,
+            sentAt: d.sent_at,
+            hasLinkedOrder: Boolean(evidence.hasConfirmedFinanceOrder),
+            hasNewerRevision,
+          });
+          const lockEval = evaluateQuotationSnapshotLock(
+            {
+              ...d,
+              _raw_status: d.status,
+            },
+            evidence
+          );
+          const meta = {
+            id: qId,
+            status: dynStatus,
+            _raw_status: d.status || "Draft",
+            snapshot_lock_state: lockEval.state,
+            snapshot_review_required: lockEval.needsReview,
+            snapshot_lock_reason: lockEval.reason,
+            version: Number(r.version || 1),
+          };
+          return fullMode
+            ? { ...d, ...meta }
             : {
-                ...r.data,
-                version: Number(r.version || 1),
+                ...d,
+                ...meta,
                 has_design_image: Boolean(r.has_design_image),
                 _lightweight: true,
-              }
-        );
+              };
+        });
         return NextResponse.json(quotes);
       }
 
@@ -227,10 +457,6 @@ export async function GET(req: NextRequest) {
       const params = [...scopeParams];
       let filterSql = scopeClause || "";
 
-      if (statusFilter && statusFilter !== "all") {
-        params.push(statusFilter.toLowerCase());
-        filterSql += ` AND LOWER(COALESCE(data->>'status', 'Draft')) = $${params.length}`;
-      }
       if (searchFilter) {
         params.push(`%${searchFilter}%`);
         filterSql += ` AND (quotation_no ILIKE $${params.length} OR client_name ILIKE $${params.length} OR COALESCE(subject, '') ILIKE $${params.length} OR COALESCE(product_type, '') ILIKE $${params.length})`;
@@ -248,7 +474,7 @@ export async function GET(req: NextRequest) {
       }
 
       const whereSql = filterSql ? `WHERE 1=1${filterSql}` : "";
-      const [rowsRes, allQuoteNosRes, linkedOrdersRes] = await Promise.all([
+      const [rowsRes, allQuoteNosRes, evidenceSets] = await Promise.all([
         query(
           `SELECT id, quotation_no, date, pi_number, tax_invoice_number, client_po_no,
                   (data - 'design_image_path' - 'company_snapshot') AS data,
@@ -261,10 +487,7 @@ export async function GET(req: NextRequest) {
           params
         ),
         query(`SELECT quotation_no FROM quotes`, []).catch(() => null),
-        query(
-          `SELECT DISTINCT quotation_no FROM finance_orders WHERE quotation_no IS NOT NULL AND quotation_no <> '' AND order_status <> 'Cancelled'`,
-          []
-        ).catch(() => null),
+        fetchOrderAndInvoiceEvidence({ query }),
       ]);
 
       const maxRevByBase = new Map<string, number>();
@@ -273,28 +496,41 @@ export async function GET(req: NextRequest) {
         const cur = maxRevByBase.get(p.baseKey) ?? -1;
         if (p.revNum > cur) maxRevByBase.set(p.baseKey, p.revNum);
       }
-      const linkedOrderQNos = new Set<string>(
-        (linkedOrdersRes?.rows || []).map((x) => String(x.quotation_no || "").trim()).filter(Boolean)
-      );
 
       const allItemsSorted = (rowsRes?.rows || [])
         .map((r) => {
-          const parsed = parseQuotationHierarchy(r.quotation_no || r.data?.quotation_no, r.date || r.data?.date);
+          const qNo = String(r.quotation_no || r.data?.quotation_no || "");
+          const qId = String(r.id || r.data?.id || "");
+          const parsed = parseQuotationHierarchy(qNo, r.date || r.data?.date);
           const hasNewerRevision = (maxRevByBase.get(parsed.baseKey) ?? parsed.revNum) > parsed.revNum;
+          const evidence = getEvidenceForQuotation(evidenceSets, qId, qNo, parsed.baseKey);
           const dynStatus = resolveDynamicQuotationStatus({
             rawStatus: r.data?.status,
-            quotationNo: r.quotation_no || r.data?.quotation_no,
+            quotationNo: qNo,
             piNumber: r.pi_number || r.data?.pi_number,
             taxInvoiceNumber: r.tax_invoice_number || r.data?.tax_invoice_number,
             clientPoNo: r.client_po_no || r.data?.client_po_no,
             validUntil: r.data?.valid_until,
             sentAt: r.data?.sent_at,
-            hasLinkedOrder: linkedOrderQNos.has(String(r.quotation_no || "")) || linkedOrderQNos.has(parsed.baseKey),
+            hasLinkedOrder: Boolean(evidence.hasConfirmedFinanceOrder),
             hasNewerRevision,
           });
+          const lockEval = evaluateQuotationSnapshotLock(
+            {
+              ...(r.data || {}),
+              _raw_status: r.data?.status,
+              tax_invoice_number: r.tax_invoice_number || r.data?.tax_invoice_number,
+            },
+            evidence
+          );
           return {
             ...r.data,
+            id: qId,
             status: dynStatus,
+            _raw_status: r.data?.status || "Draft",
+            snapshot_lock_state: lockEval.state,
+            snapshot_review_required: lockEval.needsReview,
+            snapshot_lock_reason: lockEval.reason,
             version: Number(r.version || 1),
             updated_at: r.updated_at,
             has_design_image: Boolean(r.has_design_image),
@@ -561,6 +797,11 @@ export async function POST(req: NextRequest) {
       delete (newQuote as any).is_revision;
       delete (newQuote as any).revision_base_no;
       delete (newQuote as any)._isRevisionDraft;
+      delete (newQuote as any)._userSelectedCompany;
+      delete (newQuote as any)._raw_status;
+      delete (newQuote as any).snapshot_lock_state;
+      delete (newQuote as any).snapshot_review_required;
+      delete (newQuote as any).snapshot_lock_reason;
 
       if (hasExplicitRevisionIntent) {
         const baseNo = stripTrailingRevisionSuffix(body.revision_base_no || body.original_quotation_no || finalQuoteNo);
@@ -700,14 +941,30 @@ export async function PUT(req: NextRequest) {
             ? String(body.tax_invoice_number || "").trim()
             : String(row.data?.tax_invoice_number || row.tax_invoice_number || "");
 
+        let putEvidence: QuotationIssuanceEvidence = {};
         if (hasCompanyProfiles) {
           const prevCompanyId = row.issuing_company_id || row.data?.issuing_company_id || "primary";
+          const prevTiNo = String(row.tax_invoice_number || row.data?.tax_invoice_number || "").trim();
+          const rowQNo = String(row.data?.quotation_no || "");
+          const rowParsed = parseQuotationHierarchy(rowQNo, row.data?.date);
+          const evidenceSets = await fetchOrderAndInvoiceEvidence(client, {
+            quoteId: String(row.id || ""),
+            qNo: rowQNo,
+            baseKey: rowParsed.baseKey,
+          });
+          putEvidence = getEvidenceForQuotation(evidenceSets, String(row.id || ""), rowQNo, rowParsed.baseKey);
+          const lockEvalBeforeSave = evaluateQuotationSnapshotLock(
+            {
+              ...(row.data || {}),
+              _raw_status: row.data?.status,
+              tax_invoice_number: prevTiNo,
+            },
+            putEvidence
+          );
           const switchingCompany = Boolean(
             body.issuing_company_id && body.issuing_company_id !== prevCompanyId
           );
-          const isFinalized =
-            Boolean(row.tax_invoice_number || row.data?.tax_invoice_number) ||
-            String(row.data?.status || "") === "Accepted";
+          const isFinalized = lockEvalBeforeSave.isLocked;
           if (switchingCompany && isFinalized && !body.confirm_company_switch) {
             throw new ConcurrencyConflictError(
               `Cannot switch Issuing Company on finalized or Tax-Invoiced quotation ${row.data?.quotation_no || id}. Create a duplicate or new quotation instead.`,
@@ -723,7 +980,7 @@ export async function PUT(req: NextRequest) {
               company_snapshot: companySnapshot,
             },
             preserveExistingSnapshot:
-              (isFinalized || ["Sent", "Converted"].includes(String(row.data?.status || ""))) &&
+              isFinalized &&
               !switchingCompany &&
               Boolean(companySnapshot),
             userRole: auth.user.role,
@@ -751,7 +1008,15 @@ export async function PUT(req: NextRequest) {
             finalTiNo = allocTi.number;
           }
 
-          if (finalTiNo) {
+          const tiActivelyIssuedOrChanged =
+            body.auto_ti_number === true ||
+            (Boolean(finalTiNo) && finalTiNo !== prevTiNo) ||
+            Boolean(String(body.tax_invoice_date || row.data?.tax_invoice_date || "").trim()) ||
+            Boolean(body.ti_issued || row.data?.ti_issued) ||
+            ["Accepted", "Converted"].includes(String(body.status || row.data?.status || "").trim()) ||
+            Boolean(putEvidence.hasFinalizedCustomerInvoice || putEvidence.hasIssuedFinanceOrderTi);
+
+          if (finalTiNo && tiActivelyIssuedOrChanged) {
             finalTiNo = await assertAndRegisterTaxInvoice(client, {
               quoteId: row.id,
               gstin: companySnapshot?.gstin,
@@ -767,9 +1032,15 @@ export async function PUT(req: NextRequest) {
           body._lightweight === true || body.design_image_path === undefined
             ? row.data?.design_image_path || ""
             : body.design_image_path;
+        const incomingStatus = String(body.status || "").trim();
+        const preservedRawStatus =
+          incomingStatus === "Order Confirmed"
+            ? String(body._raw_status || row.data?.status || "Draft")
+            : incomingStatus || String(row.data?.status || "Draft");
         const nextQuote = {
           ...body,
           id: row.id,
+          status: preservedRawStatus,
           design_image_path: preservedDesignImage,
           pi_number: finalPiNo,
           tax_invoice_number: finalTiNo,
@@ -787,6 +1058,11 @@ export async function PUT(req: NextRequest) {
         delete nextQuote.is_revision;
         delete nextQuote.revision_base_no;
         delete nextQuote._isRevisionDraft;
+        delete nextQuote._userSelectedCompany;
+        delete nextQuote._raw_status;
+        delete nextQuote.snapshot_lock_state;
+        delete nextQuote.snapshot_review_required;
+        delete nextQuote.snapshot_lock_reason;
 
         if (hasCompanyProfiles) {
           await client.query(
@@ -815,7 +1091,28 @@ export async function PUT(req: NextRequest) {
             [nextQuote.quotation_no, nextQuote.date, nextQuote.client_name, Number(nextQuote.total) || 0, JSON.stringify(nextQuote), nextVer, row.id]
           );
         }
-        return nextQuote;
+        const postSaveLock = evaluateQuotationSnapshotLock(
+          { ...nextQuote, _raw_status: preservedRawStatus },
+          putEvidence
+        );
+        const resolvedPostStatus = resolveDynamicQuotationStatus({
+          rawStatus: preservedRawStatus,
+          quotationNo: nextQuote.quotation_no,
+          piNumber: finalPiNo,
+          taxInvoiceNumber: finalTiNo,
+          clientPoNo: nextQuote.client_po_no || nextQuote.client_po_number,
+          validUntil: nextQuote.valid_until,
+          sentAt: nextQuote.sent_at,
+          hasLinkedOrder: Boolean(putEvidence.hasConfirmedFinanceOrder),
+        });
+        return {
+          ...nextQuote,
+          status: resolvedPostStatus,
+          _raw_status: preservedRawStatus,
+          snapshot_lock_state: postSaveLock.state,
+          snapshot_review_required: postSaveLock.needsReview,
+          snapshot_lock_reason: postSaveLock.reason,
+        };
       } else {
         if (!hasPermission(auth.user, "quotations.create")) {
           throw new Error("Forbidden: Missing required permission (quotations.create)");

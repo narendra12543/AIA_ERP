@@ -52,10 +52,23 @@ export default function ApprovalCentreView({
 
   const isCanonAdmin = String(userRole || "").toLowerCase().trim() === "admin";
 
+  const getTabHeaders = (withJson = false): Record<string, string> => {
+    const h: Record<string, string> = {};
+    if (withJson) h["Content-Type"] = "application/json";
+    try {
+      const raw = sessionStorage.getItem("aven_tab_session");
+      if (raw) {
+        const tok = JSON.parse(raw)?.token;
+        if (tok) h["x-tab-session"] = tok;
+      }
+    } catch {}
+    return h;
+  };
+
   const fetchApprovals = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch("/api/approvals");
+      const res = await fetch("/api/approvals", { cache: "no-store", headers: getTabHeaders(false) });
       if (res.ok) {
         const data = await res.json();
         const list = Array.isArray(data.items) ? data.items : [];
@@ -87,7 +100,7 @@ export default function ApprovalCentreView({
     try {
       const res = await fetch("/api/approvals", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getTabHeaders(true),
         body: JSON.stringify({
           approvalKind: item.approvalKind,
           id: item.entityId || item.id,

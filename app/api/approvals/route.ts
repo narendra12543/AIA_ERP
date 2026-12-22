@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { executeExpenseWorkflowAction } from "@/lib/expense-approvals";
+import { ConcurrencyConflictError } from "@/lib/db-integrity";
 import { getDbPool, query } from "@/lib/db";
 import { authenticateRequest, logAudit } from "@/lib/auth";
 import { hasPermission, isCanonicalAdminSubject } from "@/lib/permissions";
@@ -106,11 +108,12 @@ export async function GET(req: NextRequest) {
                   ec.amount AS total_amount,
                   ec.submitted_at,
                   ec.status,
+                  COALESCE(ec.version, 1) AS version,
                   COALESCE(ep.department, 'General') AS department
            FROM expense_claims ec
            LEFT JOIN users u ON u.id = ec.user_id
            LEFT JOIN employee_profiles ep ON ep.id = ec.employee_profile_id
-           WHERE ec.status IN ('Submitted', 'Pending Approval', 'Pending')
+           WHERE ec.status IN ('Submitted', 'Under Review', 'Pending Approval', 'Pending')
            ORDER BY ec.submitted_at DESC NULLS LAST
            LIMIT 100`,
           []
@@ -180,7 +183,7 @@ export async function GET(req: NextRequest) {
       department: r.department || "General",
       submittedAt: r.submitted_at || new Date().toISOString(),
       amount: Number(r.total_amount || 0),
-      version: 1,
+      version: Number(r.version || 1),
       status: r.status,
       viewTarget: "finance",
       summary: r.category || "Expense claim approval",
@@ -408,86 +411,36 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, item: updatedData });
     } catch (e: any) {
       await client.query("ROLLBACK").catch(() => {});
-      return NextResponse.json({ error: e?.message || "Failed to process PO approval." }, { status: 500 });
+      console.error("Failed to process PO approval:", e);
+      return NextResponse.json({ error: "Failed to process Purchase Order approval. Please try again." }, { status: 500 });
     } finally {
       client.release();
     }
   }
 
-  // 2. Expense Claims
+  // 2. Expense Claims — unified canonical transactional workflow shared with /api/expenses
   if (approvalKind === "expense_claim") {
-    if (!isAdmin && !hasPermission(auth.user, "expenses.approve")) {
-      return NextResponse.json({ error: "Forbidden: Expense approval permission required." }, { status: 403 });
-    }
-    const nextStatus = action === "approve" ? "Approved" : action === "reject" ? "Rejected" : "Changes Requested";
-    const pool = await getDbPool();
-    const client = await pool.connect();
     try {
-      await client.query("BEGIN");
-      const curRes = await client.query(
-        `SELECT * FROM expense_claims WHERE id = $1 AND status IN ('Submitted', 'Pending Approval', 'Pending') FOR UPDATE`,
-        [id]
-      );
-      if (curRes.rows.length === 0) {
-        await client.query("ROLLBACK");
-        return NextResponse.json({ error: "Pending expense claim not found." }, { status: 404 });
-      }
-      const claim = curRes.rows[0];
-      const approvedAmt = Number(claim.approved_amount ?? claim.amount ?? 0);
-      const reimbStatus =
-        action === "approve"
-          ? claim.paid_by_company ? "Company Paid" : "Unpaid"
-          : claim.reimbursement_status;
-      const updRes = await client.query(
-        `UPDATE expense_claims
-         SET status = $1, approved_by = $2, approved_at = CURRENT_TIMESTAMP,
-             approved_amount = $3, reimbursement_status = $4,
-             rejection_reason = CASE WHEN $5::text IS NOT NULL AND $1 <> 'Approved' THEN $5::text ELSE rejection_reason END,
-             updated_at = CURRENT_TIMESTAMP
-         WHERE id = $6 RETURNING *`,
-        [nextStatus, auth.user.email, action === "approve" ? approvedAmt : claim.approved_amount, reimbStatus, remarks || null, id]
-      );
-      await client.query(
-        `INSERT INTO expense_approval_history (id, claim_id, action, actor_user_id, actor_email, actor_name, note, previous_status, new_status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-        [`eah_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, id, action, auth.user.userId, auth.user.email, auth.user.name, remarks || null, claim.status, nextStatus]
-      ).catch(() => {});
-      if (action === "approve" && approvedAmt > 0) {
-        const existingTx = await client.query(
-          `SELECT id FROM finance_transactions WHERE source_record_id = $1 AND tx_type = 'Expense' AND posting_status = 'Posted' LIMIT 1`,
-          [id]
-        );
-        if (existingTx.rows.length === 0) {
-          const txSeq = await client.query(`SELECT nextval('finance_tx_seq')::bigint AS n`, []);
-          await client.query(
-            `INSERT INTO finance_transactions (id, tx_no, tx_date, fy_code, tx_type, category, party, description, amount, source_type, source_record_id, related_order_id, related_employee_id, posting_status, notes, created_by)
-             VALUES ($1, $2, $3, $4, 'Expense', $5, $6, $7, $8, 'expense_claim', $9, $10, $11, 'Posted', $12, $13)`,
-            [
-              `ftx_exp_${id}`,
-              `TX-EXP-${String(txSeq.rows[0]?.n || Date.now()).padStart(6, "0")}`,
-              claim.expense_date || new Date().toISOString().slice(0, 10),
-              claim.fy_code || "2026-27",
-              claim.category_name || "Expense",
-              claim.paid_to || auth.user.email,
-              claim.description || `Approved Expense Claim ${claim.claim_no || id}`,
-              approvedAmt,
-              id,
-              claim.order_id || null,
-              claim.employee_profile_id || null,
-              remarks || null,
-              auth.user.email,
-            ]
-          );
-        }
-      }
-      await client.query("COMMIT");
-      await logAudit(auth.user.userId, `EXPENSE_${nextStatus.toUpperCase()}`, { id, remarks }, { actorName: auth.user.name, module: "expenses", recordRef: claim.claim_no || id, outcome: "SUCCESS" });
-      return NextResponse.json({ success: true, item: updRes.rows[0] });
+      const result = await executeExpenseWorkflowAction({
+        user: auth.user,
+        id,
+        action,
+        expected_version: expectedVersion,
+        approved_amount: body.approved_amount,
+        adjustment_reason: body.adjustment_reason || remarks || null,
+        reason: remarks || body.reason || null,
+        note: remarks || body.note || null,
+      });
+      return NextResponse.json(result.body, { status: result.status });
     } catch (e: any) {
-      await client.query("ROLLBACK").catch(() => {});
-      return NextResponse.json({ error: e?.message || "Failed to process expense approval." }, { status: 500 });
-    } finally {
-      client.release();
+      if (e instanceof ConcurrencyConflictError) {
+        return NextResponse.json(
+          { error: e.message, code: e.code, serverRecord: e.serverRecord },
+          { status: 409 }
+        );
+      }
+      console.error("Failed to process expense approval:", e);
+      return NextResponse.json({ error: "Failed to process expense approval. Please try again." }, { status: 500 });
     }
   }
 

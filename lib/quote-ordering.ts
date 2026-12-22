@@ -1,3 +1,6 @@
+export const RECOGNIZED_CONFIRMED_ORDER_STATUSES_SQL =
+  "LOWER(TRIM(COALESCE(order_status, ''))) IN ('confirmed', 'in progress', 'completed', 'financially closed', 'approved', 'dispatched', 'delivered')";
+
 export interface ParsedQuotationKey {
   baseKey: string;
   fyNum: number;
@@ -68,9 +71,10 @@ export function resolveDynamicQuotationStatus(input: {
     return raw;
   }
 
-  const hasTi = Boolean(String(input.taxInvoiceNumber || "").trim());
-  const hasPo = Boolean(String(input.clientPoNo || "").trim());
-  if (hasTi || input.hasLinkedOrder || hasPo || low === "converted" || low === "order confirmed") {
+  // Strict rule: Display "Order Confirmed" ONLY when a valid, non-cancelled confirmed
+  // order exists in finance_orders explicitly linked to this quotation or its canonical revision.
+  // Never infer Order Confirmed from tax_invoice_number, client_po_no, raw status, PI, or revision.
+  if (input.hasLinkedOrder === true) {
     return "Order Confirmed";
   }
 

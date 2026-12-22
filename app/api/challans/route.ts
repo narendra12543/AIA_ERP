@@ -5,7 +5,7 @@ import { canAccessDeliveryChallans, hasPermission, isCanonicalAdminSubject } fro
 import { getCurrentBusinessDate, getFYFromDate } from "@/lib/financial-year";
 import { withTransaction } from "@/lib/db-integrity";
 import { GSTIN_REGEX } from "@/lib/company-profiles";
-import { resolveDocumentIssuingSnapshot } from "@/lib/company-profiles-server";
+import { getCompanyProfileByIdServer, getDefaultCompanyProfileServer, resolveDocumentIssuingSnapshot } from "@/lib/company-profiles-server";
 import { renderDeliveryChallanA4Html, type DeliveryChallanLineItem } from "@/lib/challan-document";
 import { renderHtmlToPdfBuffer } from "@/lib/vector-pdf";
 
@@ -198,21 +198,25 @@ export async function GET(req: NextRequest) {
       ch.challan_date = ch.challan_date_text || ch.challan_date;
       ch.acknowledgment_date = ch.acknowledgment_date_text || ch.acknowledgment_date;
 
-      const cpRes = await query(
-        `SELECT * FROM company_profiles WHERE id = $1 LIMIT 1`,
-        [ch.company_id || "primary"]
-      ).catch(() => null);
-      const cp = cpRes?.rows?.[0] || {};
-      const html = renderDeliveryChallanA4Html(ch, {
-        name: cp.display_name || cp.legal_name,
-        legal_name: cp.legal_name || cp.display_name,
-        tagline: cp.legal_tagline || "",
-        address: cp.address_line || "",
+      const isFinalizedDc = ["Issued", "Dispatched", "Delivered"].includes(String(ch.status || ""));
+      const rawSnap = ch.consignor_snapshot || ch.company_snapshot;
+      const snap = rawSnap && typeof rawSnap === "object" && rawSnap.name ? rawSnap : null;
+      const liveProfile =
+        (await getCompanyProfileByIdServer(ch.company_id || "primary").catch(() => null)) ||
+        (await getDefaultCompanyProfileServer().catch(() => null));
+      const cp = isFinalizedDc && snap ? snap : liveProfile || snap || {};
+      const html = renderDeliveryChallanA4Html(
+        isFinalizedDc ? ch : { ...ch, consignor_snapshot: null },
+        {
+        name: cp.name || cp.legal_name || "",
+        legal_name: cp.legal_name || cp.name || "",
+        tagline: cp.tagline || "",
+        address: cp.address || "",
         phone: cp.phone || "",
         email: cp.email || "",
         gstin: cp.gstin || "",
         pan: cp.pan || "",
-        state: cp.state_name || "",
+        state: cp.state || "",
         logo_url: cp.logo_url || "",
       });
       const pdfBuf = await renderHtmlToPdfBuffer(html, {
