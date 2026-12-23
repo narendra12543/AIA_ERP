@@ -1,5 +1,5 @@
 import { query } from "./db";
-import { getFYDateRange, normalizeFYCode, getCurrentFY } from "./financial-year";
+import { getFYDateRange, normalizeFYCode, getCurrentFY, getCurrentBusinessDate, toIsoDate } from "./financial-year";
 import { hasPermission, isCanonicalAdminSubject } from "./permissions";
 import {
   buildPaymentContext,
@@ -27,7 +27,17 @@ export type ReportsHubType =
   | "gst_summary"
   | "day_book"
   | "trial_balance"
-  | "profit_and_loss";
+  | "profit_and_loss"
+  | "employee_statement"
+  | "reimbursement_register"
+  | "advance_ledger"
+  | "ageing_summary"
+  | "fixed_assets_register"
+  | "cash_flow_forecast"
+  | "needs_attention"
+  | "project_profitability"
+  | "opening_balance_statement"
+  | "physical_cash_verification";
 
 export interface ReportFilterParams {
   reportType: ReportsHubType;
@@ -39,6 +49,8 @@ export interface ReportFilterParams {
   toDate?: string;
   client?: string;
   supplier?: string;
+  employee?: string;
+  accountId?: string;
   orderNo?: string;
   gstType?: string;
   paymentStatus?: string;
@@ -60,12 +72,37 @@ export function canAccessSpecificReport(user: any, reportType: ReportsHubType): 
   if (!user) return false;
   if (isCanonicalAdminSubject(user)) return true;
 
-  const confidentialTypes: ReportsHubType[] = ["business_insights", "profit_and_loss", "gst_summary", "trial_balance", "day_book", "bank_cash_book"];
+  const confidentialTypes: ReportsHubType[] = [
+    "business_insights",
+    "profit_and_loss",
+    "gst_summary",
+    "trial_balance",
+    "day_book",
+    "bank_cash_book",
+    "ageing_summary",
+    "fixed_assets_register",
+    "cash_flow_forecast",
+    "needs_attention",
+    "project_profitability",
+    "opening_balance_statement",
+    "physical_cash_verification",
+  ];
   if (confidentialTypes.includes(reportType)) {
     return (
       hasPermission(user, "reports.confidential") ||
       hasPermission(user, "finance.reports") ||
-      hasPermission(user, "finance.dashboard")
+      hasPermission(user, "finance.dashboard") ||
+      hasPermission(user, "finance.accounts")
+    );
+  }
+  if (reportType === "employee_statement" || reportType === "reimbursement_register" || reportType === "advance_ledger") {
+    return (
+      hasPermission(user, "reports.confidential") ||
+      hasPermission(user, "finance.reports") ||
+      hasPermission(user, "finance.payments") ||
+      hasPermission(user, "advances.view") ||
+      hasPermission(user, "expenses.approve") ||
+      hasPermission(user, "reports.view")
     );
   }
   if (reportType === "po_register" || reportType === "purchase_register" || reportType === "supplier_payment_register" || reportType === "outstanding_payables" || reportType === "import_register" || reportType === "stock_valuation") {
@@ -84,20 +121,7 @@ export function canAccessSpecificReport(user: any, reportType: ReportsHubType): 
 }
 
 function toIsoDateStr(d: unknown): string {
-  if (!d) return "";
-  if (d instanceof Date) {
-    if (Number.isNaN(d.getTime())) return "";
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  }
-  const raw = String(d).trim();
-  if (!raw) return "";
-  const iso = raw.match(/^(\d{4}-\d{2}-\d{2})/);
-  if (iso) return iso[1];
-  const parsed = new Date(raw);
-  if (!Number.isNaN(parsed.getTime())) {
-    return `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, "0")}-${String(parsed.getDate()).padStart(2, "0")}`;
-  }
-  return "";
+  return toIsoDate(d as any);
 }
 
 function resolveDateBounds(params: ReportFilterParams): { startDate?: string; endDate?: string; periodLabel: string } {
@@ -207,6 +231,8 @@ export async function generateReportsHubPayload(
   const search = (rawParams.search || "").trim().toLowerCase();
   const clientFilter = (rawParams.client || "").trim().toLowerCase();
   const supplierFilter = (rawParams.supplier || "").trim().toLowerCase();
+  const employeeFilter = (rawParams.employee || "").trim().toLowerCase();
+  const accountFilter = (rawParams.accountId || "").trim().toLowerCase();
   const orderFilter = (rawParams.orderNo || "").trim().toLowerCase();
   const gstFilter = (rawParams.gstType || "all").trim().toUpperCase();
   const payFilter = (rawParams.paymentStatus || "all").trim().toLowerCase();
@@ -857,6 +883,7 @@ export async function generateReportsHubPayload(
         reimbursement_status: r.reimbursement_status,
       }))
       .filter((r) => inDateRange(r.expense_date))
+      .filter((r) => !employeeFilter || matchesSearchAndText(r.paid_to, employeeFilter))
       .filter((r) => !search || [r.claim_no, r.category_name, r.paid_to, r.description].some((x) => matchesSearchAndText(x, search)));
 
     columns = [
@@ -1019,8 +1046,27 @@ export async function generateReportsHubPayload(
     totals = { valuation: rows.reduce((s, r) => s + r.valuation, 0) };
   } else if (reportType === "bank_cash_book") {
     title = "Bank & Cash Book Register";
+    const INFLOW_TX_TYPES = [
+      "Customer Receipt",
+      "Income",
+      "Credit",
+      "Opening Balance",
+      "Transfer In",
+      "Bank Interest",
+      "Interest Income",
+      "Capital Introduced",
+      "Loan Received",
+      "Loan / Capital",
+      "Tax Refund",
+      "Supplier Refund",
+      "Vendor Refund",
+      "Deposit Received",
+      "Advance Return",
+      "Asset Disposal",
+      "Other Income",
+    ];
     const res = await query(
-      `SELECT ft.tx_no, ft.tx_date, fa.name AS account_name, ft.tx_type, ft.party, ft.description, ft.reference_no, ft.amount
+      `SELECT ft.tx_no, ft.tx_date, ft.account_id, fa.name AS account_name, ft.tx_type, ft.party, ft.description, ft.reference_no, ft.amount
        FROM finance_transactions ft
        LEFT JOIN finance_accounts fa ON fa.id = ft.account_id
        WHERE ft.posting_status = 'Posted'
@@ -1029,9 +1075,11 @@ export async function generateReportsHubPayload(
     ).catch(() => ({ rows: [] }));
     rows = (res?.rows || [])
       .map((r: any) => {
-        const isIn = ["Customer Receipt", "Income", "Credit", "Opening Balance", "Transfer In"].includes(r.tx_type);
-        const amt = Number(r.amount || 0);
+        const rawAmt = Number(r.amount || 0);
+        const isIn = r.tx_type === "Reversal" ? rawAmt > 0 : INFLOW_TX_TYPES.includes(r.tx_type);
+        const amt = Math.abs(rawAmt);
         return {
+          account_id: r.account_id || "",
           tx_no: r.tx_no,
           tx_date: toIsoDateStr(r.tx_date),
           account_name: r.account_name || "-",
@@ -1043,6 +1091,7 @@ export async function generateReportsHubPayload(
         };
       })
       .filter((r: any) => inDateRange(r.tx_date))
+      .filter((r: any) => !accountFilter || String(r.account_id || "").toLowerCase() === accountFilter || matchesSearchAndText(r.account_name, accountFilter))
       .filter((r: any) => !search || [r.tx_no, r.account_name, r.party, r.description].some((x) => matchesSearchAndText(x, search)));
     columns = [
       { key: "tx_no", label: "Voucher Ref" },
@@ -1091,26 +1140,35 @@ export async function generateReportsHubPayload(
     };
   } else if (reportType === "trial_balance") {
     title = "General Ledger Trial Balance";
+    const fyStart = startDate || "2026-04-01";
+    const fyEnd = endDate || "2099-12-31";
     const res = await query(
       `SELECT coa.code, coa.name, coa.account_type, coa.opening_balance,
-              COALESCE(SUM(CASE WHEN je.status='Posted' THEN jl.debit ELSE 0 END), 0)::numeric AS dr,
-              COALESCE(SUM(CASE WHEN je.status='Posted' THEN jl.credit ELSE 0 END), 0)::numeric AS cr
+              COALESCE(SUM(CASE WHEN je.status='Posted' AND je.entry_date::date < $1::date THEN jl.debit ELSE 0 END), 0)::numeric AS prior_dr,
+              COALESCE(SUM(CASE WHEN je.status='Posted' AND je.entry_date::date < $1::date THEN jl.credit ELSE 0 END), 0)::numeric AS prior_cr,
+              COALESCE(SUM(CASE WHEN je.status='Posted' AND je.entry_date::date >= $1::date AND je.entry_date::date <= $2::date THEN jl.debit ELSE 0 END), 0)::numeric AS dr,
+              COALESCE(SUM(CASE WHEN je.status='Posted' AND je.entry_date::date >= $1::date AND je.entry_date::date <= $2::date THEN jl.credit ELSE 0 END), 0)::numeric AS cr
        FROM chart_of_accounts coa
        LEFT JOIN journal_lines jl ON jl.account_id = coa.id
        LEFT JOIN journal_entries je ON je.id = jl.journal_id
        WHERE coa.is_active = true
        GROUP BY coa.id, coa.code, coa.name, coa.account_type, coa.opening_balance
        ORDER BY coa.code ASC`,
-      []
+      [fyStart, fyEnd]
     ).catch(() => ({ rows: [] }));
-    rows = (res?.rows || []).map((r: any) => {
-      const ob = Number(r.opening_balance || 0);
-      const dr = Number(r.dr || 0);
-      const cr = Number(r.cr || 0);
-      const isDrNorm = r.account_type === "Asset" || r.account_type === "Expense";
-      const net = Number((isDrNorm ? ob + dr - cr : ob + cr - dr).toFixed(2));
-      return { code: r.code, name: r.name, account_type: r.account_type, opening_balance: ob, debit: dr, credit: cr, net };
-    });
+    rows = (res?.rows || [])
+      .map((r: any) => {
+        const baseOb = Number(r.opening_balance || 0);
+        const isDrNorm = r.account_type === "Asset" || r.account_type === "Expense";
+        const isBs = r.account_type === "Asset" || r.account_type === "Liability" || r.account_type === "Equity";
+        const priorNet = isBs ? (isDrNorm ? Number(r.prior_dr || 0) - Number(r.prior_cr || 0) : Number(r.prior_cr || 0) - Number(r.prior_dr || 0)) : 0;
+        const ob = Number((baseOb + priorNet).toFixed(2));
+        const dr = Number(r.dr || 0);
+        const cr = Number(r.cr || 0);
+        const net = Number((isDrNorm ? ob + dr - cr : ob + cr - dr).toFixed(2));
+        return { code: r.code, name: r.name, account_type: r.account_type, opening_balance: ob, debit: dr, credit: cr, net };
+      })
+      .filter((r: any) => !search || [r.code, r.name, r.account_type].some((x) => matchesSearchAndText(x, search)));
     columns = [
       { key: "code", label: "Code" },
       { key: "name", label: "Account" },
@@ -1124,6 +1182,609 @@ export async function generateReportsHubPayload(
       debit: rows.reduce((s, r) => s + r.debit, 0),
       credit: rows.reduce((s, r) => s + r.credit, 0),
     };
+  } else if (reportType === "employee_statement") {
+    title = "Employee Settlement & Advance Ledger Statement";
+    const [claimsRes, reimbRes, advRes, advSetRes] = await Promise.all([
+      query(
+        `SELECT ec.claim_no, ec.expense_date::text AS tx_date, COALESCE(u.name, ep.full_name, ec.paid_to) AS employee_name,
+                COALESCE(u.email, '') AS employee_email, ec.category_name, ec.description,
+                COALESCE(ec.approved_amount, ec.amount)::numeric AS amt, ec.status, ec.reimbursement_status
+         FROM expense_claims ec
+         LEFT JOIN users u ON u.id = ec.user_id
+         LEFT JOIN employee_profiles ep ON ep.id = ec.employee_profile_id
+         WHERE ec.status NOT IN ('Cancelled')
+         ORDER BY ec.expense_date DESC`,
+        []
+      ).catch(() => ({ rows: [] })),
+      query(
+        `SELECT er.voucher_no, er.payment_date::text AS tx_date, ec.claim_no,
+                COALESCE(u.name, ep.full_name, ec.paid_to, 'Employee') AS employee_name,
+                COALESCE(u.email, ep.email, '') AS employee_email,
+                er.amount, er.payment_mode, er.reference_no, COALESCE(er.status, 'Posted') AS rev_status,
+                er.acknowledged_by_employee
+         FROM expense_reimbursements er
+         LEFT JOIN expense_claims ec ON ec.id = er.claim_id
+         LEFT JOIN users u ON u.id = ec.user_id
+         LEFT JOIN employee_profiles ep ON ep.id = COALESCE(er.employee_profile_id, ec.employee_profile_id)
+         ORDER BY er.payment_date DESC`,
+        []
+      ).catch(() => ({ rows: [] })),
+      query(
+        `SELECT ea.advance_no, ea.advance_date::text AS tx_date,
+                COALESCE(u.name, ep.full_name, ea.employee_name) AS employee_name,
+                COALESCE(u.email, ep.email, '') AS employee_email, ea.amount, ea.adjusted_amount, ea.returned_amount, ea.status, ea.purpose
+         FROM employee_advances ea
+         LEFT JOIN users u ON u.id = ea.user_id
+         LEFT JOIN employee_profiles ep ON ep.id = ea.employee_profile_id
+         ORDER BY ea.advance_date DESC`,
+        []
+      ).catch(() => ({ rows: [] })),
+      query(
+        `SELECT eas.settlement_type, eas.settlement_date::text AS tx_date, eas.amount, eas.notes,
+                ea.advance_no, COALESCE(u.name, ea.employee_name) AS employee_name, COALESCE(u.email, '') AS employee_email
+         FROM employee_advance_settlements eas
+         JOIN employee_advances ea ON ea.id = eas.advance_id
+         LEFT JOIN users u ON u.id = ea.user_id
+         ORDER BY eas.settlement_date DESC`,
+        []
+      ).catch(() => ({ rows: [] })),
+    ]);
+
+    const entries: any[] = [];
+    for (const c of claimsRes?.rows || []) {
+      entries.push({
+        tx_date: toIsoDateStr(c.tx_date),
+        employee_name: c.employee_name || "-",
+        doc_no: c.claim_no,
+        entry_type: `Expense Claim (${c.status})`,
+        particulars: `${c.category_name || "Expense"} — ${c.description || ""}`.trim(),
+        claim_payable: Number(c.amt || 0),
+        settled_or_advance: 0,
+        status: c.reimbursement_status || c.status,
+      });
+    }
+    for (const r of reimbRes?.rows || []) {
+      const amt = r.rev_status === "Reversed" ? 0 : Number(r.amount || 0);
+      entries.push({
+        tx_date: toIsoDateStr(r.tx_date),
+        employee_name: r.employee_name || "-",
+        doc_no: r.voucher_no || r.claim_no || "-",
+        entry_type: `Reimbursement (${r.payment_mode || "Bank"})`,
+        particulars: `${r.claim_no ? `Claim ${r.claim_no}` : "Settlement"} ${r.reference_no ? `Ref: ${r.reference_no}` : ""}`.trim(),
+        claim_payable: 0,
+        settled_or_advance: amt,
+        status: r.rev_status === "Reversed" ? "Reversed" : r.acknowledged_by_employee ? "Acknowledged" : "Paid (Unacknowledged)",
+      });
+    }
+    for (const a of advRes?.rows || []) {
+      entries.push({
+        tx_date: toIsoDateStr(a.tx_date),
+        employee_name: a.employee_name || "-",
+        doc_no: a.advance_no,
+        entry_type: "Advance Issued",
+        particulars: a.purpose || "Employee Imprest / Advance",
+        claim_payable: 0,
+        settled_or_advance: a.status === "Reversed" ? 0 : Number(a.amount || 0),
+        status: a.status,
+      });
+    }
+    for (const s of advSetRes?.rows || []) {
+      entries.push({
+        tx_date: toIsoDateStr(s.tx_date),
+        employee_name: s.employee_name || "-",
+        doc_no: s.advance_no,
+        entry_type: s.settlement_type === "Expense Adjustment" ? "Advance Adjusted" : "Advance Returned",
+        particulars: s.notes || s.settlement_type,
+        claim_payable: Number(s.amount || 0),
+        settled_or_advance: 0,
+        status: "Settled",
+      });
+    }
+
+    const empFilterNeedle = employeeFilter || clientFilter;
+    rows = entries
+      .filter((r) => inDateRange(r.tx_date))
+      .filter((r) => !empFilterNeedle || matchesSearchAndText(r.employee_name, empFilterNeedle))
+      .filter((r) => !search || [r.employee_name, r.doc_no, r.entry_type, r.particulars, r.status].some((x) => matchesSearchAndText(x, search)))
+      .sort((a, b) => String(b.tx_date || "").localeCompare(String(a.tx_date || "")));
+
+    columns = [
+      { key: "tx_date", label: "Date" },
+      { key: "employee_name", label: "Employee" },
+      { key: "doc_no", label: "Voucher / Claim No" },
+      { key: "entry_type", label: "Transaction Type" },
+      { key: "particulars", label: "Particulars" },
+      { key: "claim_payable", label: "Payable / Adjusted (₹)", align: "right", isCurrency: true },
+      { key: "settled_or_advance", label: "Paid / Issued (₹)", align: "right", isCurrency: true },
+      { key: "status", label: "Status" },
+    ];
+    const totalPayable = rows.reduce((s, r) => s + r.claim_payable, 0);
+    const totalSettled = rows.reduce((s, r) => s + r.settled_or_advance, 0);
+    totals = { claim_payable: totalPayable, settled_or_advance: totalSettled };
+    summaryCards = [
+      { label: "Total Claim / Adjusted", value: totalPayable, isCurrency: true },
+      { label: "Total Paid / Advanced", value: totalSettled, isCurrency: true },
+      { label: "Net Employee Position", value: Number((totalPayable - totalSettled).toFixed(2)), isCurrency: true, note: "Positive = Payable to Employee; Negative = Advance Recoverable" },
+    ];
+  } else if (reportType === "reimbursement_register") {
+    title = "Employee Reimbursement Voucher Register";
+    const res = await query(
+      `SELECT er.voucher_no, er.payment_date::text AS payment_date, er.amount, er.payment_mode, er.reference_no,
+              COALESCE(er.status, 'Posted') AS reversal_status, er.acknowledged_by_employee, er.acknowledged_at,
+              ec.claim_no, COALESCE(u.name, ep.full_name, ec.paid_to, 'Employee') AS employee_name,
+              er.account_id, fa.name AS account_name
+       FROM expense_reimbursements er
+       LEFT JOIN expense_claims ec ON ec.id = er.claim_id
+       LEFT JOIN users u ON u.id = ec.user_id
+       LEFT JOIN employee_profiles ep ON ep.id = COALESCE(er.employee_profile_id, ec.employee_profile_id)
+       LEFT JOIN finance_accounts fa ON fa.id = er.account_id
+       ORDER BY er.payment_date DESC, er.created_at DESC`,
+      []
+    ).catch(() => ({ rows: [] }));
+    rows = (res?.rows || [])
+      .map((r: any) => ({
+        account_id: r.account_id || "",
+        voucher_no: r.voucher_no || "-",
+        payment_date: toIsoDateStr(r.payment_date),
+        employee_name: r.employee_name || "-",
+        claim_no: r.claim_no || "-",
+        account_name: r.account_name || "-",
+        payment_mode: r.payment_mode || "Bank Transfer",
+        reference_no: r.reference_no || "-",
+        amount: Number(r.amount || 0),
+        ack_status: r.reversal_status === "Reversed" ? "Reversed" : r.acknowledged_by_employee ? "Acknowledged" : "Pending Ack",
+      }))
+      .filter((r: any) => inDateRange(r.payment_date))
+      .filter((r: any) => !employeeFilter || matchesSearchAndText(r.employee_name, employeeFilter))
+      .filter((r: any) => !accountFilter || String(r.account_id || "").toLowerCase() === accountFilter || matchesSearchAndText(r.account_name, accountFilter))
+      .filter((r: any) => !search || [r.voucher_no, r.employee_name, r.claim_no, r.reference_no].some((x) => matchesSearchAndText(x, search)));
+    columns = [
+      { key: "voucher_no", label: "Voucher No" },
+      { key: "payment_date", label: "Payment Date" },
+      { key: "employee_name", label: "Employee" },
+      { key: "claim_no", label: "Claim No" },
+      { key: "account_name", label: "Paid From" },
+      { key: "payment_mode", label: "Mode" },
+      { key: "reference_no", label: "UTR / Ref" },
+      { key: "amount", label: "Amount (₹)", align: "right", isCurrency: true },
+      { key: "ack_status", label: "Status" },
+    ];
+    totals = { amount: rows.filter((r: any) => r.ack_status !== "Reversed").reduce((s, r) => s + r.amount, 0) };
+  } else if (reportType === "advance_ledger") {
+    title = "Employee Advance & Imprest Settlement Ledger";
+    const res = await query(
+      `SELECT ea.advance_no, ea.advance_date::text AS issue_date,
+              COALESCE(u.name, ep.full_name, ea.employee_name) AS employee_name,
+              ea.purpose, ea.payment_mode, ea.amount, ea.adjusted_amount, ea.returned_amount, ea.status,
+              ea.account_id, fa.name AS account_name
+       FROM employee_advances ea
+       LEFT JOIN users u ON u.id = ea.user_id
+       LEFT JOIN employee_profiles ep ON ep.id = ea.employee_profile_id
+       LEFT JOIN finance_accounts fa ON fa.id = ea.account_id
+       ORDER BY ea.advance_date DESC`,
+      []
+    ).catch(() => ({ rows: [] }));
+    rows = (res?.rows || [])
+      .map((r: any) => {
+        const amt = Number(r.amount || 0);
+        const adj = Number(r.adjusted_amount || 0);
+        const ret = Number(r.returned_amount || 0);
+        const bal = r.status === "Reversed" ? 0 : Math.max(0, Number((amt - adj - ret).toFixed(2)));
+        return {
+          account_id: r.account_id || "",
+          advance_no: r.advance_no,
+          issue_date: toIsoDateStr(r.issue_date),
+          employee_name: r.employee_name || "-",
+          purpose: r.purpose || "-",
+          account_name: r.account_name || "-",
+          amount: amt,
+          adjusted_amount: adj,
+          returned_amount: ret,
+          balance: bal,
+          status: r.status,
+        };
+      })
+      .filter((r: any) => inDateRange(r.issue_date))
+      .filter((r: any) => !employeeFilter || matchesSearchAndText(r.employee_name, employeeFilter))
+      .filter((r: any) => !accountFilter || String(r.account_id || "").toLowerCase() === accountFilter || matchesSearchAndText(r.account_name, accountFilter))
+      .filter((r: any) => !search || [r.advance_no, r.employee_name, r.purpose, r.status].some((x) => matchesSearchAndText(x, search)));
+    columns = [
+      { key: "advance_no", label: "Advance No" },
+      { key: "issue_date", label: "Issue Date" },
+      { key: "employee_name", label: "Employee" },
+      { key: "purpose", label: "Purpose" },
+      { key: "amount", label: "Issued (₹)", align: "right", isCurrency: true },
+      { key: "adjusted_amount", label: "Adjusted (₹)", align: "right", isCurrency: true },
+      { key: "returned_amount", label: "Returned (₹)", align: "right", isCurrency: true },
+      { key: "balance", label: "Pending Balance (₹)", align: "right", isCurrency: true },
+      { key: "status", label: "Status" },
+    ];
+    totals = {
+      amount: rows.filter((r: any) => r.status !== "Reversed").reduce((s, r) => s + r.amount, 0),
+      balance: rows.reduce((s, r) => s + r.balance, 0),
+    };
+  } else if (reportType === "ageing_summary") {
+    title = "Receivables & Payables Ageing Summary";
+    const todayStr = getCurrentBusinessDate();
+    const todayMs = new Date(`${todayStr}T00:00:00Z`).getTime();
+    const calcBucket = (dueStr: string) => {
+      if (!dueStr) return { bucket: "Missing Due Date", daysPastDue: -1 };
+      const dueMs = new Date(`${dueStr}T00:00:00Z`).getTime();
+      if (isNaN(dueMs)) return { bucket: "Missing Due Date", daysPastDue: -1 };
+      const days = Math.floor((todayMs - dueMs) / 86400000);
+      if (days <= 0) return { bucket: "Not Yet Due", daysPastDue: 0 };
+      if (days <= 30) return { bucket: "1-30 Days", daysPastDue: days };
+      if (days <= 60) return { bucket: "31-60 Days", daysPastDue: days };
+      if (days <= 90) return { bucket: "61-90 Days", daysPastDue: days };
+      return { bucket: "90+ Days", daysPastDue: days };
+    };
+    const [invRes, billRes] = await Promise.all([
+      query(
+        `SELECT invoice_no, invoice_date::text AS doc_date, due_date::text AS due_date, client_name, total_amount, paid_amount
+         FROM customer_invoices
+         WHERE status = 'Finalized' AND invoice_type = 'Tax Invoice'`,
+        []
+      ).catch(() => ({ rows: [] })),
+      query(
+        `SELECT invoice_no, invoice_date::text AS doc_date, due_date::text AS due_date, vendor_name, total_amount, paid_amount
+         FROM supplier_invoices
+         WHERE COALESCE(status, 'Posted') <> 'Cancelled'`,
+        []
+      ).catch(() => ({ rows: [] })),
+    ]);
+
+    const entries: any[] = [];
+    for (const r of invRes?.rows || []) {
+      const bal = Math.max(0, Number((Number(r.total_amount || 0) - Number(r.paid_amount || 0)).toFixed(2)));
+      if (bal <= 0.01) continue;
+      const due = toIsoDateStr(r.due_date);
+      const { bucket, daysPastDue } = calcBucket(due);
+      entries.push({
+        side: "Receivable",
+        doc_no: r.invoice_no,
+        party_name: r.client_name,
+        doc_date: toIsoDateStr(r.doc_date),
+        due_date: due || "Missing",
+        ageing_bucket: bucket,
+        days_overdue: daysPastDue >= 0 ? daysPastDue : 0,
+        outstanding: bal,
+      });
+    }
+    for (const b of billRes?.rows || []) {
+      const bal = Math.max(0, Number((Number(b.total_amount || 0) - Number(b.paid_amount || 0)).toFixed(2)));
+      if (bal <= 0.01) continue;
+      const due = toIsoDateStr(b.due_date);
+      const { bucket, daysPastDue } = calcBucket(due);
+      entries.push({
+        side: "Payable",
+        doc_no: b.invoice_no,
+        party_name: b.vendor_name,
+        doc_date: toIsoDateStr(b.doc_date),
+        due_date: due || "Missing",
+        ageing_bucket: bucket,
+        days_overdue: daysPastDue >= 0 ? daysPastDue : 0,
+        outstanding: bal,
+      });
+    }
+
+    rows = entries
+      .filter((r) => !search || [r.side, r.doc_no, r.party_name, r.ageing_bucket].some((x) => matchesSearchAndText(x, search)))
+      .sort((a, b) => b.days_overdue - a.days_overdue);
+    columns = [
+      { key: "side", label: "Type" },
+      { key: "doc_no", label: "Document No" },
+      { key: "party_name", label: "Customer / Supplier" },
+      { key: "doc_date", label: "Doc Date" },
+      { key: "due_date", label: "Due Date" },
+      { key: "ageing_bucket", label: "Ageing Bucket" },
+      { key: "days_overdue", label: "Days Overdue", align: "right" },
+      { key: "outstanding", label: "Outstanding (₹)", align: "right", isCurrency: true },
+    ];
+    const arTotal = rows.filter((r) => r.side === "Receivable").reduce((s, r) => s + r.outstanding, 0);
+    const apTotal = rows.filter((r) => r.side === "Payable").reduce((s, r) => s + r.outstanding, 0);
+    const ar90Plus = rows.filter((r) => r.side === "Receivable" && r.ageing_bucket === "90+ Days").reduce((s, r) => s + r.outstanding, 0);
+    const missingDueCount = rows.filter((r) => r.ageing_bucket === "Missing Due Date").length;
+    totals = { outstanding: arTotal + apTotal };
+    summaryCards = [
+      { label: "Total AR Outstanding", value: arTotal, isCurrency: true },
+      { label: "Total AP Payable", value: apTotal, isCurrency: true },
+      { label: "AR 90+ Days Overdue", value: ar90Plus, isCurrency: true },
+      { label: "Missing Due Date Docs", value: missingDueCount, isCurrency: false },
+    ];
+  } else if (reportType === "fixed_assets_register") {
+    title = "Fixed Assets Register & Depreciation Schedule";
+    const res = await query(
+      `SELECT asset_code, asset_name, category, purchase_date::text AS purchase_date,
+              purchase_cost, residual_value, useful_life_years, depreciation_method, book_depreciation_rate,
+              accumulated_depreciation, net_book_value, status
+       FROM fixed_assets ORDER BY purchase_date DESC, asset_code ASC`,
+      []
+    ).catch(() => ({ rows: [] }));
+    rows = (res?.rows || [])
+      .map((r: any) => ({
+        asset_code: r.asset_code,
+        asset_name: r.asset_name,
+        category: r.category,
+        purchase_date: toIsoDateStr(r.purchase_date),
+        method: `${r.depreciation_method || "WDV"} (${Number(r.book_depreciation_rate || 0)}%)`,
+        purchase_cost: Number(r.purchase_cost || 0),
+        accumulated_depreciation: Number(r.accumulated_depreciation || 0),
+        net_book_value: Number(r.net_book_value || 0),
+        status: r.status,
+      }))
+      .filter((r: any) => !search || [r.asset_code, r.asset_name, r.category, r.status].some((x) => matchesSearchAndText(x, search)));
+    columns = [
+      { key: "asset_code", label: "Asset Code" },
+      { key: "asset_name", label: "Asset Name" },
+      { key: "category", label: "Category" },
+      { key: "purchase_date", label: "Purchase Date" },
+      { key: "method", label: "Method / Rate" },
+      { key: "purchase_cost", label: "Gross Block (₹)", align: "right", isCurrency: true },
+      { key: "accumulated_depreciation", label: "Accum. Dep (₹)", align: "right", isCurrency: true },
+      { key: "net_book_value", label: "Net Book Value (₹)", align: "right", isCurrency: true },
+      { key: "status", label: "Status" },
+    ];
+    totals = {
+      purchase_cost: rows.reduce((s, r) => s + r.purchase_cost, 0),
+      accumulated_depreciation: rows.reduce((s, r) => s + r.accumulated_depreciation, 0),
+      net_book_value: rows.reduce((s, r) => s + r.net_book_value, 0),
+    };
+  } else if (reportType === "cash_flow_forecast") {
+    title = "7 / 15 / 30-Day Cash Flow Forecast";
+    const todayStr = getCurrentBusinessDate();
+    const todayMs = new Date(`${todayStr}T00:00:00Z`).getTime();
+    const addDays = (days: number) => new Date(todayMs + days * 86400000).toISOString().slice(0, 10);
+    const d7 = addDays(7);
+    const d15 = addDays(15);
+    const d30 = addDays(30);
+
+    const [accRes, txRes, arRes, apRes, expRes] = await Promise.all([
+      query(`SELECT id, name, COALESCE(opening_balance, 0)::numeric AS ob FROM finance_accounts`, []).catch(() => ({ rows: [] })),
+      query(
+        `SELECT account_id, tx_type, amount FROM finance_transactions WHERE posting_status = 'Posted'`,
+        []
+      ).catch(() => ({ rows: [] })),
+      query(
+        `SELECT due_date::text AS due_date, total_amount, paid_amount FROM customer_invoices WHERE status = 'Finalized' AND invoice_type = 'Tax Invoice'`,
+        []
+      ).catch(() => ({ rows: [] })),
+      query(
+        `SELECT due_date::text AS due_date, total_amount, paid_amount FROM supplier_invoices WHERE COALESCE(status, 'Posted') <> 'Cancelled'`,
+        []
+      ).catch(() => ({ rows: [] })),
+      query(
+        `SELECT COALESCE(approved_amount, amount)::numeric AS amt FROM expense_claims WHERE status IN ('Approved','Partially Approved') AND COALESCE(reimbursement_status, 'Unpaid') IN ('Unpaid','Pending')`,
+        []
+      ).catch(() => ({ rows: [] })),
+    ]);
+
+    const FORECAST_INFLOW_TYPES = [
+      "Customer Receipt",
+      "Income",
+      "Credit",
+      "Opening Balance",
+      "Transfer In",
+      "Bank Interest",
+      "Interest Income",
+      "Capital Introduced",
+      "Loan Received",
+      "Loan / Capital",
+      "Tax Refund",
+      "Supplier Refund",
+      "Vendor Refund",
+      "Deposit Received",
+      "Advance Return",
+      "Asset Disposal",
+      "Other Income",
+    ];
+    let cashOpening = (accRes?.rows || []).reduce((s: number, a: any) => s + Number(a.ob || 0), 0);
+    for (const t of txRes?.rows || []) {
+      const rawAmt = Number(t.amount || 0);
+      const isIn = t.tx_type === "Reversal" ? rawAmt > 0 : FORECAST_INFLOW_TYPES.includes(t.tx_type);
+      cashOpening += isIn ? Math.abs(rawAmt) : -Math.abs(rawAmt);
+    }
+    cashOpening = Number(cashOpening.toFixed(2));
+
+    const sumDueBefore = (list: any[], cutoff: string) =>
+      list.reduce((s: number, r: any) => {
+        const bal = Math.max(0, Number(r.total_amount || 0) - Number(r.paid_amount || 0));
+        if (bal <= 0.01) return s;
+        const due = toIsoDateStr(r.due_date) || todayStr;
+        return due <= cutoff ? s + bal : s;
+      }, 0);
+
+    const unpaidReimb = (expRes?.rows || []).reduce((s: number, e: any) => s + Number(e.amt || 0), 0);
+    const windows = [
+      { label: "Next 7 Days (by " + d7 + ")", cutoff: d7 },
+      { label: "Next 15 Days (by " + d15 + ")", cutoff: d15 },
+      { label: "Next 30 Days (by " + d30 + ")", cutoff: d30 },
+    ];
+    rows = windows.map((w) => {
+      const inflow = Number(sumDueBefore(arRes?.rows || [], w.cutoff).toFixed(2));
+      const apOut = Number(sumDueBefore(apRes?.rows || [], w.cutoff).toFixed(2));
+      const expOut = Number(unpaidReimb.toFixed(2));
+      const projected = Number((cashOpening + inflow - apOut - expOut).toFixed(2));
+      return {
+        horizon: w.label,
+        current_cash_bank: cashOpening,
+        expected_receivables: inflow,
+        supplier_payables_due: apOut,
+        pending_reimbursements: expOut,
+        projected_closing_cash: projected,
+      };
+    });
+    columns = [
+      { key: "horizon", label: "Forecast Horizon" },
+      { key: "current_cash_bank", label: "Current Cash & Bank (₹)", align: "right", isCurrency: true },
+      { key: "expected_receivables", label: "AR Due Inflow (₹)", align: "right", isCurrency: true },
+      { key: "supplier_payables_due", label: "AP Due Outflow (₹)", align: "right", isCurrency: true },
+      { key: "pending_reimbursements", label: "Reimb. Payable (₹)", align: "right", isCurrency: true },
+      { key: "projected_closing_cash", label: "Projected Cash (₹)", align: "right", isCurrency: true },
+    ];
+    summaryCards = [
+      { label: "Current Cash & Bank", value: cashOpening, isCurrency: true },
+      { label: "7-Day Projected", value: rows[0]?.projected_closing_cash || cashOpening, isCurrency: true },
+      { label: "15-Day Projected", value: rows[1]?.projected_closing_cash || cashOpening, isCurrency: true },
+      { label: "30-Day Projected", value: rows[2]?.projected_closing_cash || cashOpening, isCurrency: true },
+    ];
+  } else if (reportType === "needs_attention") {
+    title = "Centralized Financial Exceptions (Needs Attention)";
+    const [unrecBank, pendInv, unackedReimb, openAdv, pendingExp] = await Promise.all([
+      query(`SELECT tx_no, tx_date::text AS tx_date, party, amount FROM finance_transactions WHERE posting_status = 'Posted' AND COALESCE(reconciled, false) = false ORDER BY tx_date DESC LIMIT 50`, []).catch(() => ({ rows: [] })),
+      query(`SELECT invoice_no, invoice_date::text AS invoice_date, client_name, total_amount, reconciliation_reason FROM customer_invoices WHERE status = 'Pending Reconciliation' ORDER BY invoice_date DESC LIMIT 50`, []).catch(() => ({ rows: [] })),
+      query(
+        `SELECT er.voucher_no, er.payment_date::text AS payment_date,
+                COALESCE(u.name, ep.full_name, ec.paid_to, 'Employee') AS payee_name, er.amount
+         FROM expense_reimbursements er
+         LEFT JOIN expense_claims ec ON ec.id = er.claim_id
+         LEFT JOIN users u ON u.id = ec.user_id
+         LEFT JOIN employee_profiles ep ON ep.id = COALESCE(er.employee_profile_id, ec.employee_profile_id)
+         WHERE COALESCE(er.status, 'Posted') <> 'Reversed' AND COALESCE(er.acknowledged_by_employee, false) = false
+         ORDER BY er.payment_date DESC LIMIT 50`,
+        []
+      ).catch(() => ({ rows: [] })),
+      query(`SELECT advance_no, advance_date::text AS issue_date, employee_name, (amount - adjusted_amount - returned_amount) AS pending FROM employee_advances WHERE status IN ('Active', 'Open', 'Partially Settled') ORDER BY advance_date ASC LIMIT 50`, []).catch(() => ({ rows: [] })),
+      query(`SELECT claim_no, expense_date::text AS expense_date, paid_to, COALESCE(approved_amount, amount) AS amount FROM expense_claims WHERE status IN ('Approved', 'Partially Approved') AND COALESCE(reimbursement_status, 'Unpaid') IN ('Unpaid', 'Pending') ORDER BY expense_date ASC LIMIT 50`, []).catch(() => ({ rows: [] })),
+    ]);
+
+    const ex: any[] = [];
+    for (const r of pendInv?.rows || []) {
+      ex.push({ category: "Invoice Pending Reconciliation", doc_ref: r.invoice_no, date: toIsoDateStr(r.invoice_date), party: r.client_name, amount: Number(r.total_amount || 0), action_required: formatReadableReconReason(r.reconciliation_reason) });
+    }
+    for (const r of unrecBank?.rows || []) {
+      ex.push({ category: "Unreconciled Bank/Cash Tx", doc_ref: r.tx_no, date: toIsoDateStr(r.tx_date), party: r.party || "-", amount: Number(r.amount || 0), action_required: "Match in Bank Reconciliation" });
+    }
+    for (const r of pendingExp?.rows || []) {
+      ex.push({ category: "Approved Claim Awaiting Payout", doc_ref: r.claim_no, date: toIsoDateStr(r.expense_date), party: r.paid_to, amount: Number(r.amount || 0), action_required: "Disburse Reimbursement Voucher" });
+    }
+    for (const r of unackedReimb?.rows || []) {
+      ex.push({ category: "Reimbursement Unacknowledged", doc_ref: r.voucher_no || "-", date: toIsoDateStr(r.payment_date), party: r.payee_name || "-", amount: Number(r.amount || 0), action_required: "Await Employee Receipt Acknowledgment" });
+    }
+    for (const r of openAdv?.rows || []) {
+      ex.push({ category: "Open Employee Advance", doc_ref: r.advance_no, date: toIsoDateStr(r.issue_date), party: r.employee_name, amount: Number(r.pending || 0), action_required: "Adjust against Expense Claim or Return" });
+    }
+    rows = ex.filter((r) => !search || [r.category, r.doc_ref, r.party, r.action_required].some((x) => matchesSearchAndText(x, search)));
+    columns = [
+      { key: "category", label: "Exception Type" },
+      { key: "doc_ref", label: "Document Ref" },
+      { key: "date", label: "Date" },
+      { key: "party", label: "Party / Employee" },
+      { key: "amount", label: "Amount (₹)", align: "right", isCurrency: true },
+      { key: "action_required", label: "Required Action" },
+    ];
+    totals = { amount: rows.reduce((s, r) => s + r.amount, 0) };
+  } else if (reportType === "project_profitability") {
+    title = "Order / Project Actual Profitability & Margin";
+    const [ordRes, billRes, expRes] = await Promise.all([
+      query(`SELECT id, order_no, order_date::text AS order_date, client_name, basic_value, total_order_value, order_status FROM finance_orders WHERE order_status <> 'Cancelled' ORDER BY order_date DESC`, []).catch(() => ({ rows: [] })),
+      query(`SELECT finance_order_id, COALESCE(SUM(subtotal), 0)::numeric AS cost FROM supplier_invoices WHERE COALESCE(status, 'Posted') <> 'Cancelled' AND finance_order_id IS NOT NULL GROUP BY finance_order_id`, []).catch(() => ({ rows: [] })),
+      query(`SELECT order_id, COALESCE(SUM(COALESCE(approved_amount, amount)), 0)::numeric AS exp_cost FROM expense_claims WHERE status IN ('Approved','Partially Approved','Reimbursed','Settled') AND order_id IS NOT NULL GROUP BY order_id`, []).catch(() => ({ rows: [] })),
+    ]);
+    const billMap = new Map<string, number>();
+    for (const b of billRes?.rows || []) billMap.set(String(b.finance_order_id), Number(b.cost || 0));
+    const expMap = new Map<string, number>();
+    for (const e of expRes?.rows || []) expMap.set(String(e.order_id), Number(e.exp_cost || 0));
+
+    rows = (ordRes?.rows || [])
+      .map((o: any) => {
+        const rev = Number(o.basic_value || 0);
+        const directCost = billMap.get(String(o.id)) || 0;
+        const expCost = expMap.get(String(o.id)) || 0;
+        const profit = Number((rev - directCost - expCost).toFixed(2));
+        const marginPct = rev > 0 ? Number(((profit / rev) * 100).toFixed(1)) : 0;
+        return {
+          order_no: o.order_no,
+          order_date: toIsoDateStr(o.order_date),
+          client_name: o.client_name,
+          basic_revenue: rev,
+          supplier_cost: directCost,
+          expense_cost: expCost,
+          net_margin: profit,
+          margin_pct: `${marginPct}%`,
+        };
+      })
+      .filter((r: any) => inDateRange(r.order_date))
+      .filter((r: any) => !search || [r.order_no, r.client_name].some((x) => matchesSearchAndText(x, search)));
+    columns = [
+      { key: "order_no", label: "Order / Project" },
+      { key: "order_date", label: "Order Date" },
+      { key: "client_name", label: "Customer" },
+      { key: "basic_revenue", label: "Basic Value (₹)", align: "right", isCurrency: true },
+      { key: "supplier_cost", label: "Billed Purchases (₹)", align: "right", isCurrency: true },
+      { key: "expense_cost", label: "Site Expenses (₹)", align: "right", isCurrency: true },
+      { key: "net_margin", label: "Actual Margin (₹)", align: "right", isCurrency: true },
+      { key: "margin_pct", label: "Margin %", align: "right" },
+    ];
+    totals = {
+      basic_revenue: rows.reduce((s, r) => s + r.basic_revenue, 0),
+      supplier_cost: rows.reduce((s, r) => s + r.supplier_cost, 0),
+      expense_cost: rows.reduce((s, r) => s + r.expense_cost, 0),
+      net_margin: rows.reduce((s, r) => s + r.net_margin, 0),
+    };
+  } else if (reportType === "opening_balance_statement") {
+    title = "Opening Balances Statement (COA & Bank Accounts)";
+    const [coaRes, accRes] = await Promise.all([
+      query(`SELECT code, name, account_type, opening_balance FROM chart_of_accounts WHERE is_active = true ORDER BY code ASC`, []).catch(() => ({ rows: [] })),
+      query(`SELECT id, name, account_type, opening_balance, updated_at FROM finance_accounts ORDER BY name ASC`, []).catch(() => ({ rows: [] })),
+    ]);
+    rows = [
+      ...(coaRes?.rows || []).map((c: any) => ({
+        ledger_group: c.account_type,
+        code: c.code,
+        account_name: c.name,
+        source: "Chart of Accounts",
+        opening_balance: Number(c.opening_balance || 0),
+      })),
+      ...(accRes?.rows || []).map((a: any) => ({
+        ledger_group: a.account_type || "Cash/Bank",
+        code: a.id,
+        account_name: a.name,
+        source: "Cash / Bank Account",
+        opening_balance: Number(a.opening_balance || 0),
+      })),
+    ].filter((r) => Math.abs(r.opening_balance) > 0 || !search ? (!search || [r.ledger_group, r.code, r.account_name].some((x) => matchesSearchAndText(x, search))) : false);
+    columns = [
+      { key: "source", label: "Register" },
+      { key: "ledger_group", label: "Group" },
+      { key: "code", label: "Code" },
+      { key: "account_name", label: "Account" },
+      { key: "opening_balance", label: "Opening Balance (₹)", align: "right", isCurrency: true },
+    ];
+    totals = { opening_balance: rows.reduce((s, r) => s + r.opening_balance, 0) };
+  } else if (reportType === "physical_cash_verification") {
+    title = "Physical Cash Count & Variance Log";
+    const res = await query(
+      `SELECT cv.*, fa.name AS account_name
+       FROM cash_verifications cv
+       LEFT JOIN finance_accounts fa ON fa.id = cv.account_id
+       ORDER BY cv.verification_date DESC, cv.created_at DESC`,
+      []
+    ).catch(() => ({ rows: [] }));
+    rows = (res?.rows || [])
+      .map((r: any) => ({
+        account_id: r.account_id || "",
+        verification_date: toIsoDateStr(r.verification_date),
+        account_name: r.account_name || r.account_id,
+        system_balance: Number(r.erp_book_balance ?? r.system_balance ?? 0),
+        physical_count: Number(r.counted_cash ?? r.physical_count ?? 0),
+        variance: Number(r.difference ?? r.variance ?? 0),
+        verified_by_name: r.verified_by_name || "-",
+        status: r.status || "Recorded",
+        notes: r.remarks || r.notes || "-",
+      }))
+      .filter((r: any) => inDateRange(r.verification_date))
+      .filter((r: any) => !accountFilter || String(r.account_id || "").toLowerCase() === accountFilter || matchesSearchAndText(r.account_name, accountFilter));
+    columns = [
+      { key: "verification_date", label: "Count Date" },
+      { key: "account_name", label: "Cash Account" },
+      { key: "system_balance", label: "Book Balance (₹)", align: "right", isCurrency: true },
+      { key: "physical_count", label: "Physical Count (₹)", align: "right", isCurrency: true },
+      { key: "variance", label: "Variance (₹)", align: "right", isCurrency: true },
+      { key: "verified_by_name", label: "Verified By" },
+      { key: "status", label: "Status" },
+      { key: "notes", label: "Notes" },
+    ];
+    totals = { variance: rows.reduce((s, r) => s + r.variance, 0) };
   } else {
     // profit_and_loss
     const [invRes, pendInvRes, spRes, directCostRes, expRes] = await Promise.all([

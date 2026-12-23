@@ -14,7 +14,7 @@ import {
 } from "@/lib/auth";
 import { getDefaultPermissionsForRole, normalizeRole } from "@/lib/permissions";
 import { generateNextEmployeeId } from "@/lib/employee-id";
-import { getAuthorizedMailboxes } from "@/lib/mail-auth";
+import { ensureEmployeeDefaultMailboxMapping, getAuthorizedMailboxes } from "@/lib/mail-auth";
 import { getCanonicalAppOrigin, resolveTrustedRequestOrigin } from "@/lib/app-origin";
 import { decryptSecret } from "@/lib/crypto";
 import { verifyTotpCode } from "@/lib/totp";
@@ -376,12 +376,19 @@ export async function POST(req: NextRequest) {
         emailResult = delivery;
       }
 
+      const mailboxMapping = await ensureEmployeeDefaultMailboxMapping({
+        userId: newUserId,
+        email,
+        grantedBy: admin.email,
+      }).catch(() => ({ mapped: false }));
+
       const progress = await getOnboardingProgress(newUserId);
       return NextResponse.json({
         success: true,
         userId: newUserId,
         employeeId,
         invitationId,
+        mailboxMapping,
         emailDelivery: emailResult,
         progress,
       });

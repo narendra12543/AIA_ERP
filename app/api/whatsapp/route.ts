@@ -118,7 +118,7 @@ export async function POST(req: NextRequest) {
         auth.user.email,
       ]
     );
-    await logAudit(auth.user.email, "WHATSAPP_MANUAL_LINK_PREPARED", { id, digits, campaignName: body.campaignName || null }, { actorName: auth.user.name, module: "whatsapp" });
+    await logAudit(auth.user.userId, "WHATSAPP_MANUAL_LINK_PREPARED", { id, digits, campaignName: body.campaignName || null }, { actorName: auth.user.name, module: "whatsapp", recordRef: id, outcome: "SUCCESS" });
     return NextResponse.json({ success: true, waLink, message: res?.rows[0] });
   }
 

@@ -435,10 +435,10 @@ export async function POST(req: NextRequest) {
     });
 
     await logAudit(
+      auth.user.userId,
       "EXPENSE_REPORT_PDF_EXPORTED",
-      auth.user.email,
-      `Exported ${fileName} (${items.length} records)`,
-      { actorName: auth.user.name, module: "expenses", recordRef: fileName, outcome: "success" }
+      { fileName, recordCount: items.length },
+      { actorName: auth.user.name, module: "expenses", recordRef: fileName, outcome: "SUCCESS" }
     );
 
     const pdfBuf = Buffer.from(pdfUint8);

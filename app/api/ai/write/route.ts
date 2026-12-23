@@ -65,9 +65,9 @@ export async function POST(req: NextRequest) {
   }
 
   await logAudit(
+    auth.user.userId,
     "AI_WRITE_ASSIST",
-    auth.user.email,
-    `ctx=${res.data.contextType}, mode=${res.data.mode}, provider=${res.data.providerUsed}, protected=${res.data.redactedCount}`,
+    { contextType: res.data.contextType, mode: res.data.mode, provider: res.data.providerUsed, protectedCount: res.data.redactedCount },
     { actorName: auth.user.name, module: "ai", recordRef: res.data.contextType, outcome: "SUCCESS" }
   ).catch(() => {});
 

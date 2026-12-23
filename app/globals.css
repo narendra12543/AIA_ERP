@@ -17,7 +17,7 @@ html.light {
   --sidebar-active-bg: #080808;
   --sidebar-active-fg: #FFFFFF;
   --sidebar-border: rgba(15, 23, 42, 0.08);
-  --header-bg: rgba(255, 255, 255, 0.76);
+  --header-bg: #FFFFFF;
   --popover: rgba(255, 255, 255, 0.94);
   --popover-foreground: #080808;
   --primary: #080808;
@@ -67,7 +67,7 @@ html.dark {
   --sidebar-active-bg: #FFFFFF;
   --sidebar-active-fg: #080808;
   --sidebar-border: rgba(255, 255, 255, 0.09);
-  --header-bg: rgba(14, 14, 17, 0.78);
+  --header-bg: #0E0E11;
   --popover: rgba(22, 22, 26, 0.96);
   --popover-foreground: #FFFFFF;
   --primary: #FFFFFF;

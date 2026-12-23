@@ -30,6 +30,7 @@ import GstCompliancePanel from "./GstCompliancePanel";
 interface ReportsHubWorkspaceProps {
   theme: "dark" | "light";
   currentUser: User;
+  initialReportType?: ReportsHubType;
 }
 
 function getTabHeaders(): Record<string, string> {
@@ -57,14 +58,24 @@ const REPORT_CATALOG: Array<{ id: ReportsHubType; label: string; confidential?: 
   { id: "bank_cash_book", label: "Bank & Cash Book", confidential: true },
   { id: "outstanding_receivables", label: "Outstanding Receivables" },
   { id: "outstanding_payables", label: "Outstanding Payables" },
+  { id: "ageing_summary", label: "Receivables & Payables Ageing Summary", confidential: true },
   { id: "expense_register", label: "Approved Expense Register" },
+  { id: "reimbursement_register", label: "Reimbursement Voucher Register" },
+  { id: "advance_ledger", label: "Employee Advance & Imprest Ledger" },
+  { id: "employee_statement", label: "Employee Settlement Statement" },
+  { id: "fixed_assets_register", label: "Fixed Assets & Depreciation Register", confidential: true },
+  { id: "physical_cash_verification", label: "Physical Cash Verification Log", confidential: true },
+  { id: "cash_flow_forecast", label: "7 / 15 / 30-Day Cash Flow Forecast", confidential: true },
+  { id: "needs_attention", label: "Exceptions & Needs Attention", confidential: true },
+  { id: "project_profitability", label: "Order / Project Actual Profitability", confidential: true },
+  { id: "opening_balance_statement", label: "Opening Balances Statement", confidential: true },
   { id: "gst_summary", label: "GST Compliance (GSTR-1 / 3B / 2B & ITC)", confidential: true },
   { id: "day_book", label: "Accounting Day Book", confidential: true },
   { id: "trial_balance", label: "General Ledger Trial Balance", confidential: true },
   { id: "profit_and_loss", label: "Profit & Loss Statement", confidential: true },
 ];
 
-export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWorkspaceProps) {
+export default function ReportsHubWorkspace({ theme, currentUser, initialReportType }: ReportsHubWorkspaceProps) {
   const isDark = theme === "dark";
   const { selectedFY, currentFY } = useFinancialYear();
 
@@ -83,9 +94,16 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
     [canConfidential]
   );
 
-  const [reportType, setReportType] = useState<ReportsHubType>(() =>
-    permittedReports.find((r) => r.id === "business_insights")?.id || permittedReports[0]?.id || "sales_register"
-  );
+  const [reportType, setReportType] = useState<ReportsHubType>(() => {
+    if (initialReportType && permittedReports.some((r) => r.id === initialReportType)) return initialReportType;
+    return permittedReports.find((r) => r.id === "business_insights")?.id || permittedReports[0]?.id || "sales_register";
+  });
+
+  useEffect(() => {
+    if (initialReportType && permittedReports.some((r) => r.id === initialReportType)) {
+      setReportType(initialReportType);
+    }
+  }, [initialReportType, permittedReports]);
   const [fy, setFy] = useState<string>(selectedFY || currentFY);
   const [periodPreset, setPeriodPreset] = useState<"full_fy" | "this_month" | "last_month" | "quarter" | "custom">("full_fy");
   const [quarter, setQuarter] = useState<string>("");
@@ -93,6 +111,9 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
   const [fromDate, setFromDate] = useState<string>("");
   const [toDate, setToDate] = useState<string>("");
   const [partyFilter, setPartyFilter] = useState<string>("");
+  const [employeeFilter, setEmployeeFilter] = useState<string>("");
+  const [accountFilter, setAccountFilter] = useState<string>("");
+  const [accountsList, setAccountsList] = useState<Array<{ id: string; name: string; account_type: string }>>([]);
   const [gstType, setGstType] = useState<string>("all");
   const [paymentStatus, setPaymentStatus] = useState<string>("all");
   const [search, setSearch] = useState<string>("");
@@ -130,6 +151,22 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
 
   const isSupplierReport = ["purchase_register", "po_register", "supplier_payment_register", "outstanding_payables"].includes(reportType);
   const isCustomerReport = ["sales_register", "challan_register", "customer_payment_register", "outstanding_receivables"].includes(reportType);
+  const isEmployeeReport = ["employee_statement", "reimbursement_register", "advance_ledger", "expense_register"].includes(reportType);
+  const isAccountReport = ["bank_cash_book", "physical_cash_verification", "reimbursement_register", "advance_ledger"].includes(reportType);
+
+  useEffect(() => {
+    if (!canConfidential || accountsList.length > 0) return;
+    let cancelled = false;
+    fetch("/api/finance/accounts", { headers: getTabHeaders() })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (!cancelled && Array.isArray(j?.accounts)) {
+          setAccountsList(j.accounts.map((a: any) => ({ id: a.id, name: a.name, account_type: a.account_type || "Bank" })));
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [canConfidential, accountsList.length]);
 
   const buildQueryString = useCallback(
     (overridePage?: number) => {
@@ -152,12 +189,14 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
         if (isSupplierReport) qs.set("supplier", partyFilter.trim());
         else if (isCustomerReport) qs.set("client", partyFilter.trim());
       }
+      if (isEmployeeReport && employeeFilter.trim()) qs.set("employee", employeeFilter.trim());
+      if (isAccountReport && accountFilter) qs.set("accountId", accountFilter);
       if (gstType !== "all") qs.set("gstType", gstType);
       if (paymentStatus !== "all") qs.set("paymentStatus", paymentStatus);
       if (search.trim()) qs.set("search", search.trim());
       return qs.toString();
     },
-    [reportType, fy, periodPreset, page, limit, quarter, month, fromDate, toDate, partyFilter, isSupplierReport, isCustomerReport, gstType, paymentStatus, search]
+    [reportType, fy, periodPreset, page, limit, quarter, month, fromDate, toDate, partyFilter, employeeFilter, accountFilter, isSupplierReport, isCustomerReport, isEmployeeReport, isAccountReport, gstType, paymentStatus, search]
   );
 
   const abortRef = React.useRef<AbortController | null>(null);
@@ -201,7 +240,7 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
     };
   }, [loadReport]);
 
-  const handleDownload = async (format: "xlsx" | "pdf" | "ca_workbook") => {
+  const handleDownload = async (format: "xlsx" | "csv" | "pdf" | "ca_workbook" | "audit_pack") => {
     if (!canExport) {
       notify.error("Export permission is required.");
       return;
@@ -217,20 +256,47 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
     const objUrl = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = objUrl;
-    a.download = format === "ca_workbook" ? `AVEN360_Accounts_${fy}.xlsx` : `aven360_${reportType}_${fy}.${format}`;
+    a.download =
+      format === "ca_workbook"
+        ? `AVEN360_Accounts_${fy}.xlsx`
+        : format === "audit_pack"
+        ? `AVEN360_Audit_Pack_${fy}.zip`
+        : `aven360_${reportType}_${fy}.${format}`;
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
     notify.success(
-      format === "pdf" ? "PDF report downloaded." : format === "ca_workbook" ? "CA Consolidated Accounts Workbook downloaded." : "Excel workbook downloaded."
+      format === "pdf"
+        ? "PDF report downloaded."
+        : format === "csv"
+        ? "CSV report downloaded."
+        : format === "ca_workbook"
+        ? "CA Consolidated Accounts Workbook downloaded."
+        : format === "audit_pack"
+        ? "Complete Audit Pack ZIP downloaded."
+        : "Excel workbook downloaded."
     );
   };
 
   const cardCls = AVEN_SURFACES.card;
   const mutedCls = isDark ? "text-[#A1A1AA]" : "text-[#52525B]";
   const fys = useMemo(() => ["ALL", ...listAvailableFYs()], []);
-  const isConfidentialReport = ["business_insights", "profit_and_loss", "gst_summary", "trial_balance", "day_book", "bank_cash_book"].includes(reportType);
+  const isConfidentialReport = [
+    "business_insights",
+    "profit_and_loss",
+    "gst_summary",
+    "trial_balance",
+    "day_book",
+    "bank_cash_book",
+    "ageing_summary",
+    "fixed_assets_register",
+    "cash_flow_forecast",
+    "needs_attention",
+    "project_profitability",
+    "opening_balance_statement",
+    "physical_cash_verification",
+  ].includes(reportType);
   const shouldMask = isConfidentialReport && !insightsRevealed;
 
   const displayAmount = (val: unknown, isCurrency?: boolean) => {
@@ -242,6 +308,8 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
   const activeFilterCount =
     (periodPreset !== "full_fy" ? 1 : 0) +
     (partyFilter.trim() ? 1 : 0) +
+    (employeeFilter.trim() ? 1 : 0) +
+    (accountFilter ? 1 : 0) +
     (gstType !== "all" ? 1 : 0) +
     (paymentStatus !== "all" ? 1 : 0);
 
@@ -289,12 +357,28 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
                   onClick: () => void handleDownload("xlsx"),
                 },
                 {
+                  id: "csv",
+                  label: "Export CSV (.csv)",
+                  icon: Download,
+                  hidden: !canExport,
+                  testId: "areports-export-csv",
+                  onClick: () => void handleDownload("csv"),
+                },
+                {
                   id: "ca_workbook",
-                  label: "CA Accounts Workbook (23 Sheets)",
+                  label: "CA Accounts Workbook (25 Sheets)",
                   icon: Download,
                   hidden: !canExport || !canConfidential,
                   testId: "areports-export-ca-workbook",
                   onClick: () => void handleDownload("ca_workbook"),
+                },
+                {
+                  id: "audit_pack",
+                  label: "Full Audit Pack (ZIP Bundle)",
+                  icon: Download,
+                  hidden: !canExport || !canConfidential,
+                  testId: "areports-export-audit-pack",
+                  onClick: () => void handleDownload("audit_pack"),
                 },
                 {
                   id: "refresh",
@@ -324,6 +408,8 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
               setReportType(e.target.value as ReportsHubType);
               setPage(1);
               setPartyFilter("");
+              setEmployeeFilter("");
+              setAccountFilter("");
               setInsightsRevealed(false);
             }}
             className={AVEN_SURFACES.select + " flex-1 min-w-[180px] h-8"}
@@ -372,6 +458,8 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
               setFromDate("");
               setToDate("");
               setPartyFilter("");
+              setEmployeeFilter("");
+              setAccountFilter("");
               setGstType("all");
               setPaymentStatus("all");
               setPage(1);
@@ -429,6 +517,31 @@ export default function ReportsHubWorkspace({ theme, currentUser }: ReportsHubWo
                   placeholder={isSupplierReport ? "Filter supplier..." : "Filter customer..."}
                   className={AVEN_SURFACES.input}
                 />
+              </label>
+            )}
+            {isEmployeeReport && (
+              <label className="block space-y-1">
+                <span className={`text-[11px] font-medium ${mutedCls}`}>Employee</span>
+                <input
+                  type="text"
+                  value={employeeFilter}
+                  onChange={(e) => { setEmployeeFilter(e.target.value); setPage(1); }}
+                  placeholder="Filter employee name..."
+                  className={AVEN_SURFACES.input}
+                />
+              </label>
+            )}
+            {isAccountReport && accountsList.length > 0 && (
+              <label className="block space-y-1">
+                <span className={`text-[11px] font-medium ${mutedCls}`}>Bank / Cash Account</span>
+                <select value={accountFilter} onChange={(e) => { setAccountFilter(e.target.value); setPage(1); }} className={AVEN_SURFACES.select}>
+                  <option value="">All Accounts</option>
+                  {accountsList.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} ({a.account_type})
+                    </option>
+                  ))}
+                </select>
               </label>
             )}
             {reportType === "sales_register" && (

@@ -136,7 +136,7 @@ export async function POST(req: NextRequest) {
         vendorId,
       ]
     );
-    await logAudit(auth.user.email, "VENDOR_360_UPDATED", { vendorId }, { actorName: auth.user.name, module: "vendor_360" });
+    await logAudit(auth.user.userId, "VENDOR_360_UPDATED", { vendorId }, { actorName: auth.user.name, module: "vendor_360", recordRef: vendorId, outcome: "SUCCESS" });
     return NextResponse.json({ success: true, vendor: res?.rows[0] });
   }
 

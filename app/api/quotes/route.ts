@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Quotation } from "../../../lib/types";
 import { query, initDb, isDbConfigured } from "../../../lib/db";
-import { authenticateRequest } from "../../../lib/auth";
+import { authenticateRequest, logAudit } from "../../../lib/auth";
 import { getQuotationActionScope, getRecordScopeForModule, hasPermission, normalizeRole } from "../../../lib/permissions";
 import { getFYFromDate } from "../../../lib/financial-year";
 import {
@@ -561,6 +561,32 @@ export async function GET(req: NextRequest) {
   }
 }
 
+async function cleanupUserQuotationDraftSnapshots(
+  client: any,
+  userId: string,
+  candidateKeys: string[],
+  canonicalId: string,
+  maxBaseVersion: number
+): Promise<void> {
+  try {
+    const reg = await client.query(`SELECT to_regclass('public.workspace_recovery_snapshots') AS tbl`);
+    if (!reg?.rows?.[0]?.tbl) return;
+    const keys = Array.from(new Set(candidateKeys.map((k) => String(k || "").trim()).filter(Boolean)));
+    await client.query(
+      `DELETE FROM workspace_recovery_snapshots
+       WHERE user_id = $1
+         AND module = 'quotation'
+         AND COALESCE(base_version, 1) <= $2
+         AND (
+           record_key = ANY($3::text[])
+           OR payload->'quote'->>'id' = $4
+           OR payload->>'recordId' = $4
+         )`,
+      [userId, maxBaseVersion, keys.length > 0 ? keys : [canonicalId], canonicalId]
+    );
+  } catch {}
+}
+
 // POST /api/quotes (Create or Revise)
 export async function POST(req: NextRequest) {
   const auth = await authenticateRequest(req);
@@ -605,11 +631,36 @@ export async function POST(req: NextRequest) {
     await initDb();
 
     if (Array.isArray(body)) {
+      if (!hasPermission(auth.user, "quotations.edit")) {
+        return NextResponse.json(
+          { error: "Forbidden: Bulk quotation upsert requires quotations.edit permission.", code: "PERMISSION_DENIED" },
+          { status: 403 }
+        );
+      }
+      const ids = body.map((q: any) => String(q?.id || q?.quotation_no || "").trim()).filter(Boolean);
+      const existingRes = ids.length > 0
+        ? await query(
+            `SELECT id, created_by_user_id, assigned_user_id, department_id FROM quotes WHERE id = ANY($1::text[])`,
+            [ids]
+          )
+        : null;
+      const existingMap = new Map<string, any>();
+      for (const er of existingRes?.rows || []) existingMap.set(String(er.id), er);
+      for (const q of body) {
+        const qId = String(q?.id || q?.quotation_no || "").trim();
+        const existingRow = existingMap.get(qId);
+        if (existingRow && !matchesQuotationScopeRow(auth.user, existingRow, "edit")) {
+          return NextResponse.json(
+            { error: `Forbidden: You do not have permission to overwrite quotation ${q?.quotation_no || qId}.`, code: "SCOPE_FORBIDDEN" },
+            { status: 403 }
+          );
+        }
+      }
       for (const q of body) {
         const id = q.id || q.quotation_no;
         await query(
-          `INSERT INTO quotes (id, quotation_no, date, client_name, total, data, version)
-           VALUES ($1, $2, $3, $4, $5, $6, 1)
+          `INSERT INTO quotes (id, quotation_no, date, client_name, total, data, created_by_user_id, department_id, version)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1)
            ON CONFLICT (id) DO UPDATE SET
              quotation_no = EXCLUDED.quotation_no,
              date = EXCLUDED.date,
@@ -618,9 +669,10 @@ export async function POST(req: NextRequest) {
              data = EXCLUDED.data,
              version = COALESCE(quotes.version, 1) + 1,
              updated_at = CURRENT_TIMESTAMP`,
-          [id, q.quotation_no, q.date, q.client_name, Number(q.total) || 0, JSON.stringify(q)]
+          [id, q.quotation_no, q.date, q.client_name, Number(q.total) || 0, JSON.stringify(q), auth.user.userId, auth.user.departmentId || null]
         );
       }
+      await logAudit(auth.user.userId, "QUOTES_BULK_UPSERT", { count: body.length }, { actorName: auth.user.name, module: "quotes", outcome: "SUCCESS" }).catch(() => {});
       return NextResponse.json({ success: true, count: body.length });
     }
 
@@ -816,10 +868,12 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      let insertedUpdatedAt: any = null;
       if (hasCompanyProfiles) {
-        await client.query(
+        const insRes = await client.query(
           `INSERT INTO quotes (id, quotation_no, date, client_name, pi_number, tax_invoice_number, total, data, version, created_by_user_id, assigned_user_id, department_id, issuing_company_id, company_snapshot)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10, $11, $12, $13)`,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, $10, $11, $12, $13)
+           RETURNING updated_at`,
           [
             newQuote.id,
             newQuote.quotation_no,
@@ -836,10 +890,12 @@ export async function POST(req: NextRequest) {
             companySnapshot ? JSON.stringify(companySnapshot) : null,
           ]
         );
+        insertedUpdatedAt = insRes.rows[0]?.updated_at || null;
       } else {
-        await client.query(
+        const insRes = await client.query(
           `INSERT INTO quotes (id, quotation_no, date, client_name, total, data, version, created_by_user_id, assigned_user_id, department_id)
-           VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8, $9)`,
+           VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8, $9)
+           RETURNING updated_at`,
           [
             newQuote.id,
             newQuote.quotation_no,
@@ -852,8 +908,16 @@ export async function POST(req: NextRequest) {
             auth.user.departmentId || null,
           ]
         );
+        insertedUpdatedAt = insRes.rows[0]?.updated_at || null;
       }
-      return newQuote;
+      await cleanupUserQuotationDraftSnapshots(
+        client,
+        auth.user.userId,
+        [newQuote.id, String(body.id || ""), "current"],
+        newQuote.id,
+        1
+      );
+      return { ...newQuote, ...(insertedUpdatedAt ? { updated_at: insertedUpdatedAt } : {}) };
     });
 
     await syncClientFromQuote(savedQuote);
@@ -1064,11 +1128,13 @@ export async function PUT(req: NextRequest) {
         delete nextQuote.snapshot_review_required;
         delete nextQuote.snapshot_lock_reason;
 
+        let updatedAtDb: any = null;
         if (hasCompanyProfiles) {
-          await client.query(
+          const updRes = await client.query(
             `UPDATE quotes
              SET quotation_no = $1, date = $2, client_name = $3, pi_number = $4, tax_invoice_number = $5, total = $6, data = $7, version = $8, issuing_company_id = $9, company_snapshot = $10, updated_at = CURRENT_TIMESTAMP
-             WHERE id = $11`,
+             WHERE id = $11
+             RETURNING updated_at`,
             [
               nextQuote.quotation_no,
               nextQuote.date,
@@ -1083,14 +1149,24 @@ export async function PUT(req: NextRequest) {
               row.id,
             ]
           );
+          updatedAtDb = updRes.rows[0]?.updated_at || null;
         } else {
-          await client.query(
+          const updRes = await client.query(
             `UPDATE quotes
              SET quotation_no = $1, date = $2, client_name = $3, total = $4, data = $5, version = $6, updated_at = CURRENT_TIMESTAMP
-             WHERE id = $7`,
+             WHERE id = $7
+             RETURNING updated_at`,
             [nextQuote.quotation_no, nextQuote.date, nextQuote.client_name, Number(nextQuote.total) || 0, JSON.stringify(nextQuote), nextVer, row.id]
           );
+          updatedAtDb = updRes.rows[0]?.updated_at || null;
         }
+        await cleanupUserQuotationDraftSnapshots(
+          client,
+          auth.user.userId,
+          [row.id, String(body.id || ""), String(body.quotation_no || ""), "current"],
+          row.id,
+          nextVer
+        );
         const postSaveLock = evaluateQuotationSnapshotLock(
           { ...nextQuote, _raw_status: preservedRawStatus },
           putEvidence
@@ -1107,6 +1183,7 @@ export async function PUT(req: NextRequest) {
         });
         return {
           ...nextQuote,
+          ...(updatedAtDb ? { updated_at: updatedAtDb } : {}),
           status: resolvedPostStatus,
           _raw_status: preservedRawStatus,
           snapshot_lock_state: postSaveLock.state,

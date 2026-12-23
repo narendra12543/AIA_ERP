@@ -94,8 +94,7 @@ export async function GET(req: NextRequest) {
       const me = auth.user.email.toLowerCase();
       rows = rows.filter(
         (r: any) =>
-          String(r.created_by || r.data?.created_by || "").toLowerCase() === me ||
-          String(r.data?.approval_status || "") === "Approved"
+          String(r.created_by || r.data?.created_by || "").toLowerCase() === me
       );
     }
     const items = rows.map((r: any) => r.data);

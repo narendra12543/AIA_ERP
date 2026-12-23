@@ -144,12 +144,24 @@ export async function inspectUserMailboxes(targetUser: {
   const permRes = await query(
     `SELECT mailbox_id, subject_type, subject_value,
             can_read, can_compose, can_send, can_reply_forward, can_download_attachments,
-            can_manage_folders, can_archive, can_trash, can_manage_labels
+            can_manage_folders, can_archive, can_trash, can_manage_labels,
+            COALESCE(is_default_for_user, false) AS is_default_for_user
      FROM mail_account_permissions
      WHERE (subject_type = 'role' AND LOWER(subject_value) = ANY($1::text[]))
         OR (subject_type = 'user' AND (subject_value = $2 OR LOWER(subject_value) = LOWER($3)))`,
     [roleMatches.length > 0 ? roleMatches : ["__none__"], uid, email]
-  ).catch(() => ({ rows: [] }));
+  ).catch(() =>
+    query(
+      `SELECT mailbox_id, subject_type, subject_value,
+              can_read, can_compose, can_send, can_reply_forward, can_download_attachments,
+              can_manage_folders, can_archive, can_trash, can_manage_labels,
+              false AS is_default_for_user
+       FROM mail_account_permissions
+       WHERE (subject_type = 'role' AND LOWER(subject_value) = ANY($1::text[]))
+          OR (subject_type = 'user' AND (subject_value = $2 OR LOWER(subject_value) = LOWER($3)))`,
+      [roleMatches.length > 0 ? roleMatches : ["__none__"], uid, email]
+    ).catch(() => ({ rows: [] }))
+  );
 
   const roleRuleByMbx = new Map<string, any>();
   const userRuleByMbx = new Map<string, any>();
@@ -278,10 +290,86 @@ export async function getAuthorizedMailboxes(user: SessionData): Promise<Authori
 
   return rows
     .filter((r: any) => byId.get(r.id)?.authorized)
-    .map((r: any) => ({
-      ...r,
-      capabilities: byId.get(r.id)!.capabilities,
-    }));
+    .map((r: any) => {
+      const insp = byId.get(r.id)!;
+      const isPersonalDefault =
+        Boolean(insp.userOverride?.is_default_for_user) ||
+        (String(r.email_address || "").trim().toLowerCase() === String(user.email || "").trim().toLowerCase() &&
+          insp.authorized);
+      return {
+        ...r,
+        is_default: isPersonalDefault || Boolean(r.is_default),
+        is_personal_default: isPersonalDefault,
+        capabilities: insp.capabilities,
+      };
+    })
+    .sort((a: any, b: any) => {
+      const pa = a.is_personal_default ? 1 : 0;
+      const pb = b.is_personal_default ? 1 : 0;
+      if (pa !== pb) return pb - pa;
+      const ga = a.is_default ? 1 : 0;
+      const gb = b.is_default ? 1 : 0;
+      if (ga !== gb) return gb - ga;
+      return String(a.email_address || "").localeCompare(String(b.email_address || ""));
+    });
+}
+
+/**
+ * Establishes employee-to-mailbox default mapping during onboarding/user creation
+ * ONLY when an active mailbox row matching the employee's official company email already exists.
+ * Never alters unconnected status or creates duplicate mappings.
+ */
+export async function ensureEmployeeDefaultMailboxMapping(params: {
+  userId: string;
+  email: string;
+  grantedBy?: string | null;
+}): Promise<{ mapped: boolean; mailboxId?: string; connectionStatus?: string }> {
+  const email = String(params.email || "").trim().toLowerCase();
+  if (!params.userId || !email) return { mapped: false };
+  try {
+    const mbxRes = await query(
+      `SELECT id, connection_status, is_enabled FROM mail_accounts WHERE LOWER(email_address) = LOWER($1) LIMIT 1`,
+      [email]
+    );
+    const mbx = mbxRes?.rows?.[0];
+    if (!mbx) return { mapped: false };
+    const existing = await query(
+      `SELECT id FROM mail_account_permissions
+       WHERE mailbox_id = $1 AND subject_type = 'user' AND (subject_value = $2 OR LOWER(subject_value) = LOWER($3))
+       LIMIT 1`,
+      [mbx.id, params.userId, email]
+    );
+    if (existing?.rows?.length) {
+      await query(
+        `UPDATE mail_account_permissions SET is_default_for_user = true WHERE id = $1`,
+        [existing.rows[0].id]
+      ).catch(() => {});
+      return { mapped: true, mailboxId: mbx.id, connectionStatus: mbx.connection_status };
+    }
+    const permId = `mbxp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    await query(
+      `INSERT INTO mail_account_permissions (
+         id, mailbox_id, subject_type, subject_value,
+         can_read, can_compose, can_send, can_reply_forward, can_download_attachments,
+         can_manage_folders, can_archive, can_trash, can_manage_labels, is_default_for_user, assigned_by
+       ) VALUES ($1,$2,'user',$3,true,true,true,true,true,false,true,false,false,true,$4)
+       ON CONFLICT DO NOTHING`,
+      [permId, mbx.id, params.userId, params.grantedBy || "system"]
+    ).catch(() =>
+      query(
+        `INSERT INTO mail_account_permissions (
+           id, mailbox_id, subject_type, subject_value,
+           can_read, can_compose, can_send, can_reply_forward, can_download_attachments,
+           can_manage_folders, can_archive, can_trash, can_manage_labels
+         ) VALUES ($1,$2,'user',$3,true,true,true,true,true,false,true,false,false)
+         ON CONFLICT DO NOTHING`,
+        [permId, mbx.id, params.userId]
+      )
+    );
+    return { mapped: true, mailboxId: mbx.id, connectionStatus: mbx.connection_status };
+  } catch {
+    return { mapped: false };
+  }
 }
 
 export async function authorizeMailboxAction(

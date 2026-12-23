@@ -123,7 +123,7 @@ export async function POST(req: NextRequest) {
        ON CONFLICT (email) DO UPDATE SET is_active = true, access_code_hash = $6`,
       [id, portalType, partyId, partyName, email, hash, auth.user.email]
     );
-    await logAudit(auth.user.email, "PORTAL_USER_INVITED", { portalType, partyId, email }, { actorName: auth.user.name, module: "portals" });
+    await logAudit(auth.user.userId, "PORTAL_USER_INVITED", { portalType, partyId, email }, { actorName: auth.user.name, module: "portals", recordRef: id, outcome: "SUCCESS" });
     return NextResponse.json({ success: true, portalUserId: id });
   }
 

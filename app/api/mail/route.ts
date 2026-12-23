@@ -267,10 +267,10 @@ export async function POST(req: NextRequest) {
   }
 
   await logAudit(
+    auth.user.userId,
     "LEGACY_MAIL_POST_BLOCKED",
-    auth.user.email,
-    `Blocked direct POST /api/mail by role=${auth.user.role}`,
-    { actorName: auth.user.name, module: "mail", recordRef: "/api/mail", outcome: "denied" }
+    { role: auth.user.role },
+    { actorName: auth.user.name, module: "mail", recordRef: "/api/mail", outcome: "BLOCKED" }
   );
 
   return NextResponse.json(

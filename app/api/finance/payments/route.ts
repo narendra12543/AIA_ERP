@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { query, initDb } from "@/lib/db";
-import { authenticateRequest, checkOriginCsrf, logAudit } from "@/lib/auth";
+import { authenticateRequest, checkOriginCsrf, logAudit, logFinancialAudit } from "@/lib/auth";
 import { getCurrentBusinessDate, getFYDateRange, getFYFromDate, normalizeFYCode } from "@/lib/financial-year";
+import { allocateEntityNumber, assertUserPermittedForCompany, getPermittedCompanyIdsForUser } from "@/lib/erp-core";
 import {
   IdempotencyConflictError,
   TxHttpError,
@@ -9,7 +10,7 @@ import {
   saveIdempotencyResult,
   withTransaction,
 } from "@/lib/db-integrity";
-import { assertPeriodOpen, postBalancedVoucher, roundMoney } from "@/lib/accounting-engine";
+import { assertPeriodOpen, postBalancedVoucher, resolveAccountCoaId, roundMoney } from "@/lib/accounting-engine";
 import { effectiveCustomerPaymentSql } from "@/lib/payment-aggregation";
 
 export const dynamic = "force-dynamic";
@@ -109,8 +110,11 @@ export async function POST(req: NextRequest) {
         }
         const revDate = getCurrentBusinessDate();
         const revFy = getFYFromDate(revDate);
+        await assertPeriodOpen(client, orig.fy_code, orig.payment_date);
         await assertPeriodOpen(client, revFy, revDate);
         const revId = `fpay_rev_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+        const origTds = roundMoney(orig.tds_amount || 0);
+        const origAmt = Math.abs(Number(orig.amount));
         await client.query(`UPDATE finance_customer_payments SET status = 'Reversed' WHERE id = $1`, [payId]);
         const allocsRes = await client.query(
           `SELECT invoice_id, allocated_amount FROM customer_payment_allocations WHERE payment_id = $1`,
@@ -125,16 +129,17 @@ export async function POST(req: NextRequest) {
         await client.query(`DELETE FROM customer_payment_allocations WHERE payment_id = $1`, [payId]).catch(() => {});
         await client.query(
           `INSERT INTO finance_customer_payments (
-            id, order_id, client_id, payment_date, fy_code, amount, payment_type, payment_mode,
+            id, order_id, client_id, payment_date, fy_code, amount, tds_amount, payment_type, payment_mode,
             account_id, transaction_ref, notes, status, reversal_of_id, recorded_by, idempotency_key
-          ) VALUES ($1,$2,$3,$4,$5,$6,'Reversal',$7,$8,$9,$10,'Reversal',$11,$12,$13)`,
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,'Reversal',$8,$9,$10,$11,'Reversal',$12,$13,$14)`,
           [
             revId,
             orig.order_id,
             orig.client_id,
             revDate,
             revFy,
-            -Math.abs(Number(orig.amount)),
+            -origAmt,
+            origTds > 0 ? -origTds : 0,
             orig.payment_mode,
             orig.account_id || "acc_bank_main",
             orig.transaction_ref,
@@ -158,7 +163,7 @@ export async function POST(req: NextRequest) {
             revFy,
             orig.client_id || "Customer",
             body.reason || `Reversal of payment ${payId}`,
-            -Math.abs(Number(orig.amount)),
+            -origAmt,
             orig.account_id || "acc_bank_main",
             orig.payment_mode || "Bank Transfer",
             orig.transaction_ref || null,
@@ -168,6 +173,7 @@ export async function POST(req: NextRequest) {
             auth.user.email,
           ]
         );
+        const revBankCoa = await resolveAccountCoaId(client, orig.account_id);
         await postBalancedVoucher(client, {
           companyId: "primary",
           entryDate: revDate,
@@ -176,12 +182,29 @@ export async function POST(req: NextRequest) {
           voucherPrefix: "RCREV",
           referenceType: "customer_payment_reversal",
           referenceId: revId,
-          narration: `Customer receipt reversal for ${payId}`,
+          narration: `Customer receipt reversal for ${orig.voucher_no || payId}`,
           createdBy: auth.user.email,
           lines: [
-            { accountId: orig.payment_type === "Advance" ? "coa_2200" : "coa_1100", debit: Math.abs(Number(orig.amount)), partyType: "Customer", partyId: orig.client_id || "", partyName: orig.client_id || "Customer" },
-            { accountId: orig.payment_mode === "Cash" ? "coa_1000" : "coa_1010", credit: Math.abs(Number(orig.amount)) },
+            {
+              accountId: orig.payment_type === "Advance" ? "coa_2200" : "coa_1100",
+              debit: roundMoney(origAmt + origTds),
+              partyType: "Customer",
+              partyId: orig.client_id || "",
+              partyName: orig.client_id || "Customer",
+            },
+            { accountId: revBankCoa, credit: origAmt },
+            ...(origTds > 0 ? [{ accountId: "coa_1170", credit: origTds, lineNarration: "Reverse customer TDS receivable" }] : []),
           ],
+        });
+        await logFinancialAudit(client, {
+          userId: auth.user.userId,
+          actorName: auth.user.name,
+          action: "CUSTOMER_PAYMENT_REVERSED",
+          module: "finance_payments",
+          recordRef: orig.voucher_no || payId,
+          reason: body.reason || undefined,
+          beforeData: { status: orig.status, amount: origAmt, tds_amount: origTds },
+          afterData: { status: "Reversed", reversal_id: revId },
         });
 
         // Recompute independent payment_status on order & reopen follow-up if needed
@@ -320,12 +343,20 @@ export async function POST(req: NextRequest) {
       const partyId = order?.client_id || body.client_id || null;
 
       const payId = `fpay_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+      const resolvedCompanyId = String(order?.company_id || body.company_id || "primary").trim() || "primary";
+      const { number: voucherNo } = await allocateEntityNumber(client, {
+        companyId: resolvedCompanyId,
+        entityType: amount < 0 ? "customer_refund" : "customer_receipt",
+        prefix: amount < 0 ? "CRFD" : "RCP",
+        dateStr: paymentDate,
+        padWidth: 4,
+      });
       await client.query(
         `INSERT INTO finance_customer_payments (
           id, order_id, invoice_id, client_id, payment_date, fy_code, amount, tds_amount, unallocated_amount,
           payment_type, payment_mode, account_id, transaction_ref, attachment_url, attachment_name, notes,
-          status, recorded_by, idempotency_key
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,'Posted',$17,$18)`,
+          status, recorded_by, idempotency_key, voucher_no
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,'Posted',$17,$18,$19)`,
         [
           payId,
           orderId,
@@ -345,6 +376,7 @@ export async function POST(req: NextRequest) {
           notes,
           auth.user.email,
           idempotencyKey,
+          voucherNo,
         ]
       );
 
@@ -410,34 +442,43 @@ export async function POST(req: NextRequest) {
         ]
       );
 
-      const bankCoa = accCheck.rows[0].account_type === "Cash" ? "coa_1000" : "coa_1010";
+      const bankCoa = await resolveAccountCoaId(client, accountId);
       const partyCoa = payType === "Advance" && invoiceAllocations.length === 0 ? "coa_2200" : "coa_1100";
       const absAmt = Math.abs(amount);
       await postBalancedVoucher(client, {
-        companyId: "primary",
+        companyId: resolvedCompanyId,
         entryDate: paymentDate,
         fyCode,
         voucherType: amount < 0 ? "Refund" : "Receipt",
         voucherPrefix: amount < 0 ? "RFND" : "RCPT",
         referenceType: "customer_payment",
         referenceId: payId,
-        narration: `${amount < 0 ? "Refund to" : "Receipt from"} ${partyName}${order ? ` (${order.order_no})` : ""}`,
+        narration: `${amount < 0 ? "Refund to" : "Receipt from"} ${partyName}${order ? ` (${order.order_no})` : ""} [${voucherNo}]`,
         createdBy: auth.user.email,
         lines:
           amount < 0
             ? [
                 { accountId: partyCoa, debit: roundMoney(absAmt + tdsAmount), partyType: "Customer", partyId: partyId || "", partyName },
                 { accountId: bankCoa, credit: absAmt },
-                ...(tdsAmount > 0 ? [{ accountId: "coa_1100", credit: tdsAmount, lineNarration: "Customer TDS adjustment" }] : []),
+                ...(tdsAmount > 0 ? [{ accountId: "coa_1170", credit: tdsAmount, lineNarration: "Customer TDS adjustment" }] : []),
               ]
             : [
                 { accountId: bankCoa, debit: amount },
-                ...(tdsAmount > 0 ? [{ accountId: "coa_1100", debit: tdsAmount, lineNarration: "Customer TDS deducted" }] : []),
+                ...(tdsAmount > 0 ? [{ accountId: "coa_1170", debit: tdsAmount, lineNarration: "Customer TDS Receivable deducted" }] : []),
                 { accountId: partyCoa, credit: roundMoney(amount + tdsAmount), partyType: "Customer", partyId: partyId || "", partyName },
               ],
       });
 
-      const respBody: any = { success: true, id: payId, unallocated_amount: unallocatedAmt };
+      await logFinancialAudit(client, {
+        userId: auth.user.userId,
+        actorName: auth.user.name,
+        action: amount < 0 ? "CUSTOMER_REFUND_RECORDED" : "CUSTOMER_PAYMENT_RECORDED",
+        module: "finance_payments",
+        recordRef: voucherNo,
+        afterData: { payId, voucherNo, orderId, amount, tdsAmount, unallocatedAmt, accountId, paymentDate },
+      });
+
+      const respBody: any = { success: true, id: payId, voucher_no: voucherNo, unallocated_amount: unallocatedAmt };
       if (orderId && order) {
         const balAfter = await client.query(
           `SELECT COALESCE(SUM(${effectiveCustomerPaymentSql("fcp")}), 0)::numeric AS paid

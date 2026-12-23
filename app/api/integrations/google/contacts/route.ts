@@ -478,7 +478,7 @@ export async function POST(req: NextRequest) {
        WHERE owner_user_id = $1 AND source = 'google'`,
       [auth.user.userId]
     );
-    await logAudit(auth.user.email, "GOOGLE_CONTACTS_DISCONNECTED", {}, { actorName: auth.user.name, module: "contacts" });
+    await logAudit(auth.user.userId, "GOOGLE_CONTACTS_DISCONNECTED", {}, { actorName: auth.user.name, module: "contacts", recordRef: auth.user.userId, outcome: "SUCCESS" });
     return NextResponse.json({ success: true });
   }
 
@@ -639,7 +639,7 @@ export async function POST(req: NextRequest) {
     if (!wb.success) {
       return NextResponse.json({ error: wb.error || "Write-back failed." }, { status: 403 });
     }
-    await logAudit(auth.user.email, "GOOGLE_CONTACT_CREATED", { resourceName: wb.resourceName }, { actorName: auth.user.name, module: "contacts" });
+    await logAudit(auth.user.userId, "GOOGLE_CONTACT_CREATED", { resourceName: wb.resourceName }, { actorName: auth.user.name, module: "contacts", recordRef: String(wb.resourceName || ""), outcome: "SUCCESS" });
     return NextResponse.json({ success: true, resourceName: wb.resourceName });
   }
 

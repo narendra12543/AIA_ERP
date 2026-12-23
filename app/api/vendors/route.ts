@@ -199,11 +199,11 @@ export async function POST(req: NextRequest) {
       return dbUnavailableResponse("Failed to persist vendor.");
     }
 
-    await logAudit("VENDOR_CREATED", auth.user.email, `Registered vendor ${newVendor.vendor_code} (${newVendor.name})`, {
+    await logAudit(auth.user.userId, "VENDOR_CREATED", { vendorCode: newVendor.vendor_code, name: newVendor.name }, {
       actorName: auth.user.name,
       module: "vendors",
       recordRef: newVendor.vendor_code,
-      outcome: "success",
+      outcome: "SUCCESS",
     });
     return NextResponse.json({ success: true, vendor: newVendor });
   } catch (err: any) {
@@ -315,11 +315,11 @@ export async function PUT(req: NextRequest) {
       return nextVendor;
     });
 
-    await logAudit("VENDOR_UPDATED", auth.user.email, `Updated vendor ${merged.vendor_code} (${merged.name})`, {
+    await logAudit(auth.user.userId, "VENDOR_UPDATED", { vendorCode: merged.vendor_code, name: merged.name }, {
       actorName: auth.user.name,
       module: "vendors",
       recordRef: merged.vendor_code,
-      outcome: "success",
+      outcome: "SUCCESS",
     });
 
     return NextResponse.json({ success: true, vendor: merged });
@@ -357,11 +357,11 @@ export async function DELETE(req: NextRequest) {
     if (!res) {
       return dbUnavailableResponse("Failed to delete vendor from database.");
     }
-    await logAudit("VENDOR_DELETED", auth.user.email, `Deleted vendor ${id}`, {
+    await logAudit(auth.user.userId, "VENDOR_DELETED", { vendorId: id }, {
       actorName: auth.user.name,
       module: "vendors",
       recordRef: id,
-      outcome: "success",
+      outcome: "SUCCESS",
     });
     return NextResponse.json({ success: true });
   } catch (err: any) {

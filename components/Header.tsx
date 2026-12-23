@@ -39,6 +39,7 @@ interface HeaderProps {
   commSessionMode?: "full" | "communication" | "meeting" | null;
   commInactivitySecondsLeft?: number | null;
   onUnlockCoreSession?: () => void;
+  hideSessionTimer?: boolean;
 }
 
 /**
@@ -157,6 +158,7 @@ export default function Header({
   commSessionMode = "full",
   commInactivitySecondsLeft = null,
   onUnlockCoreSession,
+  hideSessionTimer = false,
 }: HeaderProps) {
   const isDark = theme === "dark";
   const sysRefresh = useSystemRefresh();
@@ -236,7 +238,7 @@ export default function Header({
                 <div className="text-[14px] leading-[17px] font-semibold tracking-[-0.015em] truncate">
                   AVEN360 ERP
                 </div>
-                <div className="text-[10.5px] leading-[13px] opacity-65 truncate">
+                <div className="text-[10.5px] leading-[13px] text-[#525252] dark:text-[#B5B5B5] truncate">
                   Enterprise Management System
                 </div>
               </div>
@@ -250,8 +252,8 @@ export default function Header({
                 aria-label={canGoBack ? "Back" : "Open menu"}
                 className={`inline-flex items-center justify-center w-9 h-9 rounded-full border shrink-0 cursor-pointer ${
                   isDark
-                    ? "bg-white/[0.06] border-white/15 text-white"
-                    : "bg-white/85 border-black/10 text-[#080808]"
+                    ? "bg-[#1B1B1F] border-[#34343C] text-white"
+                    : "bg-[#F5F5F7] border-[#D8D8DF] text-[#080808]"
                 }`}
               >
                 {canGoBack && onBack ? <ArrowLeft className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
@@ -261,7 +263,7 @@ export default function Header({
                   {title}
                 </div>
                 {subtitle && (
-                  <div className="text-[10.5px] leading-[13px] opacity-65 truncate max-w-[52vw]">
+                  <div className="text-[10.5px] leading-[13px] text-[#525252] dark:text-[#B5B5B5] truncate max-w-[52vw]">
                     {subtitle}
                   </div>
                 )}
@@ -374,16 +376,18 @@ export default function Header({
             </Tooltip>
           )}
 
-          {/* Desktop Session Countdown Pill (Isolated from Home() re-renders) */}
-          <div className="hidden md:flex">
-            <SessionCountdownPill
-              sessionExpiresAt={sessionExpiresAt}
-              commSessionMode={commSessionMode}
-              commInactivitySecondsLeft={commInactivitySecondsLeft}
-              isDark={isDark}
-              onUnlockCoreSession={onUnlockCoreSession}
-            />
-          </div>
+          {/* Desktop Session Countdown Pill (Hidden for Admin & Sales rolling inactivity policy) */}
+          {!hideSessionTimer && (
+            <div className="hidden md:flex">
+              <SessionCountdownPill
+                sessionExpiresAt={sessionExpiresAt}
+                commSessionMode={commSessionMode}
+                commInactivitySecondsLeft={commInactivitySecondsLeft}
+                isDark={isDark}
+                onUnlockCoreSession={onUnlockCoreSession}
+              />
+            </div>
+          )}
 
           {/* Mobile Profile / Overflow Menu (Secondary controls tucked neatly like reference screenshot "NK" badge) */}
           {currentUser && (
@@ -406,15 +410,17 @@ export default function Header({
                 <div className="px-2.5 py-1.5">
                   <p className="text-xs font-semibold truncate">{currentUser.name}</p>
                   <p className="text-[10.5px] opacity-70 truncate">{currentUser.email}</p>
-                  <div className="mt-1.5">
-                    <SessionCountdownPill
-                      sessionExpiresAt={sessionExpiresAt}
-                      commSessionMode={commSessionMode}
-                      commInactivitySecondsLeft={commInactivitySecondsLeft}
-                      isDark={isDark}
-                      onUnlockCoreSession={onUnlockCoreSession}
-                    />
-                  </div>
+                  {!hideSessionTimer && (
+                    <div className="mt-1.5">
+                      <SessionCountdownPill
+                        sessionExpiresAt={sessionExpiresAt}
+                        commSessionMode={commSessionMode}
+                        commInactivitySecondsLeft={commInactivitySecondsLeft}
+                        isDark={isDark}
+                        onUnlockCoreSession={onUnlockCoreSession}
+                      />
+                    </div>
+                  )}
                 </div>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={() => onToggleTheme(theme === "dark" ? "light" : "dark")}>

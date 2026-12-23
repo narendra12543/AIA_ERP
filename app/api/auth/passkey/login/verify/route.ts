@@ -5,6 +5,7 @@ import {
   createSecurityAlert,
   createSession,
   extractTrustedIp,
+  getSessionCookieExpiry,
   logAudit,
 } from "@/lib/auth";
 import { applyDeviceCookie, evaluateTrustedDevice } from "@/lib/device-trust";
@@ -329,6 +330,7 @@ export async function POST(req: NextRequest) {
       passkeyExpiryExempt: passkeyFirstActive,
       session: {
         expiresAt: session.expiresAt.toISOString(),
+        sessionPolicy: session.sessionPolicy || "fixed",
         token: session.token,
         mustChangePassword: effectiveMustChangePassword,
         onboardingRequired,
@@ -344,7 +346,7 @@ export async function POST(req: NextRequest) {
       secure: isProduction,
       sameSite: "strict",
       path: "/",
-      expires: session.expiresAt,
+      expires: getSessionCookieExpiry(session),
     });
     applyDeviceCookie(res, devCheck);
     return res;

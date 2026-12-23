@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { query, initDb } from "@/lib/db";
 import { authenticateRequest, logAudit } from "@/lib/auth";
+import { ensureEmployeeDefaultMailboxMapping } from "@/lib/mail-auth";
 import { encryptSecret } from "@/lib/crypto";
 import { generateNextEmployeeId } from "@/lib/employee-id";
 import { normalizeRole } from "@/lib/permissions";
@@ -129,8 +130,14 @@ export async function POST(req: NextRequest) {
       ]
     );
 
-    await logAudit(auth.user.userId, "EMPLOYEE_CREATED", { employeeId, userId, email: u.email }, { actorName: auth.user.name, module: "employees", recordRef: employeeId, outcome: "SUCCESS" });
-    return NextResponse.json({ success: true, employee_id: employeeId, id });
+    const mailboxMapping = await ensureEmployeeDefaultMailboxMapping({
+      userId,
+      email: String(body.email || u.email).trim().toLowerCase(),
+      grantedBy: auth.user.email,
+    }).catch(() => ({ mapped: false }));
+
+    await logAudit(auth.user.userId, "EMPLOYEE_CREATED", { employeeId, userId, email: u.email, mailboxMapped: mailboxMapping.mapped }, { actorName: auth.user.name, module: "employees", recordRef: employeeId, outcome: "SUCCESS" });
+    return NextResponse.json({ success: true, employee_id: employeeId, id, mailboxMapping });
   } catch (err: any) {
     console.error("Failed to create employee profile:", err);
     return NextResponse.json({ error: "Failed to create employee profile." }, { status: 500 });

@@ -127,10 +127,10 @@ export async function PUT(req: NextRequest) {
 
       await saveSmtpConfig(smtp, auth.user.email);
       await logAudit(
+        auth.user.userId,
         "SMTP_SETTINGS_UPDATED",
-        auth.user.email,
-        `Updated SMTP config (provider=${smtp.provider || "Zoho Mail"}, host=${host}, enabled=${Boolean(smtp.enabled)})`,
-        { actorName: auth.user.name, module: "settings", recordRef: "smtp_config", outcome: "success" }
+        { provider: smtp.provider || "Zoho Mail", host, enabled: Boolean(smtp.enabled) },
+        { actorName: auth.user.name, module: "settings", recordRef: "smtp_config", outcome: "SUCCESS" }
       );
       return NextResponse.json({ success: true });
     }
@@ -142,10 +142,10 @@ export async function PUT(req: NextRequest) {
       const ai = body.data || {};
       await saveAiConfig(ai, auth.user.email);
       await logAudit(
+        auth.user.userId,
         "AI_SETTINGS_UPDATED",
-        auth.user.email,
-        `Updated AI settings (enabled=${Boolean(ai.enabled)}, provider=${ai.provider || "auto"}, dailyLimit=${ai.dailyLimit || 50})`,
-        { actorName: auth.user.name, module: "settings", recordRef: "ai_config", outcome: "success" }
+        { enabled: Boolean(ai.enabled), provider: ai.provider || "auto", dailyLimit: ai.dailyLimit || 50 },
+        { actorName: auth.user.name, module: "settings", recordRef: "ai_config", outcome: "SUCCESS" }
       );
       return NextResponse.json({ success: true });
     }
@@ -176,11 +176,11 @@ export async function POST(req: NextRequest) {
 
     if (action === "reset_smtp") {
       await resetSmtpConfig(auth.user.email);
-      await logAudit("SMTP_SETTINGS_RESET", auth.user.email, "Reset SMTP settings to environment defaults", {
+      await logAudit(auth.user.userId, "SMTP_SETTINGS_RESET", { resetBy: auth.user.email }, {
         actorName: auth.user.name,
         module: "settings",
         recordRef: "smtp_config",
-        outcome: "success",
+        outcome: "SUCCESS",
       });
       return NextResponse.json({ success: true });
     }
@@ -234,20 +234,20 @@ export async function POST(req: NextRequest) {
 
         await recordSmtpTestResult("success", null, auth.user.email);
         await logAudit(
+          auth.user.userId,
           action === "send_test_email" ? "SMTP_TEST_EMAIL_SENT" : "SMTP_CONNECTION_VERIFIED",
-          auth.user.email,
-          `SMTP ${action} succeeded (${smtp.host}:${smtp.port})`,
-          { actorName: auth.user.name, module: "settings", recordRef: "smtp_config", outcome: "success" }
+          { action, host: smtp.host, port: smtp.port },
+          { actorName: auth.user.name, module: "settings", recordRef: "smtp_config", outcome: "SUCCESS" }
         );
         return NextResponse.json({ success: true, message: "SMTP connection verified successfully." });
       } catch (smtpErr: any) {
         const msg = String(smtpErr?.message || "SMTP verification failed").slice(0, 260);
         await recordSmtpTestResult("failed", msg, auth.user.email);
-        await logAudit("SMTP_TEST_FAILED", auth.user.email, `SMTP ${action} failed: ${msg}`, {
+        await logAudit(auth.user.userId, "SMTP_TEST_FAILED", { action, error: msg }, {
           actorName: auth.user.name,
           module: "settings",
           recordRef: "smtp_config",
-          outcome: "failed",
+          outcome: "FAILURE",
         });
         return NextResponse.json({ error: `SMTP Test Failed: ${msg}` }, { status: 502 });
       }

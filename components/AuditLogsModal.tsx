@@ -1,8 +1,16 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { ShieldAlert, Search, RefreshCw, ChevronLeft, ChevronRight, X } from "lucide-react";
+import { ShieldAlert, Search, RefreshCw, ChevronLeft, ChevronRight, X, Download, ShieldCheck, ChevronDown, ChevronUp } from "lucide-react";
 import { AuditLogEntry } from "../lib/types";
+
+interface ExtendedAuditLogEntry extends AuditLogEntry {
+  before_data?: Record<string, any> | null;
+  after_data?: Record<string, any> | null;
+  changed_fields?: string[] | null;
+  prev_hash?: string | null;
+  row_hash?: string | null;
+}
 
 interface AuditLogsModalProps {
   isOpen: boolean;
@@ -11,15 +19,61 @@ interface AuditLogsModalProps {
 }
 
 export default function AuditLogsModal({ isOpen, onClose, theme = "dark" }: AuditLogsModalProps) {
-  const [logs, setLogs] = useState<AuditLogEntry[]>([]);
+  const [logs, setLogs] = useState<ExtendedAuditLogEntry[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [search, setSearch] = useState("");
   const [actionFilter, setActionFilter] = useState("");
   const [loading, setLoading] = useState(false);
+  const [expandedId, setExpandedId] = useState<string | number | null>(null);
+  const [verifying, setVerifying] = useState(false);
+  const [verifyStatus, setVerifyStatus] = useState<{ verified: boolean; checkedHashedRows: number; breakCount: number } | null>(null);
 
   const isDark = theme === "dark";
+
+  function getTabToken() {
+    try {
+      const raw = sessionStorage.getItem("aven_tab_session");
+      if (raw) return JSON.parse(raw).token || "";
+    } catch {}
+    return "";
+  }
+
+  async function verifyChain() {
+    setVerifying(true);
+    try {
+      const token = getTabToken();
+      const res = await fetch("/api/audit-logs?mode=verify_integrity", {
+        credentials: "same-origin",
+        headers: token ? { "x-tab-session": token } : {},
+      });
+      if (res.ok) setVerifyStatus(await res.json());
+    } finally {
+      setVerifying(false);
+    }
+  }
+
+  async function exportLogs(format: "csv" | "json") {
+    const token = getTabToken();
+    const params = new URLSearchParams({ page: "1", limit: "250", format });
+    if (search.trim()) params.set("q", search.trim());
+    if (actionFilter) params.set("action", actionFilter);
+    const res = await fetch(`/api/audit-logs?${params.toString()}`, {
+      credentials: "same-origin",
+      headers: token ? { "x-tab-session": token } : {},
+    });
+    if (!res.ok) return;
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `aven360_audit_logs.${format}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 3000);
+  }
 
   async function fetchLogs(targetPage = page) {
     setLoading(true);
@@ -127,7 +181,52 @@ export default function AuditLogsModal({ isOpen, onClose, theme = "dark" }: Audi
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>Refresh</span>
           </button>
+          <button
+            type="button"
+            onClick={() => void verifyChain()}
+            disabled={verifying}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-medium cursor-pointer ${
+              isDark ? "bg-[#181818] border-[#363636] text-[#FFFFFF] hover:bg-[#222222]" : "bg-[#F5F5F5] border-[#DADADA] text-[#080808] hover:bg-[#EBEBEB]"
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>{verifying ? "Verifying..." : "Verify Chain"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void exportLogs("csv")}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-medium cursor-pointer ${
+              isDark ? "bg-[#181818] border-[#363636] text-[#FFFFFF] hover:bg-[#222222]" : "bg-[#F5F5F5] border-[#DADADA] text-[#080808] hover:bg-[#EBEBEB]"
+            }`}
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>CSV</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void exportLogs("json")}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-medium cursor-pointer ${
+              isDark ? "bg-[#181818] border-[#363636] text-[#FFFFFF] hover:bg-[#222222]" : "bg-[#F5F5F5] border-[#DADADA] text-[#080808] hover:bg-[#EBEBEB]"
+            }`}
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>JSON</span>
+          </button>
         </div>
+
+        {verifyStatus && (
+          <div className={`mb-3 px-3 py-2 rounded-lg border text-xs flex items-center justify-between ${
+            verifyStatus.verified
+              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-500"
+              : "border-rose-500/30 bg-rose-500/10 text-rose-500"
+          }`}>
+            <span>
+              {verifyStatus.verified
+                ? `SHA-256 Hash Chain Verified (${verifyStatus.checkedHashedRows} hashed events intact, 0 breaks)`
+                : `Integrity Warning: ${verifyStatus.breakCount} chain mismatch(es) across ${verifyStatus.checkedHashedRows} hashed events`}
+            </span>
+          </div>
+        )}
 
         {/* Table */}
         <div className={`flex-1 overflow-auto border rounded-lg ${isDark ? "border-[#363636]" : "border-[#DADADA]"}`}>
@@ -149,31 +248,66 @@ export default function AuditLogsModal({ isOpen, onClose, theme = "dark" }: Audi
                   </td>
                 </tr>
               ) : (
-                logs.map((log) => (
-                  <tr key={log.id} className={isDark ? "hover:bg-zinc-900/50" : "hover:bg-zinc-50"}>
-                    <td className="p-2.5 font-mono text-[11px] whitespace-nowrap text-zinc-400">
-                      {new Date(log.created_at).toLocaleString()}
-                    </td>
-                    <td className="p-2.5">
-                      <span className="font-semibold">{log.actor_name || log.user_id || "System"}</span>
-                    </td>
-                    <td className="p-2.5 font-mono text-[11px] text-[#52525B] dark:text-[#A1A1AA]">{log.action}</td>
-                    <td className="p-2.5 text-[11px]">
-                      {log.module || "-"} {log.record_ref ? `(${log.record_ref})` : ""}
-                    </td>
-                    <td className="p-2.5">
-                      <span
-                        className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${
-                          log.outcome === "FAILURE" || log.outcome === "BLOCKED"
-                            ? "bg-rose-500/10 text-rose-400"
-                            : "bg-emerald-500/10 text-emerald-400"
-                        }`}
+                logs.map((log) => {
+                  const isExp = expandedId === log.id;
+                  return (
+                    <React.Fragment key={log.id}>
+                      <tr
+                        onClick={() => setExpandedId(isExp ? null : log.id)}
+                        className={`cursor-pointer ${isDark ? "hover:bg-zinc-900/50" : "hover:bg-zinc-50"}`}
                       >
-                        {log.outcome || "SUCCESS"}
-                      </span>
-                    </td>
-                  </tr>
-                ))
+                        <td className="p-2.5 font-mono text-[11px] whitespace-nowrap text-zinc-400">
+                          {new Date(log.created_at).toLocaleString()}
+                        </td>
+                        <td className="p-2.5">
+                          <span className="font-semibold">{log.actor_name || log.user_id || "System"}</span>
+                        </td>
+                        <td className="p-2.5 font-mono text-[11px] text-[#52525B] dark:text-[#A1A1AA]">
+                          {log.action}
+                          {Array.isArray(log.changed_fields) && log.changed_fields.length > 0 && (
+                            <span className="ml-1.5 text-[10px] opacity-70">[{log.changed_fields.join(", ")}]</span>
+                          )}
+                        </td>
+                        <td className="p-2.5 text-[11px]">
+                          {log.module || "-"} {log.record_ref ? `(${log.record_ref})` : ""}
+                        </td>
+                        <td className="p-2.5 flex items-center justify-between gap-2">
+                          <span
+                            className={`text-[10px] px-1.5 py-0.5 rounded font-semibold ${
+                              log.outcome === "FAILURE" || log.outcome === "BLOCKED"
+                                ? "bg-rose-500/10 text-rose-400"
+                                : "bg-emerald-500/10 text-emerald-400"
+                            }`}
+                          >
+                            {log.outcome || "SUCCESS"}
+                          </span>
+                          {isExp ? <ChevronUp className="w-3.5 h-3.5 opacity-60" /> : <ChevronDown className="w-3.5 h-3.5 opacity-60" />}
+                        </td>
+                      </tr>
+                      {isExp && (
+                        <tr className={isDark ? "bg-zinc-900/80" : "bg-zinc-50"}>
+                          <td colSpan={5} className="p-3 text-[11px] space-y-2 font-mono">
+                            {log.row_hash && (
+                              <div className="opacity-75 break-all">
+                                Row Hash: {log.row_hash} {log.prev_hash ? `| Prev: ${log.prev_hash.slice(0, 16)}...` : ""}
+                              </div>
+                            )}
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                              {log.before_data && (
+                                <pre className="p-2 rounded border border-current/15 overflow-auto max-h-40">
+                                  Before: {JSON.stringify(log.before_data, null, 2)}
+                                </pre>
+                              )}
+                              <pre className="p-2 rounded border border-current/15 overflow-auto max-h-40">
+                                After / Details: {JSON.stringify(log.after_data || log.details || {}, null, 2)}
+                              </pre>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })
               )}
             </tbody>
           </table>

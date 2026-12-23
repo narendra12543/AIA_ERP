@@ -4,8 +4,9 @@ import { query, initDb } from "@/lib/db";
 import { authenticateRequest, checkOriginCsrf, logAudit } from "@/lib/auth";
 import { hasPermission, isCanonicalAdminSubject } from "@/lib/permissions";
 import { IdempotencyConflictError, checkIdempotency, saveIdempotencyResult, withTransaction } from "@/lib/db-integrity";
-import { getCurrentBusinessDate, getFYDateRange, getFYFromDate, normalizeFYCode } from "@/lib/financial-year";
-import { assertPeriodOpen, postBalancedVoucher, roundMoney } from "@/lib/accounting-engine";
+import { getCurrentBusinessDate, getFYDateRange, getFYFromDate, normalizeFYCode, toIsoDate } from "@/lib/financial-year";
+import { assertPeriodOpen, postBalancedVoucher, resolveAccountCoaId, roundMoney } from "@/lib/accounting-engine";
+import { assertUserPermittedForCompany, getPermittedCompanyIdsForUser } from "@/lib/erp-core";
 
 export const dynamic = "force-dynamic";
 
@@ -45,10 +46,7 @@ function canWriteBanking(user: any) {
 }
 
 function formatPgDate(d: unknown): string {
-  if (d instanceof Date && !Number.isNaN(d.getTime())) {
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  }
-  return String(d || "").slice(0, 10);
+  return toIsoDate(d as any);
 }
 
 export async function GET(req: NextRequest) {
@@ -108,16 +106,23 @@ export async function GET(req: NextRequest) {
     }
 
     const accJoinRange = range ? `AND ft.tx_date >= $1::date AND ft.tx_date <= $2::date` : "";
-    const accParams = range ? [range.startDate, range.endDate] : [];
+    const accParams: any[] = range ? [range.startDate, range.endDate] : [];
+    const permittedCompanies = await getPermittedCompanyIdsForUser(auth.user);
+    if (permittedCompanies) {
+      accParams.push(permittedCompanies);
+      txParams.push(permittedCompanies);
+      txWhere.push(`COALESCE(ft.company_id, 'primary') = ANY($${txParams.length}::text[])`);
+    }
+    const accCompWhere = permittedCompanies ? `AND COALESCE(fa.company_id, 'primary') = ANY($${accParams.length}::text[])` : "";
 
     const [accRes, txRes, stmtRes, linesRes] = await Promise.all([
       query(
         `SELECT fa.*,
-                COALESCE(SUM(CASE WHEN COALESCE(ft.posting_status,'Posted')='Posted' ${accJoinRange} AND ft.tx_type IN ('Customer Receipt','Income','Credit','Opening Balance','Transfer In','Interest Income','Loan / Capital','Vendor Refund') THEN ft.amount ELSE 0 END), 0)::numeric(15,2) AS credits,
-                COALESCE(SUM(CASE WHEN COALESCE(ft.posting_status,'Posted')='Posted' ${accJoinRange} AND ft.tx_type IN ('Expense','Reimbursement','Supplier Payment','Refund','Debit','Bank Charges','Transfer Out','Supplier Advance','Loan Repayment') THEN ft.amount ELSE 0 END), 0)::numeric(15,2) AS debits
+                COALESCE(SUM(CASE WHEN COALESCE(ft.posting_status,'Posted')='Posted' ${accJoinRange} AND (ft.tx_type IN ('Customer Receipt','Income','Credit','Opening Balance','Transfer In','Interest Income','Loan / Capital','Vendor Refund','Deposit Received','Bank Interest','Capital Introduced','Loan Received','Tax Refund','Supplier Refund','Advance Return','Asset Disposal','Other Income') OR (ft.tx_type = 'Reversal' AND ft.amount > 0)) THEN ABS(ft.amount) ELSE 0 END), 0)::numeric(15,2) AS credits,
+                COALESCE(SUM(CASE WHEN COALESCE(ft.posting_status,'Posted')='Posted' ${accJoinRange} AND (ft.tx_type IN ('Expense','Reimbursement','Supplier Payment','Refund','Debit','Bank Charges','Transfer Out','Supplier Advance','Loan Repayment','Employee Advance','Salary','Rent & Utilities','Tax Payment','Customer Refund','Asset Purchase') OR (ft.tx_type = 'Reversal' AND ft.amount < 0)) THEN ABS(ft.amount) ELSE 0 END), 0)::numeric(15,2) AS debits
          FROM finance_accounts fa
          LEFT JOIN finance_transactions ft ON ft.account_id = fa.id
-         WHERE fa.is_active = true
+         WHERE fa.is_active = true ${accCompWhere}
          GROUP BY fa.id
          ORDER BY fa.name ASC`,
         accParams
@@ -245,6 +250,8 @@ export async function POST(req: NextRequest) {
 
   const action = String(body.action || "").trim();
   const companyId = String(body.companyId || body.company_id || "primary").trim() || "primary";
+  const compErr = await assertUserPermittedForCompany(auth.user, companyId);
+  if (!compErr.ok) return NextResponse.json({ error: compErr.error }, { status: 403 });
   const idempotencyKey = String(req.headers.get("idempotency-key") || body.idempotency_key || "").trim() || null;
 
   try {

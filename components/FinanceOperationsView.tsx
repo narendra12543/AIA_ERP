@@ -221,8 +221,10 @@ export default function FinanceOperationsView({
   const [payAmount, setPayAmount] = useState("");
   const [payDate, setPayDate] = useState(getCurrentBusinessDate());
   const [payMode, setPayMode] = useState("NEFT");
-  const [payType, setPayType] = useState("Progress Payment");
+  const [payType, setPayType] = useState("Advance");
   const [payAccountId, setPayAccountId] = useState("");
+  const [payTds, setPayTds] = useState("0");
+  const [payRetention, setPayRetention] = useState("0");
   const [payRef, setPayRef] = useState("");
   const [payNotes, setPayNotes] = useState("");
   const hadDirtyFinanceRef = useRef(false);
@@ -374,6 +376,17 @@ export default function FinanceOperationsView({
   const [reimbAmount, setReimbAmount] = useState("");
   const [reimbRef, setReimbRef] = useState("");
   const [reimbDate, setReimbDate] = useState(getCurrentBusinessDate());
+  const [selectedBatchIds, setSelectedBatchIds] = useState<Record<string, boolean>>({});
+  const [advances, setAdvances] = useState<any[]>([]);
+  const [advUserId, setAdvUserId] = useState("");
+  const [advAmount, setAdvAmount] = useState("");
+  const [advPurpose, setAdvPurpose] = useState("");
+  const [advMode, setAdvMode] = useState("Bank Transfer");
+  const [advAccountId, setAdvAccountId] = useState("");
+  const [cashVerifications, setCashVerifications] = useState<any[]>([]);
+  const [cvAccountId, setCvAccountId] = useState("");
+  const [cvPhysicalCount, setCvPhysicalCount] = useState("");
+  const [cvNotes, setCvNotes] = useState("");
 
   const [directExpTitle, setDirectExpTitle] = useState("");
   const [directExpPaidTo, setDirectExpPaidTo] = useState("");
@@ -510,18 +523,28 @@ export default function FinanceOperationsView({
         }
       }
 
-      const empRes = await fetch(`/api/employees`, { cache: "no-store" });
+      const [empRes, cliRes, advRes, cvRes] = await Promise.all([
+        fetch(`/api/employees`, { cache: "no-store" }),
+        fetch(`/api/clients`, { cache: "no-store" }),
+        fetch(`/api/expenses/advances?fy=${fyQ}`, { cache: "no-store" }),
+        fetch(`/api/finance/cash-verification`, { cache: "no-store" }),
+      ]);
       if (seq !== reqSeqRef.current) return;
       if (empRes.ok) {
         const empd = await empRes.json();
         setEmployees(empd.items || empd.employees || []);
       }
-
-      const cliRes = await fetch(`/api/clients`, { cache: "no-store" });
-      if (seq !== reqSeqRef.current) return;
       if (cliRes.ok) {
         const clid = await cliRes.json();
         setClients(Array.isArray(clid) ? clid : clid.items || []);
+      }
+      if (advRes.ok) {
+        const advd = await advRes.json();
+        setAdvances(advd.items || []);
+      }
+      if (cvRes.ok) {
+        const cvd = await cvRes.json();
+        setCashVerifications(cvd.items || []);
       }
     } catch {
       if (seq === reqSeqRef.current) {
@@ -931,6 +954,8 @@ export default function FinanceOperationsView({
           payment_mode: payMode,
           payment_type: payType,
           account_id: payAccountId || "acc_bank_main",
+          tds_deducted: Number(payTds || 0),
+          retention_amount: Number(payRetention || 0),
           transaction_ref: payRef.trim() || null,
           notes: payNotes.trim() || null,
         }),
@@ -944,6 +969,8 @@ export default function FinanceOperationsView({
       payIdemKeyRef.current = null;
       setNotice({ type: "ok", text: "Customer payment recorded and ledger updated." });
       setPayAmount("");
+      setPayTds("0");
+      setPayRetention("0");
       setPayRef("");
       setPayNotes("");
       await loadFinanceData();
@@ -960,12 +987,15 @@ export default function FinanceOperationsView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "reverse", payment_id: paymentId, reason: "Authorized payment reversal" }),
       });
+      const json = await res.json().catch(() => ({}));
       if (res.ok) {
         setNotice({ type: "ok", text: "Payment reversed with audit entry." });
         await loadFinanceData();
+      } else {
+        setNotice({ type: "err", text: json.error || "Failed to reverse payment." });
       }
     } catch {
-      // ignore
+      setNotice({ type: "err", text: "Network error reversing payment." });
     }
   };
 
@@ -1119,65 +1149,86 @@ export default function FinanceOperationsView({
   const handleCreateAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newAccName.trim()) return;
-    const res = await fetch("/api/finance/accounts", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: "create_account",
-        name: newAccName.trim(),
-        account_type: newAccType,
-        opening_balance: Number(newAccOpening || 0),
-      }),
-    });
-    if (res.ok) {
-      setNotice({ type: "ok", text: "Account created." });
-      setNewAccName("");
-      setNewAccOpening("0");
-      await loadFinanceData();
+    try {
+      const res = await fetch("/api/finance/accounts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "create_account",
+          name: newAccName.trim(),
+          account_type: newAccType,
+          opening_balance: Number(newAccOpening || 0),
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setNotice({ type: "ok", text: "Account created." });
+        setNewAccName("");
+        setNewAccOpening("0");
+        await loadFinanceData();
+      } else {
+        setNotice({ type: "err", text: json.error || "Failed to create account." });
+      }
+    } catch {
+      setNotice({ type: "err", text: "Network error creating account." });
     }
   };
 
   const handleRecordTx = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!txAmount || !txAccountId) return;
-    const res = await fetch("/api/finance/accounts", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        tx_type: txType,
-        account_id: txAccountId,
-        amount: Number(txAmount),
-        tx_date: txDate,
-        description: txDesc.trim() || txType,
-        category: txType,
-      }),
-    });
-    if (res.ok) {
-      setNotice({ type: "ok", text: "Ledger transaction recorded." });
-      setTxAmount("");
-      setTxDesc("");
-      await loadFinanceData();
+    try {
+      const res = await fetch("/api/finance/accounts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tx_type: txType,
+          account_id: txAccountId,
+          amount: Number(txAmount),
+          tx_date: txDate,
+          description: txDesc.trim() || txType,
+          category: txType,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setNotice({ type: "ok", text: "Ledger transaction recorded." });
+        setTxAmount("");
+        setTxDesc("");
+        await loadFinanceData();
+      } else {
+        setNotice({ type: "err", text: json.error || "Failed to record ledger transaction." });
+      }
+    } catch {
+      setNotice({ type: "err", text: "Network error recording ledger transaction." });
     }
   };
 
   const handleUpdateEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingEmployee) return;
-    const res = await fetch("/api/employees", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        id: editingEmployee.id,
-        designation: empDesignation,
-        department: empDepartment,
-        mobile: empMobile,
-        employment_status: empStatus,
-      }),
-    });
-    if (res.ok) {
-      setNotice({ type: "ok", text: `Updated ${editingEmployee.full_name}.` });
-      setEditingEmployee(null);
-      await loadFinanceData();
+    try {
+      const res = await fetch("/api/employees", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: editingEmployee.id,
+          designation: empDesignation,
+          department: empDepartment,
+          mobile: empMobile,
+          employment_status: empStatus,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setNotice({ type: "ok", text: `Updated ${editingEmployee.full_name}.` });
+        setEditingEmployee(null);
+        await loadFinanceData();
+      } else {
+        setNotice({ type: "err", text: json.error || "Failed to update employee." });
+      }
+    } catch {
+      setNotice({ type: "err", text: "Network error updating employee." });
     }
   };
 
@@ -1735,7 +1786,14 @@ export default function FinanceOperationsView({
                 <label className={`block text-[12px] font-medium mb-1 ${textMuted}`}>UTR / Cheque Ref</label>
                 <input type="text" value={payRef} onChange={(e) => setPayRef(e.target.value)} placeholder="UTR / Ref" className={`w-full h-9 px-2.5 rounded-md border text-[13px] ${inputCls}`} />
               </div>
-              <div className="lg:col-span-2 flex gap-2">
+              <div>
+                <label className={`block text-[12px] font-medium mb-1 ${textMuted}`}>TDS Deducted (₹) / Retention (₹)</label>
+                <div className="flex gap-1.5">
+                  <input type="number" step="0.01" min="0" value={payTds} onChange={(e) => setPayTds(e.target.value)} placeholder="TDS ₹" className={`w-1/2 h-9 px-2 rounded-md border text-[12px] tabular-nums ${inputCls}`} />
+                  <input type="number" step="0.01" min="0" value={payRetention} onChange={(e) => setPayRetention(e.target.value)} placeholder="Ret. ₹" className={`w-1/2 h-9 px-2 rounded-md border text-[12px] tabular-nums ${inputCls}`} />
+                </div>
+              </div>
+              <div className="flex gap-2">
                 <input type="text" value={payNotes} onChange={(e) => setPayNotes(e.target.value)} placeholder="Payment narration / notes (optional)" className={`w-full h-9 px-2.5 rounded-md border text-[13px] ${inputCls}`} />
                 <button type="submit" className="h-9 px-3.5 rounded-md border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[13px] font-medium whitespace-nowrap cursor-pointer">
                   Save
@@ -2061,13 +2119,50 @@ export default function FinanceOperationsView({
         </div>
       )}
 
-      {/* 5. REIMBURSEMENTS */}
+      {/* 5. REIMBURSEMENTS & ADVANCES */}
       {activeTab === "reimbursements" && (
         <div className="space-y-4">
           <div className={`p-4 rounded-lg border ${cardBg} space-y-3`}>
-            <h3 className={`text-[15px] font-semibold ${textHeader}`}>
-              Pending Employee Reimbursements ({pendingReimburseClaims.length})
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className={`text-[15px] font-semibold ${textHeader}`}>
+                Pending Employee Reimbursements ({pendingReimburseClaims.length})
+              </h3>
+              {canReimburse && Object.values(selectedBatchIds).some(Boolean) && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const selectedClaims = pendingReimburseClaims.filter((c) => selectedBatchIds[c.id]);
+                    if (selectedClaims.length === 0) return;
+                    const allocations = selectedClaims.map((c) => ({
+                      claim_id: c.id,
+                      amount: Math.max(0, Number(c.approved_amount ?? c.amount) - Number(c.reimbursed_amount || 0)),
+                    }));
+                    const res = await fetch("/api/expenses/reimbursements", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        allocations,
+                        account_id: reimbAccountId || accounts[0]?.id || "acc_bank_main",
+                        payment_mode: reimbMode || "Bank Transfer",
+                        payment_date: reimbDate || getCurrentBusinessDate(),
+                        reference_no: reimbRef.trim() || `BATCH-${Date.now()}`,
+                      }),
+                    });
+                    const j = await res.json().catch(() => ({}));
+                    if (res.ok) {
+                      setNotice({ type: "ok", text: `Batch Voucher ${j.voucher_no || ""} disbursed (${selectedClaims.length} claims).` });
+                      setSelectedBatchIds({});
+                      await loadFinanceData();
+                    } else {
+                      setNotice({ type: "err", text: j.error || "Batch reimbursement failed." });
+                    }
+                  }}
+                  className="h-8 px-3 rounded-md bg-[#080808] dark:bg-white text-white dark:text-[#080808] text-[12px] font-medium cursor-pointer"
+                >
+                  Pay Selected Batch ({Object.values(selectedBatchIds).filter(Boolean).length})
+                </button>
+              )}
+            </div>
             {pendingReimburseClaims.length === 0 ? (
               <p className={`text-[13px] ${textMuted}`}>No approved self-paid claims pending reimbursement.</p>
             ) : (
@@ -2076,11 +2171,20 @@ export default function FinanceOperationsView({
                   const remaining = Math.max(0, Number(c.approved_amount ?? c.amount) - Number(c.reimbursed_amount || 0));
                   return (
                     <div key={c.id} className={`p-3 rounded-md border ${subCardBg} flex items-center justify-between gap-3`}>
-                      <div>
-                        <p className={`text-[13px] font-medium ${textHeader}`}>
-                          {c.claim_no} &bull; {c.emp_name || "Employee"} &mdash; {c.description}
-                        </p>
-                        <p className={`text-[12px] ${textMuted}`}>{String(c.expense_date || "").slice(0, 10)} &bull; {c.category_name}</p>
+                      <div className="flex items-center gap-2.5">
+                        {canReimburse && (
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedBatchIds[c.id])}
+                            onChange={(e) => setSelectedBatchIds((prev) => ({ ...prev, [c.id]: e.target.checked }))}
+                          />
+                        )}
+                        <div>
+                          <p className={`text-[13px] font-medium ${textHeader}`}>
+                            {c.claim_no} &bull; {c.emp_name || "Employee"} &mdash; {c.description}
+                          </p>
+                          <p className={`text-[12px] ${textMuted}`}>{String(c.expense_date || "").slice(0, 10)} &bull; {c.category_name}</p>
+                        </div>
                       </div>
                       <div className="flex items-center gap-3">
                         <span className="tabular-nums font-semibold">{inr.format(remaining)}</span>
@@ -2104,31 +2208,155 @@ export default function FinanceOperationsView({
           </div>
 
           <div className={`p-4 rounded-lg border ${cardBg} overflow-x-auto`}>
-            <h3 className={`text-[15px] font-semibold mb-3 ${textHeader}`}>Reimbursement History</h3>
+            <h3 className={`text-[15px] font-semibold mb-3 ${textHeader}`}>Reimbursement History &amp; Vouchers</h3>
             <table className="w-full text-[13px] text-left">
               <thead className={`border-b ${borderCol} ${textMuted} text-[12px] font-medium`}>
                 <tr>
+                  <th className="py-2 pr-3">Voucher No</th>
                   <th className="py-2 pr-3">Date</th>
                   <th className="py-2 pr-3">Claim</th>
                   <th className="py-2 pr-3">Employee</th>
-                  <th className="py-2 pr-3">Mode</th>
-                  <th className="py-2 pr-3">Reference</th>
+                  <th className="py-2 pr-3">Mode / Ref</th>
                   <th className="py-2 text-right">Amount</th>
+                  <th className="py-2 pl-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className={`divide-y ${borderCol}`}>
                 {reimbursements.map((r) => (
                   <tr key={r.id}>
+                    <td className="py-2 pr-3 font-mono text-[12px]">{r.voucher_no || `RV-${r.id}`}</td>
                     <td className="py-2 pr-3 tabular-nums">{String(r.payment_date || "").slice(0, 10)}</td>
-                    <td className="py-2 pr-3 font-mono text-[12px]">{r.claim_no || r.claim_id}</td>
-                    <td className="py-2 pr-3">{r.emp_name || "-"}</td>
-                    <td className="py-2 pr-3">{r.payment_mode}</td>
-                    <td className="py-2 pr-3 font-mono text-[12px]">{r.reference_no || "-"}</td>
-                    <td className="py-2 text-right tabular-nums font-medium text-emerald-500">{inr.format(r.amount)}</td>
+                    <td className="py-2 pr-3 font-mono text-[12px]">{r.claim_no || r.expense_claim_id || r.claim_id}</td>
+                    <td className="py-2 pr-3">{r.emp_name || r.payee_name || "-"}</td>
+                    <td className="py-2 pr-3">{r.payment_mode} {r.reference_no ? `(${r.reference_no})` : ""}</td>
+                    <td className={`py-2 text-right tabular-nums font-medium ${r.reversal_status === "Reversed" ? "line-through text-rose-500" : "text-emerald-500"}`}>
+                      {inr.format(r.amount)}
+                    </td>
+                    <td className="py-2 pl-3 text-right whitespace-nowrap space-x-1.5">
+                      {r.voucher_no && (
+                        <a
+                          href={`/api/expenses/reimbursements?action=voucher_pdf&voucherNo=${encodeURIComponent(r.voucher_no)}`}
+                          className="text-[11px] px-2 py-0.5 rounded border border-current/20"
+                        >
+                          RV PDF
+                        </a>
+                      )}
+                      {r.reversal_status === "Reversed" ? (
+                        <span className="text-[11px] text-rose-500">Reversed</span>
+                      ) : canReimburse ? (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await fetch("/api/expenses/reimbursements", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ action: "reverse", reimbursement_id: r.id, reason: "Authorized reimbursement reversal" }),
+                            });
+                            const j = await res.json().catch(() => ({}));
+                            if (res.ok) {
+                              setNotice({ type: "ok", text: "Reimbursement reversed." });
+                              await loadFinanceData();
+                            } else {
+                              setNotice({ type: "err", text: j.error || "Failed to reverse reimbursement." });
+                            }
+                          }}
+                          className="text-[11px] text-rose-500 hover:underline cursor-pointer"
+                        >
+                          Reverse
+                        </button>
+                      ) : null}
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
+          </div>
+
+          <div className={`p-4 rounded-lg border ${cardBg} space-y-3`}>
+            <h3 className={`text-[15px] font-semibold ${textHeader}`}>Employee Imprest &amp; Advances</h3>
+            {canReimburse && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const emp = employees.find((x) => String(x.user_id || x.id) === advUserId);
+                  const res = await fetch("/api/expenses/advances", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      action: "issue",
+                      user_id: advUserId || undefined,
+                      employee_name: emp?.full_name || "Employee",
+                      amount: Number(advAmount),
+                      purpose: advPurpose || "Site / Travel Advance",
+                      payment_mode: advMode,
+                      account_id: advAccountId || accounts[0]?.id || "acc_bank_main",
+                    }),
+                  });
+                  const j = await res.json().catch(() => ({}));
+                  if (res.ok) {
+                    setNotice({ type: "ok", text: `Advance ${j.advance_no || ""} issued.` });
+                    setAdvAmount("");
+                    setAdvPurpose("");
+                    await loadFinanceData();
+                  } else {
+                    setNotice({ type: "err", text: j.error || "Failed to issue employee advance." });
+                  }
+                }}
+                className="grid grid-cols-1 sm:grid-cols-5 gap-2"
+              >
+                <select required value={advUserId} onChange={(e) => setAdvUserId(e.target.value)} className={`h-9 px-2 rounded-md border text-[12px] ${inputCls}`}>
+                  <option value="">Select Employee...</option>
+                  {employees.map((em) => (
+                    <option key={em.id} value={em.user_id || em.id}>{em.full_name} ({em.employee_id})</option>
+                  ))}
+                </select>
+                <input required type="number" step="0.01" min="1" placeholder="Amount ₹" value={advAmount} onChange={(e) => setAdvAmount(e.target.value)} className={`h-9 px-2 rounded-md border text-[12px] ${inputCls}`} />
+                <input placeholder="Purpose" value={advPurpose} onChange={(e) => setAdvPurpose(e.target.value)} className={`h-9 px-2 rounded-md border text-[12px] ${inputCls}`} />
+                <select value={advAccountId || accounts[0]?.id || ""} onChange={(e) => setAdvAccountId(e.target.value)} className={`h-9 px-2 rounded-md border text-[12px] ${inputCls}`}>
+                  {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                </select>
+                <button type="submit" className="h-9 px-3 rounded-md bg-[#080808] dark:bg-white text-white dark:text-[#080808] text-[12px] font-medium cursor-pointer">
+                  Issue Advance
+                </button>
+              </form>
+            )}
+            <div className="space-y-1.5 text-[12px]">
+              {advances.map((a) => {
+                const rem = a.status === "Reversed" ? 0 : Math.max(0, Number(a.amount || 0) - Number(a.adjusted_amount || 0) - Number(a.returned_amount || 0));
+                return (
+                  <div key={a.id} className={`p-2.5 rounded border ${subCardBg} flex flex-wrap items-center justify-between gap-2`}>
+                    <span>
+                      <strong>{a.advance_no}</strong> · {a.employee_name} · {a.purpose || "Advance"} [{a.status}]
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="tabular-nums">Issued: {inr.format(a.amount)} · Balance: <strong>{inr.format(rem)}</strong></span>
+                      {canReimburse && rem > 0.01 && a.status !== "Reversed" && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const r = await fetch("/api/expenses/advances", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({
+                                action: "return_advance",
+                                advance_id: a.id,
+                                amount: rem,
+                                account_id: accounts[0]?.id || "acc_bank_main",
+                              }),
+                            });
+                            if (r.ok) { setNotice({ type: "ok", text: `Advance ${a.advance_no} returned.` }); await loadFinanceData(); }
+                            else { const er = await r.json().catch(() => ({})); setNotice({ type: "err", text: er.error || "Return failed." }); }
+                          }}
+                          className="px-2 py-0.5 rounded border border-current/20 text-[11px] cursor-pointer"
+                        >
+                          Mark Returned
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}
@@ -2145,7 +2373,10 @@ export default function FinanceOperationsView({
                 <p className={`text-[12px] ${textMuted}`}>{a.account_type}</p>
                 <p className={`text-[14px] font-semibold mt-0.5 ${textHeader}`}>{a.name}</p>
                 <p className={`text-[18px] font-semibold tabular-nums mt-2 ${textHeader}`}>
-                  Opening: {inr.format(a.opening_balance || 0)}
+                  Closing: {inr.format(a.closing_balance ?? a.opening_balance ?? 0)}
+                </p>
+                <p className={`text-[11px] tabular-nums mt-1 ${textMuted}`}>
+                  Opening: {inr.format(a.period_opening_balance ?? a.opening_balance ?? 0)} · In: {inr.format(a.money_in ?? a.credits ?? 0)} · Out: {inr.format(a.money_out ?? a.debits ?? 0)}
                 </p>
               </div>
             ))}
@@ -2171,14 +2402,20 @@ export default function FinanceOperationsView({
             <form onSubmit={handleRecordTx} className={`p-4 rounded-lg border ${cardBg} space-y-3`}>
               <h3 className={`text-[14px] font-semibold flex items-center gap-1.5 ${textHeader}`}>
                 <ArrowRightLeft className="w-4 h-4" />
-                <span>Record Income / Ledger Entry</span>
+                <span>Record Income / Outflow Entry</span>
               </h3>
               <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
                 <select value={txType} onChange={(e) => setTxType(e.target.value)} className={`h-9 px-2 rounded-md border text-[12px] ${inputCls}`}>
                   <option value="Income">Other Income</option>
+                  <option value="Interest Income">Interest Income</option>
+                  <option value="Loan / Capital">Loan / Capital Inflow</option>
+                  <option value="Vendor Refund">Vendor Refund</option>
                   <option value="Expense">Direct Expense</option>
+                  <option value="Bank Charges">Bank Charges</option>
+                  <option value="Supplier Advance">Supplier Advance</option>
                   <option value="Supplier Payment">Supplier Payment</option>
-                  <option value="Refund">Refund</option>
+                  <option value="Refund">Customer Refund</option>
+                  <option value="Loan Repayment">Loan Repayment</option>
                 </select>
                 <select value={txAccountId} onChange={(e) => setTxAccountId(e.target.value)} className={`h-9 px-2 rounded-md border text-[12px] ${inputCls}`}>
                   {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
@@ -2191,6 +2428,72 @@ export default function FinanceOperationsView({
                 Post Entry
               </button>
             </form>
+          </div>
+
+          <div className={`p-4 rounded-lg border ${cardBg} space-y-3`}>
+            <h3 className={`text-[14px] font-semibold ${textHeader}`}>Physical Cash Verification (No Auto-Balancing)</h3>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const targetAcc = cvAccountId || accounts.find((a) => a.account_type === "Cash")?.id || accounts[0]?.id;
+                if (!targetAcc || cvPhysicalCount === "") return;
+                const res = await fetch("/api/finance/cash-verification", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    action: "record_count",
+                    account_id: targetAcc,
+                    counted_cash: Number(cvPhysicalCount),
+                    remarks: cvNotes || "Physical cash drawer count",
+                  }),
+                });
+                const j = await res.json().catch(() => ({}));
+                if (res.ok) {
+                  setNotice({ type: "ok", text: `Cash verification recorded (Difference: ${inr.format(j.difference || 0)}).` });
+                  setCvPhysicalCount("");
+                  setCvNotes("");
+                  await loadFinanceData();
+                } else {
+                  setNotice({ type: "err", text: j.error || "Failed to record physical cash count." });
+                }
+              }}
+              className="grid grid-cols-1 sm:grid-cols-4 gap-2"
+            >
+              <select value={cvAccountId || accounts.find((a) => a.account_type === "Cash")?.id || accounts[0]?.id || ""} onChange={(e) => setCvAccountId(e.target.value)} className={`h-9 px-2 rounded-md border text-[12px] ${inputCls}`}>
+                {accounts.map((a) => <option key={a.id} value={a.id}>{a.name} ({a.account_type})</option>)}
+              </select>
+              <input type="number" step="0.01" required value={cvPhysicalCount} onChange={(e) => setCvPhysicalCount(e.target.value)} placeholder="Counted Cash (₹)" className={`h-9 px-2.5 rounded-md border text-[12px] ${inputCls}`} />
+              <input type="text" value={cvNotes} onChange={(e) => setCvNotes(e.target.value)} placeholder="Denomination / Remarks" className={`h-9 px-2.5 rounded-md border text-[12px] ${inputCls}`} />
+              <button type="submit" className="h-9 px-3 rounded-md border border-current/20 text-[12px] font-medium cursor-pointer">
+                Record Cash Count
+              </button>
+            </form>
+            {cashVerifications.length > 0 && (
+              <div className="space-y-1 text-[12px]">
+                {cashVerifications.slice(0, 5).map((cv) => (
+                  <div key={cv.id} className={`p-2 rounded border ${subCardBg} flex flex-wrap items-center justify-between gap-2`}>
+                    <span>{String(cv.verification_date).slice(0, 10)} · {cv.account_name || cv.account_id} · System {inr.format(cv.erp_book_balance ?? cv.system_balance ?? 0)} vs Count {inr.format(cv.counted_cash ?? cv.physical_count ?? 0)} · Diff: <strong>{inr.format(cv.difference ?? cv.variance ?? 0)}</strong> [{cv.status}]</span>
+                    {Math.abs(Number(cv.difference ?? cv.variance ?? 0)) > 0.01 && cv.status !== "Adjusted" && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const r = await fetch("/api/finance/cash-verification", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ action: "post_adjustment", verification_id: cv.id, reason: "Explicit owner-approved cash adjustment" }),
+                          });
+                          if (r.ok) { setNotice({ type: "ok", text: "Cash variance adjustment posted to GL." }); await loadFinanceData(); }
+                          else { const er = await r.json().catch(() => ({})); setNotice({ type: "err", text: er.error || "Failed to post adjustment." }); }
+                        }}
+                        className="px-2 py-0.5 rounded border border-current/20 text-[11px] cursor-pointer"
+                      >
+                        Post Explicit Adjustment
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <BankingReconciliationPanel isDark={isDark} onBalanceUpdated={() => void loadFinanceData()} />

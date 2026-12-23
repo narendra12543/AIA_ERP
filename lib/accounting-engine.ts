@@ -60,28 +60,70 @@ export function allocateProportionallyPaise(totalAmount: number, weights: number
 }
 
 /**
- * Verifies the financial year is not locked before posting or altering accounting entries.
+ * Verifies neither the financial year nor the target calendar month is locked
+ * before posting, reversing, or altering accounting entries.
  */
 export async function assertPeriodOpen(
   runner: QueryRunner | null,
   fyInput?: string | null,
   dateStr?: string | null
 ): Promise<void> {
-  const rawFy = fyInput || (dateStr ? getFYFromDate(dateStr) : "");
+  const dateIso = toIsoDate(dateStr);
+  const rawFy = fyInput || (dateIso ? getFYFromDate(dateIso) : "");
   const fyNorm = normalizeFYCode(rawFy);
-  if (!fyNorm || fyNorm === "ALL") return;
 
   const exec = runner
     ? (sql: string, p: any[]) => runner.query(sql, p)
     : (sql: string, p: any[]) => query(sql, p);
+
+  if (fyNorm && fyNorm !== "ALL") {
+    const res = await exec(
+      `SELECT is_locked, notes FROM finance_period_locks WHERE fy_code = $1 LIMIT 1`,
+      [fyNorm]
+    ).catch(() => null);
+    const row = res?.rows?.[0];
+    if (row?.is_locked) {
+      throw new Error(`PERIOD_LOCKED: Financial Year ${fyNorm} is locked for posting/changes.${row.notes ? ` (${row.notes})` : ""}`);
+    }
+  }
+
+  if (dateIso) {
+    const monthCode = dateIso.slice(0, 7);
+    const mRes = await exec(
+      `SELECT period_key, is_locked, notes FROM finance_monthly_closes WHERE month_code = $1 AND is_locked = true LIMIT 1`,
+      [monthCode]
+    ).catch(() => null);
+    const mRow = mRes?.rows?.[0];
+    if (mRow?.is_locked) {
+      throw new Error(`PERIOD_LOCKED: Accounting month ${monthCode} (${mRow.period_key}) is closed and locked.${mRow.notes ? ` (${mRow.notes})` : ""}`);
+    }
+  }
+}
+
+/**
+ * Resolves the Chart of Accounts ID linked to a Cash/Bank payment account,
+ * defaulting safely to Cash in Hand (`coa_1000`) or Bank Accounts (`coa_1010`).
+ */
+export async function resolveAccountCoaId(
+  runner: QueryRunner | null,
+  accountId?: string | null
+): Promise<string> {
+  const aid = String(accountId || "acc_bank_main").trim() || "acc_bank_main";
+  const exec = runner
+    ? (sql: string, p: any[]) => runner.query(sql, p)
+    : (sql: string, p: any[]) => query(sql, p);
   const res = await exec(
-    `SELECT is_locked, notes FROM finance_period_locks WHERE fy_code = $1 LIMIT 1`,
-    [fyNorm]
+    `SELECT account_type, coa_account_id FROM finance_accounts WHERE id = $1 LIMIT 1`,
+    [aid]
   ).catch(() => null);
   const row = res?.rows?.[0];
-  if (row?.is_locked) {
-    throw new Error(`PERIOD_LOCKED: Financial Year ${fyNorm} is locked for posting/changes.${row.notes ? ` (${row.notes})` : ""}`);
+  if (row?.coa_account_id && String(row.coa_account_id).trim()) {
+    return String(row.coa_account_id).trim();
   }
+  if (String(row?.account_type || "").toLowerCase() === "cash" || aid.toLowerCase().includes("cash")) {
+    return "coa_1000";
+  }
+  return "coa_1010";
 }
 
 export function normalizePartyDocRef(raw: string): string {

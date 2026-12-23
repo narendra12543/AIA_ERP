@@ -11,6 +11,8 @@ import {
   recordEntityTimeline,
 } from "@/lib/erp-core";
 import { DEFAULT_WORKSPACE_ID } from "@/lib/workspace";
+import { assertPeriodOpen, buildSupplierBillVoucherLines, postBalancedVoucher, roundMoney } from "@/lib/accounting-engine";
+import { getCurrentBusinessDate, getFYFromDate } from "@/lib/financial-year";
 
 export const dynamic = "force-dynamic";
 
@@ -159,7 +161,7 @@ export async function POST(req: NextRequest) {
         actorName: auth.user.name,
       });
     }
-    await logAudit(auth.user.email, "PR_CREATED", { id, prNumber }, { actorName: auth.user.name, module: "procurement" });
+    await logAudit(auth.user.userId, "PR_CREATED", { id, prNumber }, { actorName: auth.user.name, module: "procurement", recordRef: prNumber, outcome: "SUCCESS" });
     return NextResponse.json({ success: true, pr: res?.rows[0] });
   }
 
@@ -214,7 +216,7 @@ export async function POST(req: NextRequest) {
         body.prId,
       ]);
     }
-    await logAudit(auth.user.email, "RFQ_CREATED", { id, rfqNumber }, { actorName: auth.user.name, module: "procurement" });
+    await logAudit(auth.user.userId, "RFQ_CREATED", { id, rfqNumber }, { actorName: auth.user.name, module: "procurement", recordRef: rfqNumber, outcome: "SUCCESS" });
     return NextResponse.json({ success: true, rfq: res?.rows[0] });
   }
 
@@ -266,7 +268,7 @@ export async function POST(req: NextRequest) {
        RETURNING *`,
       [quoteId, reason, rfqId]
     );
-    await logAudit(auth.user.email, "RFQ_QUOTE_SELECTED", { rfqId, quoteId, reason }, { actorName: auth.user.name, module: "procurement" });
+    await logAudit(auth.user.userId, "RFQ_QUOTE_SELECTED", { rfqId, quoteId, reason }, { actorName: auth.user.name, module: "procurement", recordRef: rfqId, outcome: "SUCCESS" });
     return NextResponse.json({ success: true, rfq: rfqRes?.rows[0] });
   }
 
@@ -390,7 +392,7 @@ export async function POST(req: NextRequest) {
         await client.query(`UPDATE purchase_orders SET grn_status = $1 WHERE id = $2`, [status, poId]).catch(() => {});
       }
       await client.query("COMMIT");
-      await logAudit(auth.user.email, "GRN_CREATED", { grnId, grnNumber, poId, stockPosted }, { actorName: auth.user.name, module: "procurement" });
+      await logAudit(auth.user.userId, "GRN_CREATED", { grnId, grnNumber, poId, stockPosted }, { actorName: auth.user.name, module: "procurement", recordRef: grnNumber, outcome: "SUCCESS" });
       return NextResponse.json({ success: true, grn: grnRes.rows[0] });
     } catch (err: any) {
       await client.query("ROLLBACK").catch(() => {});
@@ -406,9 +408,11 @@ export async function POST(req: NextRequest) {
     if (!invoiceNo || !vendorId) {
       return NextResponse.json({ error: "vendorId and invoiceNo are required." }, { status: 400 });
     }
-    const subtotal = Number(body.subtotal || 0);
-    const taxAmount = Number(body.taxAmount || 0);
-    const totalAmount = Number(body.totalAmount || subtotal + taxAmount);
+    const invoiceDate = String(body.invoiceDate || getCurrentBusinessDate()).slice(0, 10);
+    const subtotal = roundMoney(Number(body.subtotal || 0));
+    const taxAmount = roundMoney(Number(body.taxAmount || 0));
+    const totalAmount = roundMoney(Number(body.totalAmount || subtotal + taxAmount));
+    const fyCode = getFYFromDate(invoiceDate);
 
     let matchStatus = "Pending";
     let varianceNotes = "";
@@ -441,49 +445,76 @@ export async function POST(req: NextRequest) {
     }
 
     const id = `sinv_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
-    const res = await query(
-      `INSERT INTO supplier_invoices (
-         id, workspace_id, company_id, invoice_no, po_id, grn_id, vendor_id, vendor_name,
-         invoice_date, subtotal, tax_amount, total_amount, three_way_match_status, variance_notes, created_by
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-       RETURNING *`,
-      [
-        id,
-        DEFAULT_WORKSPACE_ID,
-        companyId,
-        invoiceNo,
-        body.poId || null,
-        body.grnId || null,
-        vendorId,
-        String(body.vendorName || ""),
-        String(body.invoiceDate || new Date().toISOString().slice(0, 10)),
-        subtotal,
-        taxAmount,
-        totalAmount,
-        matchStatus,
-        varianceNotes,
-        auth.user.email,
-      ]
-    ).catch((e: any) => {
-      if (e?.code === "23505") return { duplicate: true };
-      throw e;
-    });
-    if ((res as any)?.duplicate) {
-      return NextResponse.json(
-        { error: `Duplicate supplier invoice ${invoiceNo} for this vendor.` },
-        { status: 409 }
+    const pool = getDbPool();
+    if (!pool) return NextResponse.json({ error: "Database unavailable." }, { status: 503 });
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await assertPeriodOpen(client, invoiceDate);
+      const res = await client.query(
+        `INSERT INTO supplier_invoices (
+           id, workspace_id, company_id, invoice_no, po_id, grn_id, vendor_id, vendor_name,
+           invoice_date, fy_code, subtotal, tax_amount, total_amount, three_way_match_status, variance_notes, created_by
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::date,$10,$11,$12,$13,$14,$15,$16)
+         RETURNING *`,
+        [
+          id,
+          DEFAULT_WORKSPACE_ID,
+          companyId,
+          invoiceNo,
+          body.poId || null,
+          body.grnId || null,
+          vendorId,
+          String(body.vendorName || ""),
+          invoiceDate,
+          fyCode,
+          subtotal,
+          taxAmount,
+          totalAmount,
+          matchStatus,
+          varianceNotes,
+          auth.user.email,
+        ]
       );
+      await postBalancedVoucher(client, {
+        entryDate: invoiceDate,
+        voucherType: "Purchase",
+        narration: `Supplier Invoice ${invoiceNo} — ${String(body.vendorName || vendorId)}`,
+        referenceType: "supplier_invoice",
+        referenceId: id,
+        companyId,
+        createdBy: auth.user.email,
+        lines: buildSupplierBillVoucherLines({
+          vendorId,
+          vendorName: String(body.vendorName || "Supplier"),
+          subtotal,
+          eligibleItc: taxAmount,
+          ineligibleOrNonGstTax: 0,
+          totalAmount,
+        }),
+      });
+      await client.query("COMMIT");
+      await recordEntityTimeline({
+        companyId,
+        entityType: "purchase_order",
+        entityId: body.poId || id,
+        eventType: "THREE_WAY_MATCH",
+        summary: `Supplier invoice ${invoiceNo} recorded (${matchStatus})`,
+        actorUserId: auth.user.userId,
+        actorName: auth.user.name,
+      });
+      await logAudit(auth.user.userId, "SUPPLIER_INVOICE_CREATED", { id, invoiceNo, totalAmount, matchStatus }, { actorName: auth.user.name, module: "procurement", recordRef: invoiceNo, outcome: "SUCCESS" });
+      return NextResponse.json({ success: true, invoice: res.rows[0] });
+    } catch (e: any) {
+      await client.query("ROLLBACK").catch(() => {});
+      if (e?.code === "23505") {
+        return NextResponse.json({ error: `Duplicate supplier invoice ${invoiceNo} for this vendor.` }, { status: 409 });
+      }
+      const status = e?.status || (/locked|closed/i.test(String(e?.message || "")) ? 403 : 500);
+      return NextResponse.json({ error: e?.message || "Failed to record supplier invoice." }, { status });
+    } finally {
+      client.release();
     }
-    await recordEntityTimeline({
-      companyId,
-      entityType: "purchase_order",
-      entityId: body.poId || id,
-      eventType: "THREE_WAY_MATCH",
-      summary: `Supplier invoice ${invoiceNo} recorded (${matchStatus})`,
-      actorUserId: auth.user.userId,
-      actorName: auth.user.name,
-    });
-    return NextResponse.json({ success: true, invoice: (res as any)?.rows?.[0] });
   }
 
   if (action === "create_purchase_return") {
@@ -495,12 +526,14 @@ export async function POST(req: NextRequest) {
       prefix: "PRTN",
     });
     const retId = `pret_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
-    const debitNoteAmount = Number(body.debitNoteAmount || 0);
+    const debitNoteAmount = roundMoney(Number(body.debitNoteAmount || 0));
+    const returnDate = String(body.returnDate || getCurrentBusinessDate()).slice(0, 10);
     const pool = getDbPool();
     if (!pool) return NextResponse.json({ error: "Database unavailable." }, { status: 503 });
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
+      await assertPeriodOpen(client, returnDate);
       for (let idx = 0; idx < items.length; idx++) {
         const it = items[idx];
         const itemId = String(it.itemId || "").trim();
@@ -561,15 +594,37 @@ export async function POST(req: NextRequest) {
           body.vendorId || null,
           String(body.vendorName || ""),
           warehouseId,
-          String(body.returnDate || new Date().toISOString().slice(0, 10)),
+          returnDate,
           String(body.reason || ""),
           JSON.stringify(items),
           debitNoteAmount,
           auth.user.email,
         ]
       );
+      if (debitNoteAmount > 0) {
+        const retTax = roundMoney(Number(body.taxAmount || 0));
+        const retSub = roundMoney(debitNoteAmount - retTax);
+        await postBalancedVoucher(client, {
+          entryDate: returnDate,
+          voucherType: "Debit Note",
+          narration: `Purchase Return ${returnNumber} — ${String(body.vendorName || "Supplier")}`,
+          referenceType: "purchase_return",
+          referenceId: retId,
+          companyId,
+          createdBy: auth.user.email,
+          lines: buildSupplierBillVoucherLines({
+            vendorId: body.vendorId || null,
+            vendorName: String(body.vendorName || "Supplier"),
+            subtotal: retSub,
+            eligibleItc: retTax,
+            ineligibleOrNonGstTax: 0,
+            totalAmount: debitNoteAmount,
+            isDebitNote: true,
+          }),
+        });
+      }
       await client.query("COMMIT");
-      await logAudit(auth.user.email, "PURCHASE_RETURN_CREATED", { retId, returnNumber, debitNoteAmount }, { actorName: auth.user.name, module: "procurement" });
+      await logAudit(auth.user.userId, "PURCHASE_RETURN_CREATED", { retId, returnNumber, debitNoteAmount }, { actorName: auth.user.name, module: "procurement", recordRef: returnNumber, outcome: "SUCCESS" });
       return NextResponse.json({ success: true, purchaseReturn: res.rows[0] });
     } catch (err: any) {
       await client.query("ROLLBACK").catch(() => {});

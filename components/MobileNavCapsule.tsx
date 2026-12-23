@@ -279,7 +279,7 @@ export default function MobileNavCapsule({
       {salesHubOpen && (
         <div
           data-testid="mobile-sales-sheet"
-          className="md:hidden fixed inset-0 z-50 flex flex-col justify-end bg-black/35 backdrop-blur-sm no-print aven-fade-in"
+          className="md:hidden fixed inset-x-0 bottom-0 top-[62px] z-40 flex flex-col justify-end bg-black/40 no-print aven-fade-in"
           onClick={() => setSalesHubOpen(false)}
         >
           <div
@@ -327,7 +327,7 @@ export default function MobileNavCapsule({
       {purchaseHubOpen && (
         <div
           data-testid="mobile-purchase-sheet"
-          className="md:hidden fixed inset-0 z-50 flex flex-col justify-end bg-black/35 backdrop-blur-sm no-print aven-fade-in"
+          className="md:hidden fixed inset-x-0 bottom-0 top-[62px] z-40 flex flex-col justify-end bg-black/40 no-print aven-fade-in"
           onClick={() => setPurchaseHubOpen(false)}
         >
           <div
@@ -375,7 +375,7 @@ export default function MobileNavCapsule({
       {appsOpen && (
         <div
           data-testid="mobile-apps-launcher"
-          className="md:hidden fixed inset-0 z-50 flex flex-col justify-end bg-black/35 backdrop-blur-sm no-print aven-fade-in"
+          className="md:hidden fixed inset-x-0 bottom-0 top-[62px] z-40 flex flex-col justify-end bg-black/40 no-print aven-fade-in"
           onClick={() => setAppsOpen(false)}
         >
           <div

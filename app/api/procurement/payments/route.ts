@@ -1,15 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { query, initDb } from "@/lib/db";
-import { authenticateRequest, checkOriginCsrf, logAudit } from "@/lib/auth";
+import { authenticateRequest, checkOriginCsrf, logAudit, logFinancialAudit } from "@/lib/auth";
 import { hasPermission, isCanonicalAdminSubject } from "@/lib/permissions";
 import { getCurrentBusinessDate, getFYFromDate, normalizeFYCode } from "@/lib/financial-year";
+import { allocateEntityNumber, assertUserPermittedForCompany } from "@/lib/erp-core";
 import {
   IdempotencyConflictError,
   checkIdempotency,
   saveIdempotencyResult,
   withTransaction,
 } from "@/lib/db-integrity";
-import { assertPeriodOpen, postBalancedVoucher, roundMoney } from "@/lib/accounting-engine";
+import { assertPeriodOpen, postBalancedVoucher, resolveAccountCoaId, roundMoney } from "@/lib/accounting-engine";
 import { effectiveSupplierPaymentSql } from "@/lib/payment-aggregation";
 
 export const dynamic = "force-dynamic";
@@ -108,15 +109,18 @@ export async function POST(req: NextRequest) {
         }
         const revDate = getCurrentBusinessDate();
         const revFy = getFYFromDate(revDate);
+        await assertPeriodOpen(client, orig.fy_code, orig.payment_date);
         await assertPeriodOpen(client, revFy, revDate);
         const revId = `spay_rev_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+        const origAmt = Math.abs(Number(orig.amount));
+        const origTds = roundMoney(orig.tds_amount || 0);
         await client.query(`UPDATE supplier_payments SET status = 'Reversed' WHERE id = $1`, [spId]);
         await client.query(`DELETE FROM supplier_payment_allocations WHERE payment_id = $1`, [spId]).catch(() => {});
         await client.query(
           `INSERT INTO supplier_payments (
-            id, fy_code, supplier_invoice_id, vendor_id, vendor_name, payment_date, amount,
+            id, fy_code, supplier_invoice_id, vendor_id, vendor_name, payment_date, amount, tds_amount,
             payment_mode, payment_type, account_id, transaction_ref, notes, status, reversal_of_id, recorded_by, idempotency_key
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'Reversal',$13,$14,$15)`,
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'Reversal',$14,$15,$16)`,
           [
             revId,
             revFy,
@@ -124,7 +128,8 @@ export async function POST(req: NextRequest) {
             orig.vendor_id,
             orig.vendor_name,
             revDate,
-            -Math.abs(Number(orig.amount)),
+            -origAmt,
+            origTds > 0 ? -origTds : 0,
             orig.payment_mode,
             orig.payment_type || "Bill Settlement",
             orig.account_id,
@@ -148,7 +153,7 @@ export async function POST(req: NextRequest) {
             revFy,
             orig.vendor_name,
             body.reason || `Supplier payment reversal ${spId}`,
-            -Math.abs(Number(orig.amount)),
+            -origAmt,
             orig.account_id || "acc_bank_main",
             orig.payment_mode,
             orig.transaction_ref || null,
@@ -158,8 +163,9 @@ export async function POST(req: NextRequest) {
           ]
         );
 
+        const revBankCoa = await resolveAccountCoaId(client, orig.account_id);
         await postBalancedVoucher(client, {
-          companyId: "primary",
+          companyId: orig.company_id || "primary",
           entryDate: revDate,
           fyCode: revFy,
           voucherType: "Payment Reversal",
@@ -169,9 +175,20 @@ export async function POST(req: NextRequest) {
           narration: `Supplier payment reversal (${orig.vendor_name})`,
           createdBy: auth.user.email,
           lines: [
-            { accountId: orig.payment_mode === "Cash" ? "coa_1000" : "coa_1010", debit: Math.abs(Number(orig.amount)) },
-            { accountId: orig.payment_type === "Advance" ? "coa_1150" : "coa_2000", credit: Math.abs(Number(orig.amount)), partyType: "Vendor", partyId: orig.vendor_id || "", partyName: orig.vendor_name || "" },
+            { accountId: revBankCoa, debit: origAmt },
+            ...(origTds > 0 ? [{ accountId: "coa_2300", debit: origTds, lineNarration: "Reverse TDS payable on supplier payment" }] : []),
+            { accountId: orig.payment_type === "Advance" ? "coa_1150" : "coa_2000", credit: roundMoney(origAmt + origTds), partyType: "Vendor", partyId: orig.vendor_id || "", partyName: orig.vendor_name || "" },
           ],
+        });
+        await logFinancialAudit(client, {
+          userId: auth.user.userId,
+          actorName: auth.user.name,
+          action: "SUPPLIER_PAYMENT_REVERSED",
+          module: "procurement_payments",
+          recordRef: orig.voucher_no || spId,
+          reason: body.reason || undefined,
+          beforeData: { status: orig.status, amount: origAmt, tds_amount: origTds },
+          afterData: { status: "Reversed", reversal_id: revId },
         });
 
         let payStatus = "Reversed";
@@ -267,14 +284,22 @@ export async function POST(req: NextRequest) {
 
       const vendorId = String(inv?.vendor_id || body.vendor_id || "");
       const vendorName = String(inv?.vendor_name || body.vendor_name || "Supplier");
+      const resolvedCompanyId = String(inv?.company_id || body.company_id || "primary").trim() || "primary";
       const id = `spay_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
+      const { number: voucherNo } = await allocateEntityNumber(client, {
+        companyId: resolvedCompanyId,
+        entityType: "supplier_payment",
+        prefix: "PAY",
+        dateStr: paymentDate,
+        padWidth: 4,
+      });
 
       await client.query(
         `INSERT INTO supplier_payments (
           id, fy_code, supplier_invoice_id, vendor_id, vendor_name, payment_date, amount, tds_amount,
           unallocated_amount, payment_type, payment_mode, account_id, transaction_ref, attachment_url,
-          attachment_name, notes, status, recorded_by, idempotency_key
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,'Posted',$17,$18)`,
+          attachment_name, notes, status, recorded_by, idempotency_key, voucher_no
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,'Posted',$17,$18,$19)`,
         [
           id,
           fyCode,
@@ -294,6 +319,7 @@ export async function POST(req: NextRequest) {
           String(body.notes || ""),
           auth.user.email,
           idempotencyKey,
+          voucherNo,
         ]
       );
 
@@ -328,21 +354,31 @@ export async function POST(req: NextRequest) {
         ]
       );
 
+      const spBankCoa = await resolveAccountCoaId(client, accountId);
       await postBalancedVoucher(client, {
-        companyId: "primary",
+        companyId: resolvedCompanyId,
         entryDate: paymentDate,
         fyCode,
         voucherType: "Payment",
         voucherPrefix: "SP",
         referenceType: "supplier_payment",
         referenceId: id,
-        narration: inv ? `Payment against Bill ${inv.invoice_no} (${vendorName})` : `Supplier Advance (${vendorName})`,
+        narration: inv ? `Payment against Bill ${inv.invoice_no} (${vendorName}) [${voucherNo}]` : `Supplier Advance (${vendorName}) [${voucherNo}]`,
         createdBy: auth.user.email,
         lines: [
           { accountId: paymentType === "Advance" ? "coa_1150" : "coa_2000", debit: roundMoney(amount + tdsAmount), partyType: "Vendor", partyId: vendorId, partyName: vendorName },
-          { accountId: accCheck.rows[0].account_type === "Cash" ? "coa_1000" : "coa_1010", credit: amount },
+          { accountId: spBankCoa, credit: amount },
           ...(tdsAmount > 0 ? [{ accountId: "coa_2300", credit: tdsAmount, lineNarration: "TDS deducted on supplier payment" }] : []),
         ],
+      });
+
+      await logFinancialAudit(client, {
+        userId: auth.user.userId,
+        actorName: auth.user.name,
+        action: "SUPPLIER_PAYMENT_RECORDED",
+        module: "procurement_payments",
+        recordRef: voucherNo,
+        afterData: { id, voucherNo, supplierInvoiceId, vendorName, amount, tdsAmount, accountId, paymentDate },
       });
 
       let nextStatus = "Advance Posted";

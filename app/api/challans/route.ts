@@ -6,6 +6,7 @@ import { getCurrentBusinessDate, getFYFromDate } from "@/lib/financial-year";
 import { withTransaction } from "@/lib/db-integrity";
 import { GSTIN_REGEX } from "@/lib/company-profiles";
 import { getCompanyProfileByIdServer, getDefaultCompanyProfileServer, resolveDocumentIssuingSnapshot } from "@/lib/company-profiles-server";
+import { assertUserPermittedForCompany, getPermittedCompanyIdsForUser } from "@/lib/erp-core";
 import { renderDeliveryChallanA4Html, type DeliveryChallanLineItem } from "@/lib/challan-document";
 import { renderHtmlToPdfBuffer } from "@/lib/vector-pdf";
 
@@ -238,9 +239,14 @@ export async function GET(req: NextRequest) {
     const fy = (req.nextUrl.searchParams.get("fy") || "ALL").trim();
     const status = (req.nextUrl.searchParams.get("status") || "ALL").trim();
     const search = (req.nextUrl.searchParams.get("search") || "").trim();
+    const permittedCompanies = await getPermittedCompanyIdsForUser(auth.user);
 
     const where: string[] = [];
     const params: any[] = [];
+    if (permittedCompanies) {
+      params.push(permittedCompanies);
+      where.push(`COALESCE(dc.company_id, 'primary') = ANY($${params.length}::text[])`);
+    }
     if (orderId) {
       params.push(orderId);
       where.push(`dc.finance_order_id = $${params.length}`);
@@ -425,6 +431,8 @@ export async function POST(req: NextRequest) {
         : getCurrentBusinessDate();
     const fyCode = String(body.fy_code || getFYFromDate(challanDate));
     const companyId = String(body.company_id || "primary");
+    const compErr = await assertUserPermittedForCompany(auth.user, companyId);
+    if (!compErr.ok) return NextResponse.json({ error: compErr.error }, { status: 403 });
     const financeOrderId = String(body.finance_order_id || "").trim() || null;
 
     if (action === "update") {

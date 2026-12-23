@@ -122,7 +122,29 @@ const COMMON_WEAK_PASSWORDS = new Set([
   "spareconn1234",
 ]);
 
+export const ROLLING_INACTIVITY_MINUTES = 20;
+export const ROLLING_MAX_SESSION_HOURS = 12;
+export const ROLLING_RENEW_THROTTLE_SECONDS = 45;
+
+export function usesRollingInactivitySession(role?: string | null): boolean {
+  const canon = normalizeRole(role);
+  return canon === "Admin" || canon === "Sales";
+}
+
+export function getSessionCookieExpiry(session: {
+  role?: string | null;
+  mustChangePassword?: boolean;
+  onboardingRequired?: boolean;
+  expiresAt: Date;
+}): Date {
+  if (usesRollingInactivitySession(session.role) && !session.mustChangePassword && !session.onboardingRequired) {
+    return new Date(Date.now() + ROLLING_MAX_SESSION_HOURS * 60 * 60 * 1000);
+  }
+  return session.expiresAt;
+}
+
 export type SessionAuthMethod = "password" | "password_mfa" | "passkey" | "device_totp" | "recovery";
+export type SessionPolicy = "inactivity_20m" | "fixed" | "restricted";
 
 export interface SessionData {
   id: string;
@@ -148,6 +170,7 @@ export interface SessionData {
   deviceId?: string | null;
   stepUpVerifiedAt?: string | null;
   stepUpPurpose?: string | null;
+  sessionPolicy?: SessionPolicy;
   expiresAt: Date;
   token: string;
 }
@@ -305,8 +328,18 @@ export async function createSession(
   const onboardingRequired = Boolean(options?.onboardingRequired);
   const authMethod: SessionAuthMethod = options?.authMethod || (options?.mfaVerified ? "password_mfa" : "password");
 
-  // Fixed Session Expiry from login: ADMIN 20 mins, STAFF 15 mins (restricted challenge/onboarding: 10 mins)
-  const durationMinutes = mustChangePassword || onboardingRequired ? 10 : canonicalRole === "Admin" ? 20 : 15;
+  // Restricted challenge/onboarding: 10 mins.
+  // Admin & Sales: 20-min rolling inactivity timeout (up to 12h shift ceiling).
+  // Other roles (Accounts, Staff, Purchase, Store): preserve existing 15-min fixed session policy.
+  const isRestricted = mustChangePassword || onboardingRequired;
+  const rollingPolicy = !isRestricted && usesRollingInactivitySession(canonicalRole);
+  const durationMinutes = isRestricted
+    ? 10
+    : rollingPolicy
+    ? ROLLING_INACTIVITY_MINUTES
+    : canonicalRole === "Admin"
+    ? 20
+    : 15;
   const expiresAt = new Date(Date.now() + durationMinutes * 60 * 1000);
   const effectivePermissions = Array.from(resolveEffectivePermissions({ role: canonicalRole, permissions: user.permissions }));
 
@@ -324,6 +357,7 @@ export async function createSession(
     authMethod,
     passkeyCredentialId: options?.passkeyCredentialId || null,
     deviceId: options?.deviceId || null,
+    sessionPolicy: isRestricted ? "restricted" : rollingPolicy ? "inactivity_20m" : "fixed",
     expiresAt,
     token,
   };
@@ -433,7 +467,7 @@ export async function verifySession(token: string): Promise<SessionData | null> 
 
   try {
     let res = await query(
-      `SELECT s.id, s.user_id, s.role, s.expires_at, s.token, s.must_change_password AS sess_must_change,
+      `SELECT s.id, s.user_id, s.role, s.expires_at, s.created_at, s.token, s.must_change_password AS sess_must_change,
               COALESCE(s.onboarding_required, false) AS sess_onboarding_required,
               s.mfa_verified, s.device_verified, s.device_id,
               s.auth_method AS sess_auth_method, s.passkey_credential_id, s.step_up_verified_at, s.step_up_purpose,
@@ -492,7 +526,7 @@ export async function verifySession(token: string): Promise<SessionData | null> 
     }
     if (!res) {
       res = await query(
-        `SELECT s.id, s.user_id, s.role, s.expires_at, s.token, s.must_change_password AS sess_must_change,
+        `SELECT s.id, s.user_id, s.role, s.expires_at, s.created_at, s.token, s.must_change_password AS sess_must_change,
                 s.mfa_verified, s.device_verified, s.device_id,
                 u.email, u.name, u.role AS user_role, u.role_id, u.department_id,
                 u.status, u.approval_status, u.mfa_enabled, u.offboarded_at,
@@ -513,7 +547,7 @@ export async function verifySession(token: string): Promise<SessionData | null> 
 
     if (!res) {
       res = await query(
-        `SELECT s.id, s.user_id, s.role, s.expires_at, s.token, s.must_change_password AS sess_must_change,
+        `SELECT s.id, s.user_id, s.role, s.expires_at, s.created_at, s.token, s.must_change_password AS sess_must_change,
                 s.mfa_verified, s.device_verified, s.device_id,
                 u.email, u.name, u.role AS user_role, u.status, u.approval_status, u.mfa_enabled,
                 u.permissions, u.must_change_password AS user_must_change, u.password_expires_at
@@ -578,15 +612,35 @@ export async function verifySession(token: string): Promise<SessionData | null> 
         }
       }
 
+      const canonicalRolePre = normalizeRole(row.user_role || row.role);
+      const isRestrictedPre = Boolean(
+        row.sess_must_change || row.user_must_change || row.sess_onboarding_required || row.user_onboarding_required
+      );
+      const usesRollingPre = !isRestrictedPre && usesRollingInactivitySession(canonicalRolePre);
+      const maxShiftMs = ROLLING_MAX_SESSION_HOURS * 60 * 60 * 1000;
+      const createdAtMs = row.created_at ? new Date(row.created_at).getTime() : NaN;
+      const maxShiftExpired =
+        usesRollingPre && Number.isFinite(createdAtMs) && Date.now() - createdAtMs >= maxShiftMs;
+
+      if (maxShiftExpired) {
+        await revokeSession(token);
+        return null;
+      }
+
       let coreExpiredAdaptive: AdaptiveSessionSnapshot | null = null;
       if (expiresAt.getTime() <= Date.now()) {
+        if (usesRollingPre) {
+          // Admin & Sales: 20-minute inactivity deadline is hard server authority (no communication fallback).
+          await revokeSession(token);
+          return null;
+        }
         const adaptive = await evaluateAdaptiveWindowForSession(row.id);
         if (!adaptive || adaptive.tier === "locked") {
           await revokeSession(token);
           return null;
         }
         coreExpiredAdaptive = adaptive;
-      } else if (!row.sess_must_change && !row.user_must_change && !row.user_onboarding_required) {
+      } else if (!usesRollingPre && !row.sess_must_change && !row.user_must_change && !row.user_onboarding_required) {
         void ensureAdaptiveSessionInitialized(row.id);
       }
 
@@ -648,6 +702,7 @@ export async function verifySession(token: string): Promise<SessionData | null> 
         deviceId: row.device_id || null,
         stepUpVerifiedAt: row.step_up_verified_at ? new Date(row.step_up_verified_at).toISOString() : null,
         stepUpPurpose: row.step_up_purpose || null,
+        sessionPolicy: isRestrictedPre ? "restricted" : usesRollingPre ? "inactivity_20m" : "fixed",
         expiresAt,
         token: row.token,
       };
@@ -685,6 +740,95 @@ export async function revokeSession(token: string): Promise<boolean> {
     await query(`DELETE FROM sessions WHERE token = $1`, [token]);
   } catch {}
   return true;
+}
+
+export async function renewRollingInactivitySession(session: SessionData): Promise<{
+  ok: boolean;
+  expired?: boolean;
+  renewed: boolean;
+  throttled?: boolean;
+  expiresAt: string;
+  inactivitySecondsRemaining: number;
+}> {
+  const isRestricted = Boolean(session.mustChangePassword || session.onboardingRequired);
+  if (isRestricted || !usesRollingInactivitySession(session.role)) {
+    const left = Math.max(0, Math.floor((session.expiresAt.getTime() - Date.now()) / 1000));
+    return {
+      ok: left > 0,
+      expired: left <= 0,
+      renewed: false,
+      expiresAt: session.expiresAt.toISOString(),
+      inactivitySecondsRemaining: left,
+    };
+  }
+
+  try {
+    const curRes = await query(
+      `SELECT id, expires_at, COALESCE(created_at, NOW()) AS created_at
+       FROM sessions
+       WHERE id = $1
+       LIMIT 1`,
+      [session.id]
+    );
+    const row = curRes?.rows?.[0];
+    if (!row) {
+      return { ok: false, expired: true, renewed: false, expiresAt: new Date(0).toISOString(), inactivitySecondsRemaining: 0 };
+    }
+    const nowMs = Date.now();
+    const curExpMs = new Date(row.expires_at).getTime();
+    const createdMs = new Date(row.created_at).getTime();
+    const hardCapMs = createdMs + ROLLING_MAX_SESSION_HOURS * 60 * 60 * 1000;
+    if (!Number.isFinite(curExpMs) || curExpMs <= nowMs || (Number.isFinite(hardCapMs) && nowMs >= hardCapMs)) {
+      await revokeSession(session.token);
+      return { ok: false, expired: true, renewed: false, expiresAt: new Date(0).toISOString(), inactivitySecondsRemaining: 0 };
+    }
+
+    const minFreshThresholdMs = (ROLLING_INACTIVITY_MINUTES * 60 - ROLLING_RENEW_THROTTLE_SECONDS) * 1000;
+    const remainingMs = curExpMs - nowMs;
+    if (remainingMs >= minFreshThresholdMs || (Number.isFinite(hardCapMs) && curExpMs >= hardCapMs - 1000)) {
+      return {
+        ok: true,
+        renewed: false,
+        throttled: true,
+        expiresAt: new Date(curExpMs).toISOString(),
+        inactivitySecondsRemaining: Math.max(0, Math.floor(remainingMs / 1000)),
+      };
+    }
+
+    const nextExpMs = Math.min(nowMs + ROLLING_INACTIVITY_MINUTES * 60 * 1000, hardCapMs);
+    const nextExpIso = new Date(nextExpMs).toISOString();
+    const updRes = await query(
+      `UPDATE sessions
+       SET expires_at = $1,
+           core_expires_at = $1,
+           last_comm_activity_at = NOW()
+       WHERE id = $2 AND expires_at > NOW()
+       RETURNING expires_at`,
+      [nextExpIso, session.id]
+    ).catch(() =>
+      query(
+        `UPDATE sessions
+         SET expires_at = $1
+         WHERE id = $2 AND expires_at > NOW()
+         RETURNING expires_at`,
+        [nextExpIso, session.id]
+      )
+    );
+    const updatedRow = updRes?.rows?.[0];
+    if (!updatedRow) {
+      await revokeSession(session.token);
+      return { ok: false, expired: true, renewed: false, expiresAt: new Date(0).toISOString(), inactivitySecondsRemaining: 0 };
+    }
+    const finalExpMs = new Date(updatedRow.expires_at).getTime();
+    return {
+      ok: true,
+      renewed: true,
+      expiresAt: new Date(finalExpMs).toISOString(),
+      inactivitySecondsRemaining: Math.max(0, Math.floor((finalExpMs - Date.now()) / 1000)),
+    };
+  } catch {
+    return { ok: false, expired: true, renewed: false, expiresAt: new Date(0).toISOString(), inactivitySecondsRemaining: 0 };
+  }
 }
 
 export async function revokeDeviceSessions(deviceId: string): Promise<void> {
@@ -725,6 +869,188 @@ export async function revokeOtherUserSessions(userId: string, keepToken: string)
   } catch {}
 }
 
+const SENSITIVE_AUDIT_KEYS = new Set([
+  "password",
+  "password_hash",
+  "password_history",
+  "totp_secret",
+  "encrypted_refresh_token",
+  "encrypted_access_token",
+  "token",
+  "refresh_token",
+  "access_token",
+  "pin",
+]);
+
+function sanitizeAuditPayload(val: any): any {
+  if (val === null || val === undefined) return null;
+  if (Array.isArray(val)) return val.map(sanitizeAuditPayload);
+  if (typeof val === "object") {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (SENSITIVE_AUDIT_KEYS.has(k.toLowerCase())) {
+        out[k] = "[REDACTED]";
+      } else {
+        out[k] = sanitizeAuditPayload(v);
+      }
+    }
+    return out;
+  }
+  return val;
+}
+
+function computeChangedFields(beforeData: any, afterData: any): string[] {
+  if (!beforeData && !afterData) return [];
+  const keys = new Set<string>([
+    ...(beforeData && typeof beforeData === "object" ? Object.keys(beforeData) : []),
+    ...(afterData && typeof afterData === "object" ? Object.keys(afterData) : []),
+  ]);
+  const changed: string[] = [];
+  for (const k of keys) {
+    if (SENSITIVE_AUDIT_KEYS.has(k.toLowerCase())) continue;
+    const bStr = JSON.stringify(beforeData?.[k] ?? null);
+    const aStr = JSON.stringify(afterData?.[k] ?? null);
+    if (bStr !== aStr) changed.push(k);
+  }
+  return changed;
+}
+
+function canonicalAuditJson(value: unknown): unknown {
+  if (value === undefined || value === null) return null;
+  if (Array.isArray(value)) return value.map((v) => canonicalAuditJson(v));
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const v = (value as Record<string, unknown>)[key];
+      if (v !== undefined) out[key] = canonicalAuditJson(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+export function computeAuditRowHash(params: {
+  id: string;
+  userId: string;
+  action: string;
+  module: string | null;
+  recordRef: string | null;
+  outcome: string;
+  details: any;
+  beforeData: any;
+  afterData: any;
+  prevHash: string | null;
+}): string {
+  const payload = JSON.stringify({
+    id: params.id,
+    userId: params.userId,
+    action: params.action,
+    module: params.module,
+    recordRef: params.recordRef,
+    outcome: params.outcome,
+    details: canonicalAuditJson(params.details ?? null),
+    beforeData: canonicalAuditJson(params.beforeData ?? null),
+    afterData: canonicalAuditJson(params.afterData ?? null),
+    prevHash: params.prevHash ?? "",
+  });
+  return crypto.createHash("sha256").update(payload).digest("hex");
+}
+
+export async function logFinancialAudit(
+  client: { query: (sql: string, params?: any[]) => Promise<{ rows: any[] }> },
+  params: {
+    userId?: string | null;
+    actorName?: string | null;
+    action: string;
+    module: string;
+    recordRef?: string | null;
+    outcome?: string | null;
+    requestId?: string | null;
+    details?: any;
+    beforeData?: any;
+    afterData?: any;
+    reason?: string | null;
+  }
+): Promise<string> {
+  const id = "log_" + Date.now() + "_" + crypto.randomBytes(4).toString("hex");
+  const uid = String(params.userId || "system");
+  const outcome = String(params.outcome || "SUCCESS");
+  const safeBefore = sanitizeAuditPayload(params.beforeData);
+  const safeAfter = sanitizeAuditPayload(params.afterData);
+  const changed = computeChangedFields(safeBefore, safeAfter);
+  const safeDetails = sanitizeAuditPayload(
+    params.reason ? { ...(params.details || {}), reason: params.reason } : params.details || null
+  );
+
+  await client.query(`SELECT set_config('aven.audit_actor', $1, true)`, [uid]).catch(() => {});
+  await client.query(`SELECT pg_advisory_xact_lock(hashtext('aven_audit_logs_chain'))`, []).catch(() => {});
+
+  const prevRes = await client
+    .query(`SELECT row_hash FROM audit_logs WHERE row_hash IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1`, [])
+    .catch(() => null);
+  const prevHash = prevRes?.rows?.[0]?.row_hash ? String(prevRes.rows[0].row_hash) : null;
+  const rowHash = computeAuditRowHash({
+    id,
+    userId: uid,
+    action: params.action,
+    module: params.module,
+    recordRef: params.recordRef || null,
+    outcome,
+    details: safeDetails,
+    beforeData: safeBefore,
+    afterData: safeAfter,
+    prevHash,
+  });
+
+  try {
+    await client.query(
+      `INSERT INTO audit_logs (
+         id, user_id, actor_name, action, module, record_ref, outcome, request_id,
+         details, before_data, after_data, changed_fields, prev_hash, row_hash
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+      [
+        id,
+        uid,
+        params.actorName || null,
+        params.action,
+        params.module,
+        params.recordRef || null,
+        outcome,
+        params.requestId || null,
+        safeDetails ? JSON.stringify(safeDetails) : null,
+        safeBefore ? JSON.stringify(safeBefore) : null,
+        safeAfter ? JSON.stringify(safeAfter) : null,
+        JSON.stringify(changed),
+        prevHash,
+        rowHash,
+      ]
+    );
+  } catch (err: any) {
+    // Backwards-compatible fallback only when Migration 029 columns have not been applied yet
+    if (String(err?.code || "") === "42703" || String(err?.message || "").includes("does not exist")) {
+      await client.query(
+        `INSERT INTO audit_logs (id, user_id, actor_name, action, module, record_ref, outcome, request_id, details)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [
+          id,
+          uid,
+          params.actorName || null,
+          params.action,
+          params.module,
+          params.recordRef || null,
+          outcome,
+          params.requestId || null,
+          JSON.stringify({ ...(safeDetails || {}), before_data: safeBefore, after_data: safeAfter, changed_fields: changed }),
+        ]
+      );
+    } else {
+      throw err;
+    }
+  }
+  return id;
+}
+
 export async function logAudit(
   userId: string | null,
   action: string,
@@ -735,27 +1061,148 @@ export async function logAudit(
     recordRef?: string | null;
     outcome?: string | null;
     requestId?: string | null;
+    beforeData?: any;
+    afterData?: any;
   }
 ) {
   try {
     const id = "log_" + Date.now() + "_" + crypto.randomBytes(4).toString("hex");
-    await query(
-      `INSERT INTO audit_logs (id, user_id, actor_name, action, module, record_ref, outcome, request_id, details)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+    const uid = userId || "system";
+    const safeBefore = sanitizeAuditPayload(meta?.beforeData);
+    const safeAfter = sanitizeAuditPayload(meta?.afterData);
+    const changed = computeChangedFields(safeBefore, safeAfter);
+    const safeDetails = sanitizeAuditPayload(details);
+    const pool = getDbPool();
+    if (pool) {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query(`SELECT pg_advisory_xact_lock(hashtext('aven_audit_logs_chain'))`, []).catch(() => {});
+        const prevRes = await client
+          .query(`SELECT row_hash FROM audit_logs WHERE row_hash IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1`, [])
+          .catch(() => null);
+        const prevHash = prevRes?.rows?.[0]?.row_hash ? String(prevRes.rows[0].row_hash) : null;
+        const rowHash = computeAuditRowHash({
+          id,
+          userId: uid,
+          action,
+          module: meta?.module || null,
+          recordRef: meta?.recordRef || null,
+          outcome: meta?.outcome || "SUCCESS",
+          details: safeDetails,
+          beforeData: safeBefore,
+          afterData: safeAfter,
+          prevHash,
+        });
+        try {
+          await client.query(
+            `INSERT INTO audit_logs (
+               id, user_id, actor_name, action, module, record_ref, outcome, request_id,
+               details, before_data, after_data, changed_fields, prev_hash, row_hash
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+            [
+              id,
+              uid,
+              meta?.actorName || null,
+              action,
+              meta?.module || null,
+              meta?.recordRef || null,
+              meta?.outcome || "SUCCESS",
+              meta?.requestId || null,
+              safeDetails ? JSON.stringify(safeDetails) : null,
+              safeBefore ? JSON.stringify(safeBefore) : null,
+              safeAfter ? JSON.stringify(safeAfter) : null,
+              JSON.stringify(changed),
+              prevHash,
+              rowHash,
+            ]
+          );
+        } catch {
+          await client.query(
+            `INSERT INTO audit_logs (id, user_id, actor_name, action, module, record_ref, outcome, request_id, details)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+            [
+              id,
+              uid,
+              meta?.actorName || null,
+              action,
+              meta?.module || null,
+              meta?.recordRef || null,
+              meta?.outcome || "SUCCESS",
+              meta?.requestId || null,
+              safeDetails ? JSON.stringify(safeDetails) : null,
+            ]
+          );
+        }
+        await client.query("COMMIT");
+        return;
+      } catch (innerErr) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw innerErr;
+      } finally {
+        client.release();
+      }
+    }
+
+    const prevRes = await query(
+      `SELECT row_hash FROM audit_logs WHERE row_hash IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1`,
+      []
+    ).catch(() => null);
+    const prevHash = prevRes?.rows?.[0]?.row_hash ? String(prevRes.rows[0].row_hash) : null;
+    const rowHash = computeAuditRowHash({
+      id,
+      userId: uid,
+      action,
+      module: meta?.module || null,
+      recordRef: meta?.recordRef || null,
+      outcome: meta?.outcome || "SUCCESS",
+      details: safeDetails,
+      beforeData: safeBefore,
+      afterData: safeAfter,
+      prevHash,
+    });
+
+    const ins = await query(
+      `INSERT INTO audit_logs (
+         id, user_id, actor_name, action, module, record_ref, outcome, request_id,
+         details, before_data, after_data, changed_fields, prev_hash, row_hash
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
       [
         id,
-        userId || "system",
+        uid,
         meta?.actorName || null,
         action,
         meta?.module || null,
         meta?.recordRef || null,
         meta?.outcome || "SUCCESS",
         meta?.requestId || null,
-        details ? JSON.stringify(details) : null,
+        safeDetails ? JSON.stringify(safeDetails) : null,
+        safeBefore ? JSON.stringify(safeBefore) : null,
+        safeAfter ? JSON.stringify(safeAfter) : null,
+        JSON.stringify(changed),
+        prevHash,
+        rowHash,
       ]
-    );
+    ).catch(() => null);
+    if (!ins) {
+      await query(
+        `INSERT INTO audit_logs (id, user_id, actor_name, action, module, record_ref, outcome, request_id, details)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [
+          id,
+          uid,
+          meta?.actorName || null,
+          action,
+          meta?.module || null,
+          meta?.recordRef || null,
+          meta?.outcome || "SUCCESS",
+          meta?.requestId || null,
+          safeDetails ? JSON.stringify(safeDetails) : null,
+        ]
+      );
+    }
   } catch {
-    // Audit logging must never crash the primary transaction
+    // Non-transactional audit logging fallback
   }
 }
 

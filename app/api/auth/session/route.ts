@@ -31,6 +31,7 @@ export async function GET(req: NextRequest) {
       authMethod: session.authMethod || "password",
       passkeyExpiryExempt: Boolean(session.passkeyExpiryExempt),
       stepUpVerifiedAt: session.stepUpVerifiedAt || null,
+      sessionPolicy: session.sessionPolicy || "fixed",
       user: {
         id: session.userId,
         email: session.email,

@@ -235,7 +235,7 @@ export async function POST(req: NextRequest) {
       actorUserId: auth.user.userId,
       actorName: auth.user.name,
     });
-    await logAudit(auth.user.email, "CRM_LEAD_CREATED", { id, leadNo, companyName }, { actorName: auth.user.name, module: "crm" });
+    await logAudit(auth.user.userId, "CRM_LEAD_CREATED", { id, leadNo, companyName }, { actorName: auth.user.name, module: "crm", recordRef: leadNo, outcome: "SUCCESS" });
     return NextResponse.json({ success: true, lead: res?.rows[0] });
   }
 

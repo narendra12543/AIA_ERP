@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { checkOriginCsrf, createSession, extractTrustedIp, logAudit } from "@/lib/auth";
+import { checkOriginCsrf, createSession, extractTrustedIp, getSessionCookieExpiry, logAudit } from "@/lib/auth";
 import { query, isProduction } from "@/lib/db";
 import { decryptSecret } from "@/lib/crypto";
 import { verifyDeviceTotpChallengeAndConsume } from "@/lib/device-credential";
@@ -117,6 +117,7 @@ export async function POST(req: NextRequest) {
       passkeyExpiryExempt: false,
       session: {
         expiresAt: session.expiresAt.toISOString(),
+        sessionPolicy: session.sessionPolicy || "fixed",
         token: session.token,
         mustChangePassword: effectiveMustChangePassword,
         onboardingRequired,
@@ -132,7 +133,7 @@ export async function POST(req: NextRequest) {
       secure: isProduction,
       sameSite: "strict",
       path: "/",
-      expires: session.expiresAt,
+      expires: getSessionCookieExpiry(session),
     });
     return res;
   } catch (err: any) {

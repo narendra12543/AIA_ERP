@@ -181,7 +181,15 @@ export interface StoredPrivateFileRecord {
 export async function storePrivateFile(params: {
   workspaceId: string;
   ownerUserId: string;
-  sourceModule: "connect" | "report" | "calendar";
+  sourceModule:
+    | "connect"
+    | "report"
+    | "calendar"
+    | "expense"
+    | "finance"
+    | "procurement"
+    | "reimbursement"
+    | "asset";
   sourceRecordId?: string | null;
   fileName: string;
   mimeType: string;

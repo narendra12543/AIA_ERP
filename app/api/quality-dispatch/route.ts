@@ -84,7 +84,7 @@ export async function POST(req: NextRequest) {
         auth.user.email,
       ]
     );
-    await logAudit(auth.user.email, "QC_INSPECTION_RECORDED", { id, inspectionNo, result: body.result || "Pass" }, { actorName: auth.user.name, module: "quality" });
+    await logAudit(auth.user.userId, "QC_INSPECTION_RECORDED", { id, inspectionNo, result: body.result || "Pass" }, { actorName: auth.user.name, module: "quality", recordRef: inspectionNo, outcome: "SUCCESS" });
     return NextResponse.json({ success: true, inspection: res?.rows[0] });
   }
 

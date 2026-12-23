@@ -160,7 +160,7 @@ export async function POST(req: NextRequest) {
       actorUserId: auth.user.userId,
       actorName: auth.user.name,
     });
-    await logAudit(auth.user.email, "PROJECT_CREATED", { id, projectNo, title }, { actorName: auth.user.name, module: "projects" });
+    await logAudit(auth.user.userId, "PROJECT_CREATED", { id, projectNo, title }, { actorName: auth.user.name, module: "projects", recordRef: projectNo, outcome: "SUCCESS" });
     return NextResponse.json({ success: true, project: res?.rows[0] });
   }
 

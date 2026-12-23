@@ -373,6 +373,8 @@ export async function POST(req: NextRequest) {
     const fyCode = getFYFromDate(invoiceDate);
 
     await withTransaction(async (client) => {
+      const { assertPeriodOpen, buildSalesInvoiceVoucherLines, postBalancedVoucher } = await import("@/lib/accounting-engine");
+      await assertPeriodOpen(client, invoiceDate);
       await assertAndRegisterTaxInvoice(client, {
         quoteId: existingInv.order_id || existingInv.id,
         gstin: String(comp.gstin || ""),
@@ -423,6 +425,25 @@ export async function POST(req: NextRequest) {
           invoiceId,
         ]
       );
+
+      await postBalancedVoucher(client, {
+        entryDate: invoiceDate,
+        voucherType: String(existingInv.invoice_type || "Tax Invoice"),
+        narration: `Reconciled ${existingInv.invoice_type || "Tax Invoice"} ${invoiceNo} — ${existingInv.client_name || ""}`,
+        referenceType: "customer_invoice",
+        referenceId: invoiceId,
+        companyId: String(existingInv.company_id || "primary"),
+        createdBy: auth.user.email,
+        lines: buildSalesInvoiceVoucherLines({
+          invoiceType: String(existingInv.invoice_type || "Tax Invoice"),
+          clientId: existingInv.client_id,
+          clientName: String(existingInv.client_name || "Customer"),
+          taxableValue,
+          taxAmount,
+          totalAmount,
+          roundOff: Number(existingInv.round_off || 0),
+        }),
+      });
 
       if (existingInv.order_id) {
         const sumRes = await client.query(

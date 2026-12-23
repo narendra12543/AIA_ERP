@@ -127,7 +127,7 @@ export async function POST(req: NextRequest) {
         ]
       );
     }
-    await logAudit(auth.user.email, "BOM_CREATED", { bomId, bomCode, finishedItemName }, { actorName: auth.user.name, module: "manufacture" });
+    await logAudit(auth.user.userId, "BOM_CREATED", { bomId, bomCode, finishedItemName }, { actorName: auth.user.name, module: "manufacture", recordRef: bomCode, outcome: "SUCCESS" });
     return NextResponse.json({ success: true, bom: bRes?.rows[0] });
   }
 

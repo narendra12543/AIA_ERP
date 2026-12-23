@@ -12,6 +12,7 @@ import {
 } from "@/lib/db-integrity";
 import { redactOrderConfidentialFields, normalizeRole } from "@/lib/permissions";
 import { companyProfilesTableExists, resolveDocumentIssuingSnapshot } from "@/lib/company-profiles-server";
+import { getPermittedCompanyIdsForUser } from "@/lib/erp-core";
 import {
   CostingValidationError,
   computeOrderItemCosting,
@@ -149,9 +150,14 @@ export async function GET(req: NextRequest) {
     const status = req.nextUrl.searchParams.get("status") || "ALL";
     const clientId = req.nextUrl.searchParams.get("clientId") || "";
     const q = (req.nextUrl.searchParams.get("q") || "").trim().toLowerCase();
+    const permittedCompanies = await getPermittedCompanyIdsForUser(auth.user);
 
     const where: string[] = [];
     const params: any[] = [];
+    if (permittedCompanies) {
+      params.push(permittedCompanies);
+      where.push(`COALESCE(fo.issuing_company_id, 'primary') = ANY($${params.length}::text[])`);
+    }
 
     const range = fy === "ALL" ? null : getFYDateRange(normalizeFYCode(fy));
     if (range) {

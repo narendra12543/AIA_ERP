@@ -168,11 +168,24 @@ function computePayloadHash(payload: unknown): string {
   }
 }
 
+function getRecoveryAuthHeaders(): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = sessionStorage.getItem("aven_tab_session");
+    if (raw) {
+      const tok = JSON.parse(raw)?.token;
+      if (tok) return { "x-tab-session": tok };
+    }
+  } catch {}
+  return {};
+}
+
 export class WorkspaceRecoveryScheduler {
   private pending = new Map<string, PendingEntry>();
   private lastSavedHash = new Map<string, string>();
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
   private generations = new Map<string, number>();
+  private inFlightFlushes = new Map<string, Promise<boolean>>();
   private status: DraftSaveStatus = "idle";
   private lastSavedAt: string | null = null;
   private statusDetail: string | null = null;
@@ -309,70 +322,123 @@ export class WorkspaceRecoveryScheduler {
     }
 
     this.emitStatus("saving", this.lastSavedAt, null);
-    try {
-      const res = await fetch("/api/drafts/recovery", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          module: entry.module,
-          recordKey: entry.recordKey,
-          baseVersion: entry.baseVersion,
-          payload: prep.prepared,
-        }),
-        keepalive,
-      });
+    const runFlush = (async (): Promise<boolean> => {
+      try {
+        const res = await fetch("/api/drafts/recovery", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json", ...getRecoveryAuthHeaders() },
+          body: JSON.stringify({
+            module: entry.module,
+            recordKey: entry.recordKey,
+            baseVersion: entry.baseVersion,
+            payload: prep.prepared,
+          }),
+          keepalive,
+        });
 
-      // If the underlying record was manually saved/discarded while this snapshot PUT was in flight,
-      // clean up the just-written stale snapshot instead of letting it linger with an outdated baseVersion.
-      if ((this.generations.get(mapKey) || 0) !== genAtStart) {
-        if (res.ok) {
-          const qs = new URLSearchParams({ module: entry.module, recordKey: entry.recordKey });
-          void fetch(`/api/drafts/recovery?${qs.toString()}`, { method: "DELETE" }).catch(() => {});
+        // If the underlying record was manually saved/discarded while this snapshot PUT was in flight,
+        // clean up the just-written stale snapshot instead of letting it linger with an outdated baseVersion.
+        if ((this.generations.get(mapKey) || 0) !== genAtStart) {
+          if (res.ok) {
+            const qs = new URLSearchParams({ module: entry.module, recordKey: entry.recordKey });
+            void fetch(`/api/drafts/recovery?${qs.toString()}`, {
+              method: "DELETE",
+              headers: getRecoveryAuthHeaders(),
+              keepalive: true,
+            }).catch(() => {});
+          }
+          return true;
+        }
+
+        if (!res.ok) {
+          if (res.status === 401 || res.status === 403) {
+            this.emitStatus("error", this.lastSavedAt, "Session inactive — re-sign in to sync drafts");
+            return false;
+          }
+          if (!this.pending.has(mapKey)) {
+            this.pending.set(mapKey, entry);
+          }
+          this.emitStatus("error", this.lastSavedAt, "Draft sync failed — retrying");
+          return false;
+        }
+
+        const data = await res.json().catch(() => null);
+        this.lastSavedHash.set(mapKey, entry.hash);
+        const savedIso = data?.snapshot?.updatedAt || new Date().toISOString();
+        const serverTrimmed = Boolean(data?.snapshot?.trimmedLargeAttachments);
+        const omitted = prep.partial || serverTrimmed ? prep.omittedNames : [];
+        if (prep.partial || serverTrimmed) {
+          this.emitStatus(
+            "partial",
+            savedIso,
+            omitted.length > 0
+              ? `Text saved; oversized file(s) omitted (${omitted.join(", ")})`
+              : "Text saved; oversized attachments omitted"
+          );
+        } else {
+          this.emitStatus("saved", savedIso, null);
         }
         return true;
-      }
-
-      if (!res.ok) {
-        if (res.status === 401 || res.status === 403) {
-          this.emitStatus("error", this.lastSavedAt, "Session inactive — re-sign in to sync drafts");
-          return false;
+      } catch {
+        if ((this.generations.get(mapKey) || 0) !== genAtStart) {
+          return true;
         }
         if (!this.pending.has(mapKey)) {
           this.pending.set(mapKey, entry);
         }
-        this.emitStatus("error", this.lastSavedAt, "Draft sync failed — retrying");
-        return false;
-      }
-
-      const data = await res.json().catch(() => null);
-      this.lastSavedHash.set(mapKey, entry.hash);
-      const savedIso = data?.snapshot?.updatedAt || new Date().toISOString();
-      const serverTrimmed = Boolean(data?.snapshot?.trimmedLargeAttachments);
-      const omitted = prep.partial || serverTrimmed ? prep.omittedNames : [];
-      if (prep.partial || serverTrimmed) {
+        const isOff = typeof navigator !== "undefined" && navigator.onLine === false;
         this.emitStatus(
-          "partial",
-          savedIso,
-          omitted.length > 0
-            ? `Text saved; oversized file(s) omitted (${omitted.join(", ")})`
-            : "Text saved; oversized attachments omitted"
+          isOff ? "offline" : "error",
+          this.lastSavedAt,
+          isOff ? "Network offline — draft pending sync" : "Draft sync failed — retrying"
         );
-      } else {
-        this.emitStatus("saved", savedIso, null);
+        return false;
+      } finally {
+        if (this.inFlightFlushes.get(mapKey) === runFlush) {
+          this.inFlightFlushes.delete(mapKey);
+        }
       }
-      return true;
-    } catch {
-      if (!this.pending.has(mapKey)) {
-        this.pending.set(mapKey, entry);
+    })();
+
+    this.inFlightFlushes.set(mapKey, runFlush);
+    return runFlush;
+  }
+
+  cancelPending(module?: ClientRecoveryModule, recordKey?: string): void {
+    if (module && recordKey) {
+      const mapKey = `${module}::${recordKey}`;
+      this.bumpGeneration(mapKey);
+      this.pending.delete(mapKey);
+      const t = this.timers.get(mapKey);
+      if (t) {
+        clearTimeout(t);
+        this.timers.delete(mapKey);
       }
-      const isOff = typeof navigator !== "undefined" && navigator.onLine === false;
-      this.emitStatus(
-        isOff ? "offline" : "error",
-        this.lastSavedAt,
-        isOff ? "Network offline — draft pending sync" : "Draft sync failed — retrying"
-      );
-      return false;
+      return;
     }
+    if (module) {
+      for (const k of Array.from(this.generations.keys())) {
+        if (k.startsWith(`${module}::`)) this.bumpGeneration(k);
+      }
+      for (const k of Array.from(this.pending.keys())) {
+        if (k.startsWith(`${module}::`)) {
+          this.bumpGeneration(k);
+          this.pending.delete(k);
+        }
+      }
+      for (const [k, t] of Array.from(this.timers.entries())) {
+        if (k.startsWith(`${module}::`)) {
+          clearTimeout(t);
+          this.timers.delete(k);
+        }
+      }
+      return;
+    }
+    for (const k of Array.from(this.generations.keys())) {
+      this.bumpGeneration(k);
+    }
+    this.pending.clear();
+    this.clearTimers();
   }
 
   async flushAll(opts?: { keepalive?: boolean; timeoutMs?: number }): Promise<boolean> {
@@ -389,6 +455,7 @@ export class WorkspaceRecoveryScheduler {
   }
 
   async discardSnapshot(module?: ClientRecoveryModule, recordKey?: string): Promise<void> {
+    const waitPromises: Promise<unknown>[] = [];
     if (module && recordKey) {
       const mapKey = `${module}::${recordKey}`;
       this.bumpGeneration(mapKey);
@@ -399,6 +466,8 @@ export class WorkspaceRecoveryScheduler {
         clearTimeout(t);
         this.timers.delete(mapKey);
       }
+      const inflight = this.inFlightFlushes.get(mapKey);
+      if (inflight) waitPromises.push(inflight);
     } else if (module) {
       for (const k of Array.from(this.generations.keys())) {
         if (k.startsWith(`${module}::`)) this.bumpGeneration(k);
@@ -409,8 +478,17 @@ export class WorkspaceRecoveryScheduler {
           this.pending.delete(k);
         }
       }
+      for (const [k, t] of Array.from(this.timers.entries())) {
+        if (k.startsWith(`${module}::`)) {
+          clearTimeout(t);
+          this.timers.delete(k);
+        }
+      }
       for (const k of Array.from(this.lastSavedHash.keys())) {
         if (k.startsWith(`${module}::`)) this.lastSavedHash.delete(k);
+      }
+      for (const [k, p] of Array.from(this.inFlightFlushes.entries())) {
+        if (k.startsWith(`${module}::`)) waitPromises.push(p);
       }
     } else {
       for (const k of Array.from(this.generations.keys())) {
@@ -419,6 +497,17 @@ export class WorkspaceRecoveryScheduler {
       this.pending.clear();
       this.lastSavedHash.clear();
       this.clearTimers();
+      for (const p of this.inFlightFlushes.values()) {
+        waitPromises.push(p);
+      }
+    }
+
+    if (waitPromises.length > 0) {
+      // Serialize DELETE strictly after any in-flight PUT so slow PUTs cannot resurrect a cleared snapshot
+      await Promise.race([
+        Promise.allSettled(waitPromises),
+        new Promise((r) => setTimeout(r, 900)),
+      ]);
     }
 
     try {
@@ -428,7 +517,11 @@ export class WorkspaceRecoveryScheduler {
         qs.set("module", module);
         if (keyOrUndefined(recordKey)) qs.set("recordKey", String(recordKey));
       }
-      await fetch(`/api/drafts/recovery?${qs.toString()}`, { method: "DELETE" });
+      await fetch(`/api/drafts/recovery?${qs.toString()}`, {
+        method: "DELETE",
+        headers: getRecoveryAuthHeaders(),
+        keepalive: true,
+      });
     } catch {
       // Best-effort cleanup
     }
@@ -441,7 +534,10 @@ function keyOrUndefined(val: string | undefined): boolean {
 
 export async function fetchRecoverySnapshots(): Promise<RecoverySnapshotRecord[]> {
   try {
-    const res = await fetch("/api/drafts/recovery", { cache: "no-store" });
+    const res = await fetch("/api/drafts/recovery", {
+      cache: "no-store",
+      headers: getRecoveryAuthHeaders(),
+    });
     if (!res.ok) return [];
     const data = await res.json();
     return Array.isArray(data?.snapshots) ? data.snapshots : [];

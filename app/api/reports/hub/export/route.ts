@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import ExcelJS from "exceljs";
 import { initDb, query } from "@/lib/db";
-import { authenticateRequest } from "@/lib/auth";
+import { authenticateRequest, logAudit } from "@/lib/auth";
 import { canAccessReportsHub, hasPermission, isCanonicalAdminSubject } from "@/lib/permissions";
 import {
   canAccessSpecificReport,
@@ -56,6 +56,8 @@ export async function GET(req: NextRequest) {
         toDate: sp.get("toDate") || undefined,
         client: sp.get("client") || undefined,
         supplier: sp.get("supplier") || undefined,
+        employee: sp.get("employee") || undefined,
+        accountId: sp.get("accountId") || undefined,
         orderNo: sp.get("orderNo") || undefined,
         gstType: sp.get("gstType") || undefined,
         paymentStatus: sp.get("paymentStatus") || undefined,
@@ -78,6 +80,8 @@ export async function GET(req: NextRequest) {
     const appliedFilters = [
       sp.get("client") ? `Customer: ${sp.get("client")}` : "",
       sp.get("supplier") ? `Supplier: ${sp.get("supplier")}` : "",
+      sp.get("employee") ? `Employee: ${sp.get("employee")}` : "",
+      sp.get("accountId") ? `Account: ${sp.get("accountId")}` : "",
       sp.get("gstType") && sp.get("gstType") !== "all" ? `GST: ${sp.get("gstType")}` : "",
       sp.get("paymentStatus") && sp.get("paymentStatus") !== "all" ? `Payment: ${sp.get("paymentStatus")}` : "",
       sp.get("search") ? `Search: ${sp.get("search")}` : "",
@@ -175,6 +179,67 @@ ${payload.reconciliationNote ? `<div style="margin-top:8px;font-size:8.5px;color
       });
     }
 
+    if (format === "csv") {
+      const escCsv = (val: unknown) => {
+        const s = String(sanitizeCsvExcelCell(val ?? ""));
+        return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      };
+      const lines: string[] = [
+        payload.columns.map((c) => escCsv(c.label)).join(","),
+        ...payload.rows.map((r) =>
+          payload.columns
+            .map((c) => {
+              const v = r[c.key];
+              return c.isCurrency ? Number(v || 0).toFixed(2) : escCsv(v ?? "");
+            })
+            .join(",")
+        ),
+      ];
+      if (Object.keys(payload.totals || {}).length > 0) {
+        lines.push(
+          payload.columns
+            .map((c, idx) => {
+              if (idx === 0) return escCsv("GRAND TOTAL");
+              const t = payload.totals[c.key];
+              return t !== undefined ? Number(t).toFixed(2) : "";
+            })
+            .join(",")
+        );
+      }
+      const csvBody = "\uFEFF" + lines.join("\r\n");
+      const safeCsvName = `${reportType}_${payload.periodLabel.replace(/[^a-zA-Z0-9_-]+/g, "_")}.csv`;
+      return new NextResponse(csvBody, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": `attachment; filename="${safeCsvName}"`,
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+
+    if (format === "audit_pack") {
+      if (!isCanonicalAdminSubject(auth.user) && !hasPermission(auth.user, "reports.confidential") && !hasPermission(auth.user, "finance.accounts") && !hasPermission(auth.user, "finance.reports") && !hasPermission(auth.user, "audit_logs.export")) {
+        return NextResponse.json({ error: "Forbidden: Full Audit Pack export requires Finance/Audit permission." }, { status: 403 });
+      }
+      const { generateAuditPackZipBuffer } = await import("@/lib/audit-pack");
+      const { buffer, filename } = await generateAuditPackZipBuffer({
+        user: auth.user,
+        fy: sp.get("fy") || undefined,
+        companyName,
+        companyGstin,
+      });
+      await logAudit(auth.user.userId, "AUDIT_PACK_EXPORTED", { fy: sp.get("fy") || "current", filename }, { actorName: auth.user.name, module: "reports", recordRef: filename, outcome: "SUCCESS" }).catch(() => {});
+      return new NextResponse(new Uint8Array(buffer), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/zip",
+          "Content-Disposition": `attachment; filename="${filename}"`,
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+
     if (format === "ca_workbook") {
       if (!isCanonicalAdminSubject(auth.user) && !hasPermission(auth.user, "reports.confidential") && !hasPermission(auth.user, "finance.accounts") && !hasPermission(auth.user, "finance.reports")) {
         return NextResponse.json({ error: "Forbidden: CA Accounts Workbook requires Finance/Confidential export permission." }, { status: 403 });
@@ -184,6 +249,7 @@ ${payload.reconciliationNote ? `<div style="margin-top:8px;font-size:8.5px;color
         companyName,
         companyGstin,
       });
+      await logAudit(auth.user.userId, "CA_WORKBOOK_EXPORTED", { fy: sp.get("fy") || "current", filename }, { actorName: auth.user.name, module: "reports", recordRef: filename, outcome: "SUCCESS" }).catch(() => {});
       return new NextResponse(new Uint8Array(buffer), {
         status: 200,
         headers: {

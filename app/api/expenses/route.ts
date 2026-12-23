@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { executeExpenseWorkflowAction } from "@/lib/expense-approvals";
 import { query, initDb } from "@/lib/db";
-import { authenticateRequest, logAudit } from "@/lib/auth";
+import { authenticateRequest, logFinancialAudit } from "@/lib/auth";
 import { getCurrentBusinessDate, getFYDateRange, getFYFromDate, getMonthDateRange } from "@/lib/financial-year";
 import { ConcurrencyConflictError, withTransaction } from "@/lib/db-integrity";
+import { assertPeriodOpen, postBalancedVoucher, resolveAccountCoaId, roundMoney } from "@/lib/accounting-engine";
+import { hasPermission, isCanonicalAdminSubject } from "@/lib/permissions";
 
 export const dynamic = "force-dynamic";
 
@@ -151,119 +153,163 @@ export async function POST(req: NextRequest) {
         : "Self";
     const paymentMode = String(body.payment_mode || body.paymentMode || "UPI").trim();
     const isDraft = body.asDraft === true || body.action === "draft";
-    const isOwnerDirect = (body.ownerDirectPost === true || body.isCompanyDirect === true) && (auth.user.role === "Admin" || auth.user.role === "Accounts");
+    const isOwnerDirect =
+      (body.ownerDirectPost === true || body.isCompanyDirect === true) &&
+      (isCanonicalAdminSubject(auth.user) ||
+        hasPermission(auth.user, "expenses.approve") ||
+        auth.user.role === "Accounts");
 
-    // Derive employee profile from authenticated userId (never trust client-submitted employee_id)
-    const epRes = await query(`SELECT id FROM employee_profiles WHERE user_id = $1`, [auth.user.userId]);
-    const empProfileId = epRes?.rows[0]?.id || null;
+    try {
+      await assertPeriodOpen(null, fyCode, expenseDate);
+    } catch (e: any) {
+      return NextResponse.json({ error: e.message }, { status: 423 });
+    }
 
-    const seqRes = await query(`SELECT nextval('expense_claim_seq')::bigint AS n`, []);
-    const seqNum = seqRes?.rows[0]?.n || Date.now();
-    const claimNo = `EXP-${fyCode}-${String(seqNum).padStart(5, "0")}`;
-    const id = `exp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const payingAccountId = String(
+      body.account_id ||
+        body.accountId ||
+        (/cash/i.test(paymentMode) ? "acc_cash_petty" : "acc_bank_main")
+    ).trim();
 
-    const status = isOwnerDirect ? "Approved" : isDraft ? "Draft" : "Submitted";
-    const reimbStatus = paidBy === "Self" ? (isOwnerDirect ? "Pending" : "Not Required") : "Not Required";
+    const created = await withTransaction(async (client) => {
+      const epRes = await client.query(`SELECT id FROM employee_profiles WHERE user_id = $1`, [auth.user.userId]);
+      const empProfileId = epRes?.rows[0]?.id || null;
 
-    await query(
-      `INSERT INTO expense_claims (
-        id, claim_no, employee_profile_id, user_id, expense_date, fy_code, amount, approved_amount,
-        category_name, paid_to, description, payment_mode, paid_by, project_ref, client_id,
-        merchant_address, transaction_ref, invoice_no, gstin, gst_amount, notes,
-        receipt_url, receipt_mime, receipt_name, missing_receipt_reason,
-        status, reimbursement_status, submitted_at, approved_by, approved_at, is_owner_entry
-      ) VALUES (
-        $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31
-      )`,
-      [
-        id,
-        claimNo,
-        empProfileId,
-        auth.user.userId,
-        expenseDate,
-        fyCode,
-        amount,
-        isOwnerDirect ? amount : null,
-        categoryName,
-        paidTo,
-        description,
-        paymentMode,
-        paidBy,
-        body.project_ref ? String(body.project_ref).trim() : null,
-        body.client_id ? String(body.client_id).trim() : null,
-        body.merchant_address ? String(body.merchant_address).trim() : null,
-        body.transaction_ref ? String(body.transaction_ref).trim() : null,
-        body.invoice_no ? String(body.invoice_no).trim() : null,
-        body.gstin ? String(body.gstin).trim() : null,
-        Number(body.gst_amount) || 0,
-        body.notes ? String(body.notes).trim() : null,
-        body.receipt_url ? String(body.receipt_url) : null,
-        body.receipt_mime ? String(body.receipt_mime) : null,
-        body.receipt_name ? String(body.receipt_name) : null,
-        body.missing_receipt_reason ? String(body.missing_receipt_reason).trim() : null,
-        status,
-        reimbStatus,
-        isDraft ? null : new Date().toISOString(),
-        isOwnerDirect ? auth.user.email : null,
-        isOwnerDirect ? new Date().toISOString() : null,
-        isOwnerDirect,
-      ]
-    );
+      const seqRes = await client.query(`SELECT nextval('expense_claim_seq')::bigint AS n`, []);
+      const seqNum = seqRes?.rows[0]?.n || Date.now();
+      const claimNo = `EXP-${fyCode}-${String(seqNum).padStart(5, "0")}`;
+      const id = `exp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
-    await query(
-      `INSERT INTO expense_approval_history (id, claim_id, action, actor_user_id, actor_email, actor_name, note, previous_status, new_status)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,NULL,$8)`,
-      [
-        `eah_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-        id,
-        isOwnerDirect ? "OWNER_DIRECT_POST" : isDraft ? "DRAFT_SAVED" : "SUBMITTED",
-        auth.user.userId,
-        auth.user.email,
-        auth.user.name,
-        isOwnerDirect ? "Owner business expense posted directly" : "Expense claim created",
-        status,
-      ]
-    );
+      const status = isOwnerDirect ? "Approved" : isDraft ? "Draft" : "Submitted";
+      const reimbStatus = paidBy === "Self" ? (isOwnerDirect ? "Pending" : "Not Required") : "Not Required";
 
-    if (isOwnerDirect) {
-      const txSeq = await query(`SELECT nextval('finance_tx_seq')::bigint AS n`, []);
-      await query(
-        `INSERT INTO finance_transactions (
-          id, tx_no, tx_date, fy_code, tx_type, category, party, description, amount,
-          account_id, payment_mode, source_type, source_record_id, related_employee_id, created_by
-        ) VALUES ($1,$2,$3,$4,'Expense',$5,$6,$7,$8,$9,$10,'expense_claim',$11,$12,$13)`,
+      await client.query(
+        `INSERT INTO expense_claims (
+          id, claim_no, employee_profile_id, user_id, expense_date, fy_code, amount, approved_amount,
+          category_name, paid_to, description, payment_mode, paid_by, project_ref, client_id,
+          merchant_address, transaction_ref, invoice_no, gstin, gst_amount, notes,
+          receipt_url, receipt_mime, receipt_name, missing_receipt_reason,
+          status, reimbursement_status, submitted_at, approved_by, approved_at, is_owner_entry
+        ) VALUES (
+          $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31
+        )`,
         [
-          `ftx_exp_${id}`,
-          `TX-${fyCode}-${String(txSeq?.rows[0]?.n || Date.now()).padStart(6, "0")}`,
+          id,
+          claimNo,
+          empProfileId,
+          auth.user.userId,
           expenseDate,
           fyCode,
+          amount,
+          isOwnerDirect ? amount : null,
           categoryName,
           paidTo,
           description,
-          amount,
-          paidBy === "Company" ? "acc_bank_main" : "acc_cash_petty",
           paymentMode,
-          id,
-          empProfileId,
-          auth.user.email,
+          paidBy,
+          body.project_ref ? String(body.project_ref).trim() : null,
+          body.client_id ? String(body.client_id).trim() : null,
+          body.merchant_address ? String(body.merchant_address).trim() : null,
+          body.transaction_ref ? String(body.transaction_ref).trim() : null,
+          body.invoice_no ? String(body.invoice_no).trim() : null,
+          body.gstin ? String(body.gstin).trim() : null,
+          Number(body.gst_amount) || 0,
+          body.notes ? String(body.notes).trim() : null,
+          body.receipt_url ? String(body.receipt_url) : null,
+          body.receipt_mime ? String(body.receipt_mime) : null,
+          body.receipt_name ? String(body.receipt_name) : null,
+          body.missing_receipt_reason ? String(body.missing_receipt_reason).trim() : null,
+          status,
+          reimbStatus,
+          isDraft ? null : new Date().toISOString(),
+          isOwnerDirect ? auth.user.email : null,
+          isOwnerDirect ? new Date().toISOString() : null,
+          isOwnerDirect,
         ]
       );
-    } else if (!isDraft) {
-      await query(
-        `INSERT INTO erp_notifications (id, target_role, title, message, module, record_ref)
-         VALUES ($1, 'ADMIN', $2, $3, 'expenses', $4)`,
-        [
-          `notif_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-          "New Expense Claim Submitted",
-          `${auth.user.name} submitted ${claimNo} for ₹${amount.toFixed(2)} (${categoryName}).`,
-          id,
-        ]
-      );
-    }
 
-    await logAudit(auth.user.userId, isDraft ? "EXPENSE_DRAFT" : "EXPENSE_SUBMITTED", { claimNo, amount, categoryName, paidBy }, { actorName: auth.user.name, module: "expenses", recordRef: claimNo, outcome: "SUCCESS" });
+      await client.query(
+        `INSERT INTO expense_approval_history (id, claim_id, action, actor_user_id, actor_email, actor_name, note, previous_status, new_status)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,NULL,$8)`,
+        [
+          `eah_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          id,
+          isOwnerDirect ? "OWNER_DIRECT_POST" : isDraft ? "DRAFT_SAVED" : "SUBMITTED",
+          auth.user.userId,
+          auth.user.email,
+          auth.user.name,
+          isOwnerDirect ? "Owner business expense posted directly" : "Expense claim created",
+          status,
+        ]
+      );
+
+      if (isOwnerDirect) {
+        const txSeq = await client.query(`SELECT nextval('finance_tx_seq')::bigint AS n`, []);
+        await client.query(
+          `INSERT INTO finance_transactions (
+            id, tx_no, tx_date, fy_code, tx_type, category, party, description, amount,
+            account_id, payment_mode, source_type, source_record_id, related_employee_id, created_by
+          ) VALUES ($1,$2,$3,$4,'Expense',$5,$6,$7,$8,$9,$10,'expense_claim',$11,$12,$13)`,
+          [
+            `ftx_exp_${id}`,
+            `TX-${fyCode}-${String(txSeq?.rows[0]?.n || Date.now()).padStart(6, "0")}`,
+            expenseDate,
+            fyCode,
+            categoryName,
+            paidTo,
+            description,
+            amount,
+            paidBy === "Company" ? payingAccountId : null,
+            paymentMode,
+            id,
+            empProfileId,
+            auth.user.email,
+          ]
+        );
+        const creditCoa =
+          paidBy === "Company" ? await resolveAccountCoaId(client, payingAccountId) : "coa_2150";
+        await postBalancedVoucher(client, {
+          companyId: "primary",
+          entryDate: expenseDate,
+          fyCode,
+          voucherType: paidBy === "Company" ? "Payment" : "Journal",
+          voucherPrefix: "EXP",
+          referenceType: "expense_claim",
+          referenceId: id,
+          narration: `Direct business expense ${claimNo} (${categoryName})`,
+          createdBy: auth.user.email,
+          lines: [
+            { accountId: "coa_5100", debit: roundMoney(amount), lineNarration: `${claimNo}: ${description}` },
+            { accountId: creditCoa, credit: roundMoney(amount), lineNarration: paidBy === "Self" ? `Employee Payable (${claimNo})` : `Paid via ${paymentMode}` },
+          ],
+        });
+      } else if (!isDraft) {
+        await client.query(
+          `INSERT INTO erp_notifications (id, target_role, title, message, module, record_ref)
+           VALUES ($1, 'ADMIN', $2, $3, 'expenses', $4)`,
+          [
+            `notif_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            "New Expense Claim Submitted",
+            `${auth.user.name} submitted ${claimNo} for ₹${amount.toFixed(2)} (${categoryName}).`,
+            id,
+          ]
+        );
+      }
+
+      await logFinancialAudit(client, {
+        userId: auth.user.userId,
+        actorName: auth.user.name,
+        action: isOwnerDirect ? "EXPENSE_DIRECT_POSTED" : isDraft ? "EXPENSE_DRAFT" : "EXPENSE_SUBMITTED",
+        module: "expenses",
+        recordRef: claimNo,
+        afterData: { id, claimNo, amount, categoryName, paidBy, status, expenseDate },
+      });
+
+      return { id, claimNo, status };
+    });
+
     return NextResponse.json(
-      { success: true, id, claim_no: claimNo, status, claim: { id, claim_no: claimNo, status, amount } },
+      { success: true, id: created.id, claim_no: created.claimNo, status: created.status, claim: { id: created.id, claim_no: created.claimNo, status: created.status, amount } },
       { status: 201 }
     );
   } catch (err: any) {
@@ -315,4 +361,21 @@ export async function PUT(req: NextRequest) {
     console.error("Failed to update expense:", err);
     return NextResponse.json({ error: "Failed to update expense." }, { status: 500 });
   }
+}
+
+export async function DELETE(req: NextRequest) {
+  const auth = await authenticateRequest(req);
+  if ("error" in auth) {
+    return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
+  }
+  const id = String(req.nextUrl.searchParams.get("id") || "").trim();
+  if (!id) {
+    return NextResponse.json({ error: "Expense id is required." }, { status: 400 });
+  }
+  const result = await executeExpenseWorkflowAction({
+    user: auth.user,
+    id,
+    action: "cancel",
+  });
+  return NextResponse.json(result.body, { status: result.status });
 }

@@ -7,6 +7,7 @@ import {
   createSecurityAlert,
   createSession,
   extractTrustedIp,
+  getSessionCookieExpiry,
   logAudit,
   verifyPassword,
   verifyStepUpAuthorization,
@@ -314,6 +315,7 @@ export async function POST(req: NextRequest) {
         progress: nextProgress,
         session: {
           expiresAt: fullSession.expiresAt.toISOString(),
+          sessionPolicy: fullSession.sessionPolicy || "fixed",
           token: fullSession.token,
           mustChangePassword: false,
           onboardingRequired: false,
@@ -328,7 +330,7 @@ export async function POST(req: NextRequest) {
         secure: isProduction,
         sameSite: "strict",
         path: "/",
-        expires: fullSession.expiresAt,
+        expires: getSessionCookieExpiry(fullSession),
       });
       applyDeviceCookie(res, devCheck);
       return res;

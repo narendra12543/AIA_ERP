@@ -40,10 +40,10 @@ export async function PUT(req: NextRequest) {
       [enabled ? "true" : "false", auth.user.email]
     );
     await logAudit(
+      auth.user.userId,
       "AI_ASSISTANT_TOGGLED",
-      auth.user.email,
-      `ai_assistant_enabled=${enabled}`,
-      { actorName: auth.user.name, module: "ai", recordRef: "ai_assistant_enabled", outcome: "success" }
+      { enabled },
+      { actorName: auth.user.name, module: "ai", recordRef: "ai_assistant_enabled", outcome: "SUCCESS" }
     );
     return NextResponse.json({ success: true, enabled });
   } catch {
@@ -79,10 +79,10 @@ export async function POST(req: NextRequest) {
     }
 
     await logAudit(
+      auth.user.userId,
       "AI_EMAIL_ASSIST",
-      auth.user.email,
-      `mode=${result.data.mode}, provider=${result.data.providerUsed}, protected=${result.data.redactedCount}, unchanged=${result.data.unchanged}`,
-      { actorName: auth.user.name, module: "ai", recordRef: result.data.mode, outcome: "success" }
+      { mode: result.data.mode, provider: result.data.providerUsed, protectedCount: result.data.redactedCount, unchanged: result.data.unchanged },
+      { actorName: auth.user.name, module: "ai", recordRef: result.data.mode, outcome: "SUCCESS" }
     ).catch(() => {});
 
     return NextResponse.json(result.data);

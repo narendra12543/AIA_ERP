@@ -91,6 +91,7 @@ export default function PurchaseBillsPanel({
   const [payAccount, setPayAccount] = useState("acc_bank_main");
   const [payRef, setPayRef] = useState("");
   const [payNotes, setPayNotes] = useState("");
+  const [payTds, setPayTds] = useState("0");
   const [submittingPay, setSubmittingPay] = useState(false);
 
   const loadData = useCallback(async () => {
@@ -228,6 +229,7 @@ export default function PurchaseBillsPanel({
           payment_date: payDate,
           payment_mode: payMode,
           account_id: payAccount,
+          tds_deducted: Number(payTds || 0),
           transaction_ref: payRef,
           notes: payNotes,
         }),
@@ -239,6 +241,7 @@ export default function PurchaseBillsPanel({
       }
       notify.success(`Supplier payment recorded (${j.payment_status}).`);
       setPayingBill(null);
+      setPayTds("0");
       await loadData();
     } finally {
       setSubmittingPay(false);
@@ -650,7 +653,11 @@ export default function PurchaseBillsPanel({
                   ))}
                 </select>
               </div>
-              <div className="col-span-2">
+              <div>
+                <label className={`block text-[11px] mb-1 ${mutedCls}`}>TDS Deducted (₹)</label>
+                <input type="number" step="0.01" min="0" value={payTds} onChange={(e) => setPayTds(e.target.value)} className={AVEN_SURFACES.input} />
+              </div>
+              <div>
                 <label className={`block text-[11px] mb-1 ${mutedCls}`}>UTR / Reference</label>
                 <input type="text" value={payRef} onChange={(e) => setPayRef(e.target.value)} className={AVEN_SURFACES.input} />
               </div>

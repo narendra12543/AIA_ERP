@@ -465,6 +465,9 @@ export async function POST(req: NextRequest) {
     if (!isAdmin && !hasPermission(auth.user, "security.manage")) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
+    if (action === "request_changes") {
+      return NextResponse.json({ error: "Device requests only support approve or reject." }, { status: 400 });
+    }
     const nextStatus = action === "approve" ? "Approved" : "Rejected";
     const res = await query(
       `UPDATE trusted_devices SET approval_status = $1, approved_by = $2, approved_at = CURRENT_TIMESTAMP
@@ -476,7 +479,46 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ success: true, item: res.rows[0] });
   }
 
+  // 4b. DLP External Share Link Approval
+  if (approvalKind === "share_link") {
+    if (!isAdmin && !hasPermission(auth.user, "reports.confidential") && !hasPermission(auth.user, "security.manage")) {
+      return NextResponse.json({ error: "Forbidden: DLP share link approval permission required." }, { status: 403 });
+    }
+    if (action === "request_changes") {
+      return NextResponse.json({ error: "Share links only support approve or reject." }, { status: 400 });
+    }
+    const nextStatus = action === "approve" ? "Approved" : "Rejected";
+    const res = await query(
+      `UPDATE enterprise_share_links
+       SET approval_status = $1,
+           approved_by_user_id = $2,
+           approved_at = CURRENT_TIMESTAMP,
+           revoked_at = CASE WHEN $1 = 'Rejected' THEN CURRENT_TIMESTAMP ELSE revoked_at END
+       WHERE id = $3 AND approval_status = 'Pending' AND revoked_at IS NULL
+       RETURNING *`,
+      [nextStatus, auth.user.userId, id]
+    );
+    if (!res || res.rows.length === 0) return NextResponse.json({ error: "Pending share link request not found." }, { status: 404 });
+    await logAudit(auth.user.userId, `SHARE_LINK_${nextStatus.toUpperCase()}`, { id, remarks }, { actorName: auth.user.name, module: "security", recordRef: res.rows[0].resource_ref || id, outcome: "SUCCESS" });
+    return NextResponse.json({ success: true, item: res.rows[0] });
+  }
+
   // 5. Generic Central Approval Request (Drawings, Stock Adjustments, Leave, PR, WhatsApp)
+  const existingCen = await query(`SELECT * FROM central_approval_requests WHERE id = $1 AND status = 'Pending' LIMIT 1`, [id]);
+  if (!existingCen || existingCen.rows.length === 0) {
+    return NextResponse.json({ error: "Pending approval request not found or already decided." }, { status: 404 });
+  }
+  const cenKind = String(existingCen.rows[0].approval_kind || "");
+  const allowedCen =
+    isAdmin ||
+    (cenKind === "stock_adjustment" && hasPermission(auth.user, "store.adjust_approve")) ||
+    (cenKind === "drawing" && hasPermission(auth.user, "drawings.approve")) ||
+    (cenKind === "leave_request" && hasPermission(auth.user, "people.leave_approve")) ||
+    (cenKind === "whatsapp_campaign" && (hasPermission(auth.user, "marketing.approve") || hasPermission(auth.user, "mail.campaigns_approve"))) ||
+    (cenKind === "purchase_requisition" && hasPermission(auth.user, "purchase_order.approve"));
+  if (!allowedCen) {
+    return NextResponse.json({ error: `Forbidden: Missing approval permission for ${cenKind || "this request"}.` }, { status: 403 });
+  }
   const nextCenStatus = action === "approve" ? "Approved" : action === "reject" ? "Rejected" : "Changes Requested";
   const cenRes = await query(
     `UPDATE central_approval_requests

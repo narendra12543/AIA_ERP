@@ -212,10 +212,10 @@ export async function POST(req: NextRequest) {
       );
       await client.query("COMMIT");
       await logAudit(
-        auth.user.email,
+        auth.user.userId,
         "EMPLOYEE_HANDOVER_COMPLETED",
         { fromUserId, toUserId, tasksTransferred: tasksRes.rowCount, leadsTransferred: leadsRes.rowCount, assetsReturned: assetsRes.rowCount },
-        { actorName: auth.user.name, module: "people" }
+        { actorName: auth.user.name, module: "people", recordRef: fromUserId, outcome: "SUCCESS" }
       );
       return NextResponse.json({
         success: true,

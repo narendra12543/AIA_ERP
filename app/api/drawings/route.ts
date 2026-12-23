@@ -93,7 +93,7 @@ export async function POST(req: NextRequest) {
        VALUES ($1,$2,'R0',$3,'Initial revision',$4)`,
       [`drev_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`, id, String(body.fileUrl || ""), auth.user.email]
     );
-    await logAudit(auth.user.email, "DRAWING_CREATED", { id, drawingNo, title }, { actorName: auth.user.name, module: "drawings" });
+    await logAudit(auth.user.userId, "DRAWING_CREATED", { id, drawingNo, title }, { actorName: auth.user.name, module: "drawings", recordRef: drawingNo, outcome: "SUCCESS" });
     return NextResponse.json({ success: true, drawing: res?.rows[0] });
   }
 

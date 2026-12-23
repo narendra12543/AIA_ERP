@@ -72,7 +72,7 @@ export async function POST(req: NextRequest) {
         auth.user.email,
       ]
     );
-    await logAudit(auth.user.email, "WORKFLOW_RULE_CREATED", { id, name, triggerEvent }, { actorName: auth.user.name, module: "workflows" });
+    await logAudit(auth.user.userId, "WORKFLOW_RULE_CREATED", { id, name, triggerEvent }, { actorName: auth.user.name, module: "workflows", recordRef: id, outcome: "SUCCESS" });
     return NextResponse.json({ success: true, rule: res?.rows[0] });
   }
 

@@ -5,6 +5,7 @@ import { BookOpen, Download, Lock, Plus, RefreshCw, ShieldCheck, Loader2 } from 
 import { toast } from "sonner";
 import type { User } from "../lib/types";
 import { isCanonicalAdminSubject } from "../lib/permissions";
+import { getCurrentBusinessDate, getCurrentFY, getFYMonths, listAvailableFYs } from "../lib/financial-year";
 
 interface AccountingLedgerPanelProps {
   isDark: boolean;
@@ -21,33 +22,48 @@ export default function AccountingLedgerPanel({ isDark, currentUser }: Accountin
   const [openingBalances, setOpeningBalances] = useState<any[]>([]);
   const [openingSummary, setOpeningSummary] = useState<any>({ totalDebit: 0, totalCredit: 0, difference: 0 });
   const [periodLocks, setPeriodLocks] = useState<any[]>([]);
+  const [monthlyCloses, setMonthlyCloses] = useState<any[]>([]);
+  const [fyCarryForwards, setFyCarryForwards] = useState<any[]>([]);
+  const [financeBankAccounts, setFinanceBankAccounts] = useState<any[]>([]);
+  const [selectedPeriodFy, setSelectedPeriodFy] = useState<string>(getCurrentFY());
+  const [selectedMonthKey, setSelectedMonthKey] = useState<string>(() => getCurrentBusinessDate().slice(0, 7));
+  const [preCloseValidation, setPreCloseValidation] = useState<any>(null);
   const [statements, setStatements] = useState<any>(null);
   const [projectCosting, setProjectCosting] = useState<any[]>([]);
   const [subTab, setSubTab] = useState<"trial_balance" | "journals" | "statements" | "coa" | "opening_balances" | "projects">("trial_balance");
 
   const [jvForm, setJvForm] = useState({
-    entryDate: new Date().toISOString().slice(0, 10),
+    entryDate: getCurrentBusinessDate(),
     narration: "",
     voucherType: "Journal",
     debitAccountId: "coa_1010",
     creditAccountId: "coa_4000",
     amount: "",
   });
+  const [jvLines, setJvLines] = useState<Array<{ accountId: string; debit: string; credit: string; lineNarration: string }>>([
+    { accountId: "coa_1010", debit: "", credit: "", lineNarration: "" },
+    { accountId: "coa_4000", debit: "", credit: "", lineNarration: "" },
+  ]);
+  const [useMultiLineJv, setUseMultiLineJv] = useState(false);
   const [coaForm, setCoaForm] = useState({ code: "", name: "", accountType: "Expense", openingBalance: "0" });
   const [obForm, setObForm] = useState({
     entityType: "Customer",
+    entityId: "",
     entityName: "",
     accountId: "coa_1100",
     debitAmount: "",
     creditAmount: "",
-    asOfDate: new Date().toISOString().slice(0, 10),
+    asOfDate: getCurrentBusinessDate(),
     notes: "",
   });
 
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch("/api/finance/accounting", { cache: "no-store" });
+      const [res, bRes] = await Promise.all([
+        fetch(`/api/finance/accounting?fy=${encodeURIComponent(selectedPeriodFy)}`, { cache: "no-store" }),
+        fetch(`/api/finance/accounts?fy=${encodeURIComponent(selectedPeriodFy)}`, { cache: "no-store" }),
+      ]);
       if (res.ok) {
         const d = await res.json();
         setActivationState(d.activationState || { double_entry_enabled: false });
@@ -57,13 +73,19 @@ export default function AccountingLedgerPanel({ isDark, currentUser }: Accountin
         setOpeningBalances(d.openingBalances || []);
         setOpeningSummary(d.openingBalanceSummary || { totalDebit: 0, totalCredit: 0, difference: 0 });
         setPeriodLocks(d.periodLocks || []);
+        setMonthlyCloses(d.monthlyCloses || []);
+        setFyCarryForwards(d.fyCarryForwards || []);
         setStatements(d.statements || null);
         setProjectCosting(d.projectCosting || []);
+      }
+      if (bRes.ok) {
+        const bd = await bRes.json();
+        setFinanceBankAccounts(bd.accounts || []);
       }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [selectedPeriodFy]);
 
   useEffect(() => {
     loadData();
@@ -208,10 +230,32 @@ export default function AccountingLedgerPanel({ isDark, currentUser }: Accountin
         </div>
       ) : subTab === "journals" ? (
         <div className={cardCls}>
+          <div className="flex items-center justify-between flex-wrap gap-2 text-[12px]">
+            <span className="font-semibold">Post Manual Journal Voucher</span>
+            <button
+              type="button"
+              onClick={() => setUseMultiLineJv((v) => !v)}
+              className="px-2.5 py-1 rounded border border-current/20 text-[11px] cursor-pointer"
+            >
+              {useMultiLineJv ? "Simple 2-Line JV" : "Multi-Line JV"}
+            </button>
+          </div>
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              const amt = Number(jvForm.amount || 0);
+              const lines = useMultiLineJv
+                ? jvLines
+                    .map((l) => ({
+                      accountId: l.accountId,
+                      debit: Number(l.debit || 0),
+                      credit: Number(l.credit || 0),
+                      lineNarration: l.lineNarration || "",
+                    }))
+                    .filter((l) => l.debit > 0 || l.credit > 0)
+                : [
+                    { accountId: jvForm.debitAccountId, debit: Number(jvForm.amount || 0), credit: 0 },
+                    { accountId: jvForm.creditAccountId, debit: 0, credit: Number(jvForm.amount || 0) },
+                  ];
               const res = await fetch("/api/finance/accounting", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -220,35 +264,84 @@ export default function AccountingLedgerPanel({ isDark, currentUser }: Accountin
                   entryDate: jvForm.entryDate,
                   voucherType: jvForm.voucherType,
                   narration: jvForm.narration,
-                  lines: [
-                    { accountId: jvForm.debitAccountId, debit: amt, credit: 0 },
-                    { accountId: jvForm.creditAccountId, debit: 0, credit: amt },
-                  ],
+                  lines,
                 }),
               });
               const d = await res.json().catch(() => ({}));
               if (res.ok) {
                 toast.success(`Voucher ${d.voucherNo || ""} posted.`);
                 setJvForm({ ...jvForm, narration: "", amount: "" });
+                setJvLines([
+                  { accountId: "coa_1010", debit: "", credit: "", lineNarration: "" },
+                  { accountId: "coa_4000", debit: "", credit: "", lineNarration: "" },
+                ]);
                 await loadData();
               } else {
                 toast.error(d.error || "Failed to post journal.");
               }
             }}
-            className="grid grid-cols-1 sm:grid-cols-6 gap-2"
+            className="space-y-2"
           >
-            <input type="date" required value={jvForm.entryDate} onChange={(e) => setJvForm({ ...jvForm, entryDate: e.target.value })} className={inputCls} />
-            <input required placeholder="Voucher Narration *" value={jvForm.narration} onChange={(e) => setJvForm({ ...jvForm, narration: e.target.value })} className={inputCls} />
-            <select value={jvForm.debitAccountId} onChange={(e) => setJvForm({ ...jvForm, debitAccountId: e.target.value })} className={inputCls}>
-              {accounts.map((a) => <option key={a.id} value={a.id}>Dr: {a.code} {a.name}</option>)}
-            </select>
-            <select value={jvForm.creditAccountId} onChange={(e) => setJvForm({ ...jvForm, creditAccountId: e.target.value })} className={inputCls}>
-              {accounts.map((a) => <option key={a.id} value={a.id}>Cr: {a.code} {a.name}</option>)}
-            </select>
-            <input required type="number" step="0.01" placeholder="Amount ₹" value={jvForm.amount} onChange={(e) => setJvForm({ ...jvForm, amount: e.target.value })} className={inputCls} />
-            <button type="submit" className={`h-8 px-3 rounded-[8px] text-[12px] font-medium ${isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"}`}>
-              Post Balanced JV
-            </button>
+            {!useMultiLineJv ? (
+              <div className="grid grid-cols-1 sm:grid-cols-6 gap-2">
+                <input type="date" required value={jvForm.entryDate} onChange={(e) => setJvForm({ ...jvForm, entryDate: e.target.value })} className={inputCls} />
+                <input required placeholder="Voucher Narration *" value={jvForm.narration} onChange={(e) => setJvForm({ ...jvForm, narration: e.target.value })} className={inputCls} />
+                <select value={jvForm.debitAccountId} onChange={(e) => setJvForm({ ...jvForm, debitAccountId: e.target.value })} className={inputCls}>
+                  {accounts.map((a) => <option key={a.id} value={a.id}>Dr: {a.code} {a.name}</option>)}
+                </select>
+                <select value={jvForm.creditAccountId} onChange={(e) => setJvForm({ ...jvForm, creditAccountId: e.target.value })} className={inputCls}>
+                  {accounts.map((a) => <option key={a.id} value={a.id}>Cr: {a.code} {a.name}</option>)}
+                </select>
+                <input required type="number" step="0.01" placeholder="Amount ₹" value={jvForm.amount} onChange={(e) => setJvForm({ ...jvForm, amount: e.target.value })} className={inputCls} />
+                <button type="submit" className={`h-8 px-3 rounded-[8px] text-[12px] font-medium ${isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"}`}>
+                  Post Balanced JV
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input type="date" required value={jvForm.entryDate} onChange={(e) => setJvForm({ ...jvForm, entryDate: e.target.value })} className={inputCls} />
+                  <input required placeholder="Voucher Narration *" value={jvForm.narration} onChange={(e) => setJvForm({ ...jvForm, narration: e.target.value })} className={inputCls} />
+                  <select value={jvForm.voucherType} onChange={(e) => setJvForm({ ...jvForm, voucherType: e.target.value })} className={inputCls}>
+                    <option value="Journal">Journal</option>
+                    <option value="Adjustment">Adjustment</option>
+                    <option value="Contra">Contra</option>
+                  </select>
+                </div>
+                {jvLines.map((ln, idx) => (
+                  <div key={idx} className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                    <select
+                      value={ln.accountId}
+                      onChange={(e) => setJvLines((prev) => prev.map((x, i) => (i === idx ? { ...x, accountId: e.target.value } : x)))}
+                      className={inputCls}
+                    >
+                      {accounts.map((a) => <option key={a.id} value={a.id}>{a.code} {a.name}</option>)}
+                    </select>
+                    <input type="number" step="0.01" placeholder="Debit ₹" value={ln.debit} onChange={(e) => setJvLines((prev) => prev.map((x, i) => (i === idx ? { ...x, debit: e.target.value } : x)))} className={inputCls} />
+                    <input type="number" step="0.01" placeholder="Credit ₹" value={ln.credit} onChange={(e) => setJvLines((prev) => prev.map((x, i) => (i === idx ? { ...x, credit: e.target.value } : x)))} className={inputCls} />
+                    <input placeholder="Line memo" value={ln.lineNarration} onChange={(e) => setJvLines((prev) => prev.map((x, i) => (i === idx ? { ...x, lineNarration: e.target.value } : x)))} className={inputCls} />
+                    {jvLines.length > 2 && (
+                      <button type="button" onClick={() => setJvLines((prev) => prev.filter((_, i) => i !== idx))} className="h-8 px-2 rounded border border-current/20 text-[11px]">
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                ))}
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                  <div className="flex items-center gap-3">
+                    <button type="button" onClick={() => setJvLines((p) => [...p, { accountId: "coa_1010", debit: "", credit: "", lineNarration: "" }])} className="px-2.5 py-1 rounded border border-current/20 cursor-pointer">
+                      + Add Line
+                    </button>
+                    <span>
+                      Dr ₹{jvLines.reduce((s, l) => s + Number(l.debit || 0), 0).toFixed(2)} | Cr ₹{jvLines.reduce((s, l) => s + Number(l.credit || 0), 0).toFixed(2)}
+                    </span>
+                  </div>
+                  <button type="submit" className={`h-8 px-3 rounded-[8px] text-[12px] font-medium ${isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"}`}>
+                    Post Multi-Line JV
+                  </button>
+                </div>
+              </div>
+            )}
           </form>
           <div className="space-y-1.5">
             {journals.map((j) => (
@@ -363,77 +456,224 @@ export default function AccountingLedgerPanel({ isDark, currentUser }: Accountin
           </div>
         </div>
       ) : subTab === "opening_balances" ? (
-        <div className={cardCls}>
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
-            <span>Controlled Opening Balances — Dr: <strong>₹{Number(openingSummary.totalDebit || 0).toFixed(2)}</strong> · Cr: <strong>₹{Number(openingSummary.totalCredit || 0).toFixed(2)}</strong></span>
-            {isAdmin && (
-              <div className="flex gap-2">
+        <div className="space-y-4">
+          <div className={cardCls}>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+              <span>Controlled Opening Balances — Dr: <strong>₹{Number(openingSummary.totalDebit || 0).toFixed(2)}</strong> · Cr: <strong>₹{Number(openingSummary.totalCredit || 0).toFixed(2)}</strong></span>
+              <div className="flex flex-wrap items-center gap-2">
+                <select value={selectedPeriodFy} onChange={(e) => setSelectedPeriodFy(e.target.value)} className={inputCls}>
+                  {listAvailableFYs().map((f) => <option key={f} value={f}>FY {f}</option>)}
+                </select>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const curLock = periodLocks.find((l) => l.fy_code === selectedPeriodFy)?.is_locked;
+                      const r = await fetch("/api/finance/accounting", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ action: "toggle_period_lock", fyCode: selectedPeriodFy, lock: !curLock, notes: curLock ? "Reopened by Admin" : "Locked for closing" }),
+                      });
+                      const jr = await r.json().catch(() => ({}));
+                      if (r.ok) { toast.success(`FY ${selectedPeriodFy} ${!curLock ? "locked" : "reopened"}.`); await loadData(); }
+                      else toast.error(jr.error || "Failed to toggle period lock.");
+                    }}
+                    className={`h-7 px-2.5 rounded-[7px] border text-[11px] font-medium ${isDark ? "border-white/15" : "border-black/15"}`}
+                  >
+                    {periodLocks.find((l) => l.fy_code === selectedPeriodFy)?.is_locked ? `Reopen FY ${selectedPeriodFy}` : `Lock FY ${selectedPeriodFy}`}
+                  </button>
+                )}
+              </div>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const res = await fetch("/api/finance/accounting", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    action: "upsert_opening_balance",
+                    ...obForm,
+                    debitAmount: Number(obForm.debitAmount || 0),
+                    creditAmount: Number(obForm.creditAmount || 0),
+                  }),
+                });
+                const er = await res.json().catch(() => ({}));
+                if (res.ok) {
+                  toast.success("Opening balance recorded.");
+                  setObForm((p) => ({ ...p, entityId: "", entityName: "", debitAmount: "", creditAmount: "" }));
+                  await loadData();
+                } else {
+                  toast.error(er.error || "Failed to save opening balance.");
+                }
+              }}
+              className="grid grid-cols-1 sm:grid-cols-6 gap-2"
+            >
+              <select value={obForm.entityType} onChange={(e) => setObForm({ ...obForm, entityType: e.target.value, entityId: "" })} className={inputCls}>
+                <option value="Customer">Customer</option>
+                <option value="Supplier">Supplier</option>
+                <option value="Bank">Bank Account</option>
+                <option value="Cash">Cash</option>
+                <option value="Inventory">Inventory</option>
+                <option value="GL">General Ledger</option>
+              </select>
+              {(obForm.entityType === "Bank" || obForm.entityType === "Cash") && financeBankAccounts.length > 0 ? (
+                <select
+                  value={obForm.entityId}
+                  onChange={(e) => {
+                    const acc = financeBankAccounts.find((x) => x.id === e.target.value);
+                    setObForm({ ...obForm, entityId: e.target.value, entityName: acc?.name || obForm.entityName });
+                  }}
+                  className={inputCls}
+                >
+                  <option value="">Select {obForm.entityType} Account...</option>
+                  {financeBankAccounts.map((fa) => <option key={fa.id} value={fa.id}>{fa.name} ({fa.account_type})</option>)}
+                </select>
+              ) : (
+                <input required placeholder="Party / Ledger Name *" value={obForm.entityName} onChange={(e) => setObForm({ ...obForm, entityName: e.target.value })} className={inputCls} />
+              )}
+              <select value={obForm.accountId} onChange={(e) => setObForm({ ...obForm, accountId: e.target.value })} className={inputCls}>
+                {accounts.map((a) => <option key={a.id} value={a.id}>{a.code} {a.name}</option>)}
+              </select>
+              <input type="number" step="0.01" placeholder="Debit ₹" value={obForm.debitAmount} onChange={(e) => setObForm({ ...obForm, debitAmount: e.target.value })} className={inputCls} />
+              <input type="number" step="0.01" placeholder="Credit ₹" value={obForm.creditAmount} onChange={(e) => setObForm({ ...obForm, creditAmount: e.target.value })} className={inputCls} />
+              <button type="submit" className={`h-8 px-3 rounded-[8px] text-[12px] font-medium ${isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"}`}>Save OB</button>
+            </form>
+            <div className="space-y-1.5">
+              {openingBalances.map((o) => (
+                <div key={o.id} className="p-2 rounded-[8px] border border-current/10 text-[12px] flex justify-between">
+                  <span><strong>{o.entity_type}</strong> · {o.entity_name} ({String(o.as_of_date).slice(0, 10)})</span>
+                  <span className="font-mono">{Number(o.debit_amount) > 0 ? `Dr ₹${Number(o.debit_amount).toFixed(2)}` : `Cr ₹${Number(o.credit_amount).toFixed(2)}`}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className={cardCls}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-semibold text-[13.5px]">Monthly Period Close &amp; FY Carry-Forward ({selectedPeriodFy})</div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select value={selectedMonthKey} onChange={(e) => setSelectedMonthKey(e.target.value)} className={inputCls}>
+                  {getFYMonths(selectedPeriodFy).map((m) => (
+                    <option key={m.monthKey} value={m.monthKey}>{m.label}</option>
+                  ))}
+                </select>
                 <button
                   type="button"
                   onClick={async () => {
-                    const fyCode = "2025-26";
-                    const curLock = periodLocks.find((l) => l.fy_code === fyCode)?.is_locked;
                     const r = await fetch("/api/finance/accounting", {
                       method: "POST",
                       headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ action: "toggle_period_lock", fyCode, lock: !curLock, notes: curLock ? "Reopened by Admin" : "Locked for closing" }),
+                      body: JSON.stringify({ action: "validate_period_close", monthKey: selectedMonthKey, fyCode: selectedPeriodFy }),
                     });
-                    if (r.ok) { toast.success(`FY ${fyCode} ${!curLock ? "locked" : "reopened"}.`); await loadData(); }
+                    const d = await r.json().catch(() => ({}));
+                    if (r.ok) setPreCloseValidation(d.validation);
+                    else toast.error(d.error || "Pre-close check failed.");
                   }}
-                  className={`h-7 px-2.5 rounded-[7px] border text-[11px] font-medium ${isDark ? "border-white/15" : "border-black/15"}`}
+                  className="h-8 px-2.5 rounded-[8px] border border-current/20 text-[12px] font-medium cursor-pointer"
                 >
-                  {periodLocks.find((l) => l.fy_code === "2025-26")?.is_locked ? "Reopen FY 2025-26" : "Lock FY 2025-26"}
+                  Pre-Close Check
                 </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const r = await fetch("/api/finance/accounting", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ action: "close_monthly_period", monthKey: selectedMonthKey, fyCode: selectedPeriodFy }),
+                    });
+                    const d = await r.json().catch(() => ({}));
+                    if (r.ok) { toast.success(`Closed ${selectedMonthKey}.`); setPreCloseValidation(null); await loadData(); }
+                    else toast.error(d.error || "Failed to close month.");
+                  }}
+                  className={`h-8 px-3 rounded-[8px] text-[12px] font-medium ${isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"}`}
+                >
+                  Close Month
+                </button>
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const nextStart = Number(selectedPeriodFy.slice(0, 4)) + 1;
+                      const toFy = `${nextStart}-${String((nextStart + 1) % 100).padStart(2, "0")}`;
+                      const r = await fetch("/api/finance/accounting", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ action: "fy_carry_forward", fromFy: selectedPeriodFy, toFy }),
+                      });
+                      const d = await r.json().catch(() => ({}));
+                      if (r.ok) { toast.success(`FY ${selectedPeriodFy} carried forward to ${toFy}.`); await loadData(); }
+                      else toast.error(d.error || "Carry-forward failed.");
+                    }}
+                    className="h-8 px-2.5 rounded-[8px] border border-current/20 text-[12px] font-medium cursor-pointer"
+                  >
+                    FY Carry-Forward
+                  </button>
+                )}
               </div>
-            )}
-          </div>
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              const res = await fetch("/api/finance/accounting", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  action: "upsert_opening_balance",
-                  ...obForm,
-                  debitAmount: Number(obForm.debitAmount || 0),
-                  creditAmount: Number(obForm.creditAmount || 0),
-                }),
-              });
-              const er = await res.json().catch(() => ({}));
-              if (res.ok) {
-                toast.success("Opening balance recorded.");
-                setObForm((p) => ({ ...p, entityName: "", debitAmount: "", creditAmount: "" }));
-                await loadData();
-              } else {
-                toast.error(er.error || "Failed to save opening balance.");
-              }
-            }}
-            className="grid grid-cols-1 sm:grid-cols-6 gap-2"
-          >
-            <select value={obForm.entityType} onChange={(e) => setObForm({ ...obForm, entityType: e.target.value })} className={inputCls}>
-              <option value="Customer">Customer</option>
-              <option value="Supplier">Supplier</option>
-              <option value="Bank">Bank Account</option>
-              <option value="Cash">Cash</option>
-              <option value="Inventory">Inventory</option>
-              <option value="GL">General Ledger</option>
-            </select>
-            <input required placeholder="Party / Ledger Name *" value={obForm.entityName} onChange={(e) => setObForm({ ...obForm, entityName: e.target.value })} className={inputCls} />
-            <select value={obForm.accountId} onChange={(e) => setObForm({ ...obForm, accountId: e.target.value })} className={inputCls}>
-              {accounts.map((a) => <option key={a.id} value={a.id}>{a.code} {a.name}</option>)}
-            </select>
-            <input type="number" step="0.01" placeholder="Debit ₹" value={obForm.debitAmount} onChange={(e) => setObForm({ ...obForm, debitAmount: e.target.value })} className={inputCls} />
-            <input type="number" step="0.01" placeholder="Credit ₹" value={obForm.creditAmount} onChange={(e) => setObForm({ ...obForm, creditAmount: e.target.value })} className={inputCls} />
-            <button type="submit" className={`h-8 px-3 rounded-[8px] text-[12px] font-medium ${isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"}`}>Save OB</button>
-          </form>
-          <div className="space-y-1.5">
-            {openingBalances.map((o) => (
-              <div key={o.id} className="p-2 rounded-[8px] border border-current/10 text-[12px] flex justify-between">
-                <span><strong>{o.entity_type}</strong> · {o.entity_name} ({String(o.as_of_date).slice(0, 10)})</span>
-                <span className="font-mono">{Number(o.debit_amount) > 0 ? `Dr ₹${Number(o.debit_amount).toFixed(2)}` : `Cr ₹${Number(o.credit_amount).toFixed(2)}`}</span>
-              </div>
-            ))}
+            </div>
+            {preCloseValidation && (() => {
+              const canClosePeriod = Boolean(preCloseValidation.ready ?? preCloseValidation.canClose);
+              const blockers = preCloseValidation.blockingChecks || preCloseValidation.blockers || [];
+              const warnings = preCloseValidation.warnings || [];
+              return (
+                <div className="p-2.5 rounded-[8px] border border-current/15 text-[12px] space-y-1">
+                  <div>
+                    Month <strong>{preCloseValidation.monthCode || selectedMonthKey}</strong>:{" "}
+                    {canClosePeriod ? "Ready to close" : `${blockers.length} blocker(s) detected`}
+                  </div>
+                  {blockers.map((b: any, i: number) => (
+                    <div key={`blk_${i}`} className="text-rose-500">• {typeof b === "string" ? b : `${b.message || b.code}${b.count !== undefined ? ` (${b.count})` : ""}`}</div>
+                  ))}
+                  {warnings.map((w: any, i: number) => (
+                    <div key={`wrn_${i}`} className="text-amber-500">• {typeof w === "string" ? w : w.message || String(w)}</div>
+                  ))}
+                </div>
+              );
+            })()}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[12px]">
+              {monthlyCloses.map((mc) => {
+                const mcKey = mc.month_code || mc.month_key || mc.period_key;
+                const mcLocked = Boolean(mc.is_locked ?? (mc.status === "Closed"));
+                const mcLabel = mcLocked ? "Closed" : mc.status || "Reopened";
+                return (
+                  <div key={mc.period_key || mc.id || mcKey} className="p-2 rounded border border-current/10 flex items-center justify-between gap-2">
+                    <span><strong>{mcKey}</strong> ({mcLabel})</span>
+                    {mcLocked && isAdmin && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const r = await fetch("/api/finance/accounting", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ action: "reopen_monthly_period", monthKey: mcKey, reason: "Authorized period reopen" }),
+                          });
+                          if (r.ok) { toast.success(`Reopened ${mcKey}.`); await loadData(); }
+                          else { const d = await r.json().catch(() => ({})); toast.error(d.error || "Failed to reopen."); }
+                        }}
+                        className="px-2 py-0.5 rounded border border-current/20 text-[11px] cursor-pointer"
+                      >
+                        Reopen
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+              {fyCarryForwards.map((cf) => {
+                let snapNetProfit = Number(cf.net_profit_carried || 0);
+                if (!cf.net_profit_carried && cf.opening_snapshot) {
+                  try {
+                    const snap = typeof cf.opening_snapshot === "string" ? JSON.parse(cf.opening_snapshot) : cf.opening_snapshot;
+                    if (snap && snap.netProfit !== undefined) snapNetProfit = Number(snap.netProfit || 0);
+                  } catch {}
+                }
+                return (
+                  <div key={cf.id} className="p-2 rounded border border-current/10">
+                    Carry Forward: <strong>{cf.from_fy} → {cf.to_fy}</strong> · Retained Surplus: ₹{snapNetProfit.toFixed(2)}
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
       ) : (

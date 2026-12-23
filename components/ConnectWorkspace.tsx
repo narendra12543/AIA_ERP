@@ -94,6 +94,7 @@ interface ConnectWorkspaceProps {
   theme: "dark" | "light";
   currentUser: User;
   enableCalendar?: boolean;
+  initialSection?: string;
   onNavigateModule?: (view: string) => void;
   onEmailReport?: (info: { title: string; reportRef: string; periodLabel: string; pdfAttachment?: any }) => void;
   onOpenHelpGuide?: (topic?: string) => void;
@@ -143,6 +144,7 @@ export default function ConnectWorkspace({
   theme,
   currentUser,
   enableCalendar = true,
+  initialSection,
   onNavigateModule,
   onEmailReport,
   onOpenHelpGuide,
@@ -169,7 +171,17 @@ export default function ConnectWorkspace({
   const canViewCalendar = enableCalendar && hasPermission(currentUser, "calendar.view");
   const canRequestReports = hasPermission(currentUser, "reports.request");
 
-  const [section, setSection] = useState<ConnectSection>("messages");
+  const [section, setSection] = useState<ConnectSection>(() =>
+    initialSection && ["messages", "channels", "announcements", "calendar", "files", "saved", "activity", "requests"].includes(initialSection)
+      ? (initialSection as ConnectSection)
+      : "messages"
+  );
+
+  useEffect(() => {
+    if (initialSection && ["messages", "channels", "announcements", "calendar", "files", "saved", "activity", "requests"].includes(initialSection)) {
+      setSection(initialSection as ConnectSection);
+    }
+  }, [initialSection]);
   const [conversations, setConversations] = useState<any[]>([]);
   const [directoryUsers, setDirectoryUsers] = useState<any[]>([]);
   const [selectedConvId, setSelectedConvId] = useState<string>("");

@@ -110,6 +110,22 @@ export type PermissionKey =
   | "expenses.approve"
   | "expenses.reimburse"
   | "expenses.export"
+  | "expenses.delete"
+  | "reimbursements.reverse"
+  | "advances.view"
+  | "advances.manage"
+  | "fixed_assets.view"
+  | "fixed_assets.manage"
+  | "fixed_assets.depreciate"
+  | "finance.period_close"
+  | "finance.period_reopen"
+  | "finance.year_end_carry_forward"
+  | "finance.opening_balances"
+  | "finance.balances_view"
+  | "accounting.activate"
+  | "audit_logs.view"
+  | "audit_logs.export"
+  | "audit_logs.verify_integrity"
   | "crm.view"
   | "crm.manage"
   | "crm.assign"
@@ -286,6 +302,10 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
       { key: "expenses.approve", label: "Approve Expenses", description: "Approve, reject, or request changes on claims" },
       { key: "expenses.reimburse", label: "Record Reimbursements", description: "Record employee reimbursement payouts" },
       { key: "expenses.export", label: "Export Expense Reports", description: "Export monthly/FY expense summaries" },
+      { key: "expenses.delete", label: "Delete/Cancel Draft Expenses", description: "Cancel or remove own unapproved draft expense claims" },
+      { key: "reimbursements.reverse", label: "Reverse Reimbursements", description: "Reverse posted employee reimbursement payouts with reason" },
+      { key: "advances.view", label: "View Employee Advances", description: "View own or authorized employee advance balances and settlements" },
+      { key: "advances.manage", label: "Manage Employee Advances", description: "Issue employee advances, record returns, and adjust expenses" },
     ],
   },
   {
@@ -294,6 +314,8 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
       { key: "users.manage", label: "Manage Users", description: "Create, activate/deactivate, reset passwords" },
       { key: "permissions.manage", label: "Manage Permissions", description: "Configure role and user permissions" },
       { key: "audit_logs.view", label: "View Audit Logs", description: "Inspect security and business audit logs" },
+      { key: "audit_logs.export", label: "Export Audit Logs", description: "Download financial audit trail & Audit Pack packages" },
+      { key: "audit_logs.verify_integrity", label: "Verify Audit Chain Integrity", description: "Run cryptographic audit hash-chain & tamper checks" },
       { key: "database.export", label: "Export Database", description: "Export quotation database records" },
       { key: "database.import", label: "Import Database", description: "Run Excel/JSON database imports" },
       { key: "security.manage", label: "Security Policies", description: "Configure password expiry and AI policies" },
@@ -331,6 +353,15 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
       { key: "tasks.manage", label: "Manage Shared Tasks", description: "Create, assign & close shared tasks" },
       { key: "approvals.view", label: "Access Approval Centre", description: "View authorized pending business approvals" },
       { key: "finance.ledger_post", label: "Post Ledger Entries", description: "Manage chart of accounts & double-entry journals" },
+      { key: "finance.balances_view", label: "View Account Balances", description: "View Cash, Bank, and General Ledger balances" },
+      { key: "finance.opening_balances", label: "Manage Opening Balances", description: "Enter and verify opening balances & physical cash counts" },
+      { key: "finance.period_close", label: "Close Accounting Periods", description: "Run monthly pre-close validation and lock periods" },
+      { key: "finance.period_reopen", label: "Reopen Closed Periods", description: "Reopen locked monthly/FY accounting periods with reason" },
+      { key: "finance.year_end_carry_forward", label: "FY Closing & Carry Forward", description: "Post year-end closing & opening balance carry forward" },
+      { key: "accounting.activate", label: "Activate Double-Entry Mode", description: "Enable double-entry posting after opening balance verification" },
+      { key: "fixed_assets.view", label: "View Fixed Assets", description: "View Fixed Assets Register and depreciation logs" },
+      { key: "fixed_assets.manage", label: "Manage Fixed Assets", description: "Register and dispose fixed assets" },
+      { key: "fixed_assets.depreciate", label: "Run Asset Depreciation", description: "Post authorized book depreciation journals" },
       { key: "people.leave_manage", label: "Manage Leave & Assets", description: "Request leave & view employee workspace" },
       { key: "people.leave_approve", label: "Approve Leave Requests", description: "Approve department employee leave" },
       { key: "portals.manage", label: "Manage External Portals", description: "Manage customer/vendor portal invites" },
@@ -380,6 +411,8 @@ export const DEFAULT_SALES_PERMISSIONS: PermissionKey[] = [
   "expenses.submit",
   "expenses.view_own",
   "expenses.create",
+  "expenses.delete",
+  "advances.view",
   "connect.view",
   "connect.message",
   "calendar.view",
@@ -401,14 +434,22 @@ export const DEFAULT_ACCOUNTS_PERMISSIONS: PermissionKey[] = [
   "finance.orders",
   "finance.payments",
   "finance.accounts",
+  "finance.balances_view",
+  "finance.opening_balances",
   "finance.reports",
   "finance.export",
+  "fixed_assets.view",
+  "fixed_assets.manage",
+  "advances.view",
+  "advances.manage",
   "expenses.view",
   "expenses.review",
   "expenses.reimburse",
+  "reimbursements.reverse",
   "expenses.submit",
   "expenses.view_own",
   "expenses.create",
+  "expenses.delete",
   "expenses.export",
   "clients.view",
   "mail.view",
@@ -438,6 +479,8 @@ export const DEFAULT_PURCHASE_PERMISSIONS: PermissionKey[] = [
   "expenses.submit",
   "expenses.view_own",
   "expenses.create",
+  "expenses.delete",
+  "advances.view",
   "connect.view",
   "connect.message",
   "calendar.view",
@@ -454,6 +497,8 @@ export const DEFAULT_STORE_PERMISSIONS: PermissionKey[] = [
   "expenses.submit",
   "expenses.view_own",
   "expenses.create",
+  "expenses.delete",
+  "advances.view",
   "connect.view",
   "connect.message",
   "calendar.view",
@@ -470,6 +515,8 @@ export const DEFAULT_STAFF_PERMISSIONS: PermissionKey[] = [
   "expenses.submit",
   "expenses.view_own",
   "expenses.create",
+  "expenses.delete",
+  "advances.view",
   "connect.view",
   "connect.message",
   "calendar.view",

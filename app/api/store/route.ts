@@ -187,7 +187,7 @@ export async function POST(req: NextRequest) {
         auth.user.email,
       ]
     );
-    await logAudit(auth.user.email, "STORE_WAREHOUSE_SAVED", { id, code, name }, { actorName: auth.user.name, module: "store" });
+    await logAudit(auth.user.userId, "STORE_WAREHOUSE_SAVED", { id, code, name }, { actorName: auth.user.name, module: "store", recordRef: code, outcome: "SUCCESS" });
     return NextResponse.json({ success: true, warehouse: res?.rows[0] });
   }
 
@@ -247,7 +247,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: `Item SKU ${sku} already exists.` }, { status: 409 });
     }
     const item = (res as any)?.rows?.[0];
-    await logAudit(auth.user.email, "STORE_ITEM_SAVED", { id, sku, name }, { actorName: auth.user.name, module: "store" });
+    await logAudit(auth.user.userId, "STORE_ITEM_SAVED", { id, sku, name }, { actorName: auth.user.name, module: "store", recordRef: sku, outcome: "SUCCESS" });
     return NextResponse.json({ success: true, item });
   }
 
@@ -455,7 +455,7 @@ export async function POST(req: NextRequest) {
         actorUserId: auth.user.userId,
         actorName: auth.user.name,
       });
-      await logAudit(auth.user.email, "STORE_STOCK_MOVEMENT", { itemId, warehouseId, movementType, signedDelta }, { actorName: auth.user.name, module: "store" });
+      await logAudit(auth.user.userId, "STORE_STOCK_MOVEMENT", { itemId, warehouseId, movementType, signedDelta }, { actorName: auth.user.name, module: "store", recordRef: itemId, outcome: "SUCCESS" });
       return NextResponse.json({ success: true, newBalance: nextBal });
     } catch (err: any) {
       await client.query("ROLLBACK").catch(() => {});

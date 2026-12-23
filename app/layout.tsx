@@ -30,7 +30,7 @@ export const metadata: Metadata = {
   appleWebApp: {
     capable: true,
     title: "AVEN360",
-    statusBarStyle: "black-translucent",
+    statusBarStyle: "default",
   },
   icons: {
     icon: [
@@ -88,7 +88,7 @@ export default function RootLayout({
           toastOptions={{
             classNames: {
               toast:
-                "!font-sans !rounded-[6px] !px-3 !py-2 !text-[12px] !leading-[16px] !font-medium !shadow-md !border !bg-[#FFFFFF]/95 dark:!bg-[#101010]/95 !border-[#DADADA] dark:!border-[#363636] !text-[#080808] dark:!text-[#FFFFFF] !backdrop-blur-md",
+                "!font-sans !rounded-[6px] !px-3 !py-2 !text-[12px] !leading-[16px] !font-medium !shadow-md !border !bg-[#FFFFFF] dark:!bg-[#121216] !border-[#DADADA] dark:!border-[#363636] !text-[#080808] dark:!text-[#FFFFFF]",
               title: "!text-[12px] !leading-[16px] !font-medium",
               description: "!text-[11px] !leading-[15px] !text-[#525252] dark:!text-[#B5B5B5]",
             },

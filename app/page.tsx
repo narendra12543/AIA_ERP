@@ -387,6 +387,18 @@ export default function Home() {
   const [unlockingCoreBusy, setUnlockingCoreBusy] = useState<boolean>(false);
   const coreExpiryTransitionRef = useRef<boolean>(false);
   const lastCommPingMsRef = useRef<number>(0);
+  const lastUserInteractionAtRef = useRef<number>(Date.now());
+  const lastActivityHeartbeatSentAtRef = useRef<number>(0);
+  const activityHeartbeatInFlightRef = useRef<boolean>(false);
+  const inactivityPreFlushDoneRef = useRef<boolean>(false);
+  const hiddenAtRef = useRef<number>(0);
+
+  const isRollingInactivityActive = Boolean(
+    currentUser &&
+      !mustChangePassword &&
+      !onboardingRequired &&
+      (normalizeRole(currentUser.role) === "Admin" || normalizeRole(currentUser.role) === "Sales")
+  );
 
   // Automatic Server-Backed Workspace Recovery State
   const [draftSaveStatus, setDraftSaveStatus] = useState<DraftSaveStatus>("idle");
@@ -976,6 +988,9 @@ export default function Home() {
                   setIsPasskeyExpiryExempt(Boolean(data.passkeyExpiryExempt));
                   const serverExpiresMs = new Date(data.expiresAt).getTime();
                   setSessionExpiresAt(serverExpiresMs);
+                  lastUserInteractionAtRef.current = Date.now();
+                  lastActivityHeartbeatSentAtRef.current = Date.now();
+                  inactivityPreFlushDoneRef.current = false;
                   const left = Math.max(0, Math.floor((serverExpiresMs - Date.now()) / 1000));
                   if (gContactsStatus === "connected") {
                     notify.success("Google Contacts connected and synchronized.", {
@@ -1095,12 +1110,186 @@ export default function Home() {
     }
   }, []);
 
-  // Server/Client Fixed Session Expiry from Login (Non-resetting)
-  // ADMIN: 20 minutes (1200s), USER: 15 minutes (900s)
-  // Per Master Prompt Section 10: Fixed session deadline. Do NOT reset on mouse movement, scrolling, typing or activity.
-  // Auto-logout countdown & 5-minute warning + 2-minute pre-expiry draft flush (preserves exact session timeout)
+  // Admin & Sales: Rolling 20-minute inactivity timeout (no fixed countdown interruption; server-authoritative).
+  // Accounts, Staff & other roles: Preserve exact existing 15-minute fixed session + communication window policy.
   useEffect(() => {
-    if (!currentUser || !sessionExpiresAt) return;
+    if (!currentUser || !isRollingInactivityActive) return;
+
+    setShowSessionWarning(false);
+    setShowPreExpiryNotice(false);
+    setCoreSessionLocked(false);
+    setCommInactivitySecondsLeft(null);
+    lastUserInteractionAtRef.current = Date.now();
+    lastActivityHeartbeatSentAtRef.current = Date.now();
+    inactivityPreFlushDoneRef.current = false;
+    hiddenAtRef.current = 0;
+
+    const IDLE_LIMIT_MS = 20 * 60 * 1000;
+    const PRE_FLUSH_MS = 19 * 60 * 1000;
+    const HEARTBEAT_THROTTLE_MS = 45 * 1000;
+    const SESSION_VERIFY_THROTTLE_MS = 3000;
+    let disposed = false;
+    let lastSessionVerifyAt = 0;
+    let lastTickAt = Date.now();
+
+    const syncExpiresStorage = (expiresIso: string) => {
+      const nextMs = new Date(expiresIso).getTime();
+      if (!Number.isFinite(nextMs)) return;
+      setSessionExpiresAt(nextMs);
+      if (typeof window !== "undefined") {
+        try {
+          const raw = sessionStorage.getItem("aven_tab_session");
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            parsed.expiresAt = expiresIso;
+            sessionStorage.setItem("aven_tab_session", JSON.stringify(parsed));
+          }
+        } catch {}
+      }
+    };
+
+    const sendActivityHeartbeat = () => {
+      if (disposed || activityHeartbeatInFlightRef.current) return;
+      const now = Date.now();
+      if (now - lastActivityHeartbeatSentAtRef.current < HEARTBEAT_THROTTLE_MS) return;
+      activityHeartbeatInFlightRef.current = true;
+      lastActivityHeartbeatSentAtRef.current = now;
+
+      fetch("/api/auth/activity", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...getTabAuthHeaders() },
+        body: JSON.stringify({ action: "activity_heartbeat", source: "user_interaction" }),
+      })
+        .then(async (res) => {
+          if (disposed) return;
+          if (res.status === 401) {
+            void handleLogout("Your session ended after 20 minutes of inactivity.");
+            return;
+          }
+          const data = await res.json().catch(() => null);
+          if (res.ok && data?.expiresAt) {
+            syncExpiresStorage(String(data.expiresAt));
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          activityHeartbeatInFlightRef.current = false;
+        });
+    };
+
+    const onGenuineActivity = () => {
+      if (disposed) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      const now = Date.now();
+      // If a sleep/idle gap already crossed 20 minutes before any event handler resumed, lock immediately.
+      if (now - lastUserInteractionAtRef.current >= IDLE_LIMIT_MS) {
+        void handleLogout("Your session ended after 20 minutes of inactivity.");
+        return;
+      }
+      lastUserInteractionAtRef.current = now;
+      inactivityPreFlushDoneRef.current = false;
+      sendActivityHeartbeat();
+    };
+
+    const verifyOnResume = (force = false) => {
+      if (disposed) return;
+      const now = Date.now();
+      const idleMs = now - lastUserInteractionAtRef.current;
+      if (idleMs >= IDLE_LIMIT_MS) {
+        void handleLogout("Your session ended after 20 minutes of inactivity.");
+        return;
+      }
+      const hadHiddenGap = hiddenAtRef.current > 0;
+      hiddenAtRef.current = 0;
+      if (!force && !hadHiddenGap && now - lastSessionVerifyAt < SESSION_VERIFY_THROTTLE_MS) {
+        return;
+      }
+      lastSessionVerifyAt = now;
+      fetch("/api/auth/session", { cache: "no-store", headers: getTabAuthHeaders() })
+        .then(async (res) => {
+          if (disposed) return;
+          if (res.status === 401) {
+            void handleLogout("Your session has expired. Please sign in again.");
+            return;
+          }
+          const data = await res.json().catch(() => null);
+          if (!data?.authenticated) {
+            void handleLogout("Your session has expired. Please sign in again.");
+            return;
+          }
+          if (data.expiresAt) syncExpiresStorage(String(data.expiresAt));
+        })
+        .catch(() => {});
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        hiddenAtRef.current = Date.now();
+      } else {
+        verifyOnResume(true);
+      }
+    };
+
+    const onWindowFocus = () => verifyOnResume(false);
+    const onPageShow = () => verifyOnResume(true);
+
+    const activityEvents: (keyof WindowEventMap)[] = [
+      "pointermove",
+      "pointerdown",
+      "mousemove",
+      "mousedown",
+      "keydown",
+      "wheel",
+      "scroll",
+      "touchstart",
+      "touchmove",
+    ];
+    for (const evName of activityEvents) {
+      window.addEventListener(evName, onGenuineActivity, { passive: true, capture: true });
+    }
+    window.addEventListener("input", onGenuineActivity, { passive: true, capture: true });
+    window.addEventListener("focus", onWindowFocus);
+    window.addEventListener("pageshow", onPageShow);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    // Lightweight non-renewing idle & sleep-jump monitor (never calls activity heartbeat or resets idle clock)
+    const idleCheckTimer = setInterval(() => {
+      if (disposed) return;
+      const now = Date.now();
+      const tickDelta = now - lastTickAt;
+      lastTickAt = now;
+      const idleMs = now - lastUserInteractionAtRef.current;
+      if (tickDelta >= 35000 && idleMs < IDLE_LIMIT_MS) {
+        verifyOnResume(true);
+      }
+      if (idleMs >= PRE_FLUSH_MS && idleMs < IDLE_LIMIT_MS && !inactivityPreFlushDoneRef.current) {
+        inactivityPreFlushDoneRef.current = true;
+        void recoverySchedulerRef.current?.flushAll({ keepalive: true, timeoutMs: 2500 });
+      }
+      if (idleMs >= IDLE_LIMIT_MS) {
+        clearInterval(idleCheckTimer);
+        void recoverySchedulerRef.current?.flushAll({ keepalive: true, timeoutMs: 1200 });
+        void handleLogout("You were signed out after 20 minutes of inactivity.");
+      }
+    }, 15000);
+
+    return () => {
+      disposed = true;
+      clearInterval(idleCheckTimer);
+      for (const evName of activityEvents) {
+        window.removeEventListener(evName, onGenuineActivity, { capture: true });
+      }
+      window.removeEventListener("input", onGenuineActivity, { capture: true });
+      window.removeEventListener("focus", onWindowFocus);
+      window.removeEventListener("pageshow", onPageShow);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [currentUser?.id, isRollingInactivityActive]);
+
+  // Fixed Session Expiry from Login (Non-resetting) — Preserved ONLY for Accounts, Staff & restricted sessions
+  // Fixed session deadline. Do NOT reset on mouse movement, scrolling, typing or activity.
+  useEffect(() => {
+    if (!currentUser || !sessionExpiresAt || isRollingInactivityActive) return;
     let warningFired = false;
     let preExpiryFlushFired = false;
 
@@ -1160,11 +1349,11 @@ export default function Home() {
     return () => {
       clearInterval(timer);
     };
-  }, [currentUser, sessionExpiresAt, coreSessionLocked, commSessionMode]);
+  }, [currentUser, sessionExpiresAt, coreSessionLocked, commSessionMode, isRollingInactivityActive]);
 
   // Genuine user interaction heartbeat ONLY while in Communication / Meeting mode (never polling!)
   useEffect(() => {
-    if (!currentUser || !coreSessionLocked) return;
+    if (!currentUser || !coreSessionLocked || isRollingInactivityActive) return;
     if (currentView !== "mail" && currentView !== "connect") return;
 
     const recordInteraction = () => {
@@ -1347,6 +1536,11 @@ export default function Home() {
       } as Quotation;
 
       setSavingQuoteId(preparedQuote.id);
+      recoverySchedulerRef.current?.cancelPending("quotation", preparedQuote.id);
+      if (quote.id && quote.id !== preparedQuote.id) {
+        recoverySchedulerRef.current?.cancelPending("quotation", quote.id);
+      }
+      recoverySchedulerRef.current?.cancelPending("quotation", "current");
       setQuotations((prev) => {
         const idx = prev.findIndex((q) => q.id === preparedQuote.id || q.quotation_no === preparedQuote.quotation_no);
         if (idx >= 0) {
@@ -1398,6 +1592,10 @@ export default function Home() {
         });
         const data = await res.json().catch(() => null);
 
+        if (res.status === 401) {
+          void handleLogout("Your session has expired. Please sign in again.");
+          return null;
+        }
         if (res.status === 409 && data?.code === "CONCURRENCY_CONFLICT") {
           setQuoteConflict({
             message:
@@ -1424,6 +1622,7 @@ export default function Home() {
           }
           const resolvedId = serverQuote.id || preparedQuote.id;
           const committedVer = Number(serverQuote.version ?? (Number((preparedQuote as any).version || 0) + 1));
+          const resolvedUpdatedAt = serverQuote.updated_at || (preparedQuote as any).updated_at || new Date().toISOString();
 
           if (resolvedId && resolvedId !== preparedQuote.id) {
             quoteIdAliasRef.current.set(preparedQuote.id, resolvedId);
@@ -1455,10 +1654,14 @@ export default function Home() {
 
           setQuoteConflict(null);
           quoteDirtyRef.current = hadInFlightEdits;
-          void recoverySchedulerRef.current?.discardSnapshot("quotation", resolvedId || preparedQuote.id);
-          if (resolvedId && resolvedId !== preparedQuote.id) {
-            void recoverySchedulerRef.current?.discardSnapshot("quotation", preparedQuote.id);
-          }
+
+          // Cancel pending drafts and wait for serialized DELETE cleanup across all alias keys before continuing
+          const discardKeys = Array.from(
+            new Set([resolvedId, preparedQuote.id, quote.id, "current"].filter(Boolean) as string[])
+          );
+          await Promise.all(
+            discardKeys.map((k) => recoverySchedulerRef.current?.discardSnapshot("quotation", k))
+          );
 
           // Merge authoritative server fields onto any live keystrokes typed while PUT was in flight
           const liveBase =
@@ -1477,16 +1680,29 @@ export default function Home() {
             ...(serverQuote.issuing_company_id !== undefined ? { issuing_company_id: serverQuote.issuing_company_id } : {}),
             ...(serverQuote.company_snapshot !== undefined ? { company_snapshot: serverQuote.company_snapshot } : {}),
             ...(serverQuote.design_image_path !== undefined ? { design_image_path: serverQuote.design_image_path } : {}),
+            updated_at: resolvedUpdatedAt,
             version: committedVer,
             _lightweight: false,
           } as Quotation;
           delete (syncedQuote as any)._isRevisionDraft;
 
-          if (!hadInFlightEdits) {
+          if (hadInFlightEdits) {
+            // Preserve genuine edits typed while save was in flight against the new committed version (never old v1)
+            recoverySchedulerRef.current?.scheduleSave(
+              "quotation",
+              resolvedId || preparedQuote.id,
+              {
+                quote: syncedQuote,
+                recordId: resolvedId || preparedQuote.id,
+                loadedUpdatedAt: resolvedUpdatedAt,
+              },
+              committedVer
+            );
+          } else {
             recoverySchedulerRef.current?.seedSavedHash("quotation", resolvedId || preparedQuote.id, {
               quote: syncedQuote,
               recordId: resolvedId || preparedQuote.id,
-              loadedUpdatedAt: (syncedQuote as any).updated_at || null,
+              loadedUpdatedAt: resolvedUpdatedAt,
             });
           }
 
@@ -2120,6 +2336,9 @@ export default function Home() {
       expiresMs = Date.now() + (isAdmin ? 20 * 60 : 15 * 60) * 1000;
     }
     setSessionExpiresAt(expiresMs);
+    lastUserInteractionAtRef.current = Date.now();
+    lastActivityHeartbeatSentAtRef.current = Date.now();
+    inactivityPreFlushDoneRef.current = false;
 
     if (typeof window !== "undefined") {
       sessionStorage.setItem(
@@ -2235,7 +2454,9 @@ export default function Home() {
     }
     void clearSensitiveMobileState(tabTok);
     setBiometricLocked(false);
-    const isExpiredAuto = typeof reason === "string" && reason.toLowerCase().includes("expired");
+    const isExpiredAuto =
+      typeof reason === "string" &&
+      (reason.toLowerCase().includes("expired") || reason.toLowerCase().includes("inactivity"));
     recoverySchedulerRef.current?.setEnabled(false);
     if (!isExpiredAuto && currentUser) {
       await recoverySchedulerRef.current?.flushAll({ keepalive: true, timeoutMs: 1800 });
@@ -2283,7 +2504,10 @@ export default function Home() {
     setMobileMenuOpen(false);
     setSessionExpiredMsg(typeof reason === "string" ? reason : "");
     try {
-      await fetch("/api/auth/logout", { method: "POST" });
+      await fetch("/api/auth/logout", {
+        method: "POST",
+        headers: tabTok ? { "x-tab-session": tabTok } : undefined,
+      });
     } catch (e) {
       // ignore
     }
@@ -3053,6 +3277,7 @@ export default function Home() {
             commSessionMode={commSessionMode}
             commInactivitySecondsLeft={commInactivitySecondsLeft}
             onUnlockCoreSession={handleUnlockCoreWithPasskey}
+            hideSessionTimer={isRollingInactivityActive}
           />
 
           <div
@@ -3167,11 +3392,16 @@ export default function Home() {
                 <button
                   type="button"
                   onClick={async () => {
+                    const restoredSnaps = [...pendingRecoverySnapshots];
                     let targetView: AppView | null = null;
-                    for (const snap of pendingRecoverySnapshots) {
+                    for (const snap of restoredSnaps) {
                       if (snap.module === "quotation" && snap.payload?.quote) {
+                        const rq = snap.payload.quote;
+                        if (rq?.id && Number((rq as any).version || 0) >= 1) {
+                          persistedQuoteIdsRef.current.add(String(rq.id));
+                        }
                         quoteDirtyRef.current = true;
-                        setCurrentQuote(snap.payload.quote);
+                        setCurrentQuote(rq);
                         if (!targetView) targetView = "quotation";
                       } else if (snap.module === "mail" && snap.payload?.tabs) {
                         setRecoveredMailPayload(snap.payload);
@@ -3200,8 +3430,9 @@ export default function Home() {
                         }, 300);
                       }
                     }
-                    const count = pendingRecoverySnapshots.length;
+                    const count = restoredSnaps.length;
                     setPendingRecoverySnapshots([]);
+                    await recoverySchedulerRef.current?.discardSnapshot();
                     if (targetView) setCurrentView(targetView);
                     notify.success(
                       `Recovered ${count} workspace draft${count > 1 ? "s" : ""}.`,
@@ -3493,6 +3724,7 @@ export default function Home() {
                 theme={theme}
                 currentUser={currentUser}
                 enableCalendar={featureFlags.acalendar}
+                initialSection={activeSubTarget}
                 onEmailReport={openMailForReport}
                 onOpenHelpGuide={(topic) => {
                   const mapped = topic === "campaigns" ? "campaigns" : topic === "security" ? "security" : "connect";
@@ -3525,7 +3757,7 @@ export default function Home() {
                 onOpenAuditLogs={() => setIsAuditLogsOpen(true)}
                 oauthFeedback={mailOauthFeedback}
                 onClearOAuthFeedback={() => setMailOauthFeedback(null)}
-                initialSection={adminInitialSection}
+                initialSection={activeSubTarget === "infra" ? "infra" : adminInitialSection}
               />
             </div>
           ) : effectiveView === "personal_settings" && canOpenPersonalSettings ? (
@@ -3545,7 +3777,19 @@ export default function Home() {
                 isDark={theme === "dark"}
                 userRole={currentUser.role}
                 onPendingCountChange={(c) => setPendingApprovalCount(c)}
-                onNavigateView={(v) => navigateWithUnsavedGuard(v)}
+                onNavigateView={(v, ctx) => {
+                  const tab =
+                    v === "purchase_orders"
+                      ? "orders"
+                      : v === "finance" && ctx?.entityType === "expense_claim"
+                      ? "expenses"
+                      : undefined;
+                  if (v === "settings") setAdminInitialSection("security");
+                  navigateWithUnsavedGuard(v as AppView, {
+                    financeTab: v === "finance" ? tab : undefined,
+                    purchaseTab: v === "purchase_orders" ? tab : undefined,
+                  });
+                }}
               />
             </div>
           ) : effectiveView === "tasks" ? (
@@ -3626,7 +3870,7 @@ export default function Home() {
             </div>
           ) : effectiveView === "reports_hub" ? (
             <div className="w-full min-w-0 max-w-full flex-1">
-              <ReportsHubWorkspace theme={theme} currentUser={currentUser} />
+              <ReportsHubWorkspace theme={theme} currentUser={currentUser} initialReportType={activeSubTarget as any} />
             </div>
           ) : effectiveView === "people" ? (
             <div className="w-full min-w-0 max-w-full flex-1">

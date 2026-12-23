@@ -9,6 +9,7 @@ import {
   createSecurityAlert,
   createSession,
   extractTrustedIp,
+  getSessionCookieExpiry,
   hashToken,
   logAudit,
   recordFailedLogin,
@@ -239,6 +240,7 @@ export async function POST(req: NextRequest) {
         authMethod: "recovery",
         session: {
           expiresAt: session.expiresAt.toISOString(),
+          sessionPolicy: session.sessionPolicy || "fixed",
           token: session.token,
           mustChangePassword,
           passwordExpiresAt,
@@ -249,7 +251,7 @@ export async function POST(req: NextRequest) {
         secure: isProduction,
         sameSite: "strict",
         path: "/",
-        expires: session.expiresAt,
+        expires: getSessionCookieExpiry(session),
       });
       applyDeviceCookie(res, devCheck);
       return res;

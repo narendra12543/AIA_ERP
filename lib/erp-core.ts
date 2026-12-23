@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { query } from "./db";
-import { getCurrentFY } from "./financial-year";
+import { getCurrentBusinessDate, getFYFromDate, toIsoDate } from "./financial-year";
 import { DEFAULT_WORKSPACE_ID } from "./workspace";
 import { hasPermission, isCanonicalAdminSubject } from "./permissions";
 import { isProfilePermittedForUser } from "./company-profiles";
@@ -28,8 +28,8 @@ export async function allocateEntityNumber(
     query: async (sql: string, p?: any[]) => (await query(sql, p)) || { rows: [] },
   };
   const companyId = String(params.companyId || "primary").trim() || "primary";
-  const fyDate = params.dateStr ? new Date(params.dateStr) : new Date();
-  const fy = getCurrentFY(Number.isNaN(fyDate.getTime()) ? new Date() : fyDate);
+  const refIso = toIsoDate(params.dateStr) || getCurrentBusinessDate();
+  const fy = getFYFromDate(refIso);
   const res = await exec.query(
     `INSERT INTO erp_entity_counters (company_id, entity_type, financial_year, last_number, updated_at)
      VALUES ($1, $2, $3, 1, CURRENT_TIMESTAMP)

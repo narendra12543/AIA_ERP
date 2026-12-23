@@ -9,6 +9,7 @@ import {
   createSecurityAlert,
   createSession,
   extractTrustedIp,
+  getSessionCookieExpiry,
   hashPassword,
   hashToken,
   logAudit,
@@ -378,6 +379,7 @@ export async function POST(req: NextRequest) {
         onboardingStatus: "Password Configured",
         session: {
           expiresAt: session.expiresAt.toISOString(),
+          sessionPolicy: session.sessionPolicy || "fixed",
           token: session.token,
           mustChangePassword: false,
           onboardingRequired: true,
@@ -393,7 +395,7 @@ export async function POST(req: NextRequest) {
       secure: isProduction,
       sameSite: "strict",
       path: "/",
-      expires: session.expiresAt,
+      expires: getSessionCookieExpiry(session),
     });
     applyDeviceCookie(res, devCheck);
     return res;

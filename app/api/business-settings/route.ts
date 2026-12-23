@@ -10,6 +10,13 @@ export async function GET(req: NextRequest) {
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }
+  const canRead =
+    isCanonicalAdminSubject(auth.user) ||
+    hasPermission(auth.user, "company.manage") ||
+    hasPermission(auth.user, "security.manage");
+  if (!canRead) {
+    return NextResponse.json({ error: "Forbidden: Settings view permission required." }, { status: 403 });
+  }
   const key = req.nextUrl.searchParams.get("key");
   const rowsRes = key
     ? await query(`SELECT setting_key, category, value_json, updated_at FROM erp_business_settings WHERE setting_key = $1`, [key]).catch(() => null)

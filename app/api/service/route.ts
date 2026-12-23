@@ -227,7 +227,7 @@ export async function POST(req: NextRequest) {
         auth.user.email,
       ]
     );
-    await logAudit(auth.user.email, "AMC_CREATED", { id, amcNo }, { actorName: auth.user.name, module: "service" });
+    await logAudit(auth.user.userId, "AMC_CREATED", { id, amcNo }, { actorName: auth.user.name, module: "service", recordRef: amcNo, outcome: "SUCCESS" });
     return NextResponse.json({ success: true, amc: res?.rows[0] });
   }
 

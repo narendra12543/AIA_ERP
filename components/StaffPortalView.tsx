@@ -96,14 +96,20 @@ interface ExpenseClaim {
 }
 
 interface ReimbursementRow {
-  id: number;
+  id: number | string;
+  voucher_no?: string;
   reimbursement_no?: string;
-  claim_id: number;
+  claim_id?: number | string;
+  expense_claim_id?: number | string;
   claim_no?: string;
   amount: number;
   payment_mode: string;
   reference_no?: string;
-  paid_date: string;
+  payment_date?: string;
+  paid_date?: string;
+  reversal_status?: string;
+  acknowledged_by_employee?: boolean;
+  acknowledged_at?: string;
   notes?: string;
 }
 
@@ -151,6 +157,8 @@ export default function StaffPortalView({
   const [claims, setClaims] = useState<ExpenseClaim[]>([]);
   const [categories, setCategories] = useState<ExpenseCategory[]>([]);
   const [reimbursements, setReimbursements] = useState<ReimbursementRow[]>([]);
+  const [advances, setAdvances] = useState<any[]>([]);
+  const [ackingId, setAckingId] = useState<string | number | null>(null);
   const [notifications, setNotifications] = useState<NotificationRow[]>([]);
   const [profile, setProfile] = useState<EmployeeProfile | null>(null);
   const [loading, setLoading] = useState(true);
@@ -257,10 +265,11 @@ export default function StaffPortalView({
     setLoadError(null);
     try {
       const monthParam = selectedFY !== "ALL" && selectedMonth !== "ALL" ? `&month=${encodeURIComponent(selectedMonth)}` : "";
-      const [expRes, catRes, reimbRes, notifRes, empRes] = await Promise.all([
+      const [expRes, catRes, reimbRes, advRes, notifRes, empRes] = await Promise.all([
         fetch(`/api/expenses?fy=${encodeURIComponent(selectedFY)}${monthParam}&scope=mine`, { cache: "no-store" }),
         fetch(`/api/expenses/categories`, { cache: "no-store" }),
         fetch(`/api/expenses/reimbursements?fy=${encodeURIComponent(selectedFY)}`, { cache: "no-store" }),
+        fetch(`/api/expenses/advances?fy=${encodeURIComponent(selectedFY)}`, { cache: "no-store" }),
         fetch(`/api/notifications`, { cache: "no-store" }),
         fetch(`/api/employees`, { cache: "no-store" }),
       ]);
@@ -283,6 +292,10 @@ export default function StaffPortalView({
       if (reimbRes.ok) {
         const d = await reimbRes.json();
         setReimbursements(d.items || d.reimbursements || []);
+      }
+      if (advRes.ok) {
+        const d = await advRes.json();
+        setAdvances(d.items || []);
       }
       if (notifRes.ok) {
         const d = await notifRes.json();
@@ -368,10 +381,10 @@ export default function StaffPortalView({
       const amt = Number(c.amount || 0);
       total += amt;
       if (c.status === "Submitted") pending += amt;
-      if (c.status === "Approved" || c.status === "Reimbursed") approved += amt;
-      if (c.status === "Reimbursed" || c.reimbursement_status === "Paid") {
+      if (c.status === "Approved" || c.status === "Partially Approved" || c.status === "Reimbursed") approved += amt;
+      if (c.status === "Reimbursed" || c.reimbursement_status === "Paid" || c.reimbursement_status === "Reimbursed") {
         reimbursed += amt;
-      } else if (c.status === "Approved") {
+      } else if (c.status === "Approved" || c.status === "Partially Approved") {
         pendingReimburse += amt;
       }
     });
@@ -495,9 +508,34 @@ export default function StaffPortalView({
           text: action === "cancel" ? "Draft deleted." : "Expense submitted for approval.",
         });
         await loadAll();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setStatusMessage({ type: "err", text: err?.error || "Action failed." });
       }
     } catch {
-      // ignore
+      setStatusMessage({ type: "err", text: "Network error updating claim." });
+    }
+  };
+
+  const handleAcknowledgeReimbursement = async (reimbId: number | string) => {
+    setAckingId(reimbId);
+    try {
+      const res = await fetch("/api/expenses/reimbursements", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: reimbId, action: "acknowledge" }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setStatusMessage({ type: "err", text: json?.error || "Failed to acknowledge reimbursement." });
+        return;
+      }
+      setStatusMessage({ type: "ok", text: "Reimbursement receipt acknowledged." });
+      await loadAll();
+    } catch {
+      setStatusMessage({ type: "err", text: "Network error acknowledging receipt." });
+    } finally {
+      setAckingId(null);
     }
   };
 
@@ -1159,45 +1197,126 @@ export default function StaffPortalView({
         </div>
       )}
 
-      {/* TAB 4: REIMBURSEMENTS */}
+      {/* TAB 4: REIMBURSEMENTS & ADVANCES */}
       {activeTab === "reimbursements" && (
-        <div className={`${AVEN_SURFACES.card} p-3 sm:p-4 space-y-4`}>
-          <SectionHeader
-            title={
-              <span className="inline-flex items-center gap-2">
-                <BadgeIndianRupee className="w-4 h-4 text-emerald-500" />
-                <span>Reimbursement History</span>
-              </span>
-            }
-          />
-          {reimbursements.length === 0 ? (
-            <p className={AVEN_TYPOGRAPHY.secondary + " py-8 text-center"}>No reimbursement payouts recorded yet.</p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-[13px] leading-[20px] text-left">
-                <thead className={`border-b border-zinc-200 dark:border-zinc-800 ${AVEN_TYPOGRAPHY.tableHeader}`}>
-                  <tr>
-                    <th className="py-2.5 pr-3 font-medium">Date</th>
-                    <th className="py-2.5 pr-3 font-medium">Claim No</th>
-                    <th className="py-2.5 pr-3 font-medium">Mode</th>
-                    <th className="py-2.5 pr-3 font-medium">UTR / Reference</th>
-                    <th className="py-2.5 text-right font-medium">Amount</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-zinc-200/70 dark:divide-zinc-800/60">
-                  {reimbursements.map((r) => (
-                    <tr key={r.id}>
-                      <td className="py-2.5 pr-3 tabular-nums">{formatDisplayDate(r.paid_date)}</td>
-                      <td className="py-2.5 pr-3 font-medium text-[#52525B] dark:text-[#A1A1AA] dark:text-[#52525B] dark:text-[#A1A1AA] tabular-nums">{r.claim_no || `#${r.claim_id}`}</td>
-                      <td className="py-2.5 pr-3">{r.payment_mode}</td>
-                      <td className="py-2.5 pr-3 tabular-nums">{r.reference_no || "—"}</td>
-                      <td className="py-2.5 text-right font-medium tabular-nums">{formatINR(r.amount)}</td>
+        <div className="space-y-4">
+          <div className={`${AVEN_SURFACES.card} p-3 sm:p-4 space-y-4`}>
+            <SectionHeader
+              title={
+                <span className="inline-flex items-center gap-2">
+                  <BadgeIndianRupee className="w-4 h-4 text-emerald-500" />
+                  <span>Reimbursement History &amp; Vouchers</span>
+                </span>
+              }
+            />
+            {reimbursements.length === 0 ? (
+              <p className={AVEN_TYPOGRAPHY.secondary + " py-8 text-center"}>No reimbursement payouts recorded yet.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-[13px] leading-[20px] text-left">
+                  <thead className={`border-b border-zinc-200 dark:border-zinc-800 ${AVEN_TYPOGRAPHY.tableHeader}`}>
+                    <tr>
+                      <th className="py-2.5 pr-3 font-medium">Voucher No</th>
+                      <th className="py-2.5 pr-3 font-medium">Date</th>
+                      <th className="py-2.5 pr-3 font-medium">Claim No</th>
+                      <th className="py-2.5 pr-3 font-medium">Mode / UTR</th>
+                      <th className="py-2.5 text-right font-medium">Amount</th>
+                      <th className="py-2.5 pl-3 text-right font-medium">Receipt / Voucher</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+                  </thead>
+                  <tbody className="divide-y divide-zinc-200/70 dark:divide-zinc-800/60">
+                    {reimbursements.map((r) => {
+                      const payDate = r.payment_date || r.paid_date || "";
+                      const voucherNo = r.voucher_no || r.reimbursement_no || "";
+                      const isRev = r.reversal_status === "Reversed";
+                      return (
+                        <tr key={r.id}>
+                          <td className="py-2.5 pr-3 font-mono text-[12px]">{voucherNo || `RV-${r.id}`}</td>
+                          <td className="py-2.5 pr-3 tabular-nums">{formatDisplayDate(payDate)}</td>
+                          <td className="py-2.5 pr-3 font-medium text-[#52525B] dark:text-[#A1A1AA] tabular-nums">
+                            {r.claim_no || `#${r.expense_claim_id || r.claim_id}`}
+                          </td>
+                          <td className="py-2.5 pr-3">
+                            <span>{r.payment_mode}</span>
+                            {r.reference_no ? <span className={`ml-1.5 font-mono text-[11px] ${textMuted}`}>({r.reference_no})</span> : null}
+                          </td>
+                          <td className={`py-2.5 text-right font-medium tabular-nums ${isRev ? "line-through opacity-60" : ""}`}>
+                            {formatINR(r.amount)}
+                          </td>
+                          <td className="py-2.5 pl-3 text-right whitespace-nowrap space-x-1.5">
+                            {voucherNo && (
+                              <a
+                                href={`/api/expenses/reimbursements?action=voucher_pdf&voucherNo=${encodeURIComponent(voucherNo)}`}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#D4D4D8] dark:border-[#38383D] text-[11px] font-medium hover:bg-black/5 dark:hover:bg-white/10"
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>RV PDF</span>
+                              </a>
+                            )}
+                            {isRev ? (
+                              <span className="text-[11px] text-rose-500 font-medium">Reversed</span>
+                            ) : r.acknowledged_by_employee ? (
+                              <span className="text-[11px] text-emerald-500 font-medium">Acknowledged</span>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={ackingId === r.id}
+                                onClick={() => void handleAcknowledgeReimbursement(r.id)}
+                                className="px-2 py-1 rounded bg-emerald-500/15 text-emerald-500 border border-emerald-500/30 text-[11px] font-medium cursor-pointer"
+                              >
+                                {ackingId === r.id ? "Saving..." : "Acknowledge"}
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <div className={`${AVEN_SURFACES.card} p-3 sm:p-4 space-y-3`}>
+            <SectionHeader title="Employee Imprest &amp; Advances" />
+            {advances.length === 0 ? (
+              <p className={AVEN_TYPOGRAPHY.secondary + " py-4 text-center"}>No employee advances issued.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-[13px] leading-[20px] text-left">
+                  <thead className={`border-b border-zinc-200 dark:border-zinc-800 ${AVEN_TYPOGRAPHY.tableHeader}`}>
+                    <tr>
+                      <th className="py-2 pr-3 font-medium">Advance No</th>
+                      <th className="py-2 pr-3 font-medium">Date</th>
+                      <th className="py-2 pr-3 font-medium">Purpose</th>
+                      <th className="py-2 pr-3 text-right font-medium">Issued</th>
+                      <th className="py-2 pr-3 text-right font-medium">Adjusted</th>
+                      <th className="py-2 pr-3 text-right font-medium">Returned</th>
+                      <th className="py-2 pr-3 text-right font-medium">Pending Balance</th>
+                      <th className="py-2 font-medium">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-200/70 dark:divide-zinc-800/60">
+                    {advances.map((a) => {
+                      const bal = a.status === "Reversed" ? 0 : Math.max(0, Number(a.amount || 0) - Number(a.adjusted_amount || 0) - Number(a.returned_amount || 0));
+                      return (
+                        <tr key={a.id}>
+                          <td className="py-2 pr-3 font-mono text-[12px]">{a.advance_no}</td>
+                          <td className="py-2 pr-3 tabular-nums">{formatDisplayDate(a.issue_date)}</td>
+                          <td className="py-2 pr-3">{a.purpose || "Imprest Advance"}</td>
+                          <td className="py-2 pr-3 text-right tabular-nums">{formatINR(a.amount)}</td>
+                          <td className="py-2 pr-3 text-right tabular-nums">{formatINR(a.adjusted_amount || 0)}</td>
+                          <td className="py-2 pr-3 text-right tabular-nums">{formatINR(a.returned_amount || 0)}</td>
+                          <td className="py-2 pr-3 text-right tabular-nums font-semibold">{formatINR(bal)}</td>
+                          <td className="py-2 text-[12px]">{a.status}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

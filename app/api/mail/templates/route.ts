@@ -38,10 +38,10 @@ export async function POST(req: NextRequest) {
     );
 
     await logAudit(
+      auth.user.userId,
       "EMAIL_TEMPLATE_SAVED",
-      auth.user.email,
-      `Saved template ${name} (${category})`,
-      { actorName: auth.user.name, module: "mail", recordRef: id, outcome: "success" }
+      { id, name, category },
+      { actorName: auth.user.name, module: "mail", recordRef: id, outcome: "SUCCESS" }
     );
     return NextResponse.json({ success: true, id });
   } catch (err: any) {
@@ -72,10 +72,10 @@ export async function DELETE(req: NextRequest) {
     }
     await query(`DELETE FROM email_templates WHERE id = $1`, [id]);
     await logAudit(
+      auth.user.userId,
       "EMAIL_TEMPLATE_DELETED",
-      auth.user.email,
-      `Deleted template ${id}`,
-      { actorName: auth.user.name, module: "mail", recordRef: id, outcome: "success" }
+      { id },
+      { actorName: auth.user.name, module: "mail", recordRef: id, outcome: "SUCCESS" }
     );
     return NextResponse.json({ success: true });
   } catch (err: any) {

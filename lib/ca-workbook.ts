@@ -1,6 +1,6 @@
 import ExcelJS from "exceljs";
 import { query } from "./db";
-import { getFYDateRange, normalizeFYCode } from "./financial-year";
+import { getFYDateRange, normalizeFYCode, toIsoDate } from "./financial-year";
 import { roundMoney, sanitizeCsvExcelCell } from "./accounting-engine";
 import {
   buildPaymentContext,
@@ -114,10 +114,12 @@ export async function generateCaConsolidatedWorkbookBuffer(params: {
 
   const inRange = (d: unknown) => {
     if (!range) return true;
-    const iso = d instanceof Date ? d.toISOString().slice(0, 10) : String(d || "").slice(0, 10);
-    return Boolean(iso && iso >= range.startDate && iso <= range.endDate);
+    const s = toIsoDate(d as any);
+    return Boolean(s && s >= range.startDate && s <= range.endDate);
   };
-  const iso = (d: unknown) => (d instanceof Date ? d.toISOString().slice(0, 10) : String(d || "").slice(0, 10));
+  const iso = (d: unknown) => toIsoDate(d as any);
+  const coaStart = range ? range.startDate : "2026-04-01";
+  const coaEnd = range ? range.endDate : "2099-12-31";
 
   const [
     ordRes,
@@ -136,6 +138,10 @@ export async function generateCaConsolidatedWorkbookBuffer(params: {
     ftxRes,
     coaRes,
     jeRes,
+    reimbRes,
+    advRes,
+    periodRes,
+    auditSumRes,
   ] = await Promise.all([
     query(`SELECT * FROM finance_orders ORDER BY order_date DESC`, []),
     query(`SELECT ci.*, fo.order_no FROM customer_invoices ci LEFT JOIN finance_orders fo ON fo.id = ci.order_id ORDER BY ci.invoice_date DESC NULLS LAST`, []),
@@ -148,16 +154,41 @@ export async function generateCaConsolidatedWorkbookBuffer(params: {
     query(`SELECT sm.*, im.sku, im.name AS item_name, fo.order_no FROM stock_movements sm JOIN items_master im ON im.id = sm.item_id LEFT JOIN finance_orders fo ON fo.id = sm.finance_order_id ORDER BY sm.created_at DESC LIMIT 1000`, []).catch(() => ({ rows: [] })),
     query(`SELECT * FROM purchase_returns ORDER BY return_date DESC`, []).catch(() => ({ rows: [] })),
     query(`SELECT fcp.*, fo.order_no, fo.client_name FROM finance_customer_payments fcp LEFT JOIN finance_orders fo ON fo.id = fcp.order_id ORDER BY fcp.payment_date DESC NULLS LAST`, []),
-    query(`SELECT sp.*, si.invoice_no FROM supplier_payments sp LEFT JOIN supplier_invoices si ON si.id = sp.supplier_invoice_id ORDER BY sp.payment_date DESC`, []).catch(() => ({ rows: [] })),
+    query(`SELECT sp.*, si.invoice_no, si.vendor_name FROM supplier_payments sp LEFT JOIN supplier_invoices si ON si.id = sp.supplier_invoice_id ORDER BY sp.payment_date DESC`, []).catch(() => ({ rows: [] })),
     query(`SELECT * FROM expense_claims WHERE status IN ('Approved','Partially Approved','Reimbursed','Settled') ORDER BY expense_date DESC`, []),
     query(`SELECT ft.*, fa.name AS account_name FROM finance_transactions ft LEFT JOIN finance_accounts fa ON fa.id = ft.account_id ORDER BY ft.tx_date DESC`, []),
     query(
-      `SELECT coa.*, COALESCE(SUM(CASE WHEN je.status='Posted' THEN jl.debit ELSE 0 END), 0) AS dr, COALESCE(SUM(CASE WHEN je.status='Posted' THEN jl.credit ELSE 0 END), 0) AS cr
+      `SELECT coa.*,
+              COALESCE(SUM(CASE WHEN je.status='Posted' AND je.entry_date::date < $1::date THEN jl.debit ELSE 0 END), 0) AS prior_dr,
+              COALESCE(SUM(CASE WHEN je.status='Posted' AND je.entry_date::date < $1::date THEN jl.credit ELSE 0 END), 0) AS prior_cr,
+              COALESCE(SUM(CASE WHEN je.status='Posted' AND je.entry_date::date >= $1::date AND je.entry_date::date <= $2::date THEN jl.debit ELSE 0 END), 0) AS dr,
+              COALESCE(SUM(CASE WHEN je.status='Posted' AND je.entry_date::date >= $1::date AND je.entry_date::date <= $2::date THEN jl.credit ELSE 0 END), 0) AS cr
        FROM chart_of_accounts coa LEFT JOIN journal_lines jl ON jl.account_id = coa.id LEFT JOIN journal_entries je ON je.id = jl.journal_id
        WHERE coa.is_active = true GROUP BY coa.id ORDER BY coa.code ASC`,
+      [coaStart, coaEnd]
+    ).catch(() => ({ rows: [] })),
+    query(`SELECT * FROM journal_entries WHERE entry_date::date >= $1::date AND entry_date::date <= $2::date ORDER BY entry_date DESC LIMIT 1000`, [coaStart, coaEnd]).catch(() => ({ rows: [] })),
+    query(
+      `SELECT er.voucher_no, er.payment_date, er.amount, er.payment_mode, er.reference_no, COALESCE(er.status, 'Posted') AS rev_status,
+              er.acknowledged_by_employee, ec.claim_no, COALESCE(u.name, ep.full_name, ec.paid_to, 'Employee') AS employee_name
+       FROM expense_reimbursements er
+       LEFT JOIN expense_claims ec ON ec.id = er.claim_id
+       LEFT JOIN users u ON u.id = ec.user_id
+       LEFT JOIN employee_profiles ep ON ep.id = COALESCE(er.employee_profile_id, ec.employee_profile_id)
+       ORDER BY er.payment_date DESC`,
       []
     ).catch(() => ({ rows: [] })),
-    query(`SELECT * FROM journal_entries ORDER BY entry_date DESC LIMIT 500`, []).catch(() => ({ rows: [] })),
+    query(
+      `SELECT ea.advance_no, ea.advance_date AS issue_date, COALESCE(u.name, ep.full_name, ea.employee_name) AS employee_name,
+              ea.purpose, ea.amount, ea.adjusted_amount, ea.returned_amount, ea.status
+       FROM employee_advances ea
+       LEFT JOIN users u ON u.id = ea.user_id
+       LEFT JOIN employee_profiles ep ON ep.id = ea.employee_profile_id
+       ORDER BY ea.advance_date DESC`,
+      []
+    ).catch(() => ({ rows: [] })),
+    query(`SELECT * FROM finance_monthly_closes ORDER BY period_key ASC`, []).catch(() => ({ rows: [] })),
+    query(`SELECT module, COUNT(*)::int AS events, MAX(created_at) AS last_event FROM audit_logs GROUP BY module ORDER BY events DESC LIMIT 50`, []).catch(() => ({ rows: [] })),
   ]);
 
   const orders = (ordRes?.rows || []).filter((r: any) => r.order_status !== "Cancelled" && inRange(r.order_date));
@@ -702,6 +733,60 @@ export async function generateCaConsolidatedWorkbookBuffer(params: {
     txs.map((t: any) => ({ ...t, tx_date: iso(t.tx_date) }))
   );
 
+  const partyRaw = [
+    ...invoices.map((i: any) => ({
+      party_type: "Customer",
+      party_name: i.client_name || "Customer",
+      doc_no: i.invoice_no,
+      doc_date: iso(i.invoice_date),
+      tx_kind: i.invoice_type || "Tax Invoice",
+      debit: i.invoice_type === "Credit Note" ? 0 : Number(i.total_amount || 0),
+      credit: i.invoice_type === "Credit Note" ? Number(i.total_amount || 0) : 0,
+    })),
+    ...custPays.map((p: any) => {
+      const eff = getEffectiveCustomerPaymentAmount(p, custPayCtx);
+      return {
+        party_type: "Customer",
+        party_name: p.client_name || "Customer",
+        doc_no: p.voucher_no || p.transaction_ref || p.id,
+        doc_date: iso(p.payment_date),
+        tx_kind: p.payment_type || "Receipt",
+        debit: eff < 0 ? Math.abs(eff) : 0,
+        credit: eff >= 0 ? eff : 0,
+      };
+    }),
+    ...bills.map((b: any) => ({
+      party_type: "Supplier",
+      party_name: b.vendor_name || "Supplier",
+      doc_no: b.invoice_no,
+      doc_date: iso(b.invoice_date),
+      tx_kind: "Purchase Bill",
+      debit: 0,
+      credit: Number(b.total_amount || 0),
+    })),
+    ...supPays.map((sp: any) => {
+      const eff = getEffectiveSupplierPaymentAmount(sp, supPayCtx, { includeTds: true });
+      return {
+        party_type: "Supplier",
+        party_name: sp.vendor_name || "Supplier",
+        doc_no: sp.voucher_no || sp.transaction_ref || sp.id,
+        doc_date: iso(sp.payment_date),
+        tx_kind: sp.payment_type || "Supplier Payment",
+        debit: eff >= 0 ? eff : 0,
+        credit: eff < 0 ? Math.abs(eff) : 0,
+      };
+    }),
+  ].sort((a, b) => `${a.party_type}:${a.party_name}:${a.doc_date}`.localeCompare(`${b.party_type}:${b.party_name}:${b.doc_date}`));
+
+  const partyBalMap = new Map<string, number>();
+  const partyLedgerRows = partyRaw.map((r) => {
+    const key = `${r.party_type}:${String(r.party_name).toLowerCase()}`;
+    const prev = partyBalMap.get(key) || 0;
+    const next = roundMoney(prev + (r.party_type === "Customer" ? r.debit - r.credit : r.credit - r.debit));
+    partyBalMap.set(key, next);
+    return { ...r, running_balance: next };
+  });
+
   addStyledSheet(
     wb,
     "19. Party Ledgers",
@@ -711,14 +796,14 @@ export async function generateCaConsolidatedWorkbookBuffer(params: {
     [
       { key: "party_type", label: "Party Type" },
       { key: "party_name", label: "Party Name" },
-      { key: "doc_no", label: "Document" },
       { key: "doc_date", label: "Date" },
-      { key: "amount", label: "Amount (INR)", isCurrency: true },
+      { key: "doc_no", label: "Document / Voucher" },
+      { key: "tx_kind", label: "Particulars" },
+      { key: "debit", label: "Debit (INR)", isCurrency: true },
+      { key: "credit", label: "Credit (INR)", isCurrency: true },
+      { key: "running_balance", label: "Running Balance (INR)", isCurrency: true },
     ],
-    [
-      ...invoices.map((i: any) => ({ party_type: "Customer", party_name: i.client_name, doc_no: i.invoice_no, doc_date: iso(i.invoice_date), amount: Number(i.total_amount || 0) })),
-      ...bills.map((b: any) => ({ party_type: "Supplier", party_name: b.vendor_name, doc_no: b.invoice_no, doc_date: iso(b.invoice_date), amount: Number(b.total_amount || 0) })),
-    ]
+    partyLedgerRows
   );
 
   addStyledSheet(
@@ -741,10 +826,15 @@ export async function generateCaConsolidatedWorkbookBuffer(params: {
 
   // 21, 22, 23. Trial Balance, P&L, Balance Sheet
   const tbRows = (coaRes?.rows || []).map((r: any) => {
-    const ob = roundMoney(r.opening_balance || 0);
+    const baseOb = roundMoney(r.opening_balance || 0);
+    const isDrNorm = r.account_type === "Asset" || r.account_type === "Expense";
+    const isBs = r.account_type === "Asset" || r.account_type === "Liability" || r.account_type === "Equity";
+    const priorNet = isBs
+      ? roundMoney(isDrNorm ? Number(r.prior_dr || 0) - Number(r.prior_cr || 0) : Number(r.prior_cr || 0) - Number(r.prior_dr || 0))
+      : 0;
+    const ob = roundMoney(baseOb + priorNet);
     const dr = roundMoney(r.dr || 0);
     const cr = roundMoney(r.cr || 0);
-    const isDrNorm = r.account_type === "Asset" || r.account_type === "Expense";
     const net = roundMoney(isDrNorm ? ob + dr - cr : ob + cr - dr);
     return { ...r, opening_balance: ob, dr, cr, net };
   });
@@ -766,6 +856,7 @@ export async function generateCaConsolidatedWorkbookBuffer(params: {
     tbRows
   );
 
+  const operatingSurplus = roundMoney(totalSalesTaxable - totalPurchasesTaxable - totalExpenses);
   addStyledSheet(
     wb,
     "22. Profit & Loss",
@@ -780,13 +871,17 @@ export async function generateCaConsolidatedWorkbookBuffer(params: {
       { particular: "Recognized Sales Revenue (Excl. GST)", amount: totalSalesTaxable },
       { particular: "Actual Purchase & Material Costs", amount: totalPurchasesTaxable },
       { particular: "Approved Operating Expenses", amount: totalExpenses },
-      { particular: "Provisional Operating Surplus", amount: roundMoney(totalSalesTaxable - totalPurchasesTaxable - totalExpenses) },
+      { particular: "Provisional Operating Surplus", amount: operatingSurplus },
     ]
   );
 
+  const glIncome = roundMoney(tbRows.filter((r: any) => r.account_type === "Income").reduce((s: number, r: any) => s + (r.cr - r.dr), 0));
+  const glExpense = roundMoney(tbRows.filter((r: any) => r.account_type === "Expense").reduce((s: number, r: any) => s + (r.dr - r.cr), 0));
+  const glCurrentSurplus = roundMoney(glIncome - glExpense);
   const bsAssets = roundMoney(tbRows.filter((r: any) => r.account_type === "Asset").reduce((s: number, r: any) => s + r.net, 0));
   const bsLiab = roundMoney(tbRows.filter((r: any) => r.account_type === "Liability").reduce((s: number, r: any) => s + r.net, 0));
-  const bsEq = roundMoney(tbRows.filter((r: any) => r.account_type === "Equity").reduce((s: number, r: any) => s + r.net, 0));
+  const bsEqBase = roundMoney(tbRows.filter((r: any) => r.account_type === "Equity").reduce((s: number, r: any) => s + r.net, 0));
+  const bsTotalEq = roundMoney(bsEqBase + glCurrentSurplus);
   addStyledSheet(
     wb,
     "23. Balance Sheet",
@@ -800,7 +895,80 @@ export async function generateCaConsolidatedWorkbookBuffer(params: {
     [
       { section: "Total Assets (Ledger)", amount: bsAssets },
       { section: "Total Liabilities (Ledger)", amount: bsLiab },
-      { section: "Capital & Equity (Ledger)", amount: bsEq },
+      { section: "Capital & Reserves (Ledger Opening + Prior Retained)", amount: bsEqBase },
+      { section: "Current Period Net Profit / (Loss) (GL)", amount: glCurrentSurplus },
+      { section: "Total Equity incl. Current Profit", amount: bsTotalEq },
+      { section: "Total Liabilities & Equity", amount: roundMoney(bsLiab + bsTotalEq) },
+    ]
+  );
+
+  const empSetRows = [
+    ...(reimbRes?.rows || [])
+      .filter((r: any) => inRange(r.payment_date))
+      .map((r: any) => ({
+        tx_type: "Reimbursement Voucher",
+        doc_no: r.voucher_no || r.claim_no || "-",
+        date: iso(r.payment_date),
+        employee_name: r.employee_name || "-",
+        mode_or_purpose: `${r.payment_mode || "Bank"} ${r.reference_no || ""}`.trim(),
+        amount: Number(r.amount || 0),
+        status: r.rev_status === "Reversed" ? "Reversed" : r.acknowledged_by_employee ? "Acknowledged" : "Paid",
+      })),
+    ...(advRes?.rows || [])
+      .filter((a: any) => inRange(a.issue_date))
+      .map((a: any) => ({
+        tx_type: "Employee Advance",
+        doc_no: a.advance_no,
+        date: iso(a.issue_date),
+        employee_name: a.employee_name || "-",
+        mode_or_purpose: a.purpose || "Imprest Advance",
+        amount: Number(a.amount || 0),
+        status: a.status,
+      })),
+  ];
+  addStyledSheet(
+    wb,
+    "24. Employee Settlements",
+    params.companyName,
+    params.companyGstin,
+    periodLabel,
+    [
+      { key: "tx_type", label: "Type" },
+      { key: "doc_no", label: "Voucher / Doc No" },
+      { key: "date", label: "Date" },
+      { key: "employee_name", label: "Employee" },
+      { key: "mode_or_purpose", label: "Mode / Purpose" },
+      { key: "amount", label: "Amount (INR)", isCurrency: true },
+      { key: "status", label: "Status" },
+    ],
+    empSetRows
+  );
+
+  addStyledSheet(
+    wb,
+    "25. Audit & Period Status",
+    params.companyName,
+    params.companyGstin,
+    periodLabel,
+    [
+      { key: "category", label: "Category" },
+      { key: "name", label: "Period / Audit Module" },
+      { key: "status", label: "Status" },
+      { key: "count_or_detail", label: "Details / Event Count" },
+    ],
+    [
+      ...(periodRes?.rows || []).map((p: any) => ({
+        category: "Monthly Period Close",
+        name: `${p.fy_code} — ${p.month_code || p.month_key || p.period_key}`,
+        status: p.is_locked === true ? "Closed / Locked" : p.is_locked === false ? "Reopened" : p.status || "Open",
+        count_or_detail: p.closed_by ? `Closed by ${p.closed_by}` : p.closed_by_name ? `Closed by ${p.closed_by_name}` : "-",
+      })),
+      ...(auditSumRes?.rows || []).map((a: any) => ({
+        category: "Audit Trail Module",
+        name: a.module || "general",
+        status: "Immutable SHA-256 Chain",
+        count_or_detail: `${a.events} logged events`,
+      })),
     ]
   );
 

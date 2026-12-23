@@ -7,6 +7,7 @@ import {
   checkRateLimit,
   createSession,
   extractTrustedIp,
+  getSessionCookieExpiry,
   hashPassword,
   logAudit,
   recordFailedLogin,
@@ -178,6 +179,7 @@ export async function POST(req: NextRequest) {
       session: {
         token: newSession.token,
         expiresAt: newSession.expiresAt.toISOString(),
+        sessionPolicy: newSession.sessionPolicy || "fixed",
         mustChangePassword: false,
         onboardingRequired,
         onboardingStatus: nextOnboardingStatus,
@@ -190,7 +192,7 @@ export async function POST(req: NextRequest) {
       secure: isProduction,
       sameSite: "strict",
       path: "/",
-      expires: newSession.expiresAt,
+      expires: getSessionCookieExpiry(newSession),
     });
     applyDeviceCookie(res, devCheck);
 

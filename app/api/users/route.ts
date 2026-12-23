@@ -13,6 +13,7 @@ import { generateNextEmployeeId } from "@/lib/employee-id";
 import { withTransaction } from "@/lib/db-integrity";
 import { revokeAllUserPasskeys, isPrivilegedAccount } from "@/lib/webauthn";
 import { syncOrgHierarchyGroups } from "@/lib/org-connect-sync";
+import { ensureEmployeeDefaultMailboxMapping } from "@/lib/mail-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -265,10 +266,16 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    const mailboxMapping = await ensureEmployeeDefaultMailboxMapping({
+      userId: id,
+      email: email.toLowerCase().trim(),
+      grantedBy: admin.email,
+    }).catch(() => ({ mapped: false }));
+
     if (res && res.rows.length > 0) {
-      return NextResponse.json({ ...res.rows[0], employee_id: employeeId });
+      return NextResponse.json({ ...res.rows[0], employee_id: employeeId, mailboxMapping });
     }
-    return NextResponse.json({ id, email, name, role: canonicalRole, status: "active", created_at: createdAt });
+    return NextResponse.json({ id, email, name, role: canonicalRole, status: "active", created_at: createdAt, mailboxMapping });
   } catch (err: any) {
     if (err?.code === "23505") {
       return NextResponse.json({ error: "A user with this email already exists" }, { status: 409 });

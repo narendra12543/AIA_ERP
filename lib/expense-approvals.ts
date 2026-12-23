@@ -1,7 +1,8 @@
-import { logAudit } from "@/lib/auth";
+import { logFinancialAudit } from "@/lib/auth";
 import { ConcurrencyConflictError, withTransaction } from "@/lib/db-integrity";
 import { getFYFromDate } from "@/lib/financial-year";
 import { hasPermission, isCanonicalAdminSubject } from "@/lib/permissions";
+import { assertPeriodOpen, postBalancedVoucher, resolveAccountCoaId, roundMoney } from "@/lib/accounting-engine";
 import type { SessionData } from "@/lib/auth";
 
 export interface ExpenseWorkflowParams {
@@ -74,11 +75,16 @@ export async function executeExpenseWorkflowAction(
 
     // Employee edit / resubmit / cancel on own Draft or Changes Requested
     if (action === "resubmit" || action === "edit_draft" || action === "cancel") {
-      if (claim.user_id !== user.userId && !isAdmin) {
+      if (claim.user_id !== user.userId && !isAdmin && !hasPermission(user, "expenses.delete")) {
         return { status: 403 as const, body: { error: "Forbidden", code: "FORBIDDEN" } };
       }
       if (!["Draft", "Changes Requested", "Rejected", "Submitted"].includes(claim.status)) {
         return { status: 400 as const, body: { error: "Approved claims cannot be directly edited." } };
+      }
+      try {
+        await assertPeriodOpen(client, claim.fy_code, claim.expense_date);
+      } catch (e: any) {
+        return { status: 423 as const, body: { error: e.message } };
       }
       if (action === "cancel") {
         const upd = await client.query(
@@ -93,6 +99,15 @@ export async function executeExpenseWorkflowAction(
            VALUES ($1,$2,'CANCELLED',$3,$4,$5,$6,'Cancelled')`,
           [`eah_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, id, user.userId, user.email, user.name, claim.status]
         );
+        await logFinancialAudit(client, {
+          userId: user.userId,
+          actorName: user.name,
+          action: "EXPENSE_CANCELLED",
+          module: "expenses",
+          recordRef: claim.claim_no,
+          beforeData: { status: claim.status },
+          afterData: { status: "Cancelled" },
+        });
         return {
           status: 200 as const,
           body: { success: true, status: "Cancelled", version: Number(upd.rows[0]?.version ?? 1), item: upd.rows[0] },
@@ -104,6 +119,12 @@ export async function executeExpenseWorkflowAction(
         return { status: 400 as const, body: { error: "Amount must be positive." } };
       }
       const nextDate = params.expense_date || claim.expense_date;
+      const nextFy = getFYFromDate(nextDate);
+      try {
+        await assertPeriodOpen(client, nextFy, nextDate);
+      } catch (e: any) {
+        return { status: 423 as const, body: { error: e.message } };
+      }
       const nextStatus = action === "resubmit" ? "Submitted" : "Draft";
       const upd = await client.query(
         `UPDATE expense_claims SET
@@ -115,7 +136,7 @@ export async function executeExpenseWorkflowAction(
          RETURNING *, COALESCE(version, 1) AS version`,
         [
           nextDate,
-          getFYFromDate(nextDate),
+          nextFy,
           nextAmt,
           params.category_name || claim.category_name,
           params.paid_to || claim.paid_to,
@@ -142,6 +163,15 @@ export async function executeExpenseWorkflowAction(
           nextStatus,
         ]
       );
+      await logFinancialAudit(client, {
+        userId: user.userId,
+        actorName: user.name,
+        action: action === "resubmit" ? "EXPENSE_RESUBMITTED" : "EXPENSE_DRAFT_EDITED",
+        module: "expenses",
+        recordRef: claim.claim_no,
+        beforeData: { status: claim.status, amount: Number(claim.amount), expense_date: claim.expense_date },
+        afterData: { status: nextStatus, amount: nextAmt, expense_date: nextDate },
+      });
       return {
         status: 200 as const,
         body: { success: true, status: nextStatus, version: Number(upd.rows[0]?.version ?? 1), item: upd.rows[0] },
@@ -167,12 +197,17 @@ export async function executeExpenseWorkflowAction(
       }
 
       const approvedAmt =
-        params.approved_amount !== undefined ? Number(params.approved_amount) : Number(claim.amount);
+        params.approved_amount !== undefined ? roundMoney(params.approved_amount) : roundMoney(claim.amount);
       if (!Number.isFinite(approvedAmt) || approvedAmt <= 0) {
         return { status: 400 as const, body: { error: "Approved amount must be positive." } };
       }
-      if (approvedAmt !== Number(claim.amount) && !String(params.adjustment_reason || "").trim()) {
+      if (approvedAmt !== roundMoney(claim.amount) && !String(params.adjustment_reason || "").trim()) {
         return { status: 400 as const, body: { error: "Reason is required when adjusting the approved amount." } };
+      }
+      try {
+        await assertPeriodOpen(client, claim.fy_code, claim.expense_date);
+      } catch (e: any) {
+        return { status: 423 as const, body: { error: e.message } };
       }
 
       const upd = await client.query(
@@ -196,6 +231,10 @@ export async function executeExpenseWorkflowAction(
         };
       }
 
+      const isCompanyCash =
+        claim.paid_by === "Company" && /cash/i.test(String(claim.payment_mode || ""));
+      const companyPayAccountId = isCompanyCash ? "acc_cash_petty" : "acc_bank_main";
+
       const txSeq = await client.query(`SELECT nextval('finance_tx_seq')::bigint AS n`, []);
       await client.query(
         `INSERT INTO finance_transactions (
@@ -212,13 +251,51 @@ export async function executeExpenseWorkflowAction(
           claim.paid_to,
           claim.description,
           approvedAmt,
-          claim.paid_by === "Company" ? "acc_bank_main" : null,
+          claim.paid_by === "Company" ? companyPayAccountId : null,
           claim.payment_mode,
           id,
           claim.employee_profile_id,
           user.email,
         ]
       );
+
+      // Post balanced double-entry recognition:
+      // Debit Business Expense (coa_5100), Credit Employee Payable (coa_2150) for Self-paid
+      // OR Credit Cash/Bank for Company-paid (no reimbursement liability created)
+      const creditCoa =
+        claim.paid_by === "Company"
+          ? await resolveAccountCoaId(client, companyPayAccountId)
+          : "coa_2150";
+      const voucher = await postBalancedVoucher(client, {
+        companyId: "primary",
+        entryDate: String(claim.expense_date),
+        fyCode: claim.fy_code,
+        voucherType: claim.paid_by === "Company" ? "Payment" : "Journal",
+        voucherPrefix: "EXP",
+        referenceType: "expense_claim",
+        referenceId: id,
+        narration: `Recognize approved expense ${claim.claim_no} (${claim.category_name}) - ${claim.paid_by} paid`,
+        createdBy: user.email,
+        lines: [
+          {
+            accountId: "coa_5100",
+            debit: approvedAmt,
+            partyType: "Employee",
+            partyId: claim.user_id || "",
+            partyName: claim.paid_to || "",
+            lineNarration: `${claim.claim_no}: ${claim.description || claim.category_name}`,
+          },
+          {
+            accountId: creditCoa,
+            credit: approvedAmt,
+            partyType: claim.paid_by === "Self" ? "Employee" : "",
+            partyId: claim.paid_by === "Self" ? (claim.user_id || "") : "",
+            partyName: claim.paid_by === "Self" ? (claim.paid_to || "") : "",
+            lineNarration: claim.paid_by === "Self" ? `Payable to employee (${claim.claim_no})` : `Paid via ${claim.payment_mode}`,
+          },
+        ],
+      });
+
       await client.query(
         `INSERT INTO expense_approval_history (id, claim_id, action, actor_user_id, actor_email, actor_name, note, previous_status, new_status)
          VALUES ($1,$2,'APPROVED',$3,$4,$5,$6,$7,'Approved')`,
@@ -244,6 +321,16 @@ export async function executeExpenseWorkflowAction(
           ]
         );
       }
+      await logFinancialAudit(client, {
+        userId: user.userId,
+        actorName: user.name,
+        action: "EXPENSE_APPROVED",
+        module: "expenses",
+        recordRef: claim.claim_no,
+        beforeData: { status: claim.status, approved_amount: claim.approved_amount },
+        afterData: { status: "Approved", approved_amount: approvedAmt, journalId: voucher.journalId || null },
+        reason: params.adjustment_reason || undefined,
+      });
       return {
         status: 200 as const,
         body: {
@@ -251,11 +338,7 @@ export async function executeExpenseWorkflowAction(
           status: "Approved",
           version: Number(upd.rows[0]?.version ?? 1),
           item: upd.rows[0],
-        },
-        audit: {
-          action: "EXPENSE_APPROVED",
-          details: { claimNo: claim.claim_no, approvedAmt },
-          recordRef: claim.claim_no,
+          journal_id: voucher.journalId || null,
         },
       };
     }
@@ -314,6 +397,16 @@ export async function executeExpenseWorkflowAction(
           ]
         );
       }
+      await logFinancialAudit(client, {
+        userId: user.userId,
+        actorName: user.name,
+        action: `EXPENSE_${action.toUpperCase()}`,
+        module: "expenses",
+        recordRef: claim.claim_no,
+        beforeData: { status: claim.status },
+        afterData: { status: nextStatus },
+        reason: reason || undefined,
+      });
       return {
         status: 200 as const,
         body: {
@@ -322,25 +415,11 @@ export async function executeExpenseWorkflowAction(
           version: Number(upd.rows[0]?.version ?? 1),
           item: upd.rows[0],
         },
-        audit: {
-          action: `EXPENSE_${action.toUpperCase()}`,
-          details: { claimNo: claim.claim_no, reason },
-          recordRef: claim.claim_no,
-        },
       };
     }
 
     return { status: 400 as const, body: { error: "Unknown action." } };
   });
-
-  if (txResult.status === 200 && "audit" in txResult && txResult.audit) {
-    await logAudit(user.userId, txResult.audit.action, txResult.audit.details, {
-      actorName: user.name,
-      module: "expenses",
-      recordRef: txResult.audit.recordRef,
-      outcome: "SUCCESS",
-    });
-  }
 
   return { status: txResult.status, body: txResult.body };
 }
