@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { ArrowLeft, Search, Moon, Sun, Menu, Clock, KeyRound, RefreshCw, X, MoreVertical, Shield, LogOut } from "lucide-react";
 import { User } from "../lib/types";
+import { normalizeRole } from "../lib/permissions";
 import { useSystemRefresh } from "../contexts/SystemRefreshContext";
 import NotificationBell from "./NotificationBell";
 import { AvenGrowthEmblem } from "./SidebarGroupedNav";
@@ -40,6 +41,7 @@ interface HeaderProps {
   commInactivitySecondsLeft?: number | null;
   onUnlockCoreSession?: () => void;
   hideSessionTimer?: boolean;
+  sessionPolicy?: "inactivity_20m" | "fixed" | "restricted" | null;
 }
 
 /**
@@ -159,6 +161,7 @@ export default function Header({
   commInactivitySecondsLeft = null,
   onUnlockCoreSession,
   hideSessionTimer = false,
+  sessionPolicy = null,
 }: HeaderProps) {
   const isDark = theme === "dark";
   const sysRefresh = useSystemRefresh();
@@ -166,15 +169,30 @@ export default function Header({
   const effectiveIsRefreshing = isRefreshing || Boolean(sysRefresh?.isRefreshing);
   const initials = getUserInitials(currentUser?.name);
 
+  // Defense-in-depth: Admin and Sales rolling inactivity sessions never show a fixed countdown pill
+  const uAny = currentUser as any;
+  const isRollingRoleSelf = Boolean(
+    currentUser &&
+      !uAny?.must_change_password &&
+      !uAny?.onboarding_required &&
+      (normalizeRole(currentUser.role) === "Admin" ||
+        normalizeRole(currentUser.role) === "Sales" ||
+        normalizeRole(uAny?.roleSlug) === "Admin" ||
+        normalizeRole(uAny?.roleSlug) === "Sales")
+  );
+  const effectiveHideSessionTimer = Boolean(
+    hideSessionTimer || sessionPolicy === "inactivity_20m" || isRollingRoleSelf
+  );
+
   return (
     <TooltipProvider delayDuration={150}>
       <header
         data-testid="erp-global-header"
-        className={`relative shrink-0 aven-safe-header sm:px-6 pb-2 border-b ${
+        className={`relative isolate shrink-0 aven-safe-header sm:px-6 pb-2 border-b ${
           isDark
             ? "bg-[#101013] border-white/[0.09] text-[#FFFFFF]"
-            : "bg-white border-black/[0.08] text-[#080808]"
-        } flex items-center justify-between gap-2 sm:gap-3 z-30 no-print select-none`}
+            : "bg-[#FFFFFF] border-black/[0.08] text-[#080808]"
+        } flex items-center justify-between gap-2 sm:gap-3 z-40 no-print select-none`}
       >
         {/* LEFT SECTION */}
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
@@ -293,10 +311,10 @@ export default function Header({
                 data-testid="header-global-search-btn"
                 title="Global Search (Ctrl+K)"
                 aria-label="Global Search"
-                className={`inline-flex items-center gap-2 h-8 w-8 lg:w-auto px-0 lg:px-3 justify-center lg:justify-start rounded-full lg:rounded-[10px] border text-[12px] transition-all cursor-pointer shadow-sm ${
+                className={`inline-flex items-center gap-2 h-8 w-8 lg:w-auto px-0 lg:px-3 justify-center lg:justify-start rounded-full lg:rounded-[10px] border text-[12px] cursor-pointer shadow-sm ${
                   isDark
-                    ? "bg-white/[0.08] border-white/15 text-[#D8D8E0] hover:bg-white/[0.14]"
-                    : "bg-white/90 border-black/10 text-[#33333A] hover:bg-black/[0.05]"
+                    ? "bg-[#1B1B1F] border-[#34343C] text-[#E4E4EC] hover:bg-[#24242A]"
+                    : "bg-[#F5F5F7] md:bg-[#FFFFFF] border-[#E0E0E6] text-[#27272E] hover:bg-[#ECECF0]"
                 }`}
               >
                 <Search className="w-3.5 h-3.5 shrink-0" />
@@ -377,7 +395,7 @@ export default function Header({
           )}
 
           {/* Desktop Session Countdown Pill (Hidden for Admin & Sales rolling inactivity policy) */}
-          {!hideSessionTimer && (
+          {!effectiveHideSessionTimer && (
             <div className="hidden md:flex">
               <SessionCountdownPill
                 sessionExpiresAt={sessionExpiresAt}
@@ -410,7 +428,7 @@ export default function Header({
                 <div className="px-2.5 py-1.5">
                   <p className="text-xs font-semibold truncate">{currentUser.name}</p>
                   <p className="text-[10.5px] opacity-70 truncate">{currentUser.email}</p>
-                  {!hideSessionTimer && (
+                  {!effectiveHideSessionTimer && (
                     <div className="mt-1.5">
                       <SessionCountdownPill
                         sessionExpiresAt={sessionExpiresAt}

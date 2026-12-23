@@ -34,10 +34,10 @@ import type { NavRegistryGroup, NavRegistryItem } from "../lib/navigation-regist
 export function AvenGrowthEmblem({ isDark }: { isDark: boolean }) {
   return (
     <div
-      className={`w-7 h-7 rounded-[9px] border flex items-center justify-center shrink-0 transition-colors ${
+      className={`w-7 h-7 rounded-[9px] border flex items-center justify-center shrink-0 ${
         isDark
-          ? "bg-white/[0.12] text-[#FFFFFF] border-white/25"
-          : "bg-[#080808] text-[#FFFFFF] border-black/20"
+          ? "bg-[#1E1E24] text-[#FFFFFF] border-[#383842]"
+          : "bg-[#080808] text-[#FFFFFF] border-[#080808]"
       }`}
       aria-hidden="true"
     >
@@ -46,6 +46,7 @@ export function AvenGrowthEmblem({ isDark }: { isDark: boolean }) {
         height="16"
         viewBox="0 0 24 24"
         fill="none"
+        shapeRendering="geometricPrecision"
         xmlns="http://www.w3.org/2000/svg"
       >
         <path

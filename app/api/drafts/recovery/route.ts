@@ -4,8 +4,127 @@ import { authenticateRequest, checkOriginCsrf, logAudit, type SessionData } from
 import { withTransaction } from "@/lib/db-integrity";
 import { getAuthorizedMailboxes } from "@/lib/mail-auth";
 import type { PermissionKey } from "@/lib/permissions";
+import { normalizeRole } from "@/lib/permissions";
 
 export const dynamic = "force-dynamic";
+
+const EPHEMERAL_QUOTATION_KEYS = new Set([
+  "version",
+  "expected_version",
+  "updated_at",
+  "_lightweight",
+  "has_design_image",
+  "auto_number",
+  "auto_pi_number",
+  "auto_ti_number",
+  "manual_number",
+  "confirm_company_switch",
+  "is_revision",
+  "revision_base_no",
+  "_isRevisionDraft",
+  "_userSelectedCompany",
+  "_raw_status",
+  "snapshot_lock_state",
+  "snapshot_review_required",
+  "snapshot_lock_reason",
+  "omittedAttachmentNames",
+]);
+
+const MEANINGFUL_COMPANY_SNAPSHOT_KEYS = [
+  "id",
+  "company_id",
+  "name",
+  "legal_name",
+  "gstin",
+  "pan",
+  "cin",
+  "address",
+  "city",
+  "state",
+  "pincode",
+  "email",
+  "phone",
+  "bank_name",
+  "account_number",
+  "account_name",
+  "ifsc_code",
+  "branch",
+  "upi_id",
+  "logo_url",
+  "signature_url",
+  "prefix",
+  "quotation_prefix",
+  "pi_prefix",
+  "ti_prefix",
+] as const;
+
+function canonicalCompanySnapshot(raw: unknown): Record<string, unknown> | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of MEANINGFUL_COMPANY_SNAPSHOT_KEYS) {
+    const cv = canonicalDraftValue(obj[key]);
+    if (cv !== null) out[key] = cv;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function canonicalDraftValue(val: unknown): unknown {
+  if (val === null || val === undefined || val === "") return null;
+  if (typeof val === "number") return Number.isFinite(val) ? val : null;
+  if (typeof val === "boolean") return val;
+  if (typeof val === "string") {
+    const t = val.trim();
+    return t === "" ? null : t;
+  }
+  if (Array.isArray(val)) {
+    return val.map((v) => canonicalDraftValue(v));
+  }
+  if (typeof val === "object") {
+    const out: Record<string, unknown> = {};
+    for (const k of Object.keys(val as Record<string, unknown>).sort()) {
+      const cv = canonicalDraftValue((val as Record<string, unknown>)[k]);
+      if (cv !== null) out[k] = cv;
+    }
+    return out;
+  }
+  return val;
+}
+
+function areQuotationDraftAndLiveEquivalent(
+  snapQuote: any,
+  liveData: any,
+  omittedNames?: unknown,
+  options?: { ignoreId?: boolean }
+): boolean {
+  if (!snapQuote || !liveData || typeof snapQuote !== "object" || typeof liveData !== "object") {
+    return false;
+  }
+  const omitted = Array.isArray(omittedNames) ? omittedNames.map(String) : [];
+  const imgOmitted = omitted.some((n) => n.toLowerCase().includes("design_image") || n.toLowerCase().includes("image"));
+  const allKeys = new Set([...Object.keys(snapQuote), ...Object.keys(liveData)]);
+  for (const k of allKeys) {
+    if (EPHEMERAL_QUOTATION_KEYS.has(k)) continue;
+    if (options?.ignoreId && k === "id") continue;
+    if (imgOmitted && ["design_image_path", "productImage", "product_image", "image", "technicalImage"].includes(k)) {
+      continue;
+    }
+    if (k === "company_snapshot") {
+      const leftComp = canonicalCompanySnapshot(snapQuote[k]);
+      const rightComp = canonicalCompanySnapshot(liveData[k]);
+      if (JSON.stringify(leftComp) !== JSON.stringify(rightComp)) {
+        return false;
+      }
+      continue;
+    }
+    const left = canonicalDraftValue(snapQuote[k]);
+    const right = canonicalDraftValue(liveData[k]);
+    if (JSON.stringify(left) !== JSON.stringify(right)) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export type RecoveryModule =
   | "quotation"
@@ -188,29 +307,71 @@ export async function GET(req: NextRequest) {
       let conflict = false;
       let conflictReason: string | null = null;
 
-      // Detect stale-record conflicts against live authoritative database rows
+      // Detect stale-record conflicts and reconcile already-saved / superseded quotation drafts
       if (mod === "quotation" && cleanPayload && typeof cleanPayload === "object") {
         const p = cleanPayload as any;
         const quoteId = String(p.quote?.id || p.recordId || "").trim();
+        const quoteNo = String(p.quote?.quotation_no || "").trim();
+        let liveRow: any = null;
+        let matchedByNoOnly = false;
+
         if (quoteId) {
           const liveQ = await query(
-            `SELECT id, COALESCE(version, 1) AS version, updated_at FROM quotes WHERE id = $1 LIMIT 1`,
+            `SELECT id, quotation_no, COALESCE(version, 1) AS version, updated_at, data, created_by_user_id, assigned_user_id
+             FROM quotes WHERE id = $1 LIMIT 1`,
             [quoteId]
           ).catch(() => null);
-          const liveRow = liveQ?.rows[0];
-          if (liveRow) {
-            const liveVer = Number(liveRow.version || 1);
-            const snapBaseVer = Number(row.base_version || 1);
-            if (liveVer > snapBaseVer) {
+          liveRow = liveQ?.rows[0] || null;
+        }
+        if (!liveRow && quoteNo) {
+          const isAdmin = normalizeRole(auth.user.role) === "Admin";
+          const liveByNo = await query(
+            `SELECT id, quotation_no, COALESCE(version, 1) AS version, updated_at, data, created_by_user_id, assigned_user_id
+             FROM quotes
+             WHERE quotation_no = $1
+               AND ($2 = true OR created_by_user_id = $3 OR assigned_user_id = $3)
+             ORDER BY updated_at DESC NULLS LAST
+             LIMIT 1`,
+            [quoteNo, isAdmin, auth.user.userId]
+          ).catch(() => null);
+          if (liveByNo?.rows[0]) {
+            liveRow = liveByNo.rows[0];
+            matchedByNoOnly = true;
+          }
+        }
+
+        if (liveRow) {
+          const liveVer = Number(liveRow.version || 1);
+          const snapBaseVer = Number(row.base_version || 1);
+          const liveUpdMs = liveRow.updated_at ? new Date(liveRow.updated_at).getTime() : 0;
+          const isEquivalentSaved = areQuotationDraftAndLiveEquivalent(
+            p.quote,
+            liveRow.data,
+            p.quote?.omittedAttachmentNames || p.omittedAttachmentNames,
+            { ignoreId: matchedByNoOnly }
+          );
+
+          if (isEquivalentSaved) {
+            await query(`DELETE FROM workspace_recovery_snapshots WHERE id = $1 AND user_id = $2`, [
+              row.id,
+              auth.user.userId,
+            ]).catch(() => {});
+            continue;
+          }
+
+          if (matchedByNoOnly) {
+            // Same quotation number exists on server, but business content differs (or company_snapshot differs).
+            // Never auto-delete this temp-ID draft; preserve genuine unsaved edits and inform user.
+            conflict = true;
+            conflictReason = `Quotation ${quoteNo} exists on server (v${liveVer}) with different content; your draft changes are preserved.`;
+          } else if (liveVer > snapBaseVer) {
+            conflict = true;
+            conflictReason = `Quotation was updated on server (v${liveVer} vs draft v${snapBaseVer}).`;
+          } else if (p.loadedUpdatedAt && liveRow.updated_at) {
+            const snapLoadedMs = new Date(p.loadedUpdatedAt).getTime();
+            if (Number.isFinite(liveUpdMs) && Number.isFinite(snapLoadedMs) && liveUpdMs > snapLoadedMs + 1000) {
               conflict = true;
-              conflictReason = `Quotation was updated on server (v${liveVer} vs draft v${snapBaseVer}).`;
-            } else if (p.loadedUpdatedAt && liveRow.updated_at) {
-              const liveMs = new Date(liveRow.updated_at).getTime();
-              const snapLoadedMs = new Date(p.loadedUpdatedAt).getTime();
-              if (Number.isFinite(liveMs) && Number.isFinite(snapLoadedMs) && liveMs > snapLoadedMs + 1000) {
-                conflict = true;
-                conflictReason = "Quotation was modified by another session after this draft was saved.";
-              }
+              conflictReason = "Quotation was modified by another session after this draft was saved.";
             }
           }
         }

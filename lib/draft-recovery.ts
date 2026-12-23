@@ -243,6 +243,17 @@ export class WorkspaceRecoveryScheduler {
     return { status: this.status, lastSavedAt: this.lastSavedAt, detail: this.statusDetail };
   }
 
+  hasUnsyncedWork(): boolean {
+    return (
+      this.pending.size > 0 ||
+      this.timers.size > 0 ||
+      this.inFlightFlushes.size > 0 ||
+      this.status === "saving" ||
+      this.status === "error" ||
+      this.status === "offline"
+    );
+  }
+
   seedSavedHash(module: ClientRecoveryModule, recordKey: string, payload: unknown) {
     const key = `${module}::${recordKey || "default"}`;
     this.lastSavedHash.set(key, computePayloadHash(payload));

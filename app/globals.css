@@ -847,9 +847,13 @@ html.dark .aven-liquid-glass {
     padding-top: max(0.375rem, env(safe-area-inset-top, 0px));
   }
   .aven-safe-header {
-    padding-top: max(0.45rem, env(safe-area-inset-top, 0px));
-    padding-left: max(0.625rem, env(safe-area-inset-left, 0px));
-    padding-right: max(0.625rem, env(safe-area-inset-right, 0px));
+    padding-top: max(8px, env(safe-area-inset-top, 0px));
+    padding-left: max(12px, env(safe-area-inset-left, 0px));
+    padding-right: max(12px, env(safe-area-inset-right, 0px));
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    -webkit-font-smoothing: subpixel-antialiased;
+    transform: none !important;
   }
   .aven-safe-overlay-top {
     top: calc(3.6rem + env(safe-area-inset-top, 0px));

@@ -1,5 +1,5 @@
-/* AVEN360 ERP Service Worker — Static Shell Only (Never caches /api/* or authenticated HTML) */
-const STATIC_CACHE = "aven360-static-v2";
+/* AVEN360 ERP Service Worker — Static Icons Only (Never caches /api/*, chunks, or HTML) */
+const STATIC_CACHE = "aven360-static-v3";
 const STATIC_URLS = [
   "/icons/aven-icon-192.png",
   "/icons/aven-icon-512.png",
@@ -19,9 +19,14 @@ self.addEventListener("activate", (event) => {
       Promise.all(
         keys.map((k) => (k !== STATIC_CACHE ? caches.delete(k) : Promise.resolve()))
       )
+    ).then(() => self.clients.claim()).then(() =>
+      self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clientsArr) => {
+        for (const c of clientsArr) {
+          c.postMessage({ type: "AVEN_SW_ACTIVATED", cacheVersion: STATIC_CACHE });
+        }
+      })
     )
   );
-  self.clients.claim();
 });
 
 self.addEventListener("message", (event) => {

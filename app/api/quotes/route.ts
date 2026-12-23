@@ -1163,7 +1163,7 @@ export async function PUT(req: NextRequest) {
         await cleanupUserQuotationDraftSnapshots(
           client,
           auth.user.userId,
-          [row.id, String(body.id || ""), String(body.quotation_no || ""), "current"],
+          [row.id, String(body.id || ""), "current"],
           row.id,
           nextVer
         );

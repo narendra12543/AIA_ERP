@@ -211,6 +211,7 @@ export default function Home() {
   currentUserRef.current = currentUser;
   const [isAuthChecking, setIsAuthChecking] = useState<boolean>(true);
   const [sessionExpiresAt, setSessionExpiresAt] = useState<number | null>(null);
+  const [sessionPolicy, setSessionPolicy] = useState<"inactivity_20m" | "fixed" | "restricted" | null>(null);
   const [mustChangePassword, setMustChangePassword] = useState<boolean>(false);
   const [onboardingRequired, setOnboardingRequired] = useState<boolean>(false);
   const [passwordExpiresAt, setPasswordExpiresAt] = useState<string | null>(null);
@@ -377,6 +378,8 @@ export default function Home() {
     localQuote: Quotation;
     serverQuote: Quotation;
   } | null>(null);
+  const quoteConflictRef = useRef<boolean>(false);
+  quoteConflictRef.current = Boolean(quoteConflict);
   const [specProfiles, setSpecProfiles] = useState<SpecProfile[]>(initialData.spec_profiles);
   const [sessionExpiredMsg, setSessionExpiredMsg] = useState<string>("");
   const [showSessionWarning, setShowSessionWarning] = useState<boolean>(false);
@@ -397,7 +400,11 @@ export default function Home() {
     currentUser &&
       !mustChangePassword &&
       !onboardingRequired &&
-      (normalizeRole(currentUser.role) === "Admin" || normalizeRole(currentUser.role) === "Sales")
+      (sessionPolicy === "inactivity_20m" ||
+        normalizeRole(currentUser.role) === "Admin" ||
+        normalizeRole(currentUser.role) === "Sales" ||
+        normalizeRole((currentUser as any).roleSlug) === "Admin" ||
+        normalizeRole((currentUser as any).roleSlug) === "Sales")
   );
 
   // Automatic Server-Backed Workspace Recovery State
@@ -980,6 +987,7 @@ export default function Home() {
               .then((data) => {
                 if (data && data.authenticated && data.user) {
                   setCurrentUser(data.user);
+                  if (data.sessionPolicy) setSessionPolicy(data.sessionPolicy);
                   if (data.featureFlags) setFeatureFlags(data.featureFlags);
                   setMustChangePassword(Boolean(data.mustChangePassword));
                   const needsOnb = Boolean(data.onboardingRequired || data.user?.onboarding_required);
@@ -1218,6 +1226,29 @@ export default function Home() {
             return;
           }
           if (data.expiresAt) syncExpiresStorage(String(data.expiresAt));
+          const hasProtectedUnsavedWork = () =>
+            Boolean(
+              quoteDirtyRef.current ||
+                quoteConflictRef.current ||
+                recoverySchedulerRef.current?.hasUnsyncedWork()
+            );
+          if (force && !hasProtectedUnsavedWork()) {
+            const clientBuild = process.env.NEXT_PUBLIC_BUILD_VERSION || "";
+            if (clientBuild) {
+              void fetch("/api/health", { cache: "no-store" })
+                .then(async (hr) => {
+                  const hd = await hr.json().catch(() => null);
+                  if (hr.ok && hd?.buildVersion && hd.buildVersion !== clientBuild && !hasProtectedUnsavedWork()) {
+                    const guardKey = `aven_reload_${hd.buildVersion}`;
+                    if (!sessionStorage.getItem(guardKey)) {
+                      sessionStorage.setItem(guardKey, "1");
+                      window.location.reload();
+                    }
+                  }
+                })
+                .catch(() => {});
+            }
+          }
         })
         .catch(() => {});
     };
@@ -2307,10 +2338,12 @@ export default function Home() {
       onboardingRequired?: boolean;
       passwordExpiresAt?: string | null;
       passkeyExpiryExempt?: boolean;
+      sessionPolicy?: "inactivity_20m" | "fixed" | "restricted" | null;
       featureFlags?: EnterpriseFeatureFlags;
     }
   ) {
     setCurrentUser(user);
+    setSessionPolicy(sessionInfo?.sessionPolicy || null);
     if (sessionInfo?.featureFlags) setFeatureFlags(sessionInfo.featureFlags);
     const nextDefaultView = defaultViewForRole(user);
     navHistoryRef.current = [];
@@ -2401,6 +2434,34 @@ export default function Home() {
         showDedupedPushToast({ title: String(d.title || "AVEN360"), body: String(d.body || ""), tag: String(d.tag || "") });
       } else if (d.type === "AVEN_PUSH_NAVIGATE") {
         navigateFromPush(typeof d.linkView === "string" ? d.linkView : "");
+      } else if (d.type === "AVEN_SW_ACTIVATED") {
+        void (async () => {
+          const clientBuild = process.env.NEXT_PUBLIC_BUILD_VERSION || "";
+          if (!clientBuild) return;
+          const isUnsafeToReload = () =>
+            Boolean(
+              quoteDirtyRef.current ||
+                quoteConflictRef.current ||
+                recoverySchedulerRef.current?.hasUnsyncedWork()
+            );
+          if (isUnsafeToReload()) {
+            if (recoverySchedulerRef.current?.hasUnsyncedWork()) {
+              void recoverySchedulerRef.current.flushAll({ keepalive: true, timeoutMs: 1800 });
+            }
+            return;
+          }
+          try {
+            const hRes = await fetch("/api/health", { cache: "no-store" });
+            const hData = await hRes.json().catch(() => null);
+            if (hRes.ok && hData?.buildVersion && hData.buildVersion !== clientBuild && !isUnsafeToReload()) {
+              const guardKey = `aven_reload_${hData.buildVersion}`;
+              if (!sessionStorage.getItem(guardKey)) {
+                sessionStorage.setItem(guardKey, "1");
+                window.location.reload();
+              }
+            }
+          } catch {}
+        })();
       }
     };
 
@@ -2484,6 +2545,7 @@ export default function Home() {
     setQuoteConflict(null);
     setCurrentUser(null);
     setSessionExpiresAt(null);
+    setSessionPolicy(null);
     setCoreSessionLocked(false);
     setCommSessionMode("full");
     setCommInactivitySecondsLeft(null);
@@ -2551,6 +2613,9 @@ export default function Home() {
           }
           latestUser = sData.user;
           setCurrentUser(sData.user);
+          if (sData.sessionPolicy) setSessionPolicy(sData.sessionPolicy);
+          setMustChangePassword(Boolean(sData.mustChangePassword));
+          setOnboardingRequired(Boolean(sData.onboardingRequired || sData.user?.onboarding_required));
           if (sData.expiresAt) {
             const expMs =
               typeof sData.expiresAt === "number"
@@ -3100,7 +3165,7 @@ export default function Home() {
       {/* ============================================================ */}
       <div
         id="screen_app_root"
-        className={`h-dvh overflow-hidden flex transition-colors duration-150 ${
+        className={`h-dvh overflow-hidden flex ${
           theme === "dark" ? "text-[#FFFFFF]" : "text-[#080808]"
         }`}
       >
@@ -3157,7 +3222,7 @@ export default function Home() {
         <main
           className={`flex-1 ml-0 ${
             sidebarCollapsed ? "md:ml-[68px]" : "md:ml-64"
-          } transition-[margin-left] duration-250 ease-out flex flex-col min-w-0 min-h-0 h-full w-full overflow-hidden`}
+          } md:transition-[margin-left] md:duration-250 md:ease-out flex flex-col min-w-0 min-h-0 h-full w-full overflow-hidden`}
         >
           <Header
             isHomeView={effectiveView === defaultAuthorizedView && navHistory.length === 0}
@@ -3278,6 +3343,7 @@ export default function Home() {
             commInactivitySecondsLeft={commInactivitySecondsLeft}
             onUnlockCoreSession={handleUnlockCoreWithPasskey}
             hideSessionTimer={isRollingInactivityActive}
+            sessionPolicy={sessionPolicy}
           />
 
           <div

@@ -21,8 +21,18 @@ export async function GET() {
     }
     await pool.query("SELECT 1");
     return NextResponse.json(
-      { ok: true, db: "connected", timestamp: new Date().toISOString() },
-      { status: 200 }
+      {
+        ok: true,
+        db: "connected",
+        buildVersion: process.env.NEXT_PUBLIC_BUILD_VERSION || "",
+        timestamp: new Date().toISOString(),
+      },
+      {
+        status: 200,
+        headers: {
+          "Cache-Control": "no-store, no-cache, must-revalidate, private",
+        },
+      }
     );
   } catch {
     return NextResponse.json(

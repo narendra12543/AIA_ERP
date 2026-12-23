@@ -1,7 +1,27 @@
 /** @type {import('next').NextConfig} */
+const { execSync } = require("child_process");
+
+function resolveStableBuildVersion() {
+  const fromVercel =
+    process.env.VERCEL_DEPLOYMENT_ID ||
+    process.env.VERCEL_GIT_COMMIT_SHA ||
+    process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA;
+  if (fromVercel) return String(fromVercel).trim();
+  try {
+    return "git_" + execSync("git rev-parse --short HEAD", { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+  } catch {
+    return "local_dev";
+  }
+}
+
+const appBuildVersion = resolveStableBuildVersion();
+
 const nextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  env: {
+    NEXT_PUBLIC_BUILD_VERSION: appBuildVersion,
+  },
   ...(process.env.NEXT_OUTPUT_STANDALONE === "true" ? { output: "standalone" } : {}),
   serverExternalPackages: ["puppeteer-core", "@sparticuz/chromium"],
   outputFileTracingIncludes: {
