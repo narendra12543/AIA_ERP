@@ -170,6 +170,7 @@ export interface StoredPrivateFileRecord {
   storage_key: string;
   is_private: boolean;
   malware_scan_status: string;
+  data_classification?: "Internal" | "Confidential" | "Restricted" | string;
   created_at: string;
 }
 
@@ -195,6 +196,7 @@ export async function storePrivateFile(params: {
   mimeType: string;
   ext: string;
   buffer: Buffer;
+  dataClassification?: "Internal" | "Confidential" | "Restricted";
   metadata?: Record<string, unknown>;
 }): Promise<StoredPrivateFileRecord> {
   const usage = await getWorkspaceStorageUsage(params.workspaceId);
@@ -204,14 +206,30 @@ export async function storePrivateFile(params: {
 
   const sha256Hash = crypto.createHash("sha256").update(params.buffer).digest("hex");
 
-  // Physical deduplication within same workspace: reuse storage_key if identical binary exists
+  const classificationRank: Record<string, number> = { Internal: 1, Confidential: 2, Restricted: 3 };
+  const requestedClass: "Internal" | "Confidential" | "Restricted" =
+    params.dataClassification && classificationRank[params.dataClassification]
+      ? params.dataClassification
+      : ["report", "finance", "procurement"].includes(params.sourceModule)
+      ? "Confidential"
+      : "Internal";
+
+  // Physical deduplication within same workspace: reuse storage_key if identical binary exists, NEVER downgrading classification
   const existingPhysical = await query(
-    `SELECT storage_provider, storage_key
+    `SELECT storage_provider, storage_key, COALESCE(data_classification, 'Internal') AS data_classification
      FROM connect_files
      WHERE workspace_id = $1 AND sha256_hash = $2 AND is_private = true
      LIMIT 1`,
     [params.workspaceId, sha256Hash]
   ).catch(() => null);
+
+  let effectiveClass: "Internal" | "Confidential" | "Restricted" = requestedClass;
+  if (existingPhysical?.rows?.[0]?.data_classification) {
+    const existingClass = String(existingPhysical.rows[0].data_classification);
+    if ((classificationRank[existingClass] || 1) > (classificationRank[requestedClass] || 1)) {
+      effectiveClass = existingClass as "Internal" | "Confidential" | "Restricted";
+    }
+  }
 
   let storageProvider = "";
   let storageKey = "";
@@ -290,8 +308,8 @@ export async function storePrivateFile(params: {
     `INSERT INTO connect_files (
        id, workspace_id, owner_user_id, source_module, source_record_id,
        original_name, safe_name, mime_type, file_ext, size_bytes, sha256_hash,
-       storage_provider, storage_key, storage_url, is_private, malware_scan_status, metadata
-     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NULL,true,'not_scanned',$14::jsonb)
+       storage_provider, storage_key, storage_url, is_private, malware_scan_status, data_classification, metadata
+     ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NULL,true,'not_scanned',$14,$15::jsonb)
      RETURNING *`,
     [
       fileId,
@@ -307,6 +325,7 @@ export async function storePrivateFile(params: {
       sha256Hash,
       storageProvider,
       storageKey,
+      effectiveClass,
       JSON.stringify(params.metadata || {}),
     ]
   );
@@ -354,4 +373,48 @@ export async function readPrivateFileBuffer(file: StoredPrivateFileRecord): Prom
   }
 
   throw new Error(`Unsupported private storage provider: ${file.storage_provider}`);
+}
+
+/**
+ * Remove the underlying local or Cloudinary private object once no DB metadata rows reference it.
+ */
+export async function deletePrivateFileBlobIfUnreferenced(file: {
+  id: string;
+  storage_provider: string;
+  storage_key: string;
+}): Promise<void> {
+  try {
+    const refRes = await query(
+      `SELECT 1 FROM connect_files WHERE id <> $1 AND storage_provider = $2 AND storage_key = $3 LIMIT 1`,
+      [file.id, file.storage_provider, file.storage_key]
+    );
+    if (refRes && refRes.rows.length > 0) return;
+
+    if (file.storage_provider === "local_private") {
+      const dir = getLocalVaultDir();
+      const fullPath = path.resolve(dir, path.basename(file.storage_key));
+      if (fullPath.startsWith(dir) && fs.existsSync(fullPath)) {
+        fs.unlinkSync(fullPath);
+      }
+      return;
+    }
+
+    if (file.storage_provider.startsWith("cloudinary_auth_")) {
+      const cloudCfg = getCloudinaryCredentials();
+      if (!cloudCfg.configured) return;
+      cloudinary.config({
+        cloud_name: cloudCfg.cloudName,
+        api_key: cloudCfg.apiKey,
+        api_secret: cloudCfg.apiSecret,
+        secure: true,
+      });
+      const resourceType = file.storage_provider === "cloudinary_auth_image" ? "image" : "raw";
+      const [publicId] = String(file.storage_key || "").split("|");
+      if (publicId) {
+        await cloudinary.uploader.destroy(publicId, { resource_type: resourceType, type: "authenticated" }).catch(() => {});
+      }
+    }
+  } catch {
+    // Non-fatal orphan storage cleanup
+  }
 }

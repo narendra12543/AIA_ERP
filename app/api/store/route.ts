@@ -5,6 +5,8 @@ import { authenticateRequest, checkOriginCsrf, logAudit } from "@/lib/auth";
 import { hasPermission, isCanonicalAdminSubject } from "@/lib/permissions";
 import { assertUserPermittedForCompany, getPermittedCompanyIdsForUser, recordEntityTimeline } from "@/lib/erp-core";
 import { DEFAULT_WORKSPACE_ID } from "@/lib/workspace";
+import { ensureEnterpriseConnectivitySchema } from "@/lib/db-connectivity";
+import { triggerDomainAutomationEvent } from "@/lib/task-automation";
 
 export const dynamic = "force-dynamic";
 
@@ -30,6 +32,7 @@ export async function GET(req: NextRequest) {
   if (!canViewStore(auth.user)) {
     return NextResponse.json({ error: "Forbidden: Store access required." }, { status: 403 });
   }
+  await ensureEnterpriseConnectivitySchema();
 
   const q = String(req.nextUrl.searchParams.get("q") || "").trim();
   const warehouseId = String(req.nextUrl.searchParams.get("warehouseId") || "").trim();
@@ -76,7 +79,7 @@ export async function GET(req: NextRequest) {
     smWhere.push(`sm.finance_order_id = $${smParams.length}`);
   }
 
-  const [warehousesRes, itemsRes, balancesRes, movementsRes] = await Promise.all([
+  const [warehousesRes, itemsRes, balancesRes, movementsRes, reservationsRes] = await Promise.all([
     query(`SELECT * FROM warehouses WHERE ${whWhere.join(" AND ")} ORDER BY is_default DESC, name ASC`, whParams).catch(() => null),
     query(`SELECT * FROM items_master WHERE ${itWhere.join(" AND ")} ORDER BY name ASC LIMIT 300`, itParams).catch(() => null),
     query(
@@ -99,6 +102,15 @@ export async function GET(req: NextRequest) {
        LIMIT 200`,
       smParams
     ).catch(() => null),
+    query(
+      `SELECT sr.*, im.sku, im.name AS item_name, im.uom, w.name AS warehouse_name
+       FROM stock_reservations sr
+       JOIN items_master im ON im.id = sr.item_id
+       LEFT JOIN warehouses w ON w.id = sr.warehouse_id
+       ${orderId ? "WHERE sr.finance_order_id = $1" : ""}
+       ORDER BY sr.created_at DESC LIMIT 150`,
+      orderId ? [orderId] : []
+    ).catch(() => ({ rows: [] })),
   ]);
 
   const items = itemsRes?.rows || [];
@@ -124,6 +136,7 @@ export async function GET(req: NextRequest) {
     items,
     balances,
     movements: movementsRes?.rows || [],
+    reservations: reservationsRes?.rows || [],
     lowStockAlerts,
     totalInventoryValue: Number(totalInventoryValue.toFixed(2)),
     valuationMethod: "Weighted Average",
@@ -140,6 +153,7 @@ export async function POST(req: NextRequest) {
   if (!canManageStore(auth.user)) {
     return NextResponse.json({ error: "Forbidden: store.manage permission required." }, { status: 403 });
   }
+  await ensureEnterpriseConnectivitySchema();
 
   let body: any = {};
   try {
@@ -460,6 +474,128 @@ export async function POST(req: NextRequest) {
     } catch (err: any) {
       await client.query("ROLLBACK").catch(() => {});
       return NextResponse.json({ error: err?.message || "Stock movement failed." }, { status: 500 });
+    } finally {
+      client.release();
+    }
+  }
+
+  if (action === "reserve_stock") {
+    const warehouseId = String(body.warehouseId || "wh_main").trim();
+    const itemId = String(body.itemId || "").trim();
+    const reqQty = Number(body.qty || 0);
+    if (!itemId || !Number.isFinite(reqQty) || reqQty <= 0) {
+      return NextResponse.json({ error: "itemId and positive qty are required." }, { status: 400 });
+    }
+    const pool = getDbPool();
+    if (!pool) return NextResponse.json({ error: "Database unavailable." }, { status: 503 });
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const balRes = await client.query(
+        `SELECT * FROM stock_balances WHERE warehouse_id = $1 AND item_id = $2 FOR UPDATE`,
+        [warehouseId, itemId]
+      );
+      const onHand = Number(balRes.rows[0]?.quantity_on_hand || 0);
+      const curReserved = Number(balRes.rows[0]?.reserved_qty || 0);
+      const freeAvail = Math.max(0, Number((onHand - curReserved).toFixed(3)));
+      const reserveNow = Math.min(reqQty, freeAvail);
+      const shortageQty = Math.max(0, Number((reqQty - freeAvail).toFixed(3)));
+
+      if (reserveNow > 0 && balRes.rows[0]) {
+        const nextReserved = Number((curReserved + reserveNow).toFixed(3));
+        const nextAvail = Number((onHand - nextReserved).toFixed(3));
+        await client.query(
+          `UPDATE stock_balances SET reserved_qty = $1, available_qty = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $3`,
+          [nextReserved, nextAvail, balRes.rows[0].id]
+        );
+      }
+
+      const status = shortageQty > 0 ? "Shortage" : "Reserved";
+      const resId = `sres_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
+      const ins = await client.query(
+        `INSERT INTO stock_reservations (
+           id, company_id, warehouse_id, item_id, finance_order_id, project_id, work_order_id,
+           reserved_qty, status, notes, reserved_by
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+        [
+          resId,
+          String(body.companyId || "primary"),
+          warehouseId,
+          itemId,
+          body.financeOrderId || null,
+          body.projectId || null,
+          body.workOrderId || null,
+          reserveNow,
+          status,
+          shortageQty > 0
+            ? `Requested ${reqQty}, reserved ${reserveNow}, shortage ${shortageQty}. ${String(body.notes || "")}`.trim()
+            : String(body.notes || ""),
+          auth.user.name,
+        ]
+      );
+      await client.query("COMMIT");
+
+      if (shortageQty > 0) {
+        const itR = await query(`SELECT sku, name FROM items_master WHERE id = $1 LIMIT 1`, [itemId]).catch(() => null);
+        const itName = itR?.rows?.[0]?.name || itemId;
+        await triggerDomainAutomationEvent({
+          event: "material.shortage",
+          companyId: String(body.companyId || "primary"),
+          entityType: "stock_reservation",
+          entityId: resId,
+          entityRef: `${itName} (Short: ${shortageQty})`,
+          actorUserId: auth.user.userId,
+          actorName: auth.user.name,
+          details: { itemId, warehouseId, requestedQty: reqQty, reservedQty: reserveNow, shortageQty },
+        }).catch(() => {});
+      }
+
+      await logAudit(auth.user.userId, "STOCK_RESERVED", { resId, itemId, reqQty, reserveNow, shortageQty, status }, { actorName: auth.user.name, module: "store", recordRef: resId, outcome: "SUCCESS" });
+      return NextResponse.json({ success: true, reservation: ins.rows[0], reservedQty: reserveNow, shortageQty }, { status: 201 });
+    } catch (err: any) {
+      await client.query("ROLLBACK").catch(() => {});
+      return NextResponse.json({ error: err?.message || "Reservation failed." }, { status: 500 });
+    } finally {
+      client.release();
+    }
+  }
+
+  if (action === "release_reservation") {
+    const reservationId = String(body.reservationId || body.id || "").trim();
+    if (!reservationId) return NextResponse.json({ error: "reservationId required." }, { status: 400 });
+    const pool = getDbPool();
+    if (!pool) return NextResponse.json({ error: "Database unavailable." }, { status: 503 });
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const rRes = await client.query(`SELECT * FROM stock_reservations WHERE id = $1 FOR UPDATE`, [reservationId]);
+      const r = rRes.rows[0];
+      if (!r) {
+        await client.query("ROLLBACK");
+        return NextResponse.json({ error: "Reservation not found." }, { status: 404 });
+      }
+      const releasable = Math.max(0, Number(r.reserved_qty || 0) - Number(r.issued_qty || 0) - Number(r.released_qty || 0));
+      if (releasable > 0) {
+        await client.query(
+          `UPDATE stock_balances
+           SET reserved_qty = GREATEST(0, reserved_qty - $1),
+               available_qty = quantity_on_hand - GREATEST(0, reserved_qty - $1),
+               updated_at = CURRENT_TIMESTAMP
+           WHERE warehouse_id = $2 AND item_id = $3`,
+          [releasable, r.warehouse_id, r.item_id]
+        );
+      }
+      const upd = await client.query(
+        `UPDATE stock_reservations
+         SET released_qty = released_qty + $1, status = 'Released', updated_at = CURRENT_TIMESTAMP
+         WHERE id = $2 RETURNING *`,
+        [releasable, reservationId]
+      );
+      await client.query("COMMIT");
+      return NextResponse.json({ success: true, reservation: upd.rows[0], releasedQty: releasable });
+    } catch (err: any) {
+      await client.query("ROLLBACK").catch(() => {});
+      return NextResponse.json({ error: err?.message || "Release reservation failed." }, { status: 500 });
     } finally {
       client.release();
     }

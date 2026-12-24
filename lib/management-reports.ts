@@ -486,10 +486,14 @@ export async function generateManagementReport(
       const p: any[] = [];
       const [res, ctxRes] = await Promise.all([
         query(
-          `SELECT fcp.id, fcp.order_id, fcp.payment_date::text AS payment_date, fo.order_no, fo.client_name, fcp.payment_type,
-                  fcp.payment_mode, fcp.transaction_ref, fcp.status, fcp.reversal_of_id, fcp.notes, fcp.amount::numeric(14,2) AS amount
+          `SELECT fcp.id, fcp.order_id, fcp.payment_date::text AS payment_date,
+                  COALESCE(fo.order_no, 'Advance / On-Account') AS order_no,
+                  COALESCE(fo.client_name, c.name, fcp.client_id, '-') AS client_name,
+                  fcp.payment_type, fcp.payment_mode, COALESCE(NULLIF(TRIM(fcp.transaction_ref), ''), '—') AS transaction_ref,
+                  fcp.status, fcp.reversal_of_id, fcp.notes, fcp.amount::numeric(14,2) AS amount
            FROM finance_customer_payments fcp
-           JOIN finance_orders fo ON fo.id = fcp.order_id
+           LEFT JOIN finance_orders fo ON fo.id = fcp.order_id
+           LEFT JOIN clients c ON c.id = fcp.client_id
            WHERE 1=1 ${dateCond("fcp.payment_date", p)}
            ORDER BY fcp.payment_date DESC NULLS LAST`,
           p
@@ -503,7 +507,7 @@ export async function generateManagementReport(
         { key: "client_name", label: "Client Name" },
         { key: "payment_type", label: "Type" },
         { key: "payment_mode", label: "Mode" },
-        { key: "transaction_ref", label: "Reference" },
+        { key: "transaction_ref", label: "Ref / UTR No." },
         { key: "status", label: "Status" },
         { key: "amount", label: "Amount", align: "right", isCurrency: true },
       ];

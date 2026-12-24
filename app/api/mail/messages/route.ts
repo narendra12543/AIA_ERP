@@ -24,6 +24,15 @@ import {
   normalizeTrustedSenderEmail,
   removeTrustedSenderForUserMailbox,
 } from "@/lib/mail-trusted-senders";
+import { ensureV32EnterpriseSchema } from "@/lib/db-v32";
+import {
+  cleanupUnusedMailTempAttachments,
+  MAIL_MAX_FILE_BYTES,
+  MAIL_MAX_TOTAL_BYTES,
+  type MailTempAttachmentRow,
+  readMailTempAttachmentBuffer,
+  validateMailAttachmentBufferSignature,
+} from "@/lib/mail-attachments";
 
 export const dynamic = "force-dynamic";
 
@@ -842,23 +851,95 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Email subject is required." }, { status: 400 });
     }
 
-    // Revalidate ERP PO attachment authorization & Vercel serverless payload cap (3 MB raw -> ~4.0 MB Base64 < 4.5 MB limit)
+    // Revalidate ERP PO attachment authorization, Base64 Vercel payload cap (3 MB raw), and direct temp attachment refs (up to 10 MB/file, 15 MB total)
     const rawAttachments = Array.isArray(body.attachments) ? body.attachments : [];
-    const MAX_RAW_ATTACHMENT_BYTES = 3 * 1024 * 1024;
-    let totalRawBytes = 0;
+    const MAX_RAW_BASE64_BYTES = 3 * 1024 * 1024;
+    let totalRawBase64Bytes = 0;
+    let totalAllAttachmentBytes = 0;
+    const resolvedTempAttachments: Array<{
+      storageRefId: string;
+      filename: string;
+      contentType: string;
+      buffer: Buffer;
+      row: MailTempAttachmentRow;
+    }> = [];
+    const inlineBase64Attachments: Array<{ filename: string; contentType: string; buffer: Buffer }> = [];
+
+    if (rawAttachments.some((a: any) => a?.storageRefId)) {
+      await ensureV32EnterpriseSchema();
+    }
+
     for (const att of rawAttachments) {
+      if (att?.storageRefId) {
+        const refId = String(att.storageRefId).trim();
+        const rRes = await query(`SELECT * FROM mail_temp_attachments WHERE id = $1 LIMIT 1`, [refId]);
+        const row = rRes?.rows?.[0] as MailTempAttachmentRow | undefined;
+        if (!row || row.status === "Deleted") {
+          return NextResponse.json({ error: `Attachment "${String(att?.filename || refId)}" is missing or deleted.` }, { status: 404 });
+        }
+        if (row.owner_user_id !== auth.user.userId) {
+          return NextResponse.json({ error: "Forbidden: Cross-user attachment reference rejected." }, { status: 403 });
+        }
+        if (row.status !== "Uploaded" && row.status !== "Sent") {
+          return NextResponse.json({ error: `Attachment "${row.original_filename}" has not finished uploading.` }, { status: 409 });
+        }
+        if (row.mailbox_id && row.mailbox_id !== mailboxId) {
+          return NextResponse.json({ error: `Attachment "${row.original_filename}" is bound to a different mailbox.` }, { status: 403 });
+        }
+        const buf = await readMailTempAttachmentBuffer(row);
+        const sigCheck = validateMailAttachmentBufferSignature(row.file_ext, buf);
+        if (sigCheck.ok === false) {
+          return NextResponse.json({ error: sigCheck.error }, { status: 400 });
+        }
+        if (buf.length > MAIL_MAX_FILE_BYTES) {
+          return NextResponse.json({ error: `"${row.original_filename}" exceeds ${(MAIL_MAX_FILE_BYTES / 1024 / 1024).toFixed(0)} MB limit.`, code: "ATTACHMENT_TOO_LARGE" }, { status: 413 });
+        }
+        totalAllAttachmentBytes += buf.length;
+        if (totalAllAttachmentBytes > MAIL_MAX_TOTAL_BYTES) {
+          return NextResponse.json(
+            { error: `Total attachment size exceeds ${(MAIL_MAX_TOTAL_BYTES / 1024 / 1024).toFixed(0)} MB email limit.`, code: "ATTACHMENT_TOO_LARGE" },
+            { status: 413 }
+          );
+        }
+        resolvedTempAttachments.push({
+          storageRefId: row.id,
+          filename: row.original_filename,
+          contentType: row.mime_type,
+          buffer: buf,
+          row,
+        });
+        continue;
+      }
+
       if (!att?.base64) continue;
-      const bufLen = Buffer.byteLength(String(att.base64), "base64");
-      totalRawBytes += bufLen;
-      if (bufLen > MAX_RAW_ATTACHMENT_BYTES || totalRawBytes > MAX_RAW_ATTACHMENT_BYTES) {
+      const rawBase64 = String(att.base64).replace(/^data:[^;]+;base64,/, "").trim();
+      const buf = Buffer.from(rawBase64, "base64");
+      totalRawBase64Bytes += buf.length;
+      totalAllAttachmentBytes += buf.length;
+      if (buf.length > MAX_RAW_BASE64_BYTES || totalRawBase64Bytes > MAX_RAW_BASE64_BYTES) {
         return NextResponse.json(
           {
-            error: "Attachment size exceeds the 3 MB raw limit (4.5 MB Vercel serverless JSON/Base64 limit).",
+            error: "Inline attachment size exceeds the 3 MB JSON limit. Use direct attachment upload for larger files up to 10 MB.",
             code: "ATTACHMENT_TOO_LARGE",
           },
           { status: 413 }
         );
       }
+      if (totalAllAttachmentBytes > MAIL_MAX_TOTAL_BYTES) {
+        return NextResponse.json(
+          { error: `Total attachment size exceeds ${(MAIL_MAX_TOTAL_BYTES / 1024 / 1024).toFixed(0)} MB limit.`, code: "ATTACHMENT_TOO_LARGE" },
+          { status: 413 }
+        );
+      }
+      const filename = String(att.filename || "attachment.pdf").replace(/[^\w.\- ()]/g, "_");
+      if (buf.length === 0) {
+        return NextResponse.json({ error: `Attachment "${filename}" is empty and cannot be sent.` }, { status: 400 });
+      }
+      inlineBase64Attachments.push({
+        filename,
+        contentType: String(att.contentType || "application/octet-stream"),
+        buffer: buf,
+      });
     }
     const isAdmin = normalizeRole(auth.user.role) === "Admin";
     const docTypeLower = String(body.document_type || "").toLowerCase();
@@ -890,10 +971,10 @@ export async function POST(req: NextRequest) {
     if (!isDraft) {
       const dupCheck = await query(
         `SELECT id FROM email_history
-         WHERE sent_by = $1 AND mailbox_id = $2 AND subject = $3 AND to_emails = $4
+         WHERE user_id = $1 AND mailbox_id = $2 AND subject = $3 AND to_emails = $4
            AND status = 'sent' AND sent_at > NOW() - INTERVAL '15 seconds'
          LIMIT 1`,
-        [auth.user.email, mailboxId, subject, toList.join(", ")]
+        [auth.user.userId, mailboxId, subject, toList.join(", ")]
       ).catch(() => ({ rows: [] }));
       if (dupCheck && dupCheck.rows.length > 0) {
         return NextResponse.json({ error: "Duplicate send prevented." }, { status: 409 });
@@ -908,29 +989,29 @@ export async function POST(req: NextRequest) {
     });
     const finalOutgoingHtml = inlineResult.html || safeHtml;
 
+    const regularBuffersToSend: Array<{ filename: string; contentType: string; buffer: Buffer }> = [
+      ...resolvedTempAttachments.map((t) => ({ filename: t.filename, contentType: t.contentType, buffer: t.buffer })),
+      ...inlineBase64Attachments,
+    ];
+
     let providerMessageId: string | null = null;
     if (isZohoMockEnabled()) {
       providerMessageId = `zoho_mock_${Date.now()}`;
     } else {
       // Upload regular + inline CID attachments to Zoho if present
-      const uploadedAttachments: Array<{ storeName: string; attachmentName: string; attachmentPath: string }> = [
-        ...inlineResult.inlineAttachments,
-      ];
-      for (const att of rawAttachments) {
-        if (!att?.base64) {
-          throw new Error(`Attachment "${String(att?.filename || "file")}" is missing binary content and cannot be sent.`);
-        }
-        const rawBase64 = String(att.base64).replace(/^data:[^;]+;base64,/, "").trim();
-        const filename = String(att.filename || "attachment.pdf").replace(/[^\w.\- ()]/g, "_");
-        const buf = Buffer.from(rawBase64, "base64");
-        if (buf.length === 0) {
-          throw new Error(`Attachment "${filename}" is empty and cannot be uploaded.`);
-        }
+      const uploadedAttachments: Array<{
+        storeName: string;
+        attachmentName: string;
+        attachmentPath: string;
+        isInline?: boolean;
+        cid?: string;
+      }> = [...inlineResult.inlineAttachments];
+      for (const att of regularBuffersToSend) {
         // Zoho Mail API requires raw binary uploads on /messages/attachments?fileName=... to use
         // Content-Type: application/octet-stream (otherwise Zoho rejects with HTTP 415) and returns JSON metadata.
-        const upRes = await zohoFetch(mailboxId, `/messages/attachments?fileName=${encodeURIComponent(filename)}`, {
+        const upRes = await zohoFetch(mailboxId, `/messages/attachments?fileName=${encodeURIComponent(att.filename)}`, {
           method: "POST",
-          body: buf,
+          body: att.buffer,
           headers: {
             "Content-Type": "application/octet-stream",
             Accept: "application/json",
@@ -938,11 +1019,11 @@ export async function POST(req: NextRequest) {
         });
         const uploadedItem = Array.isArray(upRes.data) ? upRes.data[0] : upRes.data;
         if (!uploadedItem?.storeName || !uploadedItem?.attachmentPath) {
-          throw new Error(`Zoho attachment upload did not return storage metadata for "${filename}".`);
+          throw new Error(`Zoho attachment upload did not return storage metadata for "${att.filename}".`);
         }
         uploadedAttachments.push({
           storeName: String(uploadedItem.storeName),
-          attachmentName: String(uploadedItem.attachmentName || filename),
+          attachmentName: String(uploadedItem.attachmentName || att.filename),
           attachmentPath: String(uploadedItem.attachmentPath),
         });
       }
@@ -975,24 +1056,34 @@ export async function POST(req: NextRequest) {
 
     if (!isDraft) {
       await query(
-        `INSERT INTO email_history (id, mailbox_id, quotation_no, document_type, from_email, to_emails, cc_emails, bcc_emails, subject, body_html, attachments, status, provider_message_id, sent_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'sent',$12,$13)`,
+        `INSERT INTO email_history (id, user_id, mailbox_id, quote_ref, from_email, to_emails, cc_emails, subject, body_html, attachments, status, provider, message_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,'sent','zoho_api',$11)`,
         [
           `mail_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          auth.user.userId,
           mailboxId,
           body.quotation_no ? String(body.quotation_no) : null,
-          body.document_type ? String(body.document_type) : "General",
           gate.mailbox.email_address,
           toList.join(", "),
           ccList.join(", "),
-          bccList.join(", "),
           subject,
           finalOutgoingHtml,
-          JSON.stringify(rawAttachments.map((a: any) => ({ filename: a.filename, contentType: a.contentType }))),
+          JSON.stringify(regularBuffersToSend.map((a) => ({ filename: a.filename, contentType: a.contentType, sizeBytes: a.buffer.length }))),
           providerMessageId,
-          auth.user.email,
         ]
       ).catch(() => {});
+
+      // Mark sent temporary attachments & schedule orphan cleanup for any not still referenced in a saved draft
+      const sentTempIds = resolvedTempAttachments.map((t) => t.storageRefId);
+      if (sentTempIds.length > 0) {
+        await query(
+          `UPDATE mail_temp_attachments SET status = 'Sent', updated_at = CURRENT_TIMESTAMP WHERE id = ANY($1::text[])`,
+          [sentTempIds]
+        ).catch(() => {});
+        after(() => {
+          void cleanupUnusedMailTempAttachments(sentTempIds).catch(() => {});
+        });
+      }
     }
 
     await touchCommunicationActivity(auth.user.id).catch(() => false);
@@ -1000,7 +1091,15 @@ export async function POST(req: NextRequest) {
     await logAudit(
       auth.user.userId,
       isDraft ? "MAIL_DRAFT_SYNCED" : "MAIL_SENT_ZOHO_API",
-      { mailboxId, from: gate.mailbox.email_address, toCount: toList.length, mode, providerMessageId, inlineCidCount: inlineResult.cidMappings.length },
+      {
+        mailboxId,
+        from: gate.mailbox.email_address,
+        toCount: toList.length,
+        mode,
+        providerMessageId,
+        inlineCidCount: inlineResult.cidMappings.length,
+        regularAttachmentCount: regularBuffersToSend.length,
+      },
       { actorName: auth.user.name, module: "mail", recordRef: providerMessageId || mailboxId, outcome: "SUCCESS" }
     );
 
@@ -1009,6 +1108,8 @@ export async function POST(req: NextRequest) {
       providerMessageId,
       from: gate.mailbox.email_address,
       inlineAttachmentCount: inlineResult.cidMappings.length,
+      regularAttachmentCount: regularBuffersToSend.length,
+      verifiedAttachmentSizes: regularBuffersToSend.map((a) => ({ filename: a.filename, bytes: a.buffer.length })),
     });
   } catch (err: any) {
     console.error("Zoho Mail send/draft error:", err);

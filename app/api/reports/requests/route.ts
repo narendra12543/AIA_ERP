@@ -142,6 +142,35 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ success: true, status: "In Progress" });
   }
 
+  if (action === "submit_from_hub") {
+    if (rq.assignee_id !== auth.user.userId && rq.requester_id !== auth.user.userId && !hasPermission(auth.user, "reports.request")) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    const notes = String(body.summaryNotes || `Generated from aReports (${body.reportType || rq.report_type})`).slice(0, 600);
+    await query(
+      `UPDATE report_requests
+       SET status = 'Submitted',
+           review_notes = $1,
+           updated_at = NOW()
+       WHERE id = $2`,
+      [notes, id]
+    );
+    await createCentralNotification({
+      workspaceId: ws.workspaceId,
+      targetUserId: rq.requester_id,
+      title: `Report Submitted: ${rq.title}`,
+      message: `${auth.user.name} submitted requested report (${body.reportType || rq.report_type}).`,
+      module: "reports",
+      category: "report_submission",
+      recordRef: id,
+      linkView: "reports",
+      linkRef: `request:${id}`,
+      createdByUserId: auth.user.userId,
+    });
+    await logAudit(auth.user.userId, "REPORT_REQUEST_SUBMITTED_FROM_HUB", { requestId: id, reportType: body.reportType || rq.report_type }, { actorName: auth.user.name, module: "reports", recordRef: id, outcome: "SUCCESS" });
+    return NextResponse.json({ success: true, status: "Submitted" });
+  }
+
   if (rq.requester_id !== auth.user.userId && !hasPermission(auth.user, "reports.request")) {
     return NextResponse.json({ error: "Only requester or authorized manager can review or cancel." }, { status: 403 });
   }

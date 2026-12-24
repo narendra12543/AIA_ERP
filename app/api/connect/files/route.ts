@@ -76,6 +76,17 @@ export async function POST(req: NextRequest) {
       );
     }
     const sourceRecordId = formData.get("sourceRecordId") ? String(formData.get("sourceRecordId")) : null;
+    const rawClass = String(formData.get("dataClassification") || "").trim();
+    const validClass: "Internal" | "Confidential" | "Restricted" | undefined =
+      rawClass === "Restricted"
+        ? "Restricted"
+        : rawClass === "Confidential"
+        ? "Confidential"
+        : validModule === "report"
+        ? "Confidential"
+        : rawClass === "Internal"
+        ? "Internal"
+        : undefined;
 
     const stored = await storePrivateFile({
       workspaceId: ws.workspaceId,
@@ -86,6 +97,7 @@ export async function POST(req: NextRequest) {
       mimeType: validated.mime,
       ext: validated.ext,
       buffer,
+      dataClassification: validClass,
     });
 
     await logAudit(

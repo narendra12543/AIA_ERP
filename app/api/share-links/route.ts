@@ -92,7 +92,13 @@ export async function POST(req: NextRequest) {
 
   if (action === "create_link") {
     const resourceType = String(body.resourceType || "management_report").trim().slice(0, 50);
+    if (resourceType !== "management_report") {
+      return NextResponse.json({ error: `Unsupported share link resourceType: ${resourceType}` }, { status: 400 });
+    }
     const resourceId = String(body.resourceId || "").trim().slice(0, 140);
+    if (resourceId && !/^[a-z0-9_:-]{1,140}$/i.test(resourceId)) {
+      return NextResponse.json({ error: "Invalid resourceId format for share link." }, { status: 400 });
+    }
     const title = String(body.title || "Protected ERP Document").trim().slice(0, 240);
     const classification: DataClassification = ["Public", "Internal", "Confidential", "Restricted"].includes(
       String(body.classification)
@@ -100,13 +106,27 @@ export async function POST(req: NextRequest) {
       ? (String(body.classification) as DataClassification)
       : "Confidential";
     const recipientEmail = String(body.recipientEmail || "").trim().toLowerCase().slice(0, 255);
-    const isExternal = Boolean(recipientEmail && !recipientEmail.endsWith("@avenautomation.in"));
+    const companyDomRes = await query(`SELECT email FROM company_profiles WHERE COALESCE(email, '') <> ''`).catch(() => ({ rows: [] }));
+    const internalDomains = new Set<string>(["avenautomation.in"]);
+    for (const r of companyDomRes?.rows || []) {
+      const dom = String(r.email || "").trim().toLowerCase().split("@").pop();
+      if (dom && dom.includes(".")) internalDomains.add(dom);
+    }
+    const recDomain = recipientEmail.includes("@") ? recipientEmail.split("@").pop() || "" : "";
+    // Security rule: anonymous links (no recipientEmail) are treated as external so Confidential/Restricted links never bypass approval
+    const isExternal = !recipientEmail || !internalDomains.has(recDomain);
     const policy = await getDlpPolicy();
 
     const gov = evaluateShareGovernance(auth.user, classification, isExternal, policy);
     if (!gov.allowed) {
       return NextResponse.json({ error: gov.reason || "Forbidden", code: "FORBIDDEN" }, { status: 403 });
     }
+    const requireAuth = Boolean(body.requireAuth || (!recipientEmail && classification !== "Internal"));
+    const watermarkEnabled = Boolean(
+      body.watermarkEnabled !== undefined
+        ? body.watermarkEnabled
+        : classification !== "Internal" || policy.watermarkInternalReports
+    );
 
     const expiryHours = Math.min(
       policy.maxShareExpiryHours,
@@ -127,10 +147,10 @@ export async function POST(req: NextRequest) {
       `INSERT INTO enterprise_share_links (
          id, workspace_id, token_hash, resource_type, resource_id, resource_ref, title, classification,
          recipient_email, recipient_name, require_auth, requires_approval, approval_status,
-         approved_by, approved_at, max_downloads, expires_at, notes, created_by, created_by_name
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+         approved_by, approved_at, max_downloads, expires_at, notes, watermark_enabled, created_by, created_by_name
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
        RETURNING id, resource_type, resource_id, resource_ref, title, classification, recipient_email,
-                 requires_approval, approval_status, max_downloads, download_count, expires_at, created_at`,
+                 requires_approval, approval_status, max_downloads, download_count, watermark_enabled, expires_at, created_at`,
       [
         id,
         ws.workspaceId,
@@ -142,7 +162,7 @@ export async function POST(req: NextRequest) {
         classification,
         recipientEmail,
         String(body.recipientName || "").slice(0, 200),
-        Boolean(body.requireAuth),
+        requireAuth,
         gov.requiresApproval,
         approvalStatus,
         gov.requiresApproval ? null : auth.user.userId,
@@ -150,6 +170,7 @@ export async function POST(req: NextRequest) {
         maxDownloads,
         expiresAt,
         String(body.notes || "").slice(0, 500),
+        watermarkEnabled,
         auth.user.userId,
         auth.user.name,
       ]

@@ -143,7 +143,7 @@ export async function GET(req: NextRequest) {
           ).catch((err) => { console.error("[dashboard/home quotesRes error]", err?.message); return null; })
         : Promise.resolve(null),
       canQuotes
-        ? query(`SELECT quotation_no FROM quotes WHERE 1=1 ${qScopeSql}`, qScopeParams).catch(() => null)
+        ? query(`SELECT quotation_no FROM quotes WHERE 1=1 ${qScopeSql} ORDER BY updated_at DESC LIMIT 200`, qScopeParams).catch(() => null)
         : Promise.resolve(null),
       canQuotes
         ? query(

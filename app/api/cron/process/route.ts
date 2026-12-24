@@ -6,6 +6,7 @@ import { processCampaignBatchJob } from "@/lib/campaign-runner";
 import { processDueCalendarRemindersJob } from "@/lib/calendar-reminders";
 import { processDuePaymentRemindersJob } from "@/lib/payment-reminders";
 import { processGoogleContactsSyncJob } from "@/lib/google-contacts";
+import { generateManagementAlertsSweep } from "@/lib/management-alerts";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -52,8 +53,9 @@ export async function GET(req: NextRequest) {
     { limit: 15 }
   );
 
-  // Also run due payment follow-up notifications idempotently in the daily Vercel cron slot
+  // Also run due payment follow-up notifications & deduplicated management alerts idempotently in the daily Vercel cron slot
   const paymentFollowups = await processDuePaymentRemindersJob().catch(() => ({ triggered: 0 }));
+  const managementAlerts = await generateManagementAlertsSweep().catch(() => ({ evaluated: 0, dispatched: 0 }));
 
-  return NextResponse.json({ ok: true, result, paymentFollowups });
+  return NextResponse.json({ ok: true, result, paymentFollowups, managementAlerts });
 }

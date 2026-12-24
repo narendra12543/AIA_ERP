@@ -179,7 +179,12 @@ export async function executeExpenseWorkflowAction(
     }
 
     // Approval / Review / Reject / Request Changes
-    const canApprove = isAdmin || hasPermission(user, "expenses.approve");
+    const activeExpDel = !isAdmin
+      ? (Array.isArray(user.activeDelegations) ? user.activeDelegations : []).find((d) =>
+          (d.approvalKinds || []).includes("expense_claim")
+        )
+      : undefined;
+    const canApprove = isAdmin || hasPermission(user, "expenses.approve") || Boolean(activeExpDel);
     const canReview = canApprove || hasPermission(user, "expenses.review");
     if (!canReview) {
       return { status: 403 as const, body: { error: "Forbidden", code: "FORBIDDEN" } };
@@ -198,6 +203,21 @@ export async function executeExpenseWorkflowAction(
 
       const approvedAmt =
         params.approved_amount !== undefined ? roundMoney(params.approved_amount) : roundMoney(claim.amount);
+      if (
+        !isAdmin &&
+        !hasPermission(user, "expenses.approve") &&
+        activeExpDel &&
+        activeExpDel.maxMonetaryLimit !== null &&
+        approvedAmt > Number(activeExpDel.maxMonetaryLimit)
+      ) {
+        return {
+          status: 403 as const,
+          body: {
+            error: `Forbidden: Amount (${approvedAmt}) exceeds your delegated approval limit (${activeExpDel.maxMonetaryLimit}).`,
+            code: "DELEGATION_LIMIT_EXCEEDED",
+          },
+        };
+      }
       if (!Number.isFinite(approvedAmt) || approvedAmt <= 0) {
         return { status: 400 as const, body: { error: "Approved amount must be positive." } };
       }

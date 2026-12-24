@@ -153,6 +153,13 @@ export async function POST(req: NextRequest) {
           fs.writeFileSync(filePath, buffer);
         }
 
+        await logAudit(
+          auth.user.userId,
+          "UPLOAD_SUCCEEDED",
+          { fileName, size: file.size, mime: file.type, storage: "cloudinary", publicId: uploadResult.public_id },
+          { actorName: auth.user.name, module: "upload", recordRef: fileName, outcome: "SUCCESS" }
+        );
+
         return NextResponse.json({
           url: uploadResult.secure_url,
           dataUrl: base64DataUrl,
@@ -201,6 +208,13 @@ export async function POST(req: NextRequest) {
 
     const filePath = path.join(uploadDir, fileName);
     fs.writeFileSync(filePath, buffer);
+
+    await logAudit(
+      auth.user.userId,
+      "UPLOAD_SUCCEEDED",
+      { fileName, size: file.size, mime: file.type, storage: "local" },
+      { actorName: auth.user.name, module: "upload", recordRef: fileName, outcome: "SUCCESS" }
+    );
 
     return NextResponse.json({
       url: `/assets/uploads/${fileName}`,

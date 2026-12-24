@@ -34,12 +34,31 @@ export async function GET(req: NextRequest) {
     }
 
     if (tok.portal_type === "customer") {
-      const qRes = await query(
-        `SELECT id, quotation_no, date, total, COALESCE(data->>'status', 'Draft') AS status, pi_number, tax_invoice_number
-         FROM quotes WHERE LOWER(client_name) = LOWER($1) ORDER BY updated_at DESC LIMIT 25`,
-        [tok.party_name]
-      ).catch(() => null);
-      return NextResponse.json({ portalType: "customer", partyName: tok.party_name, quotations: qRes?.rows || [] });
+      // Strictly non-confidential customer milestones only (zero internal costs, margins, suppliers, or internal notes)
+      const [qRes, ordRes, chRes] = await Promise.all([
+        query(
+          `SELECT id, quotation_no, date, total, COALESCE(data->>'status', 'Draft') AS status, pi_number, tax_invoice_number
+           FROM quotes WHERE LOWER(client_name) = LOWER($1) ORDER BY updated_at DESC LIMIT 25`,
+          [tok.party_name]
+        ).catch(() => null),
+        query(
+          `SELECT order_no, project_name, execution_status, delivery_status, installation_status, warranty_status, payment_due_date
+           FROM finance_orders WHERE LOWER(client_name) = LOWER($1) AND order_status <> 'Cancelled' ORDER BY created_at DESC LIMIT 20`,
+          [tok.party_name]
+        ).catch(() => null),
+        query(
+          `SELECT challan_no, challan_date, status, transporter
+           FROM dispatch_challans WHERE LOWER(client_name) = LOWER($1) ORDER BY created_at DESC LIMIT 20`,
+          [tok.party_name]
+        ).catch(() => null),
+      ]);
+      return NextResponse.json({
+        portalType: "customer",
+        partyName: tok.party_name,
+        quotations: qRes?.rows || [],
+        orders: ordRes?.rows || [],
+        dispatches: chRes?.rows || [],
+      });
     }
 
     const poRes = await query(

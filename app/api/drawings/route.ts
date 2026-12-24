@@ -5,6 +5,7 @@ import { authenticateRequest, checkOriginCsrf, logAudit } from "@/lib/auth";
 import { hasPermission, isCanonicalAdminSubject } from "@/lib/permissions";
 import { allocateEntityNumber, recordEntityTimeline } from "@/lib/erp-core";
 import { DEFAULT_WORKSPACE_ID } from "@/lib/workspace";
+import { triggerDomainAutomationEvent } from "@/lib/task-automation";
 
 export const dynamic = "force-dynamic";
 
@@ -180,6 +181,15 @@ export async function POST(req: NextRequest) {
       actorUserId: auth.user.userId,
       actorName: auth.user.name,
     });
+    await triggerDomainAutomationEvent({
+      event: "drawing.approved",
+      companyId,
+      entityType: "drawing",
+      entityId: drawingId,
+      entityRef: `${res.rows[0].drawing_no}-${res.rows[0].current_revision}`,
+      actorUserId: auth.user.userId,
+      actorName: auth.user.name,
+    }).catch(() => {});
     return NextResponse.json({ success: true, drawing: res.rows[0] });
   }
 

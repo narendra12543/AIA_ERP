@@ -13,6 +13,8 @@ import {
 import { DEFAULT_WORKSPACE_ID } from "@/lib/workspace";
 import { assertPeriodOpen, buildSupplierBillVoucherLines, postBalancedVoucher, roundMoney } from "@/lib/accounting-engine";
 import { getCurrentBusinessDate, getFYFromDate } from "@/lib/financial-year";
+import { ensureEnterpriseConnectivitySchema } from "@/lib/db-connectivity";
+import { triggerDomainAutomationEvent } from "@/lib/task-automation";
 
 export const dynamic = "force-dynamic";
 
@@ -272,6 +274,92 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ success: true, rfq: rfqRes?.rows[0] });
   }
 
+  if (action === "convert_to_po") {
+    await ensureEnterpriseConnectivitySchema();
+    const prId = body.prId ? String(body.prId).trim() : null;
+    const rfqId = body.rfqId ? String(body.rfqId).trim() : null;
+    let vendorId = String(body.vendorId || "").trim();
+    let vendorName = String(body.vendorName || "").trim();
+    let itemsList: any[] = [];
+    let linkedProjectId: string | null = body.projectId ? String(body.projectId) : null;
+    let linkedOrderId: string | null = body.financeOrderId ? String(body.financeOrderId) : null;
+
+    if (rfqId) {
+      const rRes = await query(`SELECT * FROM purchase_rfqs WHERE id = $1 LIMIT 1`, [rfqId]);
+      const rfq = rRes?.rows?.[0];
+      if (!rfq) return NextResponse.json({ error: "RFQ not found." }, { status: 404 });
+      if (rfq.selected_quote_id) {
+        const qRes = await query(`SELECT * FROM purchase_rfq_quotes WHERE id = $1 LIMIT 1`, [rfq.selected_quote_id]);
+        const qRow = qRes?.rows?.[0];
+        if (qRow) {
+          vendorId = vendorId || qRow.vendor_id;
+          vendorName = vendorName || qRow.vendor_name;
+          if (Array.isArray(qRow.unit_prices) && qRow.unit_prices.length > 0) itemsList = qRow.unit_prices;
+        }
+      }
+      if (itemsList.length === 0 && Array.isArray(rfq.items)) itemsList = rfq.items;
+    } else if (prId) {
+      const pRes = await query(`SELECT * FROM purchase_requisitions WHERE id = $1 LIMIT 1`, [prId]);
+      const pr = pRes?.rows?.[0];
+      if (!pr) return NextResponse.json({ error: "Purchase Requisition not found." }, { status: 404 });
+      if (pr.status !== "Approved" && !isAdmin) {
+        return NextResponse.json({ error: "PR must be Approved before converting to PO." }, { status: 400 });
+      }
+      itemsList = Array.isArray(pr.items) ? pr.items : [];
+      linkedProjectId = linkedProjectId || pr.project_id || null;
+    }
+
+    if (!vendorName && vendorId) {
+      const vRes = await query(`SELECT name FROM vendors WHERE id = $1 LIMIT 1`, [vendorId]).catch(() => null);
+      vendorName = String(vRes?.rows?.[0]?.name || "");
+    }
+    if (!vendorName) return NextResponse.json({ error: "Vendor selection required to create Purchase Order." }, { status: 400 });
+
+    const { number: poNumber } = await allocateEntityNumber(null, { companyId, entityType: "purchase_order", prefix: "PO" });
+    const poId = `po_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+    const totalVal = itemsList.reduce((s: number, it: any) => s + Number(it.total || (Number(it.qty || 1) * Number(it.unit_price || it.rate || 0))), 0);
+    const poData = {
+      po_number: poNumber,
+      po_date: getCurrentBusinessDate(),
+      vendor_id: vendorId || null,
+      vendor_name: vendorName,
+      items: itemsList.map((it: any) => ({
+        description: it.description || it.itemName || "Material",
+        qty: Number(it.qty || 1),
+        unit: it.uom || "Nos",
+        rate: Number(it.unit_price || it.rate || 0),
+        amount: Number(it.total || (Number(it.qty || 1) * Number(it.unit_price || it.rate || 0))),
+      })),
+      total: Number(totalVal.toFixed(2)),
+      source_pr_id: prId,
+      source_rfq_id: rfqId,
+    };
+
+    const ins = await query(
+      `INSERT INTO purchase_orders (
+         id, po_number, po_date, vendor_id, vendor_name, total, status, approval_status,
+         data, project_id, finance_order_id, submitted_by, submitted_at, created_by
+       ) VALUES ($1,$2,$3,$4,$5,$6,'Pending Approval','Pending Approval',$7::jsonb,$8,$9,$10,CURRENT_TIMESTAMP,$10)
+       RETURNING *`,
+      [poId, poNumber, poData.po_date, vendorId || null, vendorName, poData.total, JSON.stringify(poData), linkedProjectId, linkedOrderId, auth.user.email]
+    );
+    if (prId) await query(`UPDATE purchase_requisitions SET status = 'PO Created', updated_at = CURRENT_TIMESTAMP WHERE id = $1`, [prId]).catch(() => {});
+    if (rfqId) await query(`UPDATE purchase_rfqs SET status = 'PO Created', updated_at = CURRENT_TIMESTAMP WHERE id = $1`, [rfqId]).catch(() => {});
+    await linkErpRecords({
+      companyId,
+      sourceType: rfqId ? "rfq" : "requisition",
+      sourceId: rfqId || prId || poId,
+      targetType: "purchase_order",
+      targetId: poId,
+      targetRef: poNumber,
+      relationshipType: "converted_to_po",
+      actorUserId: auth.user.userId,
+      actorName: auth.user.name,
+    });
+    await logAudit(auth.user.userId, "PO_CREATED_FROM_PROCUREMENT", { poId, poNumber, prId, rfqId }, { actorName: auth.user.name, module: "procurement", recordRef: poNumber, outcome: "SUCCESS" });
+    return NextResponse.json({ success: true, purchaseOrder: ins?.rows?.[0] }, { status: 201 });
+  }
+
   if (action === "create_grn") {
     const poId = body.poId ? String(body.poId).trim() : null;
     if (poId) {
@@ -393,6 +481,18 @@ export async function POST(req: NextRequest) {
       }
       await client.query("COMMIT");
       await logAudit(auth.user.userId, "GRN_CREATED", { grnId, grnNumber, poId, stockPosted }, { actorName: auth.user.name, module: "procurement", recordRef: grnNumber, outcome: "SUCCESS" });
+      if (status === "Accepted") {
+        await triggerDomainAutomationEvent({
+          event: "material.received",
+          companyId,
+          entityType: "grn",
+          entityId: grnId,
+          entityRef: grnNumber,
+          actorUserId: auth.user.userId,
+          actorName: auth.user.name,
+          details: { poId, vendorName: body.vendorName || "" },
+        }).catch(() => {});
+      }
       return NextResponse.json({ success: true, grn: grnRes.rows[0] });
     } catch (err: any) {
       await client.query("ROLLBACK").catch(() => {});

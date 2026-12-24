@@ -954,7 +954,7 @@ export default function FinanceOperationsView({
           payment_mode: payMode,
           payment_type: payType,
           account_id: payAccountId || "acc_bank_main",
-          tds_deducted: Number(payTds || 0),
+          tds_amount: Number(payTds || 0),
           retention_amount: Number(payRetention || 0),
           transaction_ref: payRef.trim() || null,
           notes: payNotes.trim() || null,
@@ -2229,7 +2229,7 @@ export default function FinanceOperationsView({
                     <td className="py-2 pr-3 font-mono text-[12px]">{r.claim_no || r.expense_claim_id || r.claim_id}</td>
                     <td className="py-2 pr-3">{r.emp_name || r.payee_name || "-"}</td>
                     <td className="py-2 pr-3">{r.payment_mode} {r.reference_no ? `(${r.reference_no})` : ""}</td>
-                    <td className={`py-2 text-right tabular-nums font-medium ${r.reversal_status === "Reversed" ? "line-through text-rose-500" : "text-emerald-500"}`}>
+                    <td className={`py-2 text-right tabular-nums font-medium ${(r.reversal_status || r.status) === "Reversed" ? "line-through text-rose-500" : "text-emerald-500"}`}>
                       {inr.format(r.amount)}
                     </td>
                     <td className="py-2 pl-3 text-right whitespace-nowrap space-x-1.5">
@@ -2241,7 +2241,7 @@ export default function FinanceOperationsView({
                           RV PDF
                         </a>
                       )}
-                      {r.reversal_status === "Reversed" ? (
+                      {(r.reversal_status || r.status) === "Reversed" ? (
                         <span className="text-[11px] text-rose-500">Reversed</span>
                       ) : canReimburse ? (
                         <button

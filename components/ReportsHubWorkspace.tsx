@@ -18,7 +18,7 @@ import { AVEN_SURFACES } from "../lib/design-system";
 import { formatINR } from "../lib/format";
 import { useFinancialYear } from "../contexts/FinancialYearContext";
 import { listAvailableFYs, formatFYLabel } from "../lib/financial-year";
-import { hasPermission, isCanonicalAdminSubject } from "../lib/permissions";
+import { canAccessHrReports, hasPermission, isCanonicalAdminSubject } from "../lib/permissions";
 import type { User } from "../lib/types";
 import type { ReportsHubType } from "../lib/reports-hub";
 import DataPaginationBar from "./DataPaginationBar";
@@ -45,7 +45,13 @@ function getTabHeaders(): Record<string, string> {
   return {};
 }
 
-const REPORT_CATALOG: Array<{ id: ReportsHubType; label: string; confidential?: boolean }> = [
+const REPORT_CATALOG: Array<{
+  id: ReportsHubType;
+  label: string;
+  confidential?: boolean;
+  hrGeneral?: boolean;
+  hrPayroll?: boolean;
+}> = [
   { id: "business_insights", label: "Business Insights (Overview & Profit)", confidential: true },
   { id: "sales_register", label: "Sales Register (Tax Invoices)" },
   { id: "purchase_register", label: "Purchase Register (Supplier Bills)" },
@@ -67,7 +73,23 @@ const REPORT_CATALOG: Array<{ id: ReportsHubType; label: string; confidential?: 
   { id: "physical_cash_verification", label: "Physical Cash Verification Log", confidential: true },
   { id: "cash_flow_forecast", label: "7 / 15 / 30-Day Cash Flow Forecast", confidential: true },
   { id: "needs_attention", label: "Exceptions & Needs Attention", confidential: true },
-  { id: "project_profitability", label: "Order / Project Actual Profitability", confidential: true },
+  { id: "project_profitability", label: "Order / Project Actual Profitability & P&L", confidential: true },
+  { id: "sales_pipeline_summary", label: "Sales Pipeline & Quotations Summary" },
+  { id: "project_execution_tracker", label: "Projects, Drawings & Delay Tracker" },
+  { id: "production_qc_summary", label: "Production Work Orders & QC Summary" },
+  { id: "inventory_reservations_serials", label: "Stock Reservations & QR Serials" },
+  { id: "dispatch_installation_register", label: "Dispatch & Installation Register" },
+  { id: "service_amc_register", label: "Service Tickets & AMC Contracts" },
+  { id: "employee_accountability_updates", label: "Employee Task & Daily Work Updates", confidential: true },
+  { id: "employee_register", label: "HR: Employee Master Register", hrGeneral: true },
+  { id: "department_register", label: "HR: Department & Hierarchy Register", hrGeneral: true },
+  { id: "attendance_register", label: "HR: Attendance & Work Mode Register", hrGeneral: true },
+  { id: "leave_report", label: "HR: Leave Requests & Balances", hrGeneral: true },
+  { id: "payroll_register", label: "HR: Monthly Payroll Register", hrPayroll: true, confidential: true },
+  { id: "salary_payment_report", label: "HR: Salary Payment & Bank UTR Register", hrPayroll: true, confidential: true },
+  { id: "asset_custody_report", label: "HR: Employee Asset Custody Register", hrGeneral: true },
+  { id: "joining_offboarding_report", label: "HR: Recruitment, Joining & Exit Pipeline", hrGeneral: true },
+  { id: "final_settlement_report", label: "HR: Full & Final Settlement Register", hrPayroll: true, confidential: true },
   { id: "opening_balance_statement", label: "Opening Balances Statement", confidential: true },
   { id: "gst_summary", label: "GST Compliance (GSTR-1 / 3B / 2B & ITC)", confidential: true },
   { id: "day_book", label: "Accounting Day Book", confidential: true },
@@ -84,14 +106,26 @@ export default function ReportsHubWorkspace({ theme, currentUser, initialReportT
     hasPermission(currentUser, "reports.confidential") ||
     hasPermission(currentUser, "finance.reports") ||
     hasPermission(currentUser, "finance.dashboard");
+  const canHrGeneral = canAccessHrReports(currentUser);
+  const canHrPayroll =
+    isCanonicalAdminSubject(currentUser) ||
+    hasPermission(currentUser, "reports.hr") ||
+    hasPermission(currentUser, "hr.payroll_prepare") ||
+    hasPermission(currentUser, "hr.payroll_approve") ||
+    hasPermission(currentUser, "finance.reports");
   const canExport =
     isCanonicalAdminSubject(currentUser) ||
     hasPermission(currentUser, "reports.export") ||
     hasPermission(currentUser, "finance.export");
 
   const permittedReports = useMemo(
-    () => REPORT_CATALOG.filter((r) => !r.confidential || canConfidential),
-    [canConfidential]
+    () =>
+      REPORT_CATALOG.filter((r) => {
+        if (r.hrPayroll) return canHrPayroll;
+        if (r.hrGeneral) return canHrGeneral;
+        return !r.confidential || canConfidential;
+      }),
+    [canConfidential, canHrGeneral, canHrPayroll]
   );
 
   const [reportType, setReportType] = useState<ReportsHubType>(() => {
@@ -123,6 +157,20 @@ export default function ReportsHubWorkspace({ theme, currentUser, initialReportT
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [data, setData] = useState<any>(null);
+  const [assignedRequests, setAssignedRequests] = useState<any[]>([]);
+
+  useEffect(() => {
+    fetch("/api/reports/requests", { headers: getTabHeaders() })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (Array.isArray(j?.requests)) {
+          setAssignedRequests(
+            j.requests.filter((rq: any) => ["Assigned", "In Progress", "Changes Requested"].includes(rq.status))
+          );
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   // Sensitive amounts in Business Insights are masked by default; auto re-mask on tab hide/inactivity
   const [insightsRevealed, setInsightsRevealed] = useState<boolean>(false);
@@ -296,6 +344,9 @@ export default function ReportsHubWorkspace({ theme, currentUser, initialReportT
     "project_profitability",
     "opening_balance_statement",
     "physical_cash_verification",
+    "payroll_register",
+    "salary_payment_report",
+    "final_settlement_report",
   ].includes(reportType);
   const shouldMask = isConfidentialReport && !insightsRevealed;
 
@@ -399,6 +450,43 @@ export default function ReportsHubWorkspace({ theme, currentUser, initialReportT
         </div>
 
         {/* Compact Single-Row Primary Controls: Report Selector + FY + Search + Secondary Filters Popover */}
+        {assignedRequests.length > 0 && (
+          <div className={`p-2 rounded-[10px] border text-[11.5px] flex flex-wrap items-center justify-between gap-2 ${isDark ? "border-white/12 bg-white/5" : "border-black/10 bg-black/[0.03]"}`}>
+            <div>
+              <strong>Requested Report:</strong> {assignedRequests[0].title} ({assignedRequests[0].report_type})
+              {assignedRequests[0].due_date ? ` · Due ${String(assignedRequests[0].due_date).slice(0, 10)}` : ""}
+            </div>
+            <div className="flex items-center gap-1.5">
+              {permittedReports.some((r) => r.id === assignedRequests[0].report_type) && (
+                <button
+                  type="button"
+                  onClick={() => setReportType(assignedRequests[0].report_type)}
+                  className="px-2 py-0.5 rounded border border-current/20 font-medium cursor-pointer"
+                >
+                  Load Filters
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={async () => {
+                  const rq = assignedRequests[0];
+                  const r = await fetch("/api/reports/requests", {
+                    method: "PATCH",
+                    headers: { "Content-Type": "application/json", ...getTabHeaders() },
+                    body: JSON.stringify({ id: rq.id, action: "submit_from_hub", reportType }),
+                  });
+                  if (r.ok) {
+                    notify.success(`Submitted report for "${rq.title}".`);
+                    setAssignedRequests((prev) => prev.slice(1));
+                  }
+                }}
+                className="px-2.5 py-0.5 rounded border border-current/25 font-semibold cursor-pointer"
+              >
+                Submit from aReports
+              </button>
+            </div>
+          </div>
+        )}
         <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
           <select
             aria-label="Select report"

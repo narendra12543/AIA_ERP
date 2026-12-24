@@ -30,7 +30,9 @@ export default function AccountingLedgerPanel({ isDark, currentUser }: Accountin
   const [preCloseValidation, setPreCloseValidation] = useState<any>(null);
   const [statements, setStatements] = useState<any>(null);
   const [projectCosting, setProjectCosting] = useState<any[]>([]);
-  const [subTab, setSubTab] = useState<"trial_balance" | "journals" | "statements" | "coa" | "opening_balances" | "projects">("trial_balance");
+  const [fixedAssets, setFixedAssets] = useState<any[]>([]);
+  const [assetForm, setAssetForm] = useState({ asset_name: "", category: "Plant & Machinery", purchase_cost: "", useful_life_years: "5" });
+  const [subTab, setSubTab] = useState<"trial_balance" | "journals" | "statements" | "coa" | "opening_balances" | "projects" | "assets">("trial_balance");
 
   const [jvForm, setJvForm] = useState({
     entryDate: getCurrentBusinessDate(),
@@ -60,10 +62,15 @@ export default function AccountingLedgerPanel({ isDark, currentUser }: Accountin
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [res, bRes] = await Promise.all([
+      const [res, bRes, astRes] = await Promise.all([
         fetch(`/api/finance/accounting?fy=${encodeURIComponent(selectedPeriodFy)}`, { cache: "no-store" }),
         fetch(`/api/finance/accounts?fy=${encodeURIComponent(selectedPeriodFy)}`, { cache: "no-store" }),
+        fetch("/api/finance/assets", { cache: "no-store" }).catch(() => null),
       ]);
+      if (astRes && astRes.ok) {
+        const ad = await astRes.json().catch(() => null);
+        setFixedAssets(ad?.assets || ad?.items || []);
+      }
       if (res.ok) {
         const d = await res.json();
         setActivationState(d.activationState || { double_entry_enabled: false });
@@ -182,6 +189,7 @@ export default function AccountingLedgerPanel({ isDark, currentUser }: Accountin
             { id: "coa", label: `Chart of Accounts (${accounts.length})` },
             { id: "opening_balances", label: `Opening Balances (${openingBalances.length})` },
             { id: "projects", label: `Project Costing (${projectCosting.length})` },
+            { id: "assets", label: `Fixed Assets (${fixedAssets.length})` },
           ] as const
         ).map((t) => (
           <button
@@ -676,7 +684,7 @@ export default function AccountingLedgerPanel({ isDark, currentUser }: Accountin
             </div>
           </div>
         </div>
-      ) : (
+      ) : subTab === "projects" ? (
         <div className={cardCls}>
           {projectCosting.map((p) => (
             <div key={p.id} className="p-2.5 rounded-[9px] border border-black/10 dark:border-white/10 text-[12px] flex justify-between">
@@ -684,6 +692,53 @@ export default function AccountingLedgerPanel({ isDark, currentUser }: Accountin
               <span>Budget ₹{Number(p.budget_amount || 0).toFixed(0)} · Actual ₹{Number(p.actual_cost || 0).toFixed(0)}</span>
             </div>
           ))}
+        </div>
+      ) : (
+        <div className={cardCls}>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const r = await fetch("/api/finance/assets", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  action: "create_asset",
+                  asset_name: assetForm.asset_name,
+                  category: assetForm.category,
+                  purchase_cost: Number(assetForm.purchase_cost || 0),
+                  useful_life_years: Number(assetForm.useful_life_years || 5),
+                }),
+              });
+              if (r.ok) {
+                toast.success("Fixed asset registered.");
+                setAssetForm({ asset_name: "", category: "Plant & Machinery", purchase_cost: "", useful_life_years: "5" });
+                await loadData();
+              } else {
+                const j = await r.json().catch(() => ({}));
+                toast.error(j.error || "Unable to register fixed asset.");
+              }
+            }}
+            className="grid grid-cols-1 sm:grid-cols-4 gap-2 pb-2"
+          >
+            <input required placeholder="Asset Name *" value={assetForm.asset_name} onChange={(e) => setAssetForm({ ...assetForm, asset_name: e.target.value })} className={inputCls} />
+            <input placeholder="Category" value={assetForm.category} onChange={(e) => setAssetForm({ ...assetForm, category: e.target.value })} className={inputCls} />
+            <input required type="number" step="0.01" placeholder="Purchase Cost ₹" value={assetForm.purchase_cost} onChange={(e) => setAssetForm({ ...assetForm, purchase_cost: e.target.value })} className={inputCls} />
+            <div className="flex gap-2">
+              <input type="number" placeholder="Life (yrs)" value={assetForm.useful_life_years} onChange={(e) => setAssetForm({ ...assetForm, useful_life_years: e.target.value })} className={`${inputCls} w-24`} />
+              <button type="submit" className={`flex-1 h-8 px-3 rounded-[8px] text-[12px] font-medium ${isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"}`}>Add Asset</button>
+            </div>
+          </form>
+          <div className="space-y-1.5">
+            {fixedAssets.map((a) => (
+              <div key={a.id} className="p-2.5 rounded-[9px] border border-black/10 dark:border-white/10 text-[12px] flex flex-wrap justify-between items-center gap-2">
+                <div>
+                  <span className="font-mono text-[11px] opacity-65 mr-2">{a.asset_code}</span>
+                  <strong>{a.asset_name}</strong> ({a.category}) · Cost ₹{Number(a.purchase_cost || 0).toLocaleString("en-IN")} · NBV ₹{Number(a.net_book_value || 0).toLocaleString("en-IN")}
+                </div>
+                <span className="text-[11px] px-2 py-0.5 rounded border border-current/15">{a.status || "Active"}</span>
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </div>

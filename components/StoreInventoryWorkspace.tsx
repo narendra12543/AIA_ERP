@@ -26,12 +26,14 @@ export default function StoreInventoryWorkspace({
   const isDark = theme === "dark";
   const canManage = isCanonicalAdminSubject(currentUser) || hasPermission(currentUser, "store.manage");
 
-  const [tab, setTab] = useState<"balances" | "items" | "movements" | "warehouses">("balances");
+  const [tab, setTab] = useState<"balances" | "items" | "movements" | "reservations" | "warehouses">("balances");
   const [loading, setLoading] = useState(true);
   const [warehouses, setWarehouses] = useState<any[]>([]);
   const [items, setItems] = useState<any[]>([]);
   const [balances, setBalances] = useState<any[]>([]);
   const [movements, setMovements] = useState<any[]>([]);
+  const [reservations, setReservations] = useState<any[]>([]);
+  const [resForm, setResForm] = useState({ itemId: "", warehouseId: "wh_main", qty: "1", notes: "" });
   const [lowStockAlerts, setLowStockAlerts] = useState<any[]>([]);
   const [searchQ, setSearchQ] = useState("");
   const [whFilter, setWhFilter] = useState("");
@@ -78,6 +80,7 @@ export default function StoreInventoryWorkspace({
         setItems(d.items || []);
         setBalances(d.balances || []);
         setMovements(d.movements || []);
+        setReservations(d.reservations || []);
         setLowStockAlerts(d.lowStockAlerts || []);
         if (!moveForm.itemId && d.items?.[0]?.id) {
           setMoveForm((p) => ({ ...p, itemId: d.items[0].id }));
@@ -430,7 +433,7 @@ export default function StoreInventoryWorkspace({
 
       <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full pb-0.5">
-          {(["balances", "items", "movements", "warehouses"] as const).map((t) => (
+          {(["balances", "items", "movements", "reservations", "warehouses"] as const).map((t) => (
             <button
               key={t}
               type="button"
@@ -451,6 +454,8 @@ export default function StoreInventoryWorkspace({
                 ? `Items (${items.length})`
                 : t === "movements"
                 ? `Ledger (${movements.length})`
+                : t === "reservations"
+                ? `Reservations (${reservations.length})`
                 : `Warehouses (${warehouses.length})`}
             </button>
           ))}
@@ -564,6 +569,81 @@ export default function StoreInventoryWorkspace({
               ))}
             </tbody>
           </table>
+        </div>
+      ) : tab === "reservations" ? (
+        <div className="space-y-3">
+          {canManage && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setSaving(true);
+                try {
+                  const r = await fetch("/api/store", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ action: "reserve_stock", ...resForm, qty: Number(resForm.qty || 1) }),
+                  });
+                  const j = await r.json().catch(() => ({}));
+                  if (r.ok) {
+                    toast.success(j.shortageQty > 0 ? `Reserved ${j.reservedQty}; Shortage ${j.shortageQty} alerted.` : `Reserved ${j.reservedQty} units.`);
+                    setResForm({ itemId: "", warehouseId: warehouses[0]?.id || "wh_main", qty: "1", notes: "" });
+                    await loadData();
+                  } else {
+                    toast.error(j.error || "Reservation failed.");
+                  }
+                } finally {
+                  setSaving(false);
+                }
+              }}
+              className={`${surfaceCls} p-4 grid grid-cols-1 sm:grid-cols-4 gap-2`}
+            >
+              <select required value={resForm.itemId} onChange={(e) => setResForm({ ...resForm, itemId: e.target.value })} className={inputCls}>
+                <option value="">Select Item to Reserve...</option>
+                {items.map((it) => <option key={it.id} value={it.id}>{it.sku} — {it.name}</option>)}
+              </select>
+              <select value={resForm.warehouseId} onChange={(e) => setResForm({ ...resForm, warehouseId: e.target.value })} className={inputCls}>
+                {warehouses.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+              </select>
+              <input type="number" step="0.001" required placeholder="Qty" value={resForm.qty} onChange={(e) => setResForm({ ...resForm, qty: e.target.value })} className={inputCls} />
+              <div className="flex gap-2">
+                <input placeholder="Order / Project Note" value={resForm.notes} onChange={(e) => setResForm({ ...resForm, notes: e.target.value })} className={`${inputCls} flex-1 min-w-0`} />
+                <button type="submit" disabled={saving} className={`h-8 px-3 rounded-[8px] text-[12px] font-medium shrink-0 ${isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"}`}>Reserve</button>
+              </div>
+            </form>
+          )}
+          <div className={`${surfaceCls} p-3 space-y-1.5`}>
+            {reservations.length === 0 ? (
+              <div className="text-[12.5px] opacity-60 py-6 text-center">No active stock reservations.</div>
+            ) : (
+              reservations.map((r) => (
+                <div key={r.id} className="p-2.5 rounded-[9px] border border-black/10 dark:border-white/10 text-[12px] flex flex-wrap justify-between items-center gap-2">
+                  <div>
+                    <span className="font-semibold">{r.sku} — {r.item_name}</span> · Reserved: <b>{Number(r.reserved_qty)}</b> {r.uom}
+                    {r.notes && <span className="opacity-65 ml-2">({r.notes})</span>}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] px-2 py-0.5 rounded border border-current/15">{r.status}</span>
+                    {canManage && r.status !== "Released" && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const resp = await fetch("/api/store", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ action: "release_reservation", reservationId: r.id }),
+                          });
+                          if (resp.ok) { toast.success("Reservation released."); await loadData(); }
+                        }}
+                        className="text-[11px] px-2 py-0.5 rounded border border-current/20 cursor-pointer"
+                      >
+                        Release
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
         </div>
       ) : (
         <div className="space-y-3">

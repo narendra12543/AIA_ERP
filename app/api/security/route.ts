@@ -11,6 +11,7 @@ import {
   verifyStepUpAuthorization,
 } from "@/lib/auth";
 import { isPrivilegedAccount } from "@/lib/webauthn";
+import { isCanonicalAdminSubject, normalizeRole } from "@/lib/permissions";
 
 export const dynamic = "force-dynamic";
 
@@ -120,7 +121,7 @@ export async function GET(req: NextRequest) {
       query(
         `SELECT id, user_id, actor_name, action, module, record_ref, outcome, created_at
          FROM audit_logs
-         WHERE module IN ('auth', 'security', 'users') OR action LIKE 'PASSKEY%' OR action LIKE 'LOGIN%' OR action LIKE 'MFA%'
+         WHERE module IN ('auth', 'security', 'users', 'dlp', 'delegation') OR action LIKE 'PASSKEY%' OR action LIKE 'LOGIN%' OR action LIKE 'MFA%'
          ORDER BY created_at DESC
          LIMIT 60`,
         []
@@ -218,6 +219,9 @@ const STEP_UP_PROTECTED_ACTIONS = new Set([
   "disable_passkey_first",
   "approve_recovery",
   "reject_recovery",
+  "approve_device",
+  "reject_device",
+  "revoke_session",
   "revoke_user_sessions",
   "block_device",
   "revoke_device",
@@ -378,9 +382,39 @@ export async function POST(req: NextRequest) {
     if (action === "disable_passkey_first") {
       const targetUserId = String(body.userId || "");
       if (!targetUserId) return NextResponse.json({ error: "userId is required." }, { status: 400 });
+      if (targetUserId === auth.user.userId) {
+        return NextResponse.json({ error: "You cannot disable Passkey-first protection on your own active session account." }, { status: 400 });
+      }
+      const tgtRes = await query(
+        `SELECT u.id, u.email, u.role, u.permissions, r.slug AS role_slug, r.permissions AS role_permissions
+         FROM users u LEFT JOIN roles r ON u.role_id = r.id WHERE u.id = $1 LIMIT 1`,
+        [targetUserId]
+      );
+      const tgt = tgtRes?.rows[0];
+      if (!tgt) return NextResponse.json({ error: "Target user not found." }, { status: 404 });
+      const tgtPrivileged =
+        normalizeRole(tgt.role) === "Admin" ||
+        isPrivilegedAccount({
+          role: tgt.role,
+          roleSlug: tgt.role_slug,
+          permissions: tgt.permissions,
+          rolePermissions: tgt.role_permissions,
+        });
+      if (tgtPrivileged && !isCanonicalAdminSubject(auth.user)) {
+        await logAudit(auth.user.userId, "DISABLE_PASSKEY_FIRST_DENIED", { targetUserId, targetEmail: tgt.email }, {
+          actorName: auth.user.name,
+          module: "security",
+          recordRef: targetUserId,
+          outcome: "BLOCKED",
+        });
+        return NextResponse.json(
+          { error: "Forbidden: Only canonical Administrators may modify Passkey-first enforcement on privileged accounts.", code: "CANONICAL_ADMIN_REQUIRED" },
+          { status: 403 }
+        );
+      }
       await query(`UPDATE users SET passkey_first_enabled = false, updated_at = NOW() WHERE id = $1`, [targetUserId]);
       await revokeAllUserSessions(targetUserId);
-      await logAudit(auth.user.userId, "ADMIN_DISABLED_PASSKEY_FIRST", { targetUserId }, {
+      await logAudit(auth.user.userId, "ADMIN_DISABLED_PASSKEY_FIRST", { targetUserId, targetEmail: tgt.email }, {
         actorName: auth.user.name,
         module: "security",
         recordRef: targetUserId,

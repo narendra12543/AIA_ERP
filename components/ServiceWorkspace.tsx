@@ -22,7 +22,9 @@ export default function ServiceWorkspace({ theme }: ServiceWorkspaceProps) {
   const [tickets, setTickets] = useState<any[]>([]);
   const [amcs, setAmcs] = useState<any[]>([]);
 
-  const [tktForm, setTktForm] = useState({ clientName: "", equipmentId: "", subject: "", priority: "Medium" });
+  const [tktForm, setTktForm] = useState({ clientName: "", equipmentId: "", subject: "", priority: "Medium", isWarrantyCovered: false, chargeableAmount: "" });
+  const [qrLookupToken, setQrLookupToken] = useState("");
+  const [qrLookupRes, setQrLookupRes] = useState<any>(null);
   const [eqForm, setEqForm] = useState({ serialNo: "", equipmentName: "", clientName: "", warrantyEnd: "" });
   const [amcForm, setAmcForm] = useState({ clientName: "", equipmentId: "", endDate: "", contractValue: "" });
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -116,18 +118,18 @@ export default function ServiceWorkspace({ theme }: ServiceWorkspaceProps) {
               const res = await fetch("/api/service", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ action: "create_ticket", ...tktForm }),
+                body: JSON.stringify({ action: "create_ticket", ...tktForm, chargeableAmount: Number(tktForm.chargeableAmount || 0) }),
               });
               const d = await res.json().catch(() => ({}));
               if (res.ok) {
                 toast.success(`Ticket ${d.ticket?.ticket_no || ""} logged.`);
-                setTktForm({ clientName: "", equipmentId: "", subject: "", priority: "Medium" });
+                setTktForm({ clientName: "", equipmentId: "", subject: "", priority: "Medium", isWarrantyCovered: false, chargeableAmount: "" });
                 await loadData();
               } else {
                 toast.error(d.error || "Failed to log ticket.");
               }
             }}
-            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2"
           >
             <input required placeholder="Customer Name" value={tktForm.clientName} onChange={(e) => setTktForm({ ...tktForm, clientName: e.target.value })} className={inputCls} />
             <select value={tktForm.equipmentId} onChange={(e) => setTktForm({ ...tktForm, equipmentId: e.target.value })} className={inputCls}>
@@ -135,6 +137,7 @@ export default function ServiceWorkspace({ theme }: ServiceWorkspaceProps) {
               {equipment.map((eq) => <option key={eq.id} value={eq.id}>{eq.serial_no} — {eq.equipment_name}</option>)}
             </select>
             <input required placeholder="Issue / Breakdown Summary" value={tktForm.subject} onChange={(e) => setTktForm({ ...tktForm, subject: e.target.value })} className={inputCls} />
+            <input type="number" step="0.01" placeholder="Chargeable Amt ₹ (0 if warranty)" disabled={tktForm.isWarrantyCovered} value={tktForm.isWarrantyCovered ? "0" : tktForm.chargeableAmount} onChange={(e) => setTktForm({ ...tktForm, chargeableAmount: e.target.value })} className={inputCls} />
             <select value={tktForm.priority} onChange={(e) => setTktForm({ ...tktForm, priority: e.target.value })} className={inputCls}>
               <option value="Low">Low</option>
               <option value="Medium">Medium</option>
@@ -165,7 +168,7 @@ export default function ServiceWorkspace({ theme }: ServiceWorkspaceProps) {
                 <div>
                   <span className="font-mono text-[11px] opacity-65 mr-2">{t.ticket_no}</span>
                   <span className="font-semibold">{t.subject}</span> · {t.client_name}
-                  <span className="ml-2 text-[11px] opacity-70">{t.is_warranty_covered ? "In Warranty" : "Chargeable"}</span>
+                  <span className="ml-2 text-[11px] opacity-70">{t.is_warranty_covered ? "In Warranty" : Number(t.chargeable_amount || 0) > 0 ? `Chargeable ₹${Number(t.chargeable_amount).toLocaleString("en-IN")}` : "Chargeable"}</span>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <Tooltip>
@@ -239,6 +242,29 @@ export default function ServiceWorkspace({ theme }: ServiceWorkspaceProps) {
               <span>Warranty till {eq.warranty_end || "-"}</span>
             </div>
           ))}
+          <div className="pt-2 border-t border-current/10 flex flex-wrap gap-2 items-center">
+            <input placeholder="Scan / Enter Serial No or QR Token..." value={qrLookupToken} onChange={(e) => setQrLookupToken(e.target.value)} className={`${inputCls} w-64`} />
+            <button
+              type="button"
+              onClick={async () => {
+                if (!qrLookupToken.trim()) return;
+                const tok = qrLookupToken.trim().replace(/^AVEN360:SERIAL:/, "");
+                const r = await fetch(`/api/serials?${tok.startsWith("qr_") ? `qrToken=${encodeURIComponent(tok)}` : `serialNo=${encodeURIComponent(tok)}`}`, { cache: "no-store" });
+                if (r.ok) setQrLookupRes(await r.json());
+                else toast.error("Serial / QR record not found.");
+              }}
+              className="h-8 px-3 rounded-[8px] border border-current/20 text-[12px] font-medium cursor-pointer"
+            >
+              Verify Serial / QR
+            </button>
+            {qrLookupRes?.serial && (
+              <span className="text-[11.5px] opacity-80">
+                Verified: <strong>{qrLookupRes.serial.serial_no}</strong> · {qrLookupRes.serial.item_name}
+                {qrLookupRes.serial.order_no ? ` · Order: ${qrLookupRes.serial.order_no}` : ""}
+                {qrLookupRes.serial.warranty_end ? ` · Warranty till ${qrLookupRes.serial.warranty_end}` : ""}
+              </span>
+            )}
+          </div>
         </div>
       ) : (
         <div className={surfaceCls}>

@@ -2967,6 +2967,9 @@ export default function Home() {
 
   function getActiveScrollTop(): number {
     if (typeof document === "undefined") return 0;
+    if (document.documentElement.classList.contains("aven-ios-standalone") && window.innerWidth < 768) {
+      return window.scrollY || document.documentElement.scrollTop || 0;
+    }
     const el = document.querySelector('[data-testid="workspace-scroll-container"]');
     return el instanceof HTMLElement ? el.scrollTop : 0;
   }
@@ -2974,8 +2977,13 @@ export default function Home() {
   function restoreScrollTop(top?: number) {
     if (typeof document === "undefined" || typeof top !== "number") return;
     window.requestAnimationFrame(() => {
+      const targetTop = Math.max(0, top);
+      if (document.documentElement.classList.contains("aven-ios-standalone") && window.innerWidth < 768) {
+        window.scrollTo({ top: targetTop, behavior: "auto" });
+        return;
+      }
       const el = document.querySelector('[data-testid="workspace-scroll-container"]');
-      if (el instanceof HTMLElement) el.scrollTop = Math.max(0, top);
+      if (el instanceof HTMLElement) el.scrollTop = targetTop;
     });
   }
 

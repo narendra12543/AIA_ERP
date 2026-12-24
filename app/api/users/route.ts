@@ -504,6 +504,20 @@ export async function PUT(req: NextRequest) {
       ).catch(() => null);
       await revokeAllUserPasskeys(id, admin.email, reason);
       await revokeAllUserSessions(id);
+      await query(
+        `UPDATE delegated_authorities SET status = 'Revoked', revoked_by = $1, revoked_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+         WHERE (delegator_user_id = $2 OR delegate_user_id = $2) AND status = 'Active'`,
+        [admin.email, id]
+      ).catch(() => null);
+      await query(
+        `UPDATE access_requests SET status = 'Revoked', expires_at = NOW(), updated_at = CURRENT_TIMESTAMP
+         WHERE target_user_id = $1 AND status IN ('Pending', 'Approved')`,
+        [id]
+      ).catch(() => null);
+      await query(
+        `UPDATE employee_profiles SET erp_access_status = 'Revoked', employment_status = 'Exited', exit_date = COALESCE(exit_date, CURRENT_DATE), exit_reason = COALESCE(NULLIF(exit_reason,''), $1) WHERE user_id = $2`,
+        [reason, id]
+      ).catch(() => null);
       await logAudit(admin.userId, "EMPLOYEE_OFFBOARDED", { targetEmail: target.email, reason }, { actorName: admin.name, module: "users", recordRef: id, outcome: "SUCCESS" });
     }
 

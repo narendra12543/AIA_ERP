@@ -6,6 +6,7 @@ import { getCurrentBusinessDate, getFYDateRange, getFYFromDate, getMonthDateRang
 import { ConcurrencyConflictError, withTransaction } from "@/lib/db-integrity";
 import { assertPeriodOpen, postBalancedVoucher, resolveAccountCoaId, roundMoney } from "@/lib/accounting-engine";
 import { hasPermission, isCanonicalAdminSubject } from "@/lib/permissions";
+import { triggerDomainAutomationEvent } from "@/lib/task-automation";
 
 export const dynamic = "force-dynamic";
 
@@ -350,6 +351,16 @@ export async function PUT(req: NextRequest) {
       paid_by: body.paid_by,
       notes: body.notes,
     });
+    if (result.status === 200 && action === "approve" && result.body?.item?.paid_by === "Self") {
+      await triggerDomainAutomationEvent({
+        event: "expense.approved",
+        entityType: "expense_claim",
+        entityId: String(id),
+        entityRef: String(result.body?.item?.claim_no || id),
+        actorUserId: auth.user.userId,
+        actorName: auth.user.name,
+      }).catch(() => {});
+    }
     return NextResponse.json(result.body, { status: result.status });
   } catch (err: any) {
     if (err instanceof ConcurrencyConflictError) {

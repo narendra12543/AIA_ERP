@@ -3,7 +3,9 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   CheckCircle2,
+  Download,
   ExternalLink,
+  FileText,
   HelpCircle,
   Mail,
   Megaphone,
@@ -209,6 +211,63 @@ const GUIDE_ARTICLES: GuideArticle[] = [
     ],
     tips: ["Unbalanced entries are rejected automatically at the API boundary."],
   },
+  {
+    id: "v31_my_workspace",
+    section: "security",
+    title: "My Workspace — Self-Service Tasks, Daily Updates & Custody",
+    audience: "All Employees",
+    summary: "View your assigned Today / Upcoming / Overdue tasks, submit daily work updates with hours, track leave approvals, and verify issued company assets.",
+    steps: [
+      "Open aPeople -> My Workspace to see your task accountability scorecard, due dates, and linked projects.",
+      "Submit your daily work summary & hours; task completion notes and evidence stay linked to the order/project.",
+      "Apply for leave or inspect reimbursement settlements directly from your self-service portal.",
+    ],
+    tips: ["Managers can switch employees via Employee 360; staff remain strictly scoped to their own workspace."],
+  },
+  {
+    id: "v31_order_tracking_variations",
+    section: "projects",
+    title: "Smart Order Tracking, 6 Workflows & Scope Variations",
+    audience: "Sales, Projects, Operations & Management",
+    summary: "Track every confirmed order across 7 independent statuses (Payment, Approvals, Engineering, Procurement, Production, Dispatch, Installation) and manage scope changes safely.",
+    steps: [
+      "Select the matching workflow template on order confirmation (Standard Supply, Custom Manufacturing, Project/Turnkey, Direct Import + Supply, Service/AMC, or Custom).",
+      "Open Track Order inside any Confirmed Order to update stages, log delays, and assign Next Actions.",
+      "Use Scope & Variations to record extra customer work or engineering revisions without altering finalized Tax Invoices.",
+    ],
+    tips: ["Internal approval and customer confirmation are tracked separately for clear auditability."],
+  },
+  {
+    id: "v31_eng_stock_qr_reports",
+    section: "store",
+    title: "Locked Drawings, Stock Reservations, QR Serials & On-Demand aReports",
+    audience: "Engineering, Purchase, Store, Dispatch & Management",
+    summary: "Enforce production drawing locks, reserve stock for orders with shortage alerts, generate authenticated QR labels, and export branded PDF/Excel reports on demand.",
+    steps: [
+      "Approve & Lock GA drawings before releasing manufacturing Work Orders.",
+      "Reserve store materials in aStore -> Reservations; short quantities automatically raise Purchase shortage tasks.",
+      "Register equipment serial numbers under Dispatch/Service to print & verify authenticated QR traceability tokens.",
+      "Use aReports to filter and export any operational, financial, or Project P&L report with official company branding.",
+    ],
+    tips: ["Assigned Report Requests appear directly at the top of aReports for 1-click fulfillment."],
+  },
+  {
+    id: "hr_delegation_dlp_v32",
+    section: "security",
+    title: "Employee Master, Attendance, Payroll & Delegated Authority",
+    audience: "HR, Finance & Managers",
+    summary:
+      "Manage ERP and non-ERP factory/field employees in aPeople, track attendance & leave, run CA-verified Maker-Checker payroll, delegate approvals safely, and share protected reports via DLP links.",
+    steps: [
+      "Use aPeople -> Employee Master to create ERP or Non-ERP worker profiles; HR can propose ERP login access for Administrator approval in aAdmin -> Onboarding.",
+      "Track daily Office, Factory, Site Visit, and Remote attendance, submit regularizations (no self-approval), and approve Monthly Payroll via Maker-Checker separation with Bank UTR.",
+      "Delegate leave or routine expense approvals within set dates and monetary caps in aPeople -> Delegation & Access (Admin/PO/Security rights stay non-delegatable).",
+      "Share sensitive management reports via time-limited watermarked Share Links governed by Admin approval.",
+    ],
+    tips: [
+      "Configurable payroll rates include a clear CA Statutory Validation gate; statutory compliance must be verified with your CA.",
+    ],
+  },
 ];
 
 export default function HelpWorkspace({
@@ -239,6 +298,37 @@ export default function HelpWorkspace({
   }, [initialSection]);
   const [searchQuery, setSearchQuery] = useState("");
   const [walkthroughStatus, setWalkthroughStatus] = useState<"visible" | "reopened">("visible");
+  const [downloadingManual, setDownloadingManual] = useState<"en" | "mr" | null>(null);
+
+  const openOrDownloadManual = async (lang: "en" | "mr", download = false) => {
+    setDownloadingManual(lang);
+    try {
+      const headers: Record<string, string> = {};
+      try {
+        const raw = sessionStorage.getItem("aven_tab_session");
+        const tok = raw ? JSON.parse(raw)?.token : "";
+        if (tok) headers["x-tab-session"] = tok;
+      } catch {}
+      const res = await fetch(`/api/manuals?lang=${lang}${download ? "&download=1" : ""}`, { headers });
+      if (!res.ok) return;
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      if (download) {
+        a.download = lang === "mr" ? "AVEN360_Official_User_Manual_MR.pdf" : "AVEN360_Official_User_Manual_EN.pdf";
+      } else {
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+      }
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 15000);
+    } finally {
+      setDownloadingManual(null);
+    }
+  };
 
   const canConnect = canAccessConnect(currentUser);
   const canMail = canAccessMail(currentUser);
@@ -335,15 +425,56 @@ export default function HelpWorkspace({
         </div>
       )}
 
+      {/* Official Bilingual User Manuals (Served Authenticated PDF) */}
+      <div className={`border rounded-[6px] p-3 flex flex-wrap items-center justify-between gap-2.5 ${cardCls}`}>
+        <div className="flex items-center gap-2.5 min-w-0">
+          <FileText className="w-4 h-4 shrink-0" />
+          <div>
+            <div className="text-[12.5px] font-semibold">AVEN360 Official User Manuals (English &amp; मराठी)</div>
+            <div className={`text-[11px] ${mutedCls}`}>
+              Authenticated downloadable ERP reference guides for Sales, Procurement, Projects, HR, Payroll, Finance, aMail &amp; Security.
+            </div>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            disabled={downloadingManual === "en"}
+            onClick={() => void openOrDownloadManual("en", true)}
+            data-testid="manual-download-en"
+            className={`h-[30px] px-2.5 rounded-[5px] border text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer ${subCls} hover:opacity-85`}
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{downloadingManual === "en" ? "Loading..." : "English Manual (PDF)"}</span>
+          </button>
+          <button
+            type="button"
+            disabled={downloadingManual === "mr"}
+            onClick={() => void openOrDownloadManual("mr", true)}
+            data-testid="manual-download-mr"
+            className={`h-[30px] px-2.5 rounded-[5px] border text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer ${subCls} hover:opacity-85`}
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>{downloadingManual === "mr" ? "लोड होत आहे..." : "मराठी पुस्तिका (PDF)"}</span>
+          </button>
+        </div>
+      </div>
+
       {/* Section Filter Pills & Module Deep-Links */}
       <div className={`border rounded-[6px] p-1.5 flex flex-wrap items-center justify-between gap-2 ${cardCls}`}>
         <div className="flex flex-wrap gap-1">
           {([
             { id: "all", label: "All Topics", icon: Sparkles, visible: true },
+            { id: "crm", label: "aCRM", icon: HelpCircle, visible: canCrm },
+            { id: "projects", label: "Orders & Projects", icon: HelpCircle, visible: canProj },
+            { id: "procurement", label: "Procurement", icon: HelpCircle, visible: canPo },
+            { id: "store", label: "Store & QR", icon: HelpCircle, visible: canProj },
+            { id: "service", label: "aService & AMC", icon: HelpCircle, visible: canService },
+            { id: "finance", label: "aFinance & Assets", icon: HelpCircle, visible: canFin },
             { id: "connect", label: "aConnect", icon: MessageSquare, visible: canConnect },
             { id: "mail", label: "aMail", icon: Mail, visible: canMail },
             { id: "campaigns", label: "aMail Campaigns", icon: Megaphone, visible: canCampaign },
-            { id: "security", label: "Security & Sessions", icon: ShieldCheck, visible: true },
+            { id: "security", label: "My Workspace & Security", icon: ShieldCheck, visible: true },
           ] as const)
             .filter((t) => t.visible)
             .map((t) => {

@@ -160,11 +160,23 @@ export default function ProcurementAdvancedPanel({
             </div>
             <div className="space-y-1.5 max-h-56 overflow-y-auto">
               {prs.map((pr) => (
-                <div key={pr.id} className="p-2.5 rounded-[9px] border border-black/10 dark:border-white/10 text-[12px] flex justify-between items-center">
+                <div key={pr.id} className="p-2.5 rounded-[9px] border border-black/10 dark:border-white/10 text-[12px] flex flex-wrap justify-between items-center gap-2">
                   <div>
                     <span className="font-semibold">{pr.pr_number}</span> · {pr.items?.[0]?.description || "Items"} ({pr.items?.[0]?.qty || 0})
                   </div>
-                  <span className="text-[11px] px-2 py-0.5 rounded border border-black/15 dark:border-white/15">{pr.status}</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] px-2 py-0.5 rounded border border-black/15 dark:border-white/15">{pr.status}</span>
+                    {pr.status === "Pending Approval" && (
+                      <button type="button" disabled={busy} onClick={() => postAction({ action: "approve_pr", id: pr.id }, `${pr.pr_number} approved.`)} className="text-[11px] px-2 py-0.5 rounded border border-current/25 font-medium cursor-pointer">
+                        Approve PR
+                      </button>
+                    )}
+                    {pr.status === "Approved" && vendors[0]?.id && (
+                      <button type="button" disabled={busy} onClick={() => postAction({ action: "convert_to_po", prId: pr.id, vendorId: vendors[0].id, vendorName: vendors[0].name }, `PO draft created from ${pr.pr_number} (Pending Admin Approval).`)} className="text-[11px] px-2 py-0.5 rounded border border-current/25 font-medium cursor-pointer">
+                        Convert to PO
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -258,6 +270,16 @@ export default function ProcurementAdvancedPanel({
                       className="text-[11px] px-2 py-0.5 rounded border border-black/20 dark:border-white/20"
                     >
                       Select Winner
+                    </button>
+                  )}
+                  {Boolean(q.is_selected) && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => postAction({ action: "convert_to_po", rfqId: q.rfq_id, vendorId: q.vendor_id, vendorName: q.vendor_name }, `PO submitted for Admin Approval from ${q.vendor_name} quote.`)}
+                      className="text-[11px] px-2 py-0.5 rounded border border-current/25 font-medium cursor-pointer"
+                    >
+                      1-Click PO
                     </button>
                   )}
                 </div>

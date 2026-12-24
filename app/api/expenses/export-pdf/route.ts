@@ -5,6 +5,7 @@ import { query, initDb } from "@/lib/db";
 import { authenticateRequest, logAudit } from "@/lib/auth";
 import { initialCompany } from "@/lib/sample-data";
 import { formatLegalBranding } from "@/lib/branding";
+import { inlineSafePdfAssets } from "@/lib/vector-pdf";
 import {
   formatIndianDate,
   getCurrentBusinessDate,
@@ -32,22 +33,6 @@ function inrFormat(n: number): string {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   }).format(Number.isFinite(n) ? n : 0);
-}
-
-function inlineLogoDataUrl(): string {
-  const candidates = [
-    path.join(process.cwd(), "public", "assets", "aven_logo.png"),
-    path.join(process.cwd(), "nextjs-app", "public", "assets", "aven_logo.png"),
-  ];
-  for (const p of candidates) {
-    try {
-      if (fs.existsSync(p)) {
-        const b64 = fs.readFileSync(p).toString("base64");
-        return `data:image/png;base64,${b64}`;
-      }
-    } catch {}
-  }
-  return "";
 }
 
 async function resolveBrowserLaunch(): Promise<{
@@ -250,7 +235,7 @@ export async function POST(req: NextRequest) {
     const generatedDate = formatIndianDate(getCurrentBusinessDate());
     const empNameDisplay = empProfile?.full_name || items[0]?.emp_name || auth.user.name;
     const empIdDisplay = empProfile?.employee_id || items[0]?.emp_code || "";
-    const logoDataUrl = inlineLogoDataUrl();
+    const logoUrl = String((company as any).logo_url || "/assets/aven_logo.png").trim() || "/assets/aven_logo.png";
 
     const safeFileMonth = monthRange ? `${monthRange.label.replace(/\s+/g, "_")}_` : "";
     const safeFyPart = fy === "ALL" ? "All_FY" : `FY_${fy}`;
@@ -335,7 +320,7 @@ export async function POST(req: NextRequest) {
         <div class="meta-line"><strong>GSTIN:</strong> ${esc(company.gstin)} | <strong>PAN No:</strong> ${esc(company.pan)} | <strong>State:</strong> ${esc(company.state)}</div>
       </div>
       <div class="logo-box">
-        ${logoDataUrl ? `<img src="${logoDataUrl}" alt="Company Logo" />` : ""}
+        <img src="${esc(logoUrl)}" alt="Company Logo" />
         <div class="meta-line"><strong>Financial Year:</strong> ${esc(fy === "ALL" ? "All Years" : fy)}</div>
         <div class="meta-line"><strong>Report Period:</strong> ${esc(reportPeriodLabel)}</div>
         <div class="meta-line"><strong>Generated Date:</strong> ${esc(generatedDate)}</div>
@@ -423,7 +408,8 @@ export async function POST(req: NextRequest) {
       args: launchCfg.args,
     });
     page = await browser.newPage();
-    await page.setContent(html, { waitUntil: "domcontentloaded", timeout: 15000 });
+    const safeHtml = await inlineSafePdfAssets(html);
+    await page.setContent(safeHtml, { waitUntil: "domcontentloaded", timeout: 15000 });
     const pdfUint8 = await page.pdf({
       format: "A4",
       printBackground: true,

@@ -10,6 +10,7 @@ import {
   recordEntityTimeline,
 } from "@/lib/erp-core";
 import { DEFAULT_WORKSPACE_ID } from "@/lib/workspace";
+import { ensureEnterpriseConnectivitySchema } from "@/lib/db-connectivity";
 
 export const dynamic = "force-dynamic";
 
@@ -125,6 +126,7 @@ export async function POST(req: NextRequest) {
   }
 
   if (action === "create_ticket") {
+    await ensureEnterpriseConnectivitySchema();
     if (!isAdmin && !hasPermission(auth.user, "service.manage")) {
       return NextResponse.json({ error: "Forbidden: service.manage required." }, { status: 403 });
     }
@@ -138,6 +140,10 @@ export async function POST(req: NextRequest) {
         isWarrantyCovered = true;
       }
     }
+    // Keep Warranty Coverage vs Chargeable Billing strictly distinct
+    const chargeableAmount = isWarrantyCovered && !body.overrideChargeableOutOfScope
+      ? 0
+      : Math.max(0, Number(body.chargeableAmount || 0));
     const { number: ticketNo } = await allocateEntityNumber(null, {
       companyId,
       entityType: "service_ticket",
@@ -148,8 +154,8 @@ export async function POST(req: NextRequest) {
       `INSERT INTO service_tickets (
          id, workspace_id, company_id, ticket_no, equipment_id, client_id, client_name,
          subject, description, priority, issue_category, assigned_engineer_email,
-         status, is_warranty_covered, created_by
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'Open',$13,$14) RETURNING *`,
+         status, is_warranty_covered, spare_parts_json, chargeable_amount, billed_invoice_id, created_by
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'Open',$13,$14::jsonb,$15,$16,$17) RETURNING *`,
       [
         id,
         DEFAULT_WORKSPACE_ID,
@@ -164,6 +170,9 @@ export async function POST(req: NextRequest) {
         String(body.issueCategory || "Breakdown"),
         String(body.assignedEngineerEmail || auth.user.email),
         isWarrantyCovered,
+        JSON.stringify(Array.isArray(body.spareParts) ? body.spareParts : []),
+        chargeableAmount,
+        body.billedInvoiceId || null,
         auth.user.email,
       ]
     );
@@ -173,7 +182,7 @@ export async function POST(req: NextRequest) {
       entityId: id,
       entityRef: ticketNo,
       eventType: "SERVICE_TICKET_OPENED",
-      summary: `Service ticket ${ticketNo}: ${subject}`,
+      summary: `Service ticket ${ticketNo} (${isWarrantyCovered ? "Warranty" : `Chargeable ₹${chargeableAmount}`}): ${subject}`,
       actorUserId: auth.user.userId,
       actorName: auth.user.name,
     });
@@ -181,6 +190,7 @@ export async function POST(req: NextRequest) {
   }
 
   if (action === "update_ticket") {
+    await ensureEnterpriseConnectivitySchema();
     if (!isAdmin && !hasPermission(auth.user, "service.manage")) {
       return NextResponse.json({ error: "Forbidden: service.manage required." }, { status: 403 });
     }
@@ -189,9 +199,21 @@ export async function POST(req: NextRequest) {
       `UPDATE service_tickets
        SET status = COALESCE($1, status),
            resolution_notes = COALESCE($2, resolution_notes),
+           chargeable_amount = COALESCE($3, chargeable_amount),
+           billed_invoice_id = COALESCE($4, billed_invoice_id),
+           customer_ack_name = COALESCE($5, customer_ack_name),
+           spare_parts_json = COALESCE($6::jsonb, spare_parts_json),
            updated_at = CURRENT_TIMESTAMP
-       WHERE id = $3 RETURNING *`,
-      [body.status || null, body.resolutionNotes || null, id]
+       WHERE id = $7 RETURNING *`,
+      [
+        body.status || null,
+        body.resolutionNotes !== undefined ? String(body.resolutionNotes) : null,
+        body.chargeableAmount !== undefined ? Math.max(0, Number(body.chargeableAmount)) : null,
+        body.billedInvoiceId || null,
+        body.customerAckName !== undefined ? String(body.customerAckName) : null,
+        Array.isArray(body.spareParts) ? JSON.stringify(body.spareParts) : null,
+        id,
+      ]
     );
     return NextResponse.json({ success: true, ticket: res?.rows[0] });
   }

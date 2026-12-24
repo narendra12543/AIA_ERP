@@ -406,38 +406,32 @@ export default function SignatureGeneratorPanel({
                       setNotice({ type: "err", text: "Logo file must be under 1 MB." });
                       return;
                     }
-                    const reader = new FileReader();
-                    reader.onload = async () => {
-                      const dataUrl = String(reader.result || "");
-                      try {
-                        const raw = sessionStorage.getItem("aven_tab_session");
-                        const tok = raw ? JSON.parse(raw)?.token : "";
-                        const res = await fetch("/api/upload", {
-                          method: "POST",
-                          headers: {
-                            "Content-Type": "application/json",
-                            ...(tok ? { "x-tab-session": tok } : {}),
-                          },
-                          body: JSON.stringify({ fileName: file.name, dataUrl }),
-                        });
-                        const j = await res.json().catch(() => ({}));
-                        if (res.ok && j.url && !String(j.url).startsWith("data:")) {
-                          setCfg((p) => ({ ...p, logoUrl: j.url }));
-                          setNotice({ type: "ok", text: "Logo uploaded successfully." });
-                          return;
-                        }
+                    try {
+                      const raw = sessionStorage.getItem("aven_tab_session");
+                      const tok = raw ? JSON.parse(raw)?.token : "";
+                      const fd = new FormData();
+                      fd.append("file", file);
+                      const res = await fetch("/api/upload", {
+                        method: "POST",
+                        headers: tok ? { "x-tab-session": tok } : {},
+                        body: fd,
+                      });
+                      const j = await res.json().catch(() => ({}));
+                      if (res.ok && j.url && !String(j.url).startsWith("data:")) {
+                        setCfg((p) => ({ ...p, logoUrl: j.url }));
+                        setNotice({ type: "ok", text: "Logo uploaded successfully." });
+                      } else {
                         setNotice({
                           type: "err",
                           text: j?.error || "Logo upload failed. Use Cloudinary-configured upload or a stable HTTPS logo URL.",
                         });
-                      } catch {
-                        setNotice({
-                          type: "err",
-                          text: "Logo upload failed due to network error. Use a stable HTTPS logo URL.",
-                        });
                       }
-                    };
-                    reader.readAsDataURL(file);
+                    } catch {
+                      setNotice({
+                        type: "err",
+                        text: "Logo upload failed due to network error. Use a stable HTTPS logo URL.",
+                      });
+                    }
                     e.target.value = "";
                   }}
                 />

@@ -29,6 +29,7 @@ const nextConfig = {
   "/api/challans": ["./node_modules/@sparticuz/chromium/**/*"],
   "/api/reports/hub/export": ["./node_modules/@sparticuz/chromium/**/*"],
   "/api/expenses/export-pdf": ["./node_modules/@sparticuz/chromium/**/*"],
+  "/api/manuals": ["./docs/manuals/**/*"],
 },
   async headers() {
     return [

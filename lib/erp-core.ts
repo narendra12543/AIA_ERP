@@ -292,31 +292,55 @@ export async function executeWorkflowTrigger(params: {
     try {
       const cfg = (rule.config && typeof rule.config === "object" ? rule.config : {}) as Record<string, any>;
       if (rule.action_type === "create_task") {
-        const taskId = `tsk_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
-        const taskNo = `TSK-WF-${Date.now().toString().slice(-6)}`;
-        const title = String(cfg.taskTitle || `${rule.name}${params.entityRef ? `: ${params.entityRef}` : ""}`).slice(0, 200);
-        await query(
-          `INSERT INTO erp_tasks (
-             id, workspace_id, company_id, task_no, title, description, task_type, priority, status,
-             entity_type, entity_id, entity_ref,
-             created_by_user_id, created_by_name
-           ) VALUES ($1,$2,$3,$4,$5,$6,'workflow',$7,'Open',$8,$9,$10,$11,$12)`,
-          [
-            taskId,
-            DEFAULT_WORKSPACE_ID,
-            params.companyId || "primary",
-            taskNo,
-            title,
-            String(cfg.taskDescription || `Automated task triggered by ${trigger}`).slice(0, 500),
-            String(cfg.priority || "Normal"),
-            params.entityType || null,
-            params.entityId || null,
-            params.entityRef || null,
-            params.actorUserId || "system",
-            params.actorName || "Workflow Automation",
-          ]
-        );
-        resultSummary = `Created task ${taskNo} (${title})`;
+        const dedupeKey = `wf_rule:${rule.id}:${trigger}:${params.entityType || "global"}:${params.entityId || "none"}`;
+        const existingTask = await query(
+          `SELECT task_no FROM erp_tasks WHERE dedupe_key = $1 AND status NOT IN ('Cancelled') LIMIT 1`,
+          [dedupeKey]
+        ).catch(() => null);
+        if (existingTask?.rows?.[0]?.task_no) {
+          resultSummary = `Reused existing task ${existingTask.rows[0].task_no} (deduplicated)`;
+        } else {
+          const taskId = `tsk_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
+          const alloc = await allocateEntityNumber(null, {
+            companyId: params.companyId || "primary",
+            entityType: "task",
+            prefix: "TSK",
+          });
+          const title = String(cfg.taskTitle || `${rule.name}${params.entityRef ? `: ${params.entityRef}` : ""}`).slice(0, 200);
+          const assigneeId = cfg.assignedToUserId ? String(cfg.assignedToUserId) : null;
+          let assigneeName: string | null = null;
+          if (assigneeId) {
+            const uR = await query(`SELECT name FROM users WHERE id = $1 LIMIT 1`, [assigneeId]).catch(() => null);
+            assigneeName = uR?.rows?.[0]?.name || null;
+          }
+          await query(
+            `INSERT INTO erp_tasks (
+               id, workspace_id, company_id, task_no, title, description, task_type, priority, status,
+               entity_type, entity_id, entity_ref, assigned_to_user_id, assigned_to_name,
+               created_by_user_id, created_by_name, dedupe_key, is_auto_generated, source_event
+             ) VALUES ($1,$2,$3,$4,$5,$6,'workflow',$7,'Open',$8,$9,$10,$11,$12,$13,$14,$15,true,$16)
+             ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL AND status NOT IN ('Cancelled') DO NOTHING`,
+            [
+              taskId,
+              DEFAULT_WORKSPACE_ID,
+              params.companyId || "primary",
+              alloc.number,
+              title,
+              String(cfg.taskDescription || `Automated task triggered by ${trigger}`).slice(0, 500),
+              String(cfg.priority || "Normal"),
+              params.entityType || null,
+              params.entityId || null,
+              params.entityRef || null,
+              assigneeId,
+              assigneeName,
+              params.actorUserId || "system",
+              params.actorName || "Workflow Automation",
+              dedupeKey,
+              trigger,
+            ]
+          );
+          resultSummary = `Created task ${alloc.number} (${title})`;
+        }
       } else if (rule.action_type === "record_timeline" && params.entityType && params.entityId) {
         await recordEntityTimeline({
           companyId: params.companyId || "primary",

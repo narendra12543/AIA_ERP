@@ -267,7 +267,8 @@ export async function POST(req: NextRequest) {
       ? body.invoice_allocations
       : [];
     const amount = roundMoney(body.amount);
-    const tdsAmount = roundMoney(Math.max(0, Number(body.tds_amount || 0)));
+    const tdsAmount = roundMoney(Math.max(0, Number(body.tds_amount ?? body.tds_deducted ?? 0)));
+    const retentionAmount = roundMoney(Math.max(0, Number(body.retention_amount ?? 0)));
     if ((!orderId && !body.client_id && !body.client_name && invoiceAllocations.length === 0) || !Number.isFinite(amount) || amount === 0) {
       return NextResponse.json({ error: "Valid order/customer and non-zero amount are required." }, { status: 400 });
     }
@@ -353,10 +354,10 @@ export async function POST(req: NextRequest) {
       });
       await client.query(
         `INSERT INTO finance_customer_payments (
-          id, order_id, invoice_id, client_id, payment_date, fy_code, amount, tds_amount, unallocated_amount,
+          id, order_id, invoice_id, client_id, payment_date, fy_code, amount, tds_amount, retention_amount, unallocated_amount,
           payment_type, payment_mode, account_id, transaction_ref, attachment_url, attachment_name, notes,
           status, recorded_by, idempotency_key, voucher_no
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,'Posted',$17,$18,$19)`,
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'Posted',$18,$19,$20)`,
         [
           payId,
           orderId,
@@ -366,6 +367,7 @@ export async function POST(req: NextRequest) {
           fyCode,
           amount,
           tdsAmount,
+          retentionAmount,
           unallocatedAmt,
           payType,
           payMode,

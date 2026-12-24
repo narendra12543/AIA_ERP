@@ -9,6 +9,7 @@ import {
   resolveTrustedRequestOrigin,
 } from "@/lib/app-origin";
 import { discoverZohoAccounts, exchangeZohoAuthCode, getZohoConfig, isZohoMockEnabled } from "@/lib/zoho-mail";
+import { ensureEmployeeDefaultMailboxMapping } from "@/lib/mail-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -251,6 +252,15 @@ export async function GET(req: NextRequest) {
       { mailboxId: mbx.id, email: mbx.email_address, providerAccountId: matched.accountId, mailboxType: discoveredType },
       { actorName: session.name, module: "mail", recordRef: mbx.email_address, outcome: "SUCCESS" }
     );
+
+    // Retroactively link any existing employee whose official email matches the newly connected mailbox
+    const matchUsers = await query(
+      `SELECT id, email FROM users WHERE LOWER(email) = LOWER($1) LIMIT 5`,
+      [mbx.email_address]
+    ).catch(() => ({ rows: [] }));
+    for (const u of matchUsers?.rows || []) {
+      await ensureEmployeeDefaultMailboxMapping({ userId: String(u.id), email: String(u.email), grantedBy: session.userId });
+    }
 
     return redirectBack("connected", `${mbx.email_address} connected successfully (${discoveredType}).`);
   } catch (err: any) {

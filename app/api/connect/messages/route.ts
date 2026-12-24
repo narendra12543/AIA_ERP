@@ -172,6 +172,7 @@ export async function POST(req: NextRequest) {
   // If forwarding, verify participant access to source message conversation so confidential messages cannot be exfiltrated!
   let forwardedPreview: any = null;
   let effectiveAttachments = [...rawAttachments];
+  const srcAllowedFileIds = new Set<string>();
   if (forwardedFromId) {
     const srcRes = await query(
       `SELECT m.*, u.name AS sender_name, c.name AS conversation_name
@@ -196,12 +197,17 @@ export async function POST(req: NextRequest) {
       bodyPreview: String(src.body_text || "").slice(0, 320),
       createdAt: src.created_at,
     };
+    if (Array.isArray(src.attachments)) {
+      for (const sa of src.attachments) {
+        if (sa?.fileId) srcAllowedFileIds.add(String(sa.fileId));
+      }
+    }
     if (effectiveAttachments.length === 0 && Array.isArray(src.attachments)) {
       effectiveAttachments = src.attachments;
     }
   }
 
-  // Validate referenced private fileIds actually belong to this user & workspace, OR belong to forwarded source message we verified access to!
+  // Validate referenced private fileIds actually belong to this user & workspace, OR were present on verified forwarded source message!
   const verifiedAttachments: Array<{ fileId: string; name: string; mimeType: string; sizeBytes: number }> = [];
   for (const att of effectiveAttachments.slice(0, 5)) {
     const fId = String(att?.fileId || "").trim();
@@ -214,8 +220,7 @@ export async function POST(req: NextRequest) {
     const f = fRes?.rows[0];
     const allowedOwnerOrForward =
       f &&
-      (f.owner_user_id === auth.user.userId ||
-        Boolean(forwardedFromId));
+      (f.owner_user_id === auth.user.userId || srcAllowedFileIds.has(f.id));
     if (!allowedOwnerOrForward) {
       return NextResponse.json({ error: `Unauthorized or unknown attachment (${fId}).` }, { status: 403 });
     }
@@ -224,6 +229,64 @@ export async function POST(req: NextRequest) {
       name: f.safe_name,
       mimeType: f.mime_type,
       sizeBytes: Number(f.size_bytes),
+    });
+  }
+
+  // Validate ERP record references against user permissions & actual DB rows (prevents spoofed/unauthorized record cards)
+  const verifiedErpRefs: any[] = [];
+  const isAdminActor = auth.user.role === "Admin" || String(auth.user.roleSlug || "").toLowerCase() === "admin";
+  for (const ref of rawErpRefs) {
+    if (!ref || typeof ref !== "object") continue;
+    if (ref.type === "google_meet" || ref.fileId) {
+      verifiedErpRefs.push(ref);
+      continue;
+    }
+    const rType = String(ref.recordType || "").trim();
+    const rId = String(ref.recordId || "").trim();
+    if (!rType || !rId) continue;
+    let permitted = false;
+    let tableCheckSql = "";
+    if (rType === "Quotation") {
+      permitted = isAdminActor || hasPermission(auth.user, "quotations.view_all") || hasPermission(auth.user, "quotations.view_own");
+      tableCheckSql = `SELECT id FROM quotes WHERE id = $1 LIMIT 1`;
+    } else if (rType === "Purchase Order") {
+      permitted = isAdminActor || hasPermission(auth.user, "purchase_order.view_all") || hasPermission(auth.user, "purchase_order.view_own");
+      tableCheckSql = `SELECT id FROM purchase_orders WHERE id = $1 LIMIT 1`;
+    } else if (rType === "Finance Order") {
+      permitted = isAdminActor || hasPermission(auth.user, "finance.orders") || hasPermission(auth.user, "finance.dashboard");
+      tableCheckSql = `SELECT id FROM finance_orders WHERE id = $1 LIMIT 1`;
+    } else if (rType === "Client") {
+      permitted = isAdminActor || hasPermission(auth.user, "clients.view") || hasPermission(auth.user, "quotations.view_all");
+      tableCheckSql = `SELECT id FROM clients WHERE id = $1 LIMIT 1`;
+    } else if (rType === "Vendor") {
+      permitted = isAdminActor || hasPermission(auth.user, "vendors.view") || hasPermission(auth.user, "purchase_order.view_all");
+      tableCheckSql = `SELECT id FROM vendors WHERE id = $1 LIMIT 1`;
+    } else if (rType === "Project") {
+      permitted = isAdminActor || hasPermission(auth.user, "projects.view") || hasPermission(auth.user, "projects.manage");
+      tableCheckSql = `SELECT id FROM erp_projects WHERE id = $1 LIMIT 1`;
+    } else if (rType === "Service Ticket") {
+      permitted = isAdminActor || hasPermission(auth.user, "service.view") || hasPermission(auth.user, "service.manage");
+      tableCheckSql = `SELECT id FROM service_tickets WHERE id = $1 LIMIT 1`;
+    } else if (rType === "CRM Lead") {
+      permitted = isAdminActor || hasPermission(auth.user, "crm.view") || hasPermission(auth.user, "crm.manage");
+      tableCheckSql = `SELECT id FROM crm_leads WHERE id = $1 LIMIT 1`;
+    } else if (rType === "Task") {
+      permitted = isAdminActor || hasPermission(auth.user, "tasks.view") || hasPermission(auth.user, "tasks.manage") || true;
+      tableCheckSql = `SELECT id FROM erp_tasks WHERE id = $1 LIMIT 1`;
+    }
+    if (!permitted || !tableCheckSql) {
+      return NextResponse.json({ error: `Forbidden or unsupported ERP link type (${rType}).` }, { status: 403 });
+    }
+    const existsRes = await query(tableCheckSql, [rId]).catch(() => null);
+    if (!existsRes || existsRes.rows.length === 0) {
+      return NextResponse.json({ error: `Referenced ${rType} record not found.` }, { status: 404 });
+    }
+    verifiedErpRefs.push({
+      recordType: rType,
+      recordId: rId,
+      title: String(ref.title || `${rType} ${rId}`).slice(0, 180),
+      subtitle: String(ref.subtitle || "").slice(0, 200),
+      module: String(ref.module || "").slice(0, 60),
     });
   }
 
@@ -250,7 +313,7 @@ export async function POST(req: NextRequest) {
           finalBodyText.slice(0, 8000),
           JSON.stringify(Array.from(new Set(rawMentions)).slice(0, 20)),
           JSON.stringify(verifiedAttachments),
-          JSON.stringify(rawErpRefs),
+          JSON.stringify(verifiedErpRefs),
           forwardedFromId,
           forwardedPreview ? JSON.stringify(forwardedPreview) : null,
         ]
@@ -272,7 +335,7 @@ export async function POST(req: NextRequest) {
           finalBodyText.slice(0, 8000),
           JSON.stringify(Array.from(new Set(rawMentions)).slice(0, 20)),
           JSON.stringify(verifiedAttachments),
-          JSON.stringify(rawErpRefs),
+          JSON.stringify(verifiedErpRefs),
         ]
       );
 

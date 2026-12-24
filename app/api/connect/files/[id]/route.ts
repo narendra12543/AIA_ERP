@@ -4,8 +4,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { authenticateRequest, logAudit } from "@/lib/auth";
 import { query } from "@/lib/db";
 import { resolveAuthorizedWorkspace } from "@/lib/workspace";
-import { readPrivateFileBuffer, type StoredPrivateFileRecord } from "@/lib/private-files";
+import { readPrivateFileBuffer, deletePrivateFileBlobIfUnreferenced, type StoredPrivateFileRecord } from "@/lib/private-files";
 import { canUserAccessReportModule, type ReportModuleId } from "@/lib/management-reports";
+import { hasPermission, isCanonicalAdminSubject } from "@/lib/permissions";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -64,6 +65,15 @@ function extractDocxParagraphsSafe(zipBuf: Buffer): string[] {
 async function authorizePrivateFileRead(auth: { user: any }, file: StoredPrivateFileRecord): Promise<boolean> {
   if (file.owner_user_id === auth.user.userId) return true;
 
+  // Restricted files never allow implicit conversation-member access without confidential permission or Admin
+  if (
+    String(file.data_classification || "") === "Restricted" &&
+    !isCanonicalAdminSubject(auth.user) &&
+    !hasPermission(auth.user, "reports.confidential")
+  ) {
+    return false;
+  }
+
   const convRes = await query(
     `SELECT 1
      FROM connect_messages m
@@ -89,7 +99,7 @@ async function authorizePrivateFileRead(auth: { user: any }, file: StoredPrivate
       canUserAccessReportModule(
         auth.user,
         rep.module as ReportModuleId,
-        rep.confidentiality_level === "Confidential"
+        rep.confidentiality_level === "Confidential" || rep.confidentiality_level === "Restricted"
       )
     ) {
       return true;
@@ -148,6 +158,12 @@ export async function GET(
     const previewMode = req.nextUrl.searchParams.get("mode");
 
     if (previewMode === "preview_json") {
+      await logAudit(
+        auth.user.userId,
+        "PRIVATE_FILE_ACCESSED",
+        { fileId: file.id, disposition: "preview_json" },
+        { actorName: auth.user.name, module: "connect_files", recordRef: file.id, outcome: "SUCCESS" }
+      );
       const ext = (file.file_ext || "").toLowerCase();
       if (ext === ".csv") {
         const lines = buffer.toString("utf8").split(/\r?\n/).filter((l) => l.trim()).slice(0, 60);
@@ -229,6 +245,11 @@ export async function DELETE(
   }
 
   await query(`DELETE FROM connect_files WHERE id = $1 AND owner_user_id = $2`, [file.id, auth.user.userId]);
+  await deletePrivateFileBlobIfUnreferenced({
+    id: file.id,
+    storage_provider: file.storage_provider,
+    storage_key: file.storage_key,
+  });
   await logAudit(auth.user.userId, "PRIVATE_FILE_REMOVED", { fileId: file.id }, { actorName: auth.user.name, module: "connect_files", recordRef: file.id, outcome: "SUCCESS" });
   return NextResponse.json({ success: true });
 }

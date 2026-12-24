@@ -9,6 +9,8 @@ import { getCompanyProfileByIdServer, getDefaultCompanyProfileServer, resolveDoc
 import { assertUserPermittedForCompany, getPermittedCompanyIdsForUser } from "@/lib/erp-core";
 import { renderDeliveryChallanA4Html, type DeliveryChallanLineItem } from "@/lib/challan-document";
 import { renderHtmlToPdfBuffer } from "@/lib/vector-pdf";
+import { ensureEnterpriseConnectivitySchema } from "@/lib/db-connectivity";
+import { triggerDomainAutomationEvent } from "@/lib/task-automation";
 
 export const dynamic = "force-dynamic";
 
@@ -63,10 +65,10 @@ async function loadOrderItemsWithDispatchBalances(
     let qData = order.quotation_snapshot;
     if (!qData && order.quotation_no) {
       const qRes = await runner.query(
-        `SELECT quotation_data FROM quotes WHERE quotation_no = $1 LIMIT 1`,
+        `SELECT data FROM quotes WHERE quotation_no = $1 LIMIT 1`,
         [order.quotation_no]
       );
-      qData = qRes?.rows?.[0]?.quotation_data;
+      qData = qRes?.rows?.[0]?.data;
     }
     const qItems = Array.isArray(qData?.items) ? qData.items : [];
     if (qItems.length > 0 && rawItems.length === 0) {
@@ -657,16 +659,31 @@ export async function POST(req: NextRequest) {
         ]
       );
 
-      if (financeOrderId && (status === "Dispatched" || status === "Delivered")) {
+      if (financeOrderId && (status === "Dispatched" || status === "Delivered" || status === "Issued")) {
         await client.query(
-          `UPDATE finance_orders SET execution_status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 AND execution_status <> 'Completed'`,
-          [status, financeOrderId]
-        );
+          `UPDATE finance_orders
+           SET execution_status = CASE WHEN $1 IN ('Dispatched','Delivered') AND execution_status <> 'Completed' THEN $1 ELSE execution_status END,
+               delivery_status = $1,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = $2`,
+          [status === "Issued" ? "Dispatched" : status, financeOrderId]
+        ).catch(() => {});
       }
       return { status: 200 as const, body: { success: true, id, challan_no: challanNo } };
     });
 
     if (out.status !== 200) return NextResponse.json(out.body, { status: out.status });
+    await ensureEnterpriseConnectivitySchema().catch(() => {});
+    if (body.finance_order_id || body.order_id) {
+      await triggerDomainAutomationEvent({
+        event: "dispatch.completed",
+        entityType: "challan",
+        entityId: String(out.body.id),
+        entityRef: String(out.body.challan_no || out.body.id),
+        actorUserId: auth.user.userId,
+        actorName: auth.user.name,
+      }).catch(() => {});
+    }
     await logAudit(
       auth.user.userId,
       "CHALLAN_CREATED",

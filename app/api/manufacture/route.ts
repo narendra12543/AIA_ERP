@@ -10,6 +10,8 @@ import {
   recordEntityTimeline,
 } from "@/lib/erp-core";
 import { DEFAULT_WORKSPACE_ID } from "@/lib/workspace";
+import { ensureEnterpriseConnectivitySchema } from "@/lib/db-connectivity";
+import { triggerDomainAutomationEvent } from "@/lib/task-automation";
 
 export const dynamic = "force-dynamic";
 
@@ -48,10 +50,27 @@ export async function GET(req: NextRequest) {
     query(`SELECT * FROM production_job_cards ORDER BY created_at DESC LIMIT 200`, []).catch(() => null),
   ]);
 
+  const hideCost = !isAdmin && Boolean(auth.user.confidentialFields?.hide_manufacturing_cost);
+  const boms = (bomsRes?.rows || []).map((b: any) => {
+    if (!hideCost) return b;
+    const { estimated_material_cost, ...rest } = b;
+    return rest;
+  });
+  const bomItems = (bomItemsRes?.rows || []).map((bi: any) => {
+    if (!hideCost) return bi;
+    const { unit_cost, ...rest } = bi;
+    return rest;
+  });
+  const workOrders = (wosRes?.rows || []).map((w: any) => {
+    if (!hideCost) return w;
+    const { actual_material_cost, ...rest } = w;
+    return rest;
+  });
+
   return NextResponse.json({
-    boms: bomsRes?.rows || [],
-    bomItems: bomItemsRes?.rows || [],
-    workOrders: wosRes?.rows || [],
+    boms,
+    bomItems,
+    workOrders,
     jobCards: jcRes?.rows || [],
   });
 }
@@ -185,8 +204,27 @@ export async function POST(req: NextRequest) {
   }
 
   if (action === "create_work_order") {
+    await ensureEnterpriseConnectivitySchema();
     const itemName = String(body.itemName || "").trim();
     if (!itemName) return NextResponse.json({ error: "Work order itemName required." }, { status: 400 });
+
+    if (body.projectId) {
+      const drwCheck = await query(
+        `SELECT drawing_no, approval_status, locked_for_production FROM project_drawings WHERE project_id = $1`,
+        [String(body.projectId)]
+      ).catch(() => ({ rows: [] }));
+      const unlocked = (drwCheck?.rows || []).filter((d: any) => !d.locked_for_production || d.approval_status !== "Approved");
+      if (unlocked.length > 0 && !(body.overrideDrawingLock && isAdmin)) {
+        return NextResponse.json(
+          {
+            error: `Drawing ${unlocked[0].drawing_no} must be Approved & Locked for Production before releasing a Work Order.`,
+            code: "DRAWING_NOT_LOCKED",
+          },
+          { status: 409 }
+        );
+      }
+    }
+
     const { number: woNumber } = await allocateEntityNumber(null, {
       companyId,
       entityType: "work_order",
@@ -195,15 +233,16 @@ export async function POST(req: NextRequest) {
     const id = `wo_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
     const res = await query(
       `INSERT INTO production_work_orders (
-         id, workspace_id, company_id, wo_number, project_id, bom_id, item_id, item_name,
+         id, workspace_id, company_id, wo_number, project_id, finance_order_id, bom_id, item_id, item_name,
          planned_qty, status, target_date, warehouse_id, created_by
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'In Progress',$10,$11,$12) RETURNING *`,
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'In Progress',$11,$12,$13) RETURNING *`,
       [
         id,
         DEFAULT_WORKSPACE_ID,
         companyId,
         woNumber,
         body.projectId || null,
+        body.financeOrderId || null,
         body.bomId || null,
         body.itemId || null,
         itemName,
@@ -320,6 +359,40 @@ export async function POST(req: NextRequest) {
     } finally {
       client.release();
     }
+  }
+
+  if (action === "complete_wo") {
+    await ensureEnterpriseConnectivitySchema();
+    const workOrderId = String(body.workOrderId || body.id || "").trim();
+    if (!workOrderId) return NextResponse.json({ error: "workOrderId required." }, { status: 400 });
+    const upd = await query(
+      `UPDATE production_work_orders
+       SET status = COALESCE($1, 'Completed'),
+           completed_qty = COALESCE($2, planned_qty),
+           delay_reason = COALESCE($3, delay_reason),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $4 RETURNING *`,
+      [
+        String(body.status || "Completed"),
+        body.completedQty !== undefined ? Number(body.completedQty) : null,
+        body.delayReason !== undefined ? String(body.delayReason) : null,
+        workOrderId,
+      ]
+    );
+    const wo = upd?.rows?.[0];
+    if (!wo) return NextResponse.json({ error: "Work Order not found." }, { status: 404 });
+    if (wo.status === "Completed") {
+      await triggerDomainAutomationEvent({
+        event: "production.completed",
+        companyId,
+        entityType: "work_order",
+        entityId: wo.id,
+        entityRef: wo.wo_number,
+        actorUserId: auth.user.userId,
+        actorName: auth.user.name,
+      }).catch(() => {});
+    }
+    return NextResponse.json({ success: true, workOrder: wo });
   }
 
   return NextResponse.json({ error: "Unsupported manufacturing action." }, { status: 400 });

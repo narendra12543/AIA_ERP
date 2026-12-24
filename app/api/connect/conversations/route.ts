@@ -132,6 +132,109 @@ export async function GET(req: NextRequest) {
       }
     }
 
+    if (hasPermission(auth.user, "clients.view") || hasPermission(auth.user, "quotations.view_all")) {
+      const cr = await query(
+        `SELECT id, name, city, email FROM clients WHERE name ILIKE $1 OR COALESCE(email,'') ILIKE $1 ORDER BY name ASC LIMIT 8`,
+        [likeQ]
+      ).catch(() => null);
+      for (const r of cr?.rows || []) {
+        records.push({
+          recordType: "Client",
+          recordId: r.id,
+          title: r.name,
+          subtitle: r.city || r.email || "Client Master",
+          module: "crm",
+        });
+      }
+    }
+
+    if (hasPermission(auth.user, "vendors.view") || hasPermission(auth.user, "purchase_order.view_all")) {
+      const vr = await query(
+        `SELECT id, name, city, email FROM vendors WHERE name ILIKE $1 OR COALESCE(email,'') ILIKE $1 ORDER BY name ASC LIMIT 8`,
+        [likeQ]
+      ).catch(() => null);
+      for (const r of vr?.rows || []) {
+        records.push({
+          recordType: "Vendor",
+          recordId: r.id,
+          title: r.name,
+          subtitle: r.city || r.email || "Vendor Master",
+          module: "purchase_orders",
+        });
+      }
+    }
+
+    if (hasPermission(auth.user, "projects.view") || hasPermission(auth.user, "projects.manage")) {
+      const prj = await query(
+        `SELECT id, project_no, title, client_name, status FROM erp_projects
+         WHERE project_no ILIKE $1 OR title ILIKE $1 OR COALESCE(client_name,'') ILIKE $1
+         ORDER BY updated_at DESC LIMIT 8`,
+        [likeQ]
+      ).catch(() => null);
+      for (const r of prj?.rows || []) {
+        records.push({
+          recordType: "Project",
+          recordId: r.id,
+          title: `${r.project_no} · ${r.title}`,
+          subtitle: `${r.client_name || "Internal"} · ${r.status}`,
+          module: "projects",
+        });
+      }
+    }
+
+    if (hasPermission(auth.user, "service.view") || hasPermission(auth.user, "service.manage")) {
+      const tr = await query(
+        `SELECT id, ticket_no, subject, client_name, status FROM service_tickets
+         WHERE ticket_no ILIKE $1 OR subject ILIKE $1 OR COALESCE(client_name,'') ILIKE $1
+         ORDER BY created_at DESC LIMIT 8`,
+        [likeQ]
+      ).catch(() => null);
+      for (const r of tr?.rows || []) {
+        records.push({
+          recordType: "Service Ticket",
+          recordId: r.id,
+          title: `${r.ticket_no} · ${r.subject}`,
+          subtitle: `${r.client_name || "Client"} · ${r.status}`,
+          module: "service",
+        });
+      }
+    }
+
+    if (hasPermission(auth.user, "crm.view") || hasPermission(auth.user, "crm.manage")) {
+      const lr = await query(
+        `SELECT id, lead_no, company_name, stage FROM crm_leads
+         WHERE lead_no ILIKE $1 OR company_name ILIKE $1
+         ORDER BY updated_at DESC LIMIT 8`,
+        [likeQ]
+      ).catch(() => null);
+      for (const r of lr?.rows || []) {
+        records.push({
+          recordType: "CRM Lead",
+          recordId: r.id,
+          title: `${r.lead_no} · ${r.company_name}`,
+          subtitle: r.stage,
+          module: "crm",
+        });
+      }
+    }
+
+    const canAllTasks = hasPermission(auth.user, "tasks.manage");
+    const tskRes = await query(
+      canAllTasks
+        ? `SELECT id, task_no, title, status FROM erp_tasks WHERE task_no ILIKE $1 OR title ILIKE $1 ORDER BY created_at DESC LIMIT 8`
+        : `SELECT id, task_no, title, status FROM erp_tasks WHERE (assigned_to_user_id = $2 OR created_by_user_id = $2) AND (task_no ILIKE $1 OR title ILIKE $1) ORDER BY created_at DESC LIMIT 8`,
+      canAllTasks ? [likeQ] : [likeQ, auth.user.userId]
+    ).catch(() => null);
+    for (const r of tskRes?.rows || []) {
+      records.push({
+        recordType: "Task",
+        recordId: r.id,
+        title: `${r.task_no} · ${r.title}`,
+        subtitle: r.status,
+        module: "tasks",
+      });
+    }
+
     return NextResponse.json({ records });
   }
 

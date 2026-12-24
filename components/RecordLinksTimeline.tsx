@@ -24,7 +24,8 @@ interface TimelineRow {
   entity_ref?: string;
   action_type: string;
   summary: string;
-  actor_email: string;
+  actor_name?: string;
+  actor_email?: string;
   created_at: string;
 }
 
@@ -268,7 +269,7 @@ export default function RecordLinksTimeline({
                 >
                   <div className="font-medium">{ev.summary}</div>
                   <div className="text-[10.5px] opacity-55 mt-0.5">
-                    {ev.actor_email} · {new Date(ev.created_at).toLocaleString("en-IN")}
+                    {ev.actor_name || ev.actor_email || "System"} · {new Date(ev.created_at).toLocaleString("en-IN")}
                   </div>
                 </div>
               ))}

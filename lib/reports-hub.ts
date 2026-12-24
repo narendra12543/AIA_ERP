@@ -1,9 +1,13 @@
 import { query } from "./db";
+import { ensureEnterpriseConnectivitySchema } from "./db-connectivity";
+import { ensureV32EnterpriseSchema } from "./db-v32";
 import { getFYDateRange, normalizeFYCode, getCurrentFY, getCurrentBusinessDate, toIsoDate } from "./financial-year";
-import { hasPermission, isCanonicalAdminSubject } from "./permissions";
+import { canAccessHrReports, hasPermission, isCanonicalAdminSubject } from "./permissions";
 import {
   buildPaymentContext,
+  effectiveCustomerPaymentFilterSql,
   effectiveCustomerPaymentSql,
+  effectiveSupplierPaymentFilterSql,
   effectiveSupplierPaymentSql,
   isEffectiveCustomerPaymentRow,
   sumEffectiveCustomerPayments,
@@ -37,7 +41,23 @@ export type ReportsHubType =
   | "needs_attention"
   | "project_profitability"
   | "opening_balance_statement"
-  | "physical_cash_verification";
+  | "physical_cash_verification"
+  | "sales_pipeline_summary"
+  | "project_execution_tracker"
+  | "production_qc_summary"
+  | "inventory_reservations_serials"
+  | "dispatch_installation_register"
+  | "service_amc_register"
+  | "employee_accountability_updates"
+  | "employee_register"
+  | "department_register"
+  | "attendance_register"
+  | "leave_report"
+  | "payroll_register"
+  | "salary_payment_report"
+  | "asset_custody_report"
+  | "joining_offboarding_report"
+  | "final_settlement_report";
 
 export interface ReportFilterParams {
   reportType: ReportsHubType;
@@ -105,13 +125,45 @@ export function canAccessSpecificReport(user: any, reportType: ReportsHubType): 
       hasPermission(user, "reports.view")
     );
   }
-  if (reportType === "po_register" || reportType === "purchase_register" || reportType === "supplier_payment_register" || reportType === "outstanding_payables" || reportType === "import_register" || reportType === "stock_valuation") {
+  if (reportType === "employee_accountability_updates") {
+    return (
+      hasPermission(user, "employees.manage") ||
+      hasPermission(user, "tasks.manage") ||
+      hasPermission(user, "reports.confidential") ||
+      hasPermission(user, "finance.reports")
+    );
+  }
+  if (reportType === "po_register" || reportType === "purchase_register" || reportType === "supplier_payment_register" || reportType === "outstanding_payables" || reportType === "import_register" || reportType === "stock_valuation" || reportType === "inventory_reservations_serials") {
     return (
       hasPermission(user, "reports.view") ||
       hasPermission(user, "finance.reports") ||
       hasPermission(user, "purchase_order.view_all") ||
       hasPermission(user, "purchase_order.approve")
     );
+  }
+  const hrPayrollTypes: ReportsHubType[] = [
+    "payroll_register",
+    "salary_payment_report",
+    "final_settlement_report",
+  ];
+  if (hrPayrollTypes.includes(reportType)) {
+    return (
+      hasPermission(user, "reports.hr") ||
+      hasPermission(user, "hr.payroll_prepare") ||
+      hasPermission(user, "hr.payroll_approve") ||
+      hasPermission(user, "finance.reports")
+    );
+  }
+  const hrGeneralTypes: ReportsHubType[] = [
+    "employee_register",
+    "department_register",
+    "attendance_register",
+    "leave_report",
+    "asset_custody_report",
+    "joining_offboarding_report",
+  ];
+  if (hrGeneralTypes.includes(reportType)) {
+    return canAccessHrReports(user);
   }
   return (
     hasPermission(user, "reports.view") ||
@@ -223,6 +275,7 @@ export async function generateReportsHubPayload(
   reconciliationNote?: string;
   pendingReconciliation?: { count: number; totalAmount: number; reasons: string[] };
 }> {
+  await ensureEnterpriseConnectivitySchema();
   const reportType = rawParams.reportType;
   const { startDate, endDate, periodLabel } = resolveDateBounds(rawParams);
   const page = Math.max(1, Number(rawParams.page || 1));
@@ -463,7 +516,7 @@ export async function generateReportsHubPayload(
 
   if (reportType === "sales_register") {
     title = "Sales Register (Finalized Tax Invoices & Notes)";
-    const [invRes, payRes] = await Promise.all([
+    const [invRes, payRes, allocRes] = await Promise.all([
       query(
         `SELECT ci.*, fo.order_no
          FROM customer_invoices ci
@@ -474,24 +527,95 @@ export async function generateReportsHubPayload(
         []
       ),
       query(
-        `SELECT order_id, COALESCE(SUM(${effectiveCustomerPaymentSql("fcp")}), 0)::numeric AS paid
-         FROM finance_customer_payments fcp GROUP BY order_id`,
+        `SELECT fcp.id, fcp.order_id, fcp.invoice_id, fcp.transaction_ref, fcp.payment_date, fcp.created_at,
+                (${effectiveCustomerPaymentSql("fcp")})::numeric AS effective_amt,
+                COALESCE(fcp.tds_amount, 0)::numeric AS tds_amt
+         FROM finance_customer_payments fcp
+         WHERE ${effectiveCustomerPaymentFilterSql("fcp")}
+         ORDER BY fcp.payment_date ASC NULLS LAST, fcp.created_at ASC`,
         []
       ),
+      query(
+        `SELECT cpa.payment_id, cpa.invoice_id, cpa.order_id, cpa.allocated_amount::numeric AS allocated_amount,
+                COALESCE(cpa.tds_amount, 0)::numeric AS tds_amount, fcp.transaction_ref
+         FROM customer_payment_allocations cpa
+         JOIN finance_customer_payments fcp ON fcp.id = cpa.payment_id
+         WHERE ${effectiveCustomerPaymentFilterSql("fcp")}
+         ORDER BY cpa.created_at ASC`,
+        []
+      ).catch(() => ({ rows: [] })),
     ]);
-    // Allocate order receipts FIFO across invoices for each order (never double-counts same order payment across multiple invoices)
-    const remainingByOrder = new Map<string, number>();
-    for (const p of payRes?.rows || []) remainingByOrder.set(String(p.order_id), Number(p.paid || 0));
+
+    const directPaidByInv = new Map<string, number>();
+    const refsByInv = new Map<string, Set<string>>();
+    const allocatedFromPayment = new Map<string, number>();
+    const addInvRef = (invId: string, refVal: unknown) => {
+      const cleanRef = String(refVal || "").trim();
+      if (!cleanRef) return;
+      if (!refsByInv.has(invId)) refsByInv.set(invId, new Set());
+      refsByInv.get(invId)!.add(cleanRef);
+    };
+
+    for (const a of allocRes?.rows || []) {
+      const invId = String(a.invoice_id || "").trim();
+      const payId = String(a.payment_id || "").trim();
+      const amt = Number(a.allocated_amount || 0) + Number(a.tds_amount || 0);
+      if (invId && amt > 0) {
+        directPaidByInv.set(invId, (directPaidByInv.get(invId) || 0) + amt);
+        addInvRef(invId, a.transaction_ref);
+      }
+      if (payId && amt > 0) {
+        allocatedFromPayment.set(payId, (allocatedFromPayment.get(payId) || 0) + amt);
+      }
+    }
+
+    const fifoChunksByOrder = new Map<string, Array<{ remaining: number; ref: string }>>();
+    for (const p of payRes?.rows || []) {
+      const payId = String(p.id || "");
+      const effAmt = Number(p.effective_amt || 0);
+      const totalPayCredit = effAmt > 0 ? effAmt + Number(p.tds_amt || 0) : effAmt;
+      const alreadyAlloc = allocatedFromPayment.get(payId) || 0;
+      const directInv = String(p.invoice_id || "").trim();
+      if (directInv && alreadyAlloc === 0 && totalPayCredit > 0) {
+        directPaidByInv.set(directInv, (directPaidByInv.get(directInv) || 0) + totalPayCredit);
+        addInvRef(directInv, p.transaction_ref);
+        continue;
+      }
+      const leftover = Math.max(0, totalPayCredit - alreadyAlloc);
+      if (leftover > 0.005 && p.order_id) {
+        const ordId = String(p.order_id);
+        if (!fifoChunksByOrder.has(ordId)) fifoChunksByOrder.set(ordId, []);
+        fifoChunksByOrder.get(ordId)!.push({
+          remaining: leftover,
+          ref: String(p.transaction_ref || "").trim(),
+        });
+      }
+    }
 
     const allocated = (invRes?.rows || []).map((inv) => {
       const sign = inv.invoice_type === "Credit Note" ? -1 : 1;
       const tot = Number(inv.total_amount || 0);
+      const invId = String(inv.id || "");
       let allocPaid = 0;
-      if (inv.invoice_type === "Tax Invoice" && inv.order_id) {
-        const poolAmt = remainingByOrder.get(String(inv.order_id)) || 0;
-        allocPaid = Math.max(0, Math.min(tot, poolAmt));
-        remainingByOrder.set(String(inv.order_id), Math.max(0, poolAmt - allocPaid));
+      if (inv.invoice_type === "Tax Invoice") {
+        allocPaid = Math.min(tot, directPaidByInv.get(invId) || 0);
+        let need = Math.max(0, tot - allocPaid);
+        if (need > 0.005 && inv.order_id) {
+          const chunks = fifoChunksByOrder.get(String(inv.order_id)) || [];
+          for (const ch of chunks) {
+            if (need <= 0.005) break;
+            if (ch.remaining <= 0.005) continue;
+            const take = Math.min(need, ch.remaining);
+            allocPaid += take;
+            ch.remaining = Math.max(0, ch.remaining - take);
+            need = Math.max(0, need - take);
+            if (ch.ref) addInvRef(invId, ch.ref);
+          }
+        }
+        allocPaid = Number(allocPaid.toFixed(2));
       }
+      const refsArr = Array.from(refsByInv.get(invId) || []);
+      const paymentRefs = refsArr.length > 0 ? refsArr.join(", ") : "—";
       const outstanding = inv.invoice_type === "Tax Invoice" ? Math.max(0, Number((tot - allocPaid).toFixed(2))) : 0;
       const payStatus =
         inv.invoice_type !== "Tax Invoice"
@@ -509,6 +633,7 @@ export async function generateReportsHubPayload(
         gst_type: inv.gst_registration_type || (inv.customer_gstin ? "B2B" : "B2C"),
         customer_gstin: inv.customer_gstin || "Unregistered (B2C)",
         order_no: inv.order_no || "-",
+        payment_refs: paymentRefs,
         taxable_value: sign * Number(inv.taxable_value || 0),
         cgst_amount: sign * Number(inv.cgst_amount || 0),
         sgst_amount: sign * Number(inv.sgst_amount || 0),
@@ -526,7 +651,7 @@ export async function generateReportsHubPayload(
       .filter((r) => (!orderFilter || matchesSearchAndText(r.order_no, orderFilter)))
       .filter((r) => gstFilter === "ALL" || r.gst_type === gstFilter)
       .filter((r) => payFilter === "all" || r.payment_status.toLowerCase() === payFilter)
-      .filter((r) => !search || [r.invoice_no, r.client_name, r.customer_gstin, r.order_no].some((x) => matchesSearchAndText(x, search)))
+      .filter((r) => !search || [r.invoice_no, r.client_name, r.customer_gstin, r.order_no, r.payment_refs].some((x) => matchesSearchAndText(x, search)))
       .reverse();
 
     columns = [
@@ -535,6 +660,7 @@ export async function generateReportsHubPayload(
       { key: "client_name", label: "Customer" },
       { key: "customer_gstin", label: "GSTIN / Type" },
       { key: "order_no", label: "Order Ref" },
+      { key: "payment_refs", label: "Ref / UTR No." },
       { key: "taxable_value", label: "Taxable (₹)", align: "right", isCurrency: true },
       { key: "cgst_amount", label: "CGST (₹)", align: "right", isCurrency: true },
       { key: "sgst_amount", label: "SGST (₹)", align: "right", isCurrency: true },
@@ -554,34 +680,92 @@ export async function generateReportsHubPayload(
     };
   } else if (reportType === "purchase_register") {
     title = "Purchase Register (Posted Supplier Bills — Excludes Unbilled POs)";
-    const res = await query(
-      `SELECT si.*, fo.order_no
-       FROM supplier_invoices si
-       LEFT JOIN finance_orders fo ON fo.id = si.finance_order_id
-       WHERE COALESCE(si.status, 'Posted') <> 'Cancelled'
-       ORDER BY si.invoice_date DESC, si.created_at DESC`,
-      []
-    );
+    const [res, spRes, spAllocRes] = await Promise.all([
+      query(
+        `SELECT si.*, fo.order_no
+         FROM supplier_invoices si
+         LEFT JOIN finance_orders fo ON fo.id = si.finance_order_id
+         WHERE COALESCE(si.status, 'Posted') <> 'Cancelled'
+         ORDER BY si.invoice_date DESC, si.created_at DESC`,
+        []
+      ),
+      query(
+        `SELECT sp.id, sp.supplier_invoice_id, sp.transaction_ref,
+                (${effectiveSupplierPaymentSql("sp", { includeTds: true })})::numeric AS paid_amt
+         FROM supplier_payments sp
+         WHERE ${effectiveSupplierPaymentFilterSql("sp")}
+         ORDER BY sp.payment_date ASC NULLS LAST, sp.created_at ASC`,
+        []
+      ).catch(() => ({ rows: [] })),
+      query(
+        `SELECT spa.supplier_invoice_id, spa.payment_id,
+                (spa.allocated_amount + COALESCE(spa.tds_amount, 0))::numeric AS alloc_amt,
+                sp.transaction_ref
+         FROM supplier_payment_allocations spa
+         JOIN supplier_payments sp ON sp.id = spa.payment_id
+         WHERE ${effectiveSupplierPaymentFilterSql("sp")}
+         ORDER BY spa.created_at ASC`,
+        []
+      ).catch(() => ({ rows: [] })),
+    ]);
+
+    const spPaidByInv = new Map<string, number>();
+    const spRefsByInv = new Map<string, Set<string>>();
+    const spAllocatedPayIds = new Set<string>();
+    const addSpRef = (invId: string, refVal: unknown) => {
+      const cleanRef = String(refVal || "").trim();
+      if (!cleanRef) return;
+      if (!spRefsByInv.has(invId)) spRefsByInv.set(invId, new Set());
+      spRefsByInv.get(invId)!.add(cleanRef);
+    };
+
+    for (const a of spAllocRes?.rows || []) {
+      const invId = String(a.supplier_invoice_id || "").trim();
+      if (!invId) continue;
+      spPaidByInv.set(invId, (spPaidByInv.get(invId) || 0) + Number(a.alloc_amt || 0));
+      addSpRef(invId, a.transaction_ref);
+      if (a.payment_id) spAllocatedPayIds.add(String(a.payment_id));
+    }
+    for (const p of spRes?.rows || []) {
+      const invId = String(p.supplier_invoice_id || "").trim();
+      if (!invId) continue;
+      if (!spAllocatedPayIds.has(String(p.id))) {
+        spPaidByInv.set(invId, (spPaidByInv.get(invId) || 0) + Number(p.paid_amt || 0));
+      }
+      addSpRef(invId, p.transaction_ref);
+    }
+
     rows = (res?.rows || [])
-      .map((r) => ({
-        invoice_no: r.invoice_no,
-        invoice_date: toIsoDateStr(r.invoice_date),
-        vendor_name: r.vendor_name,
-        vendor_gstin: r.vendor_gstin || "Unregistered",
-        po_number: r.po_number || "Direct",
-        order_no: r.order_no || "-",
-        purchase_category: r.purchase_category || "General",
-        subtotal: Number(r.subtotal || 0),
-        tax_amount: Number(r.tax_amount || 0),
-        total_amount: Number(r.total_amount || 0),
-        paid_amount: Number(r.paid_amount || 0),
-        outstanding_amount: Math.max(0, Number(r.total_amount || 0) - Number(r.paid_amount || 0)),
-        payment_status: r.payment_status || "Unpaid",
-      }))
+      .map((r) => {
+        const invId = String(r.id || "");
+        const tot = Number(r.total_amount || 0);
+        const effPaid = spPaidByInv.has(invId) ? Number(spPaidByInv.get(invId) || 0) : Number(r.paid_amount || 0);
+        const paid = Math.max(0, Math.min(tot, Number(effPaid.toFixed(2))));
+        const refsArr = Array.from(spRefsByInv.get(invId) || []);
+        const paymentRefs = refsArr.length > 0 ? refsArr.join(", ") : "—";
+        const outstanding = Math.max(0, Number((tot - paid).toFixed(2)));
+        const payStatus = paid <= 0 ? "Unpaid" : outstanding <= 1 ? "Paid" : "Partially Paid";
+        return {
+          invoice_no: r.invoice_no,
+          invoice_date: toIsoDateStr(r.invoice_date),
+          vendor_name: r.vendor_name,
+          vendor_gstin: r.vendor_gstin || "Unregistered",
+          po_number: r.po_number || "Direct",
+          payment_refs: paymentRefs,
+          order_no: r.order_no || "-",
+          purchase_category: r.purchase_category || "General",
+          subtotal: Number(r.subtotal || 0),
+          tax_amount: Number(r.tax_amount || 0),
+          total_amount: tot,
+          paid_amount: paid,
+          outstanding_amount: outstanding,
+          payment_status: r.payment_status || payStatus,
+        };
+      })
       .filter((r) => inDateRange(r.invoice_date))
       .filter((r) => !supplierFilter || matchesSearchAndText(r.vendor_name, supplierFilter))
       .filter((r) => payFilter === "all" || r.payment_status.toLowerCase() === payFilter)
-      .filter((r) => !search || [r.invoice_no, r.vendor_name, r.po_number, r.order_no].some((x) => matchesSearchAndText(x, search)));
+      .filter((r) => !search || [r.invoice_no, r.vendor_name, r.po_number, r.order_no, r.payment_refs].some((x) => matchesSearchAndText(x, search)));
 
     columns = [
       { key: "invoice_no", label: "Bill No" },
@@ -589,6 +773,7 @@ export async function generateReportsHubPayload(
       { key: "vendor_name", label: "Supplier" },
       { key: "vendor_gstin", label: "GSTIN" },
       { key: "po_number", label: "Linked PO" },
+      { key: "payment_refs", label: "Ref / UTR No." },
       { key: "purchase_category", label: "Category" },
       { key: "subtotal", label: "Taxable (₹)", align: "right", isCurrency: true },
       { key: "tax_amount", label: "GST (₹)", align: "right", isCurrency: true },
@@ -682,9 +867,10 @@ export async function generateReportsHubPayload(
   } else if (reportType === "customer_payment_register") {
     title = "Customer Payment Register";
     const res = await query(
-      `SELECT fcp.*, fo.order_no, fo.client_name, fa.name AS account_name
+      `SELECT fcp.*, fo.order_no, COALESCE(fo.client_name, c.name, fcp.client_id, '-') AS resolved_client_name, fa.name AS account_name
        FROM finance_customer_payments fcp
-       JOIN finance_orders fo ON fo.id = fcp.order_id
+       LEFT JOIN finance_orders fo ON fo.id = fcp.order_id
+       LEFT JOIN clients c ON c.id = fcp.client_id
        LEFT JOIN finance_accounts fa ON fa.id = fcp.account_id
        ORDER BY fcp.payment_date DESC, fcp.created_at DESC`,
       []
@@ -696,12 +882,12 @@ export async function generateReportsHubPayload(
         payment_date: toIsoDateStr(r.payment_date) || (r.fy_code ? `Undated (${r.fy_code})` : "Undated"),
         _raw_date: toIsoDateStr(r.payment_date),
         _fy_code: r.fy_code,
-        order_no: r.order_no,
-        client_name: r.client_name,
+        order_no: r.order_no || "Advance / On-Account",
+        client_name: r.resolved_client_name || "-",
         payment_type: r.payment_type,
         payment_mode: r.payment_mode,
         account_name: r.account_name || "-",
-        transaction_ref: r.transaction_ref || "-",
+        transaction_ref: String(r.transaction_ref || "").trim() || "—",
         amount: Number(r.amount || 0),
         status: r.status,
       }))
@@ -716,7 +902,7 @@ export async function generateReportsHubPayload(
       { key: "client_name", label: "Customer" },
       { key: "payment_mode", label: "Mode" },
       { key: "account_name", label: "Account" },
-      { key: "transaction_ref", label: "Reference / UTR" },
+      { key: "transaction_ref", label: "Ref / UTR No." },
       { key: "amount", label: "Amount (₹)", align: "right", isCurrency: true },
       { key: "status", label: "Status" },
     ];
@@ -726,7 +912,7 @@ export async function generateReportsHubPayload(
     const res = await query(
       `SELECT sp.*, si.invoice_no, fa.name AS account_name
        FROM supplier_payments sp
-       JOIN supplier_invoices si ON si.id = sp.supplier_invoice_id
+       LEFT JOIN supplier_invoices si ON si.id = sp.supplier_invoice_id
        LEFT JOIN finance_accounts fa ON fa.id = sp.account_id
        ORDER BY sp.payment_date DESC, sp.created_at DESC`,
       []
@@ -736,11 +922,11 @@ export async function generateReportsHubPayload(
       .map((r) => ({
         ...r,
         payment_date: toIsoDateStr(r.payment_date),
-        invoice_no: r.invoice_no,
+        invoice_no: r.invoice_no || "Advance / On-Account",
         vendor_name: r.vendor_name,
         payment_mode: r.payment_mode,
         account_name: r.account_name || "-",
-        transaction_ref: r.transaction_ref || "-",
+        transaction_ref: String(r.transaction_ref || "").trim() || "—",
         amount: Number(r.amount || 0),
         status: r.status,
       }))
@@ -755,7 +941,7 @@ export async function generateReportsHubPayload(
       { key: "vendor_name", label: "Supplier" },
       { key: "payment_mode", label: "Mode" },
       { key: "account_name", label: "Account" },
-      { key: "transaction_ref", label: "Reference / UTR" },
+      { key: "transaction_ref", label: "Ref / UTR No." },
       { key: "amount", label: "Amount (₹)", align: "right", isCurrency: true },
       { key: "status", label: "Status" },
     ];
@@ -1070,7 +1256,7 @@ export async function generateReportsHubPayload(
        FROM finance_transactions ft
        LEFT JOIN finance_accounts fa ON fa.id = ft.account_id
        WHERE ft.posting_status = 'Posted'
-       ORDER BY ft.tx_date DESC, ft.posted_at DESC LIMIT 600`,
+       ORDER BY ft.tx_date DESC, ft.posted_at DESC`,
       []
     ).catch(() => ({ rows: [] }));
     rows = (res?.rows || [])
@@ -1085,20 +1271,22 @@ export async function generateReportsHubPayload(
           account_name: r.account_name || "-",
           tx_type: r.tx_type,
           party: r.party || "-",
-          description: r.description || r.reference_no || "-",
+          reference_no: String(r.reference_no || "").trim() || "—",
+          description: r.description || "—",
           inflow: isIn ? amt : 0,
           outflow: isIn ? 0 : amt,
         };
       })
       .filter((r: any) => inDateRange(r.tx_date))
       .filter((r: any) => !accountFilter || String(r.account_id || "").toLowerCase() === accountFilter || matchesSearchAndText(r.account_name, accountFilter))
-      .filter((r: any) => !search || [r.tx_no, r.account_name, r.party, r.description].some((x) => matchesSearchAndText(x, search)));
+      .filter((r: any) => !search || [r.tx_no, r.account_name, r.party, r.reference_no, r.description].some((x) => matchesSearchAndText(x, search)));
     columns = [
       { key: "tx_no", label: "Voucher Ref" },
       { key: "tx_date", label: "Date" },
       { key: "account_name", label: "Bank / Cash Account" },
       { key: "tx_type", label: "Type" },
       { key: "party", label: "Party" },
+      { key: "reference_no", label: "Ref / UTR No." },
       { key: "description", label: "Particulars" },
       { key: "inflow", label: "Deposit / In (₹)", align: "right", isCurrency: true },
       { key: "outflow", label: "Withdrawal / Out (₹)", align: "right", isCurrency: true },
@@ -1330,7 +1518,7 @@ export async function generateReportsHubPayload(
         claim_no: r.claim_no || "-",
         account_name: r.account_name || "-",
         payment_mode: r.payment_mode || "Bank Transfer",
-        reference_no: r.reference_no || "-",
+        reference_no: String(r.reference_no || "").trim() || "—",
         amount: Number(r.amount || 0),
         ack_status: r.reversal_status === "Reversed" ? "Reversed" : r.acknowledged_by_employee ? "Acknowledged" : "Pending Ack",
       }))
@@ -1345,7 +1533,7 @@ export async function generateReportsHubPayload(
       { key: "claim_no", label: "Claim No" },
       { key: "account_name", label: "Paid From" },
       { key: "payment_mode", label: "Mode" },
-      { key: "reference_no", label: "UTR / Ref" },
+      { key: "reference_no", label: "Ref / UTR No." },
       { key: "amount", label: "Amount (₹)", align: "right", isCurrency: true },
       { key: "ack_status", label: "Status" },
     ];
@@ -1674,31 +1862,60 @@ export async function generateReportsHubPayload(
     ];
     totals = { amount: rows.reduce((s, r) => s + r.amount, 0) };
   } else if (reportType === "project_profitability") {
-    title = "Order / Project Actual Profitability & Margin";
-    const [ordRes, billRes, expRes] = await Promise.all([
-      query(`SELECT id, order_no, order_date::text AS order_date, client_name, basic_value, total_order_value, order_status FROM finance_orders WHERE order_status <> 'Cancelled' ORDER BY order_date DESC`, []).catch(() => ({ rows: [] })),
-      query(`SELECT finance_order_id, COALESCE(SUM(subtotal), 0)::numeric AS cost FROM supplier_invoices WHERE COALESCE(status, 'Posted') <> 'Cancelled' AND finance_order_id IS NOT NULL GROUP BY finance_order_id`, []).catch(() => ({ rows: [] })),
+    title = "Order / Project Estimated vs Committed vs Actual Profitability";
+    const [ordRes, varRes, quoteRes, poRes, billRes, expRes, tiRes, payRes] = await Promise.all([
+      query(`SELECT id, order_no, order_date::text AS order_date, client_name, quotation_id, quotation_no, basic_value, total_order_value, order_status FROM finance_orders WHERE order_status <> 'Cancelled' ORDER BY order_date DESC`, []).catch(() => ({ rows: [] })),
+      query(`SELECT finance_order_id, COALESCE(SUM(revenue_impact), 0)::numeric AS rev_var FROM order_scope_variations WHERE internal_status = 'Approved' GROUP BY finance_order_id`, []).catch(() => ({ rows: [] })),
+      query(`SELECT id, quotation_no, COALESCE(estimated_cost, 0)::numeric AS est_cost FROM quotes WHERE estimated_cost IS NOT NULL`, []).catch(() => ({ rows: [] })),
+      query(`SELECT finance_order_id, COALESCE(SUM(total), 0)::numeric AS po_committed FROM purchase_orders WHERE approval_status = 'Approved' AND finance_order_id IS NOT NULL GROUP BY finance_order_id`, []).catch(() => ({ rows: [] })),
+      query(`SELECT po.finance_order_id, COALESCE(SUM(si.subtotal), 0)::numeric AS cost FROM supplier_invoices si LEFT JOIN purchase_orders po ON po.id = si.po_id WHERE COALESCE(si.payment_status, 'Unpaid') <> 'Cancelled' AND (po.finance_order_id IS NOT NULL OR si.po_id IS NOT NULL) GROUP BY po.finance_order_id`, []).catch(() => ({ rows: [] })),
       query(`SELECT order_id, COALESCE(SUM(COALESCE(approved_amount, amount)), 0)::numeric AS exp_cost FROM expense_claims WHERE status IN ('Approved','Partially Approved','Reimbursed','Settled') AND order_id IS NOT NULL GROUP BY order_id`, []).catch(() => ({ rows: [] })),
+      query(`SELECT finance_order_id, COALESCE(SUM(total_amount), 0)::numeric AS invoiced FROM customer_invoices WHERE status = 'Finalized' AND invoice_type <> 'Proforma Invoice' AND finance_order_id IS NOT NULL GROUP BY finance_order_id`, []).catch(() => ({ rows: [] })),
+      query(`SELECT order_id, COALESCE(SUM(CASE WHEN ${effectiveCustomerPaymentFilterSql()} THEN amount ELSE 0 END), 0)::numeric AS received FROM finance_customer_payments GROUP BY order_id`, []).catch(() => ({ rows: [] })),
     ]);
+    const varMap = new Map<string, number>();
+    for (const v of varRes?.rows || []) varMap.set(String(v.finance_order_id), Number(v.rev_var || 0));
+    const qEstById = new Map<string, number>();
+    const qEstByNo = new Map<string, number>();
+    for (const q of quoteRes?.rows || []) {
+      qEstById.set(String(q.id), Number(q.est_cost || 0));
+      if (q.quotation_no) qEstByNo.set(String(q.quotation_no), Number(q.est_cost || 0));
+    }
+    const poMap = new Map<string, number>();
+    for (const p of poRes?.rows || []) if (p.finance_order_id) poMap.set(String(p.finance_order_id), Number(p.po_committed || 0));
     const billMap = new Map<string, number>();
-    for (const b of billRes?.rows || []) billMap.set(String(b.finance_order_id), Number(b.cost || 0));
+    for (const b of billRes?.rows || []) if (b.finance_order_id) billMap.set(String(b.finance_order_id), Number(b.cost || 0));
     const expMap = new Map<string, number>();
     for (const e of expRes?.rows || []) expMap.set(String(e.order_id), Number(e.exp_cost || 0));
+    const tiMap = new Map<string, number>();
+    for (const t of tiRes?.rows || []) tiMap.set(String(t.finance_order_id), Number(t.invoiced || 0));
+    const payMap = new Map<string, number>();
+    for (const p of payRes?.rows || []) payMap.set(String(p.order_id), Number(p.received || 0));
 
     rows = (ordRes?.rows || [])
       .map((o: any) => {
+        const oid = String(o.id);
         const rev = Number(o.basic_value || 0);
-        const directCost = billMap.get(String(o.id)) || 0;
-        const expCost = expMap.get(String(o.id)) || 0;
-        const profit = Number((rev - directCost - expCost).toFixed(2));
-        const marginPct = rev > 0 ? Number(((profit / rev) * 100).toFixed(1)) : 0;
+        const approvedVars = varMap.get(oid) || 0;
+        const effectiveContract = Number((rev + approvedVars).toFixed(2));
+        const estCost = (o.quotation_id ? qEstById.get(String(o.quotation_id)) : undefined) ?? (o.quotation_no ? qEstByNo.get(String(o.quotation_no)) : 0) ?? 0;
+        const committedPo = poMap.get(oid) || 0;
+        const directCost = billMap.get(oid) || 0;
+        const expCost = expMap.get(oid) || 0;
+        const totalActualCost = Number((directCost + expCost).toFixed(2));
+        const profit = Number((effectiveContract - totalActualCost).toFixed(2));
+        const marginPct = effectiveContract > 0 ? Number(((profit / effectiveContract) * 100).toFixed(1)) : 0;
         return {
           order_no: o.order_no,
           order_date: toIsoDateStr(o.order_date),
           client_name: o.client_name,
-          basic_revenue: rev,
+          basic_revenue: effectiveContract,
+          estimated_cost: Number(estCost),
+          committed_po: committedPo,
           supplier_cost: directCost,
           expense_cost: expCost,
+          invoiced_amt: tiMap.get(oid) || 0,
+          received_amt: payMap.get(oid) || 0,
           net_margin: profit,
           margin_pct: `${marginPct}%`,
         };
@@ -1709,18 +1926,282 @@ export async function generateReportsHubPayload(
       { key: "order_no", label: "Order / Project" },
       { key: "order_date", label: "Order Date" },
       { key: "client_name", label: "Customer" },
-      { key: "basic_revenue", label: "Basic Value (₹)", align: "right", isCurrency: true },
+      { key: "basic_revenue", label: "Contract+Vars (₹)", align: "right", isCurrency: true },
+      { key: "estimated_cost", label: "Est. Cost (₹)", align: "right", isCurrency: true },
+      { key: "committed_po", label: "Committed POs (₹)", align: "right", isCurrency: true },
       { key: "supplier_cost", label: "Billed Purchases (₹)", align: "right", isCurrency: true },
       { key: "expense_cost", label: "Site Expenses (₹)", align: "right", isCurrency: true },
+      { key: "invoiced_amt", label: "Invoiced (₹)", align: "right", isCurrency: true },
+      { key: "received_amt", label: "Received (₹)", align: "right", isCurrency: true },
       { key: "net_margin", label: "Actual Margin (₹)", align: "right", isCurrency: true },
       { key: "margin_pct", label: "Margin %", align: "right" },
     ];
     totals = {
       basic_revenue: rows.reduce((s, r) => s + r.basic_revenue, 0),
+      estimated_cost: rows.reduce((s, r) => s + r.estimated_cost, 0),
+      committed_po: rows.reduce((s, r) => s + r.committed_po, 0),
       supplier_cost: rows.reduce((s, r) => s + r.supplier_cost, 0),
       expense_cost: rows.reduce((s, r) => s + r.expense_cost, 0),
+      invoiced_amt: rows.reduce((s, r) => s + r.invoiced_amt, 0),
+      received_amt: rows.reduce((s, r) => s + r.received_amt, 0),
       net_margin: rows.reduce((s, r) => s + r.net_margin, 0),
     };
+    reconciliationNote =
+      "Committed POs are informational only and NEVER double-counted into Actual Costs or Margin (only Billed Purchases + Approved Site Expenses reduce margin).";
+  } else if (reportType === "sales_pipeline_summary") {
+    title = "Sales Pipeline, Quotations & Confirmed Orders Report";
+    const [leadRes, qRes] = await Promise.all([
+      query(`SELECT lead_no, company_name, contact_name, stage, estimated_value, created_at::text AS dt FROM crm_leads ORDER BY created_at DESC LIMIT 200`, []).catch(() => ({ rows: [] })),
+      query(`SELECT quotation_no, client_name, date::text AS dt, total, COALESCE(data->>'status', 'Draft') AS status, workflow_type FROM quotes ORDER BY updated_at DESC LIMIT 200`, []).catch(() => ({ rows: [] })),
+    ]);
+    rows = [
+      ...(leadRes?.rows || []).map((l: any) => ({
+        record_type: "CRM Lead",
+        ref_no: l.lead_no,
+        date: toIsoDateStr(l.dt),
+        party: l.company_name,
+        stage_status: l.stage,
+        workflow: l.contact_name || "-",
+        amount: Number(l.estimated_value || 0),
+      })),
+      ...(qRes?.rows || []).map((q: any) => ({
+        record_type: "Quotation",
+        ref_no: q.quotation_no,
+        date: toIsoDateStr(q.dt),
+        party: q.client_name,
+        stage_status: q.status,
+        workflow: q.workflow_type || "Standard",
+        amount: Number(q.total || 0),
+      })),
+    ]
+      .filter((r) => inDateRange(r.date))
+      .filter((r) => !search || [r.ref_no, r.party, r.stage_status].some((x) => matchesSearchAndText(x, search)));
+    columns = [
+      { key: "record_type", label: "Type" },
+      { key: "ref_no", label: "Ref No." },
+      { key: "date", label: "Date" },
+      { key: "party", label: "Customer" },
+      { key: "stage_status", label: "Stage / Status" },
+      { key: "workflow", label: "Workflow / Contact" },
+      { key: "amount", label: "Value (₹)", align: "right", isCurrency: true },
+    ];
+    totals = { amount: rows.reduce((s, r) => s + r.amount, 0) };
+  } else if (reportType === "project_execution_tracker") {
+    title = "Projects, Drawings & Execution Delay Tracker";
+    const res = await query(
+      `SELECT p.project_no, p.title, p.client_name, p.workflow_type, p.status, p.target_date, p.next_action, p.delay_reason,
+              COUNT(d.id)::int AS drawing_count,
+              COUNT(d.id) FILTER (WHERE d.locked_for_production = true)::int AS locked_drawings
+       FROM erp_projects p
+       LEFT JOIN project_drawings d ON d.project_id = p.id
+       GROUP BY p.id
+       ORDER BY p.updated_at DESC LIMIT 200`,
+      []
+    ).catch(() => ({ rows: [] }));
+    rows = (res?.rows || [])
+      .map((p: any) => ({
+        project_no: p.project_no,
+        title: p.title,
+        client_name: p.client_name,
+        workflow_type: p.workflow_type || "Custom Manufacturing",
+        status: p.status,
+        drawings: `${p.locked_drawings}/${p.drawing_count} Locked`,
+        target_date: toIsoDateStr(p.target_date) || "—",
+        next_action: p.next_action || "—",
+        delay_reason: p.delay_reason || "—",
+      }))
+      .filter((r) => !search || [r.project_no, r.title, r.client_name].some((x) => matchesSearchAndText(x, search)));
+    columns = [
+      { key: "project_no", label: "Project No." },
+      { key: "title", label: "Project Title" },
+      { key: "client_name", label: "Customer" },
+      { key: "workflow_type", label: "Workflow" },
+      { key: "status", label: "Status" },
+      { key: "drawings", label: "Drawings" },
+      { key: "target_date", label: "Target Date" },
+      { key: "next_action", label: "Next Action" },
+      { key: "delay_reason", label: "Delay Reason" },
+    ];
+  } else if (reportType === "production_qc_summary") {
+    title = "Production Work Orders & Quality Inspection Report";
+    const [woRes, qcRes] = await Promise.all([
+      query(`SELECT wo_number, item_name, planned_qty, completed_qty, current_stage, status, target_date, delay_reason FROM production_work_orders ORDER BY created_at DESC LIMIT 150`, []).catch(() => ({ rows: [] })),
+      query(`SELECT inspection_no, entity_ref, result, ncr_notes, inspected_at::text AS dt FROM quality_inspections ORDER BY inspected_at DESC LIMIT 150`, []).catch(() => ({ rows: [] })),
+    ]);
+    rows = [
+      ...(woRes?.rows || []).map((w: any) => ({
+        kind: "Work Order",
+        ref_no: w.wo_number,
+        item_scope: w.item_name,
+        qty_progress: `${Number(w.completed_qty || 0)}/${Number(w.planned_qty || 0)} (${w.current_stage || "Queued"})`,
+        status: w.status,
+        date: toIsoDateStr(w.target_date) || "—",
+        notes: w.delay_reason || "—",
+      })),
+      ...(qcRes?.rows || []).map((q: any) => ({
+        kind: "QC Inspection",
+        ref_no: q.inspection_no,
+        item_scope: q.entity_ref || "Inspection",
+        qty_progress: "Checklist",
+        status: q.result,
+        date: toIsoDateStr(q.dt) || "—",
+        notes: q.ncr_notes || "OK",
+      })),
+    ].filter((r) => !search || [r.ref_no, r.item_scope, r.status].some((x) => matchesSearchAndText(x, search)));
+    columns = [
+      { key: "kind", label: "Record" },
+      { key: "ref_no", label: "Ref No." },
+      { key: "item_scope", label: "Assembly / Scope" },
+      { key: "qty_progress", label: "Progress" },
+      { key: "status", label: "Status / Result" },
+      { key: "date", label: "Date" },
+      { key: "notes", label: "NCR / Delay Notes" },
+    ];
+  } else if (reportType === "inventory_reservations_serials") {
+    title = "Stock Reservations, Shortages & Serial QR Traceability";
+    const [resvRes, serRes] = await Promise.all([
+      query(`SELECT sr.id, im.sku, im.name AS item_name, sr.reserved_qty, sr.status, sr.notes, sr.created_at::text AS dt FROM stock_reservations sr JOIN items_master im ON im.id = sr.item_id ORDER BY sr.created_at DESC LIMIT 150`, []).catch(() => ({ rows: [] })),
+      query(`SELECT serial_no, item_name, status, warranty_end::text AS we, created_at::text AS dt FROM product_serial_registry ORDER BY created_at DESC LIMIT 150`, []).catch(() => ({ rows: [] })),
+    ]);
+    rows = [
+      ...(resvRes?.rows || []).map((r: any) => ({
+        kind: "Reservation",
+        ref_no: r.sku,
+        item_name: r.item_name,
+        qty_or_warranty: `Qty: ${Number(r.reserved_qty || 0)}`,
+        status: r.status,
+        date: toIsoDateStr(r.dt),
+        notes: r.notes || "—",
+      })),
+      ...(serRes?.rows || []).map((s: any) => ({
+        kind: "QR Serial",
+        ref_no: s.serial_no,
+        item_name: s.item_name,
+        qty_or_warranty: s.we ? `Warranty till ${toIsoDateStr(s.we)}` : "Tracked",
+        status: s.status,
+        date: toIsoDateStr(s.dt),
+        notes: "QR Verified",
+      })),
+    ].filter((r) => !search || [r.ref_no, r.item_name, r.status].some((x) => matchesSearchAndText(x, search)));
+    columns = [
+      { key: "kind", label: "Record" },
+      { key: "ref_no", label: "SKU / Serial" },
+      { key: "item_name", label: "Item / Equipment" },
+      { key: "qty_or_warranty", label: "Allocation / Warranty" },
+      { key: "status", label: "Status" },
+      { key: "date", label: "Date" },
+      { key: "notes", label: "Notes" },
+    ];
+  } else if (reportType === "dispatch_installation_register") {
+    title = "Dispatch Challans & Site Installation Handovers";
+    const [chRes, instRes] = await Promise.all([
+      query(`SELECT challan_no, challan_date::text AS dt, client_name, transporter, vehicle_no, status FROM dispatch_challans ORDER BY created_at DESC LIMIT 150`, []).catch(() => ({ rows: [] })),
+      query(`SELECT handover_no, commissioning_date::text AS dt, client_name, site_address, warranty_months, status FROM installation_handovers ORDER BY created_at DESC LIMIT 150`, []).catch(() => ({ rows: [] })),
+    ]);
+    rows = [
+      ...(chRes?.rows || []).map((c: any) => ({
+        stage: "Dispatch Challan",
+        ref_no: c.challan_no,
+        date: toIsoDateStr(c.dt),
+        client_name: c.client_name,
+        details: [c.transporter, c.vehicle_no].filter(Boolean).join(" / ") || "Dispatch",
+        status: c.status,
+      })),
+      ...(instRes?.rows || []).map((i: any) => ({
+        stage: "Site Handover",
+        ref_no: i.handover_no,
+        date: toIsoDateStr(i.dt),
+        client_name: i.client_name,
+        details: `${i.site_address || "Site"} (${i.warranty_months}m Warranty)`,
+        status: i.status,
+      })),
+    ]
+      .filter((r) => inDateRange(r.date))
+      .filter((r) => !search || [r.ref_no, r.client_name, r.details].some((x) => matchesSearchAndText(x, search)));
+    columns = [
+      { key: "stage", label: "Stage" },
+      { key: "ref_no", label: "Ref No." },
+      { key: "date", label: "Date" },
+      { key: "client_name", label: "Customer" },
+      { key: "details", label: "Transport / Site" },
+      { key: "status", label: "Status" },
+    ];
+  } else if (reportType === "service_amc_register") {
+    title = "Service Tickets (Warranty vs Chargeable) & AMC Contracts";
+    const [tRes, aRes] = await Promise.all([
+      query(`SELECT ticket_no, client_name, subject, priority, status, is_warranty_covered, chargeable_amount, created_at::text AS dt FROM service_tickets ORDER BY created_at DESC LIMIT 150`, []).catch(() => ({ rows: [] })),
+      query(`SELECT amc_no, client_name, start_date, end_date, visit_frequency, contract_value, status FROM amc_contracts ORDER BY end_date ASC LIMIT 150`, []).catch(() => ({ rows: [] })),
+    ]);
+    rows = [
+      ...(tRes?.rows || []).map((t: any) => ({
+        kind: "Service Ticket",
+        ref_no: t.ticket_no,
+        client_name: t.client_name,
+        scope: t.subject,
+        coverage: t.is_warranty_covered ? "In Warranty (₹0)" : "Chargeable",
+        status: `${t.status} (${t.priority})`,
+        date: toIsoDateStr(t.dt),
+        amount: Number(t.chargeable_amount || 0),
+      })),
+      ...(aRes?.rows || []).map((a: any) => ({
+        kind: "AMC Contract",
+        ref_no: a.amc_no,
+        client_name: a.client_name,
+        scope: `${a.visit_frequency} (${a.start_date} → ${a.end_date})`,
+        coverage: "AMC",
+        status: a.status,
+        date: toIsoDateStr(a.end_date),
+        amount: Number(a.contract_value || 0),
+      })),
+    ].filter((r) => !search || [r.ref_no, r.client_name, r.scope].some((x) => matchesSearchAndText(x, search)));
+    columns = [
+      { key: "kind", label: "Type" },
+      { key: "ref_no", label: "Ref No." },
+      { key: "client_name", label: "Customer" },
+      { key: "scope", label: "Subject / AMC Term" },
+      { key: "coverage", label: "Billing Mode" },
+      { key: "status", label: "Status" },
+      { key: "date", label: "Date / Expiry" },
+      { key: "amount", label: "Amount (₹)", align: "right", isCurrency: true },
+    ];
+    totals = { amount: rows.reduce((s, r) => s + r.amount, 0) };
+  } else if (reportType === "employee_accountability_updates") {
+    title = "Employee Task Accountability & Daily Work Updates";
+    const [uRes, tRes, updRes] = await Promise.all([
+      query(`SELECT id, name, email, role FROM users WHERE status = 'active' ORDER BY name ASC`, []).catch(() => ({ rows: [] })),
+      query(`SELECT assigned_to_user_id, status, due_at FROM erp_tasks`, []).catch(() => ({ rows: [] })),
+      query(`SELECT user_id, work_date::text AS work_date, hours_spent, summary FROM employee_work_updates ORDER BY work_date DESC LIMIT 300`, []).catch(() => ({ rows: [] })),
+    ]);
+    const nowMs = Date.now();
+    rows = (uRes?.rows || [])
+      .map((u: any) => {
+        const myTasks = (tRes?.rows || []).filter((t: any) => t.assigned_to_user_id === u.id);
+        const completed = myTasks.filter((t: any) => t.status === "Completed").length;
+        const overdue = myTasks.filter((t: any) => t.status !== "Completed" && t.status !== "Cancelled" && t.due_at && new Date(t.due_at).getTime() < nowMs).length;
+        const myUpdates = (updRes?.rows || []).filter((w: any) => w.user_id === u.id && inDateRange(w.work_date));
+        const hours = myUpdates.reduce((s: number, w: any) => s + Number(w.hours_spent || 0), 0);
+        return {
+          employee_name: u.name,
+          role: u.role,
+          assigned_tasks: myTasks.length,
+          completed_tasks: completed,
+          overdue_tasks: overdue,
+          work_logs: myUpdates.length,
+          hours_logged: Number(hours.toFixed(1)),
+          latest_summary: myUpdates[0]?.summary || "—",
+        };
+      })
+      .filter((r) => !search || [r.employee_name, r.role, r.latest_summary].some((x) => matchesSearchAndText(x, search)));
+    columns = [
+      { key: "employee_name", label: "Employee" },
+      { key: "role", label: "Role" },
+      { key: "assigned_tasks", label: "Assigned Tasks", align: "right" },
+      { key: "completed_tasks", label: "Completed", align: "right" },
+      { key: "overdue_tasks", label: "Overdue", align: "right" },
+      { key: "work_logs", label: "Daily Logs", align: "right" },
+      { key: "hours_logged", label: "Hours Logged", align: "right" },
+      { key: "latest_summary", label: "Latest Work Update" },
+    ];
   } else if (reportType === "opening_balance_statement") {
     title = "Opening Balances Statement (COA & Bank Accounts)";
     const [coaRes, accRes] = await Promise.all([
@@ -1785,6 +2266,423 @@ export async function generateReportsHubPayload(
       { key: "notes", label: "Notes" },
     ];
     totals = { variance: rows.reduce((s, r) => s + r.variance, 0) };
+  } else if (reportType === "employee_register") {
+    await ensureV32EnterpriseSchema();
+    title = "Employee Master Register (ERP & Non-ERP Staff)";
+    const canSeePersonal =
+      (isCanonicalAdminSubject(user) || hasPermission(user, "hr.confidential_view") || hasPermission(user, "hr.employees_manage")) &&
+      !user?.confidentialFields?.hide_employee_personal;
+    const res = await query(
+      `SELECT ep.employee_id, ep.full_name, ep.designation, ep.department, ep.employment_type,
+              ep.employment_status, ep.joining_date, ep.has_erp_login, ep.erp_access_status,
+              ep.work_location, ep.mobile, ep.work_email, ep.email, ep.pan_masked, ep.aadhaar_last4
+       FROM employee_profiles ep
+       ORDER BY ep.employee_id ASC, ep.full_name ASC`,
+      []
+    ).catch(() => ({ rows: [] }));
+    rows = (res?.rows || [])
+      .map((r: any) => ({
+        employee_id: r.employee_id || "-",
+        full_name: r.full_name || "-",
+        department: r.department || "Unassigned",
+        designation: r.designation || "-",
+        employment_type: r.employment_type || "Permanent",
+        employment_status: r.employment_status || "Active",
+        erp_access: r.has_erp_login ? `ERP (${r.erp_access_status || "Active"})` : "Non-ERP Worker",
+        joining_date: toIsoDateStr(r.joining_date) || "-",
+        work_location: r.work_location || "-",
+        contact: canSeePersonal ? (r.mobile || r.work_email || r.email || "-") : "Masked",
+        kyc_ref: canSeePersonal ? `${r.pan_masked || "-"} / ${r.aadhaar_last4 ? `XXXX-${r.aadhaar_last4}` : "-"}` : "Masked",
+      }))
+      .filter((r: any) => !employeeFilter || matchesSearchAndText(r.full_name, employeeFilter) || matchesSearchAndText(r.employee_id, employeeFilter))
+      .filter((r: any) => !search || [r.employee_id, r.full_name, r.department, r.designation, r.erp_access].some((x) => matchesSearchAndText(x, search)));
+    columns = [
+      { key: "employee_id", label: "Emp Code" },
+      { key: "full_name", label: "Employee Name" },
+      { key: "department", label: "Department" },
+      { key: "designation", label: "Designation" },
+      { key: "employment_type", label: "Type" },
+      { key: "employment_status", label: "Status" },
+      { key: "erp_access", label: "System Access" },
+      { key: "joining_date", label: "Joining Date" },
+      { key: "work_location", label: "Location" },
+      { key: "contact", label: "Contact" },
+      { key: "kyc_ref", label: "PAN / Aadhaar" },
+    ];
+    summaryCards = [
+      { label: "Total Workforce", value: rows.length },
+      { label: "Active Staff", value: rows.filter((r: any) => r.employment_status === "Active").length },
+      { label: "ERP Login Users", value: rows.filter((r: any) => r.erp_access.startsWith("ERP")).length },
+      { label: "Non-ERP Workers", value: rows.filter((r: any) => r.erp_access === "Non-ERP Worker").length },
+    ];
+  } else if (reportType === "department_register") {
+    await ensureV32EnterpriseSchema();
+    title = "Department & Reporting Hierarchy Register";
+    const res = await query(
+      `SELECT d.code, d.name, d.is_active, d.acting_from, d.acting_until,
+              pd.name AS parent_department,
+              mgr.name AS manager_name,
+              amgr.name AS acting_manager_name,
+              (SELECT COUNT(*)::int FROM employee_profiles ep WHERE LOWER(COALESCE(ep.department,'')) = LOWER(d.name) AND LOWER(COALESCE(ep.employment_status,'active')) = 'active') AS active_headcount
+       FROM departments d
+       LEFT JOIN departments pd ON pd.id = d.parent_department_id
+       LEFT JOIN users mgr ON mgr.id = d.manager_user_id
+       LEFT JOIN users amgr ON amgr.id = d.acting_manager_user_id
+       ORDER BY d.name ASC`,
+      []
+    ).catch(() => ({ rows: [] }));
+    rows = (res?.rows || [])
+      .map((r: any) => ({
+        code: r.code || "-",
+        name: r.name || "-",
+        parent_department: r.parent_department || "Top Level",
+        manager_name: r.manager_name || "Unassigned",
+        acting_manager: r.acting_manager_name
+          ? `${r.acting_manager_name} (${toIsoDateStr(r.acting_from) || "-"} to ${toIsoDateStr(r.acting_until) || "-"})`
+          : "-",
+        active_headcount: Number(r.active_headcount || 0),
+        status: r.is_active ? "Active" : "Inactive",
+      }))
+      .filter((r: any) => !search || [r.code, r.name, r.parent_department, r.manager_name].some((x) => matchesSearchAndText(x, search)));
+    columns = [
+      { key: "code", label: "Code" },
+      { key: "name", label: "Department" },
+      { key: "parent_department", label: "Parent Dept" },
+      { key: "manager_name", label: "Head / Manager" },
+      { key: "acting_manager", label: "Acting Manager" },
+      { key: "active_headcount", label: "Active Staff", align: "right" },
+      { key: "status", label: "Status" },
+    ];
+    totals = { active_headcount: rows.reduce((s: number, r: any) => s + r.active_headcount, 0) };
+  } else if (reportType === "attendance_register") {
+    await ensureV32EnterpriseSchema();
+    title = "Attendance & Work Mode Register";
+    const res = await query(
+      `SELECT ar.work_date, ep.employee_id, ep.full_name, ep.department, ar.work_mode, ar.status,
+              ar.hours_worked, ar.source, ar.approved_by, ar.remarks
+       FROM attendance_records ar
+       JOIN employee_profiles ep ON ep.id = ar.employee_profile_id
+       ORDER BY ar.work_date DESC, ep.full_name ASC`,
+      []
+    ).catch(() => ({ rows: [] }));
+    rows = (res?.rows || [])
+      .map((r: any) => ({
+        work_date: toIsoDateStr(r.work_date),
+        employee_id: r.employee_id || "-",
+        full_name: r.full_name || "-",
+        department: r.department || "-",
+        work_mode: r.work_mode || "Office",
+        status: r.status || "Present",
+        hours_worked: Number(r.hours_worked || 0),
+        source: r.source || "Self",
+        approved_by: r.approved_by || "-",
+        remarks: r.remarks || "-",
+      }))
+      .filter((r: any) => inDateRange(r.work_date))
+      .filter((r: any) => !employeeFilter || matchesSearchAndText(r.full_name, employeeFilter) || matchesSearchAndText(r.employee_id, employeeFilter))
+      .filter((r: any) => !search || [r.employee_id, r.full_name, r.department, r.work_mode, r.status].some((x) => matchesSearchAndText(x, search)));
+    columns = [
+      { key: "work_date", label: "Date" },
+      { key: "employee_id", label: "Emp Code" },
+      { key: "full_name", label: "Employee" },
+      { key: "department", label: "Department" },
+      { key: "work_mode", label: "Work Mode" },
+      { key: "status", label: "Status" },
+      { key: "hours_worked", label: "Hours", align: "right" },
+      { key: "source", label: "Entry Source" },
+      { key: "approved_by", label: "Marked / Approved By" },
+    ];
+    totals = { hours_worked: Number(rows.reduce((s: number, r: any) => s + r.hours_worked, 0).toFixed(2)) };
+    summaryCards = [
+      { label: "Attendance Entries", value: rows.length },
+      { label: "Present / Site", value: rows.filter((r: any) => ["Present", "Half Day"].includes(r.status)).length },
+      { label: "Total Hours Logged", value: Number(totals.hours_worked || 0) },
+    ];
+  } else if (reportType === "leave_report") {
+    await ensureV32EnterpriseSchema();
+    title = "Employee Leave Requests & Utilization Report";
+    const [reqRes, balRes] = await Promise.all([
+      query(
+        `SELECT user_name, department, leave_type, start_date, end_date, days_count, status, reviewed_by, reason
+         FROM employee_leave_requests
+         ORDER BY start_date DESC`,
+        []
+      ).catch(() => ({ rows: [] })),
+      query(
+        `SELECT ep.full_name, SUM(lb.allocated_days)::numeric AS alloc, SUM(lb.used_days)::numeric AS used
+         FROM employee_leave_balances lb
+         JOIN employee_profiles ep ON ep.id = lb.employee_profile_id
+         GROUP BY ep.full_name`,
+        []
+      ).catch(() => ({ rows: [] })),
+    ]);
+    rows = (reqRes?.rows || [])
+      .map((r: any) => ({
+        user_name: r.user_name || "-",
+        department: r.department || "-",
+        leave_type: r.leave_type || "Casual",
+        start_date: toIsoDateStr(r.start_date),
+        end_date: toIsoDateStr(r.end_date),
+        days_count: Number(r.days_count || 0),
+        status: r.status || "Pending",
+        reviewed_by: r.reviewed_by || "-",
+        reason: r.reason || "-",
+      }))
+      .filter((r: any) => inDateRange(r.start_date))
+      .filter((r: any) => !employeeFilter || matchesSearchAndText(r.user_name, employeeFilter))
+      .filter((r: any) => !search || [r.user_name, r.department, r.leave_type, r.status].some((x) => matchesSearchAndText(x, search)));
+    columns = [
+      { key: "user_name", label: "Employee" },
+      { key: "department", label: "Department" },
+      { key: "leave_type", label: "Leave Type" },
+      { key: "start_date", label: "From" },
+      { key: "end_date", label: "To" },
+      { key: "days_count", label: "Days", align: "right" },
+      { key: "status", label: "Status" },
+      { key: "reviewed_by", label: "Reviewed By" },
+      { key: "reason", label: "Reason" },
+    ];
+    totals = { days_count: Number(rows.reduce((s: number, r: any) => s + r.days_count, 0).toFixed(1)) };
+    const totalBalAvail = (balRes?.rows || []).reduce((s: number, b: any) => s + Math.max(0, Number(b.alloc || 0) - Number(b.used || 0)), 0);
+    summaryCards = [
+      { label: "Leave Requests", value: rows.length },
+      { label: "Approved Days", value: rows.filter((r: any) => r.status === "Approved").reduce((s: number, r: any) => s + r.days_count, 0) },
+      { label: "Remaining Leave Pool", value: Number(totalBalAvail.toFixed(1)) },
+    ];
+  } else if (reportType === "payroll_register") {
+    await ensureV32EnterpriseSchema();
+    title = "Monthly Payroll Register (Gross, Deductions & Net Payable)";
+    const res = await query(
+      `SELECT pr.run_no, pr.pay_month, pr.status AS run_status, pr.ca_validated, pr.payment_ref,
+              ep.employee_id, pe.employee_name, pe.working_days, pe.payable_days, pe.lop_days,
+              pe.gross_earnings, pe.statutory_deductions, pe.advance_deduction, pe.other_deductions, pe.net_payable
+       FROM payroll_entries pe
+       JOIN payroll_runs pr ON pr.id = pe.payroll_run_id
+       LEFT JOIN employee_profiles ep ON ep.id = pe.employee_profile_id
+       ORDER BY pr.pay_month DESC, pr.run_no DESC, pe.employee_name ASC`,
+      []
+    ).catch(() => ({ rows: [] }));
+    rows = (res?.rows || [])
+      .map((r: any) => ({
+        run_no: r.run_no,
+        pay_month: r.pay_month,
+        employee_id: r.employee_id || "-",
+        employee_name: r.employee_name,
+        payable_days: `${Number(r.payable_days || 0)} / ${Number(r.working_days || 30)}`,
+        gross_earnings: Number(r.gross_earnings || 0),
+        statutory_deductions: Number(r.statutory_deductions || 0),
+        advance_deduction: Number(r.advance_deduction || 0),
+        net_payable: Number(r.net_payable || 0),
+        run_status: r.ca_validated ? `${r.run_status} (CA Verified)` : `${r.run_status} (Draft Rates)`,
+      }))
+      .filter((r: any) => !employeeFilter || matchesSearchAndText(r.employee_name, employeeFilter) || matchesSearchAndText(r.employee_id, employeeFilter))
+      .filter((r: any) => !search || [r.run_no, r.pay_month, r.employee_id, r.employee_name, r.run_status].some((x) => matchesSearchAndText(x, search)));
+    columns = [
+      { key: "run_no", label: "Run No" },
+      { key: "pay_month", label: "Month" },
+      { key: "employee_id", label: "Emp Code" },
+      { key: "employee_name", label: "Employee" },
+      { key: "payable_days", label: "Payable / Work Days" },
+      { key: "gross_earnings", label: "Gross (₹)", align: "right", isCurrency: true },
+      { key: "statutory_deductions", label: "Stat. Ded (₹)", align: "right", isCurrency: true },
+      { key: "advance_deduction", label: "Advance Ded (₹)", align: "right", isCurrency: true },
+      { key: "net_payable", label: "Net Payable (₹)", align: "right", isCurrency: true },
+      { key: "run_status", label: "Status & CA Gate" },
+    ];
+    totals = {
+      gross_earnings: rows.reduce((s: number, r: any) => s + r.gross_earnings, 0),
+      statutory_deductions: rows.reduce((s: number, r: any) => s + r.statutory_deductions, 0),
+      advance_deduction: rows.reduce((s: number, r: any) => s + r.advance_deduction, 0),
+      net_payable: rows.reduce((s: number, r: any) => s + r.net_payable, 0),
+    };
+    summaryCards = [
+      { label: "Total Gross", value: totals.gross_earnings, isCurrency: true },
+      { label: "Statutory Deductions", value: totals.statutory_deductions, isCurrency: true },
+      { label: "Advance Recovered", value: totals.advance_deduction, isCurrency: true },
+      { label: "Net Payroll Payable", value: totals.net_payable, isCurrency: true },
+    ];
+    reconciliationNote = "Configurable organization salary rates apply. Final statutory compliance (PF/ESIC/PT/TDS) requires CA verification.";
+  } else if (reportType === "salary_payment_report") {
+    await ensureV32EnterpriseSchema();
+    title = "Salary Payment & Bank Ref / UTR Register";
+    const res = await query(
+      `SELECT pr.run_no, pr.pay_month, pr.paid_at, pr.payment_ref, pr.payment_mode, pr.status,
+              pr.approved_by, fa.name AS bank_account_name, ep.employee_id, pe.employee_name, pe.net_payable
+       FROM payroll_runs pr
+       JOIN payroll_entries pe ON pe.payroll_run_id = pr.id
+       LEFT JOIN employee_profiles ep ON ep.id = pe.employee_profile_id
+       LEFT JOIN finance_accounts fa ON fa.id = pr.bank_account_id
+       WHERE pr.status = 'Paid'
+       ORDER BY pr.paid_at DESC NULLS LAST, pr.pay_month DESC, pe.employee_name ASC`,
+      []
+    ).catch(() => ({ rows: [] }));
+    rows = (res?.rows || [])
+      .map((r: any) => ({
+        paid_date: toIsoDateStr(r.paid_at) || "-",
+        run_no: r.run_no,
+        pay_month: r.pay_month,
+        employee_id: r.employee_id || "-",
+        employee_name: r.employee_name,
+        bank_account: r.bank_account_name || "Default Bank",
+        payment_mode: r.payment_mode || "Bank Transfer",
+        payment_ref: r.payment_ref || "-",
+        net_payable: Number(r.net_payable || 0),
+        approved_by: r.approved_by || "-",
+      }))
+      .filter((r: any) => !r.paid_date || r.paid_date === "-" || inDateRange(r.paid_date))
+      .filter((r: any) => !employeeFilter || matchesSearchAndText(r.employee_name, employeeFilter))
+      .filter((r: any) => !search || [r.run_no, r.pay_month, r.employee_name, r.payment_ref, r.bank_account].some((x) => matchesSearchAndText(x, search)));
+    columns = [
+      { key: "paid_date", label: "Paid Date" },
+      { key: "run_no", label: "Payroll Run" },
+      { key: "pay_month", label: "Month" },
+      { key: "employee_id", label: "Emp Code" },
+      { key: "employee_name", label: "Employee" },
+      { key: "bank_account", label: "Bank / Cash Account" },
+      { key: "payment_mode", label: "Mode" },
+      { key: "payment_ref", label: "Ref / UTR No" },
+      { key: "net_payable", label: "Net Paid (₹)", align: "right", isCurrency: true },
+      { key: "approved_by", label: "Approved By" },
+    ];
+    totals = { net_payable: rows.reduce((s: number, r: any) => s + r.net_payable, 0) };
+  } else if (reportType === "asset_custody_report") {
+    title = "Employee Asset Custody & Return Register";
+    const res = await query(
+      `SELECT ea.asset_tag, ea.asset_name, ea.category, ea.assigned_to_email, ea.assigned_date,
+              ea.condition, ea.status, ea.notes, u.name AS assigned_to_name
+       FROM employee_assets ea
+       LEFT JOIN users u ON u.id = ea.assigned_to_user_id
+       ORDER BY ea.status ASC, ea.asset_tag ASC`,
+      []
+    ).catch(() => ({ rows: [] }));
+    rows = (res?.rows || [])
+      .map((r: any) => ({
+        asset_tag: r.asset_tag,
+        asset_name: r.asset_name,
+        category: r.category || "Equipment",
+        assigned_to: r.assigned_to_name || r.assigned_to_email || "Unassigned",
+        assigned_date: toIsoDateStr(r.assigned_date) || "-",
+        condition: r.condition || "Good",
+        status: r.status || "Assigned",
+        notes: r.notes || "-",
+      }))
+      .filter((r: any) => !employeeFilter || matchesSearchAndText(r.assigned_to, employeeFilter))
+      .filter((r: any) => !search || [r.asset_tag, r.asset_name, r.category, r.assigned_to, r.status].some((x) => matchesSearchAndText(x, search)));
+    columns = [
+      { key: "asset_tag", label: "Asset Tag" },
+      { key: "asset_name", label: "Asset Name" },
+      { key: "category", label: "Category" },
+      { key: "assigned_to", label: "Custodian" },
+      { key: "assigned_date", label: "Assigned Date" },
+      { key: "condition", label: "Condition" },
+      { key: "status", label: "Custody Status" },
+      { key: "notes", label: "Notes" },
+    ];
+    summaryCards = [
+      { label: "Total Assets Tracked", value: rows.length },
+      { label: "Currently Assigned", value: rows.filter((r: any) => r.status === "Assigned").length },
+      { label: "Returned / Available", value: rows.filter((r: any) => r.status === "Returned" || r.status === "Available").length },
+    ];
+  } else if (reportType === "joining_offboarding_report") {
+    await ensureV32EnterpriseSchema();
+    title = "Recruitment, Joining & Employee Exit Pipeline";
+    const [candRes, offRes] = await Promise.all([
+      query(
+        `SELECT rc.candidate_no, rc.full_name, rc.stage, rc.expected_joining_date, rc.status, rc.offer_salary, d.name AS department_name
+         FROM recruitment_candidates rc
+         LEFT JOIN departments d ON d.id = rc.department_id
+         ORDER BY rc.created_at DESC`,
+        []
+      ).catch(() => ({ rows: [] })),
+      query(
+        `SELECT eo.id, ep.employee_id, ep.full_name, ep.department, eo.resignation_date, eo.last_working_date, eo.status, eo.exit_reason
+         FROM employee_offboardings eo
+         JOIN employee_profiles ep ON ep.id = eo.employee_profile_id
+         ORDER BY eo.last_working_date DESC`,
+        []
+      ).catch(() => ({ rows: [] })),
+    ]);
+    rows = [
+      ...(candRes?.rows || []).map((c: any) => ({
+        movement_type: "Joining / Recruitment",
+        ref_no: c.candidate_no,
+        person_name: c.full_name,
+        department: c.department_name || "-",
+        stage_status: `${c.stage} (${c.status})`,
+        target_date: toIsoDateStr(c.expected_joining_date) || "-",
+        notes: c.offer_salary ? `Offer ₹${Number(c.offer_salary).toLocaleString("en-IN")}` : "-",
+      })),
+      ...(offRes?.rows || []).map((o: any) => ({
+        movement_type: "Offboarding / Exit",
+        ref_no: o.employee_id || o.id,
+        person_name: o.full_name,
+        department: o.department || "-",
+        stage_status: o.status,
+        target_date: toIsoDateStr(o.last_working_date) || "-",
+        notes: o.exit_reason || "-",
+      })),
+    ]
+      .filter((r: any) => !employeeFilter || matchesSearchAndText(r.person_name, employeeFilter))
+      .filter((r: any) => !search || [r.movement_type, r.ref_no, r.person_name, r.department, r.stage_status].some((x) => matchesSearchAndText(x, search)));
+    columns = [
+      { key: "movement_type", label: "Pipeline Type" },
+      { key: "ref_no", label: "Ref / Emp Code" },
+      { key: "person_name", label: "Candidate / Employee" },
+      { key: "department", label: "Department" },
+      { key: "stage_status", label: "Stage / Status" },
+      { key: "target_date", label: "Joining / LWD" },
+      { key: "notes", label: "Offer / Exit Remarks" },
+    ];
+    summaryCards = [
+      { label: "Recruitment Candidates", value: (candRes?.rows || []).length },
+      { label: "Offboarding Cases", value: (offRes?.rows || []).length },
+    ];
+  } else if (reportType === "final_settlement_report") {
+    await ensureV32EnterpriseSchema();
+    title = "Employee Full & Final Settlement Register";
+    const res = await query(
+      `SELECT eo.id, ep.employee_id, ep.full_name, ep.department, eo.last_working_date,
+              eo.pending_advances_amount, eo.pending_reimbursements_amount, eo.unreturned_assets_count,
+              eo.final_settlement_amount, eo.final_settlement_ref, eo.status, eo.settled_at, eo.settled_by
+       FROM employee_offboardings eo
+       JOIN employee_profiles ep ON ep.id = eo.employee_profile_id
+       ORDER BY eo.last_working_date DESC`,
+      []
+    ).catch(() => ({ rows: [] }));
+    rows = (res?.rows || [])
+      .map((r: any) => ({
+        last_working_date: toIsoDateStr(r.last_working_date) || "-",
+        employee_id: r.employee_id || "-",
+        full_name: r.full_name,
+        department: r.department || "-",
+        pending_advances_amount: Number(r.pending_advances_amount || 0),
+        pending_reimbursements_amount: Number(r.pending_reimbursements_amount || 0),
+        unreturned_assets_count: Number(r.unreturned_assets_count || 0),
+        final_settlement_amount: Number(r.final_settlement_amount || 0),
+        final_settlement_ref: r.final_settlement_ref || "-",
+        status: r.status || "In Progress",
+        settled_date: toIsoDateStr(r.settled_at) || "-",
+      }))
+      .filter((r: any) => !employeeFilter || matchesSearchAndText(r.full_name, employeeFilter))
+      .filter((r: any) => !search || [r.employee_id, r.full_name, r.department, r.final_settlement_ref, r.status].some((x) => matchesSearchAndText(x, search)));
+    columns = [
+      { key: "last_working_date", label: "LWD" },
+      { key: "employee_id", label: "Emp Code" },
+      { key: "full_name", label: "Employee" },
+      { key: "department", label: "Department" },
+      { key: "pending_advances_amount", label: "Advances Ded (₹)", align: "right", isCurrency: true },
+      { key: "pending_reimbursements_amount", label: "Reimb Due (₹)", align: "right", isCurrency: true },
+      { key: "unreturned_assets_count", label: "Open Assets", align: "right" },
+      { key: "final_settlement_amount", label: "F&F Net (₹)", align: "right", isCurrency: true },
+      { key: "final_settlement_ref", label: "Ref / UTR" },
+      { key: "status", label: "Status" },
+      { key: "settled_date", label: "Settled Date" },
+    ];
+    totals = {
+      pending_advances_amount: rows.reduce((s: number, r: any) => s + r.pending_advances_amount, 0),
+      pending_reimbursements_amount: rows.reduce((s: number, r: any) => s + r.pending_reimbursements_amount, 0),
+      final_settlement_amount: rows.reduce((s: number, r: any) => s + r.final_settlement_amount, 0),
+    };
   } else {
     // profit_and_loss
     const [invRes, pendInvRes, spRes, directCostRes, expRes] = await Promise.all([

@@ -229,7 +229,7 @@ export default function PurchaseBillsPanel({
           payment_date: payDate,
           payment_mode: payMode,
           account_id: payAccount,
-          tds_deducted: Number(payTds || 0),
+          tds_amount: Number(payTds || 0),
           transaction_ref: payRef,
           notes: payNotes,
         }),

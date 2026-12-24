@@ -227,7 +227,7 @@ export async function POST(req: NextRequest) {
     const supplierInvoiceId = String(body.supplier_invoice_id || "").trim() || null;
     const paymentType = String(body.payment_type || (supplierInvoiceId ? "Bill Settlement" : "Advance"));
     const amount = roundMoney(body.amount);
-    const tdsAmount = roundMoney(Math.max(0, Number(body.tds_amount || 0)));
+    const tdsAmount = roundMoney(Math.max(0, Number(body.tds_amount ?? body.tds_deducted ?? 0)));
     if ((!supplierInvoiceId && paymentType !== "Advance") || !Number.isFinite(amount) || amount <= 0) {
       return NextResponse.json({ error: "Valid purchase bill (or Advance type) and positive payment amount are required." }, { status: 400 });
     }

@@ -2,11 +2,14 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  AlertTriangle,
   Calendar,
   CheckCircle2,
   Clock,
   FileCheck2,
   FileText,
+  GitBranch,
+  Link2,
   Receipt,
   ShoppingCart,
   Truck,
@@ -51,7 +54,10 @@ export default function OrderWorkspaceModal({
   const isDark = theme === "dark";
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<any>(null);
-  const [activeTab, setActiveTab] = useState<"summary" | "invoices" | "procurement" | "deliveries" | "followups">("summary");
+  const [tracking, setTracking] = useState<any>(null);
+  const [activeTab, setActiveTab] = useState<"summary" | "tracking" | "variations" | "invoices" | "procurement" | "deliveries" | "followups">("summary");
+  const [varForm, setVarForm] = useState({ title: "", variationType: "Customer Modification", requestedChange: "", reason: "", costImpact: "", revenueImpact: "", scheduleImpactDays: "0" });
+  const [savingTrack, setSavingTrack] = useState(false);
 
   // B2B / B2C Tax Invoice / Draft / Credit & Debit Note Form
   const [showInvoiceForm, setShowInvoiceForm] = useState(false);
@@ -79,10 +85,20 @@ export default function OrderWorkspaceModal({
     if (!orderId) return;
     setLoading(true);
     try {
-      const res = await fetch(`/api/finance/orders?orderId=${encodeURIComponent(orderId)}`, {
-        cache: "no-store",
-        headers: getTabHeaders(),
-      });
+      const [res, trRes] = await Promise.all([
+        fetch(`/api/finance/orders?orderId=${encodeURIComponent(orderId)}`, {
+          cache: "no-store",
+          headers: getTabHeaders(),
+        }),
+        fetch(`/api/orders/tracking?orderId=${encodeURIComponent(orderId)}`, {
+          cache: "no-store",
+          headers: getTabHeaders(),
+        }).catch(() => null),
+      ]);
+      if (trRes && trRes.ok) {
+        const trJson = await trRes.json().catch(() => null);
+        if (trJson?.tracking) setTracking(trJson.tracking);
+      }
       if (res.ok) {
         const json = await res.json();
         setData(json);
@@ -280,6 +296,8 @@ export default function OrderWorkspaceModal({
           {(
             [
               { id: "summary", label: "Overview & Statuses" },
+              { id: "tracking", label: `Track Order (${tracking?.progressPercent ?? 0}%)` },
+              { id: "variations", label: `Scope & Variations (${tracking?.connected?.variations?.length || 0})` },
               { id: "invoices", label: `Invoices (${data?.invoices?.length || 0})` },
               { id: "deliveries", label: `Challans (${data?.challans?.length || 0})` },
               { id: "procurement", label: `Purchases & Costs (${(data?.purchaseBills?.length || 0) + (data?.expenses?.length || 0)})` },
@@ -610,6 +628,230 @@ export default function OrderWorkspaceModal({
                           <div className={mutedCls}>{f.notes || f.last_outcome || "Scheduled"}</div>
                         </div>
                         <Calendar className="w-4 h-4 opacity-60" />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {activeTab === "tracking" && tracking && (
+                <div className="space-y-3">
+                  <div className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${cardCls}`}>
+                    <div className="space-y-0.5">
+                      <div className="font-semibold text-[13px] flex items-center gap-1.5">
+                        <GitBranch className="w-4 h-4" />
+                        Workflow: {tracking.workflowType} · {tracking.progressPercent}% Complete
+                      </div>
+                      <div className={`text-[11.5px] ${mutedCls}`}>
+                        Next Action: {tracking.nextAction}
+                        {tracking.project ? ` · Linked Project: ${tracking.project.project_no}` : ""}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={tracking.workflowType}
+                        disabled={savingTrack}
+                        onChange={async (e) => {
+                          setSavingTrack(true);
+                          try {
+                            const r = await fetch("/api/orders/tracking", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json", ...getTabHeaders() },
+                              body: JSON.stringify({ action: "update_workflow", orderId: ord.id, workflowType: e.target.value }),
+                            });
+                            if (r.ok) { notify.success("Workflow updated."); await loadWorkspace(); }
+                          } finally { setSavingTrack(false); }
+                        }}
+                        className={`${AVEN_SURFACES.input} !h-8 !text-[11.5px]`}
+                        aria-label="Order workflow template"
+                      >
+                        {["Standard Supply", "Custom Manufacturing", "Project / Turnkey", "Direct Import + Supply", "Service / AMC", "Custom"].map((wf) => (
+                          <option key={wf} value={wf}>{wf}</option>
+                        ))}
+                      </select>
+                      {!tracking.project && (
+                        <button
+                          type="button"
+                          disabled={savingTrack}
+                          onClick={async () => {
+                            setSavingTrack(true);
+                            try {
+                              const r = await fetch("/api/orders/tracking", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json", ...getTabHeaders() },
+                                body: JSON.stringify({ action: "link_project", orderId: ord.id, autoCreateIfMissing: true }),
+                              });
+                              if (r.ok) { notify.success("Execution project linked."); await loadWorkspace(); }
+                            } finally { setSavingTrack(false); }
+                          }}
+                          className="h-8 px-3 rounded-[9px] text-[12px] font-medium border border-current/20 hover:bg-current/5 cursor-pointer"
+                        >
+                          <Link2 className="w-3.5 h-3.5 inline mr-1" /> Create &amp; Link Project
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {tracking.delayAlert?.isDelayed && (
+                    <div className="p-2.5 rounded-xl border border-rose-500/35 bg-rose-500/10 text-[12px] flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0 text-rose-500" />
+                      <span>
+                        Delayed by <b>{tracking.delayAlert.daysOverdue} day(s)</b> (Target: {tracking.delayAlert.targetDate})
+                        {tracking.delayAlert.delayReason ? ` · Reason: ${tracking.delayAlert.delayReason}` : ""}
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {[
+                      ["Payment", tracking.statuses?.paymentStatus],
+                      ["Approvals", tracking.statuses?.approvalStatus],
+                      ["Engineering", tracking.statuses?.engineeringStatus],
+                      ["Procurement", tracking.statuses?.procurementStatus],
+                      ["Production", tracking.statuses?.productionStatus],
+                      ["Dispatch", tracking.statuses?.dispatchStatus],
+                      ["Installation", tracking.statuses?.installationStatus],
+                      ["Warranty", tracking.statuses?.warrantyStatus],
+                    ].map(([lbl, val]) => (
+                      <div key={String(lbl)} className={`p-2.5 rounded-xl border ${cardCls}`}>
+                        <div className={`text-[10.5px] uppercase tracking-wider ${mutedCls}`}>{lbl}</div>
+                        <div className="text-[12px] font-semibold mt-0.5 truncate">{String(val || "—")}</div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className={`p-3 rounded-xl border space-y-2 ${cardCls}`}>
+                    <h4 className="font-semibold text-[12.5px]">Execution Stage Progress</h4>
+                    <div className="space-y-1.5">
+                      {(tracking.stages || []).map((st: any) => (
+                        <div key={st.id} className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg border border-current/10 text-[12px]">
+                          <div>
+                            <span className="font-medium">{st.stage_order}. {st.stage_label}</span>
+                            <span className={`ml-2 text-[11px] ${mutedCls}`}>{st.assigned_department}{st.actual_date ? ` · ${String(st.actual_date).slice(0, 10)}` : ""}</span>
+                          </div>
+                          <select
+                            value={st.status}
+                            onChange={async (e) => {
+                              const r = await fetch("/api/orders/tracking", {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json", ...getTabHeaders() },
+                                body: JSON.stringify({ action: "update_stage", orderId: ord.id, stageKey: st.stage_key, status: e.target.value }),
+                              });
+                              if (r.ok) { notify.success(`${st.stage_label} updated.`); await loadWorkspace(); }
+                            }}
+                            className={`${AVEN_SURFACES.input} !h-7 !text-[11px] !w-auto`}
+                          >
+                            {["Pending", "In Progress", "Completed", "Blocked", "Skipped"].map((s) => (
+                              <option key={s} value={s}>{s}</option>
+                            ))}
+                          </select>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {(tracking.timeline || []).length > 0 && (
+                    <div className={`p-3 rounded-xl border space-y-1.5 ${cardCls}`}>
+                      <h4 className="font-semibold text-[12.5px]">Connected Audit &amp; Execution Timeline</h4>
+                      {(tracking.timeline || []).slice(0, 15).map((ev: any) => (
+                        <div key={ev.id} className="flex items-start justify-between gap-2 text-[11.5px] py-1 border-b border-current/5 last:border-0">
+                          <div>
+                            <span className="font-medium">{ev.summary}</span>
+                            <span className={`ml-2 ${mutedCls}`}>by {ev.actor_name || "System"}</span>
+                          </div>
+                          <span className={`shrink-0 ${mutedCls}`}>{String(ev.created_at || "").slice(0, 16).replace("T", " ")}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {activeTab === "variations" && (
+                <div className="space-y-3">
+                  <div className={`p-3 rounded-xl border space-y-2.5 ${cardCls}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="font-semibold text-[12.5px]">Propose Scope Modification / Cost Variation</h4>
+                      <span className={`text-[11px] ${mutedCls}`}>Finalized Tax Invoices are never silently modified.</span>
+                    </div>
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (!ord) return;
+                        const r = await fetch("/api/orders/tracking", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json", ...getTabHeaders() },
+                          body: JSON.stringify({
+                            action: "propose_variation",
+                            orderId: ord.id,
+                            ...varForm,
+                            costImpact: Number(varForm.costImpact || 0),
+                            revenueImpact: Number(varForm.revenueImpact || 0),
+                            scheduleImpactDays: Number(varForm.scheduleImpactDays || 0),
+                          }),
+                        });
+                        if (r.ok) {
+                          notify.success("Scope variation logged & routed for approval.");
+                          setVarForm({ title: "", variationType: "Customer Modification", requestedChange: "", reason: "", costImpact: "", revenueImpact: "", scheduleImpactDays: "0" });
+                          await loadWorkspace();
+                        } else {
+                          const j = await r.json().catch(() => ({}));
+                          notify.error(j.error || "Failed to log scope variation.");
+                        }
+                      }}
+                      className="grid grid-cols-1 sm:grid-cols-3 gap-2"
+                    >
+                      <input required placeholder="Variation Title *" value={varForm.title} onChange={(e) => setVarForm({ ...varForm, title: e.target.value })} className={AVEN_SURFACES.input} />
+                      <select value={varForm.variationType} onChange={(e) => setVarForm({ ...varForm, variationType: e.target.value })} className={AVEN_SURFACES.input}>
+                        <option value="Customer Modification">Customer Modification</option>
+                        <option value="Design / Engineering Revision">Design / Engineering Revision</option>
+                        <option value="Site Condition Extra Work">Site Condition Extra Work</option>
+                        <option value="Material Substitution">Material Substitution</option>
+                      </select>
+                      <input type="number" step="0.01" placeholder="Commercial / Revenue Impact ₹" value={varForm.revenueImpact} onChange={(e) => setVarForm({ ...varForm, revenueImpact: e.target.value })} className={AVEN_SURFACES.input} />
+                      <input required placeholder="Requested Change Description *" value={varForm.requestedChange} onChange={(e) => setVarForm({ ...varForm, requestedChange: e.target.value })} className={`${AVEN_SURFACES.input} sm:col-span-2`} />
+                      <button type="submit" className={AVEN_SURFACES.primaryBtn}>Propose Variation</button>
+                    </form>
+                  </div>
+
+                  <div className="space-y-2">
+                    {(tracking?.connected?.variations || []).map((v: any) => (
+                      <div key={v.id} className={`p-3 rounded-xl border space-y-1.5 ${cardCls}`}>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <span className="font-mono text-[11px] opacity-70 mr-2">{v.variation_no}</span>
+                            <span className="font-semibold text-[12.5px]">{v.title}</span>
+                            <span className={`ml-2 text-[11px] ${mutedCls}`}>({v.variation_type})</span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <span className="px-2 py-0.5 rounded-full border border-current/15">Internal: {v.internal_status}</span>
+                            <span className="px-2 py-0.5 rounded-full border border-current/15">Customer: {v.customer_status}</span>
+                          </div>
+                        </div>
+                        <div className={`text-[12px] ${mutedCls}`}>
+                          {v.requested_change} · Revenue Impact: {formatINR(Number(v.revenue_impact || 0))}
+                          {v.cost_impact !== undefined ? ` · Est. Cost Impact: ${formatINR(Number(v.cost_impact || 0))}` : ""}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          {v.internal_status === "Pending Approval" && (
+                            <>
+                              <button type="button" onClick={async () => {
+                                const r = await fetch("/api/orders/tracking", { method: "POST", headers: { "Content-Type": "application/json", ...getTabHeaders() }, body: JSON.stringify({ action: "internal_approve_variation", variationId: v.id }) });
+                                if (r.ok) { notify.success("Internally approved."); await loadWorkspace(); }
+                              }} className="text-[11px] px-2.5 py-1 rounded border border-current/20 font-medium">Internal Approve</button>
+                              <button type="button" onClick={async () => {
+                                const r = await fetch("/api/orders/tracking", { method: "POST", headers: { "Content-Type": "application/json", ...getTabHeaders() }, body: JSON.stringify({ action: "internal_reject_variation", variationId: v.id }) });
+                                if (r.ok) { notify.info("Internally rejected."); await loadWorkspace(); }
+                              }} className="text-[11px] px-2.5 py-1 rounded border border-current/20">Reject</button>
+                            </>
+                          )}
+                          {v.internal_status === "Approved" && v.customer_status === "Pending" && (
+                            <button type="button" onClick={async () => {
+                              const r = await fetch("/api/orders/tracking", { method: "POST", headers: { "Content-Type": "application/json", ...getTabHeaders() }, body: JSON.stringify({ action: "customer_approve_variation", variationId: v.id }) });
+                              if (r.ok) { notify.success("Customer confirmation recorded."); await loadWorkspace(); }
+                            }} className="text-[11px] px-2.5 py-1 rounded border border-current/20 font-medium">Mark Customer Approved</button>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>

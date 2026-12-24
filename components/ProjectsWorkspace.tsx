@@ -47,7 +47,10 @@ export default function ProjectsWorkspace({ theme, currentUser }: ProjectsWorksp
   const [selectedProject, setSelectedProject] = useState<any>(null);
 
   const [showNewPrj, setShowNewPrj] = useState(false);
-  const [prjForm, setPrjForm] = useState({ title: "", clientName: "", budgetAmount: "", targetDate: "" });
+  const [prjForm, setPrjForm] = useState({ title: "", clientName: "", budgetAmount: "", targetDate: "", financeOrderId: "", workflowType: "Custom Manufacturing" });
+  const [ordersList, setOrdersList] = useState<any[]>([]);
+  const [nextActionDraft, setNextActionDraft] = useState("");
+  const [delayReasonDraft, setDelayReasonDraft] = useState("");
   const [msTitle, setMsTitle] = useState("");
   const [drwForm, setDrwForm] = useState({ title: "", projectId: "", category: "GA / Mechanical", fileUrl: "" });
   const [saving, setSaving] = useState(false);
@@ -55,10 +58,15 @@ export default function ProjectsWorkspace({ theme, currentUser }: ProjectsWorksp
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [pRes, dRes] = await Promise.all([
+      const [pRes, dRes, oRes] = await Promise.all([
         fetch("/api/projects", { cache: "no-store" }),
         fetch("/api/drawings", { cache: "no-store" }),
+        fetch("/api/orders/tracking?module=orders", { cache: "no-store" }).catch(() => null),
       ]);
+      if (oRes && oRes.ok) {
+        const od = await oRes.json().catch(() => null);
+        setOrdersList(od?.items || []);
+      }
       if (pRes.ok) {
         const pd = await pRes.json();
         setProjects(pd.projects || []);
@@ -141,7 +149,7 @@ export default function ProjectsWorkspace({ theme, currentUser }: ProjectsWorksp
               const d = await res.json().catch(() => ({}));
               if (res.ok) {
                 toast.success(`Project ${d.project?.project_no || ""} created.`);
-                setPrjForm({ title: "", clientName: "", budgetAmount: "", targetDate: "" });
+                setPrjForm({ title: "", clientName: "", budgetAmount: "", targetDate: "", financeOrderId: "", workflowType: "Custom Manufacturing" });
                 setShowNewPrj(false);
                 await loadData();
               } else {
@@ -155,6 +163,18 @@ export default function ProjectsWorkspace({ theme, currentUser }: ProjectsWorksp
         >
           <input required placeholder="Project Title *" value={prjForm.title} onChange={(e) => setPrjForm({ ...prjForm, title: e.target.value })} className={`${inputCls} sm:col-span-2`} />
           <input placeholder="Customer Name" value={prjForm.clientName} onChange={(e) => setPrjForm({ ...prjForm, clientName: e.target.value })} className={inputCls} />
+          <select value={prjForm.financeOrderId} onChange={(e) => {
+            const ord = ordersList.find((o) => o.id === e.target.value);
+            setPrjForm({ ...prjForm, financeOrderId: e.target.value, clientName: prjForm.clientName || (ord?.title ? String(ord.title).split(" · ")[0] : "") });
+          }} className={inputCls}>
+            <option value="">Link Confirmed Order (Optional)...</option>
+            {ordersList.map((o) => <option key={o.id} value={o.id}>{o.refNo} — {o.title}</option>)}
+          </select>
+          <select value={prjForm.workflowType} onChange={(e) => setPrjForm({ ...prjForm, workflowType: e.target.value })} className={inputCls}>
+            {["Standard Supply", "Custom Manufacturing", "Project / Turnkey", "Direct Import + Supply", "Service / AMC", "Custom"].map((wf) => (
+              <option key={wf} value={wf}>{wf}</option>
+            ))}
+          </select>
           <input type="number" placeholder="Budget ₹" value={prjForm.budgetAmount} onChange={(e) => setPrjForm({ ...prjForm, budgetAmount: e.target.value })} className={inputCls} />
           <div className="flex gap-2">
             <input type="date" value={prjForm.targetDate} onChange={(e) => setPrjForm({ ...prjForm, targetDate: e.target.value })} className={`${inputCls} flex-1 min-w-0`} />
@@ -249,7 +269,53 @@ export default function ProjectsWorkspace({ theme, currentUser }: ProjectsWorksp
             {selectedProject ? (
               <>
                 <div className={`${surfaceCls} p-4 space-y-2.5`}>
-                  <div className="font-semibold text-[13.5px]">Milestones — {selectedProject.project_no}</div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold text-[13.5px]">Milestones — {selectedProject.project_no}</div>
+                    <div className="text-[11px] opacity-70 flex flex-wrap gap-2">
+                      {selectedProject.workflow_type && <span>Workflow: <b>{selectedProject.workflow_type}</b></span>}
+                      {selectedProject.finance_order_id && <span>Order: <b>{ordersList.find((o) => o.id === selectedProject.finance_order_id)?.refNo || selectedProject.finance_order_id}</b></span>}
+                    </div>
+                  </div>
+                  {canManage && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 pb-1">
+                      <input
+                        placeholder={selectedProject.next_action || "Next Action..."}
+                        value={nextActionDraft}
+                        onChange={(e) => setNextActionDraft(e.target.value)}
+                        className={inputCls}
+                      />
+                      <input
+                        placeholder={selectedProject.delay_reason || "Delay Reason (if any)..."}
+                        value={delayReasonDraft}
+                        onChange={(e) => setDelayReasonDraft(e.target.value)}
+                        className={inputCls}
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const r = await fetch("/api/projects", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              action: "update_project",
+                              id: selectedProject.id,
+                              nextAction: nextActionDraft || selectedProject.next_action || "",
+                              delayReason: delayReasonDraft || selectedProject.delay_reason || "",
+                            }),
+                          });
+                          if (r.ok) {
+                            toast.success("Project tracking notes saved.");
+                            setNextActionDraft("");
+                            setDelayReasonDraft("");
+                            await loadData();
+                          }
+                        }}
+                        className={`h-8 px-2.5 rounded-[8px] text-[11.5px] font-medium border border-black/15 dark:border-white/15`}
+                      >
+                        Save Next Action / Delay
+                      </button>
+                    </div>
+                  )}
                   {canManage && (
                     <form
                       onSubmit={async (e) => {

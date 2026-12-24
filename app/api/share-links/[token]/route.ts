@@ -46,22 +46,48 @@ export async function GET(
   if (link.max_downloads && Number(link.download_count || 0) >= Number(link.max_downloads)) {
     return NextResponse.json({ error: "Download limit reached for this share link." }, { status: 410 });
   }
+  if (String(link.resource_type || "") !== "management_report") {
+    return NextResponse.json({ error: "Unsupported share link resource type." }, { status: 400 });
+  }
+  const rawResourceId = String(link.resource_id || "overview:summary").trim();
+  if (!/^[a-z0-9_:-]{1,140}$/i.test(rawResourceId)) {
+    return NextResponse.json({ error: "Invalid shared report identifier." }, { status: 400 });
+  }
 
   let actorId = link.created_by;
   let actorEmail = link.recipient_email || "external_recipient";
   let actorName = link.created_by_name || "External Recipient";
+  let shareAuthMode = "External-Bearer-With-Admin-Approval";
 
-  if (link.require_auth) {
+  const recipientEmailClean = String(link.recipient_email || "").trim().toLowerCase();
+  const companyDomRes = await query(`SELECT email FROM company_profiles WHERE COALESCE(email, '') <> ''`).catch(() => ({ rows: [] }));
+  const internalDomains = new Set<string>(["avenautomation.in"]);
+  for (const r of companyDomRes?.rows || []) {
+    const dom = String(r.email || "").trim().toLowerCase().split("@").pop();
+    if (dom && dom.includes(".")) internalDomains.add(dom);
+  }
+  const recipientDom = recipientEmailClean.includes("@") ? recipientEmailClean.split("@").pop() || "" : "";
+  const isInternalRecipient = Boolean(recipientEmailClean && internalDomains.has(recipientDom));
+  const hasCallerSessionHints = Boolean(req.cookies.get("aven_session")?.value || req.headers.get("x-tab-session"));
+
+  if (link.require_auth || isInternalRecipient) {
     const auth = await authenticateRequest(req);
     if ("error" in auth) {
       return NextResponse.json({ error: "Authentication required to access this protected share link.", code: auth.code }, { status: 401 });
     }
-    if (link.recipient_email && auth.user.email.toLowerCase() !== String(link.recipient_email).toLowerCase()) {
+    if (recipientEmailClean && auth.user.email.toLowerCase() !== recipientEmailClean) {
       return NextResponse.json({ error: "Forbidden: Link is restricted to a different recipient email." }, { status: 403 });
     }
     actorId = auth.user.userId;
     actorEmail = auth.user.email;
     actorName = auth.user.name;
+    shareAuthMode = "Verified-Recipient";
+  } else if (recipientEmailClean && hasCallerSessionHints) {
+    // If a logged-in ERP user opens a recipient-specific link, enforce mismatch check cleanly
+    const auth = await authenticateRequest(req);
+    if (!("error" in auth) && auth.user.email.toLowerCase() !== recipientEmailClean) {
+      return NextResponse.json({ error: "Forbidden: Link is restricted to a different recipient email." }, { status: 403 });
+    }
   }
 
   // Verify creator still has active account before servicing download
@@ -125,6 +151,11 @@ export async function GET(
     if (link.classification === "Restricted" || link.classification === "Confidential") {
       report.confidentialityLevel = link.classification;
     }
+    const shouldWatermark = link.watermark_enabled !== false || link.classification !== "Internal";
+    if (shouldWatermark) {
+      (report as any).forceWatermark = true;
+      (report as any).watermarkTextOverride = `${String(link.classification || "CONFIDENTIAL").toUpperCase()} SHARED · ${actorEmail} · ${report.reportRef}`;
+    }
     const pdfBuf = await renderManagementReportPdf(report);
     const filename = `${(link.resource_ref || "AVEN360-Shared-Report").replace(/[^a-zA-Z0-9._-]/g, "_")}.pdf`;
     return new NextResponse(new Uint8Array(pdfBuf), {
@@ -135,6 +166,8 @@ export async function GET(
         "Cache-Control": "no-store, private",
         "Referrer-Policy": "no-referrer",
         "X-Content-Type-Options": "nosniff",
+        "X-AVEN-Watermark": shouldWatermark ? "1" : "0",
+        "X-AVEN-Share-Auth": shareAuthMode,
       },
     });
   } catch (err: any) {

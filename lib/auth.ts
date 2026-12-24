@@ -14,9 +14,11 @@ import {
   PermissionKey,
   RecordScopeMap,
   hasPermission,
+  isCanonicalAdminSubject,
   normalizeRole,
   resolveEffectivePermissions,
 } from "./permissions";
+import { getActiveDelegationContextForUser } from "./delegation";
 
 export const DEFAULT_PASSWORD_EXPIRY_DAYS = Math.max(
   1,
@@ -171,6 +173,21 @@ export interface SessionData {
   stepUpVerifiedAt?: string | null;
   stepUpPurpose?: string | null;
   sessionPolicy?: SessionPolicy;
+  activeDelegations?: Array<{
+    id: string;
+    delegatorUserId: string;
+    delegatorName: string;
+    approvalKinds: string[];
+    departmentId: string | null;
+    maxMonetaryLimit: number | null;
+    expiresAt: string;
+  }>;
+  tempAccessGrants?: Array<{
+    id: string;
+    requestType: string;
+    permissions: string[];
+    expiresAt: string;
+  }>;
   expiresAt: Date;
   token: string;
 }
@@ -659,13 +676,27 @@ export async function verifySession(token: string): Promise<SessionData | null> 
         Boolean(row.passkey_cred_active);
       const effectivePwExpired = Boolean(pwExpired && !passkeyExpiryExemption);
       const mustChangePassword = Boolean(row.sess_must_change || row.user_must_change || effectivePwExpired);
-      const effectivePermissions = Array.from(
+      const basePermissions = Array.from(
         resolveEffectivePermissions({
           role: canonicalRole,
           roleSlug: row.role_slug,
           permissions: row.permissions,
           rolePermissions: row.role_permissions,
         })
+      );
+      const isCanonAdmin = isCanonicalAdminSubject({ role: canonicalRole, roleSlug: row.role_slug });
+      const delegationCtx = !isCanonAdmin
+        ? await getActiveDelegationContextForUser(row.user_id).catch(() => ({
+            grantedPermissions: [] as string[],
+            activeDelegations: [],
+            tempAccessGrants: [],
+          }))
+        : { grantedPermissions: [] as string[], activeDelegations: [], tempAccessGrants: [] };
+      const effectivePermissions = Array.from(
+        new Set<PermissionKey>([
+          ...(basePermissions as PermissionKey[]),
+          ...(delegationCtx.grantedPermissions as PermissionKey[]),
+        ])
       );
       const recordScopes: RecordScopeMap = {
         ...(row.role_record_scopes && typeof row.role_record_scopes === "object" ? row.role_record_scopes : {}),
@@ -703,6 +734,21 @@ export async function verifySession(token: string): Promise<SessionData | null> 
         stepUpVerifiedAt: row.step_up_verified_at ? new Date(row.step_up_verified_at).toISOString() : null,
         stepUpPurpose: row.step_up_purpose || null,
         sessionPolicy: isRestrictedPre ? "restricted" : usesRollingPre ? "inactivity_20m" : "fixed",
+        activeDelegations: delegationCtx.activeDelegations.map((d) => ({
+          id: d.id,
+          delegatorUserId: d.delegatorUserId,
+          delegatorName: d.delegatorName,
+          approvalKinds: d.approvalKinds,
+          departmentId: d.departmentId,
+          maxMonetaryLimit: d.maxMonetaryLimit,
+          expiresAt: d.expiresAt,
+        })),
+        tempAccessGrants: delegationCtx.tempAccessGrants.map((g) => ({
+          id: g.id,
+          requestType: g.requestType,
+          permissions: g.permissions,
+          expiresAt: g.expiresAt,
+        })),
         expiresAt,
         token: row.token,
       };

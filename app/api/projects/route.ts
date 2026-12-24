@@ -11,6 +11,8 @@ import {
   recordEntityTimeline,
 } from "@/lib/erp-core";
 import { DEFAULT_WORKSPACE_ID } from "@/lib/workspace";
+import { ensureEnterpriseConnectivitySchema } from "@/lib/db-connectivity";
+import { linkOrderToProject, normalizeWorkflowType } from "@/lib/order-tracking";
 
 export const dynamic = "force-dynamic";
 
@@ -101,8 +103,21 @@ export async function POST(req: NextRequest) {
   }
 
   if (action === "create_project") {
+    await ensureEnterpriseConnectivitySchema();
     const title = String(body.title || "").trim();
     if (!title) return NextResponse.json({ error: "Project title is required." }, { status: 400 });
+    const wf = normalizeWorkflowType(body.workflowType || body.workflow_type);
+    let resolvedOrderNo = String(body.orderNo || "").trim();
+    let resolvedClientName = String(body.clientName || "").trim();
+    let resolvedClientId = body.clientId || null;
+    if (body.financeOrderId) {
+      const oR = await query(`SELECT order_no, client_name, client_id FROM finance_orders WHERE id = $1 LIMIT 1`, [body.financeOrderId]).catch(() => null);
+      if (oR?.rows?.[0]) {
+        resolvedOrderNo = resolvedOrderNo || String(oR.rows[0].order_no || "");
+        resolvedClientName = resolvedClientName || String(oR.rows[0].client_name || "");
+        resolvedClientId = resolvedClientId || oR.rows[0].client_id || null;
+      }
+    }
     const { number: projectNo } = await allocateEntityNumber(null, {
       companyId,
       entityType: "project",
@@ -113,8 +128,9 @@ export async function POST(req: NextRequest) {
       `INSERT INTO erp_projects (
          id, workspace_id, company_id, project_no, title, client_id, client_name,
          quotation_id, quotation_no, finance_order_id, status, progress_percent,
-         start_date, target_date, budget_amount, project_manager_email, notes, created_by
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,0,$12,$13,$14,$15,$16,$17)
+         start_date, target_date, budget_amount, project_manager_email, workflow_type,
+         next_action, delay_reason, notes, created_by
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,0,$12,$13,$14,$15,$16,$17,$18,$19,$20)
        RETURNING *`,
       [
         id,
@@ -122,8 +138,8 @@ export async function POST(req: NextRequest) {
         companyId,
         projectNo,
         title,
-        body.clientId || null,
-        String(body.clientName || ""),
+        resolvedClientId,
+        resolvedClientName,
         body.quotationId || null,
         String(body.quotationNo || ""),
         body.financeOrderId || null,
@@ -132,10 +148,23 @@ export async function POST(req: NextRequest) {
         String(body.targetDate || ""),
         Number(body.budgetAmount || 0),
         String(body.projectManagerEmail || auth.user.email),
+        wf,
+        String(body.nextAction || ""),
+        String(body.delayReason || ""),
         String(body.notes || ""),
         auth.user.email,
       ]
     );
+    if (body.financeOrderId) {
+      await linkOrderToProject({
+        orderId: String(body.financeOrderId),
+        projectId: id,
+        quotationId: body.quotationId ? String(body.quotationId) : null,
+        workflowType: wf,
+        actorUserId: auth.user.userId,
+        actorName: auth.user.name,
+      }).catch(() => {});
+    }
     if (body.quotationId) {
       await linkErpRecords({
         companyId,
@@ -165,6 +194,7 @@ export async function POST(req: NextRequest) {
   }
 
   if (action === "update_project") {
+    await ensureEnterpriseConnectivitySchema();
     const id = String(body.id || "").trim();
     if (!id) return NextResponse.json({ error: "Project id required." }, { status: 400 });
     const res = await query(
@@ -172,15 +202,32 @@ export async function POST(req: NextRequest) {
        SET status = COALESCE($1, status),
            progress_percent = COALESCE($2, progress_percent),
            actual_cost = COALESCE($3, actual_cost),
+           workflow_type = COALESCE($4, workflow_type),
+           next_action = COALESCE($5, next_action),
+           delay_reason = COALESCE($6, delay_reason),
+           finance_order_id = COALESCE($7, finance_order_id),
            updated_at = CURRENT_TIMESTAMP
-       WHERE id = $4 RETURNING *`,
+       WHERE id = $8 RETURNING *`,
       [
         body.status || null,
         body.progressPercent !== undefined ? Number(body.progressPercent) : null,
         body.actualCost !== undefined ? Number(body.actualCost) : null,
+        body.workflowType ? normalizeWorkflowType(body.workflowType) : null,
+        body.nextAction !== undefined ? String(body.nextAction) : null,
+        body.delayReason !== undefined ? String(body.delayReason) : null,
+        body.financeOrderId || null,
         id,
       ]
     );
+    if (body.financeOrderId && res?.rows?.[0]) {
+      await linkOrderToProject({
+        orderId: String(body.financeOrderId),
+        projectId: id,
+        workflowType: res.rows[0].workflow_type,
+        actorUserId: auth.user.userId,
+        actorName: auth.user.name,
+      }).catch(() => {});
+    }
     return NextResponse.json({ success: true, project: res?.rows[0] });
   }
 

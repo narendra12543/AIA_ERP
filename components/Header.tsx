@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Search, Moon, Sun, Menu, Clock, KeyRound, RefreshCw, X, MoreVertical, Shield, LogOut } from "lucide-react";
 import { User } from "../lib/types";
 import { normalizeRole } from "../lib/permissions";
@@ -164,10 +164,35 @@ export default function Header({
   sessionPolicy = null,
 }: HeaderProps) {
   const isDark = theme === "dark";
+  const headerRef = useRef<HTMLElement | null>(null);
   const sysRefresh = useSystemRefresh();
   const effectiveOnRefresh = onRefreshSystem ?? sysRefresh?.triggerSystemRefresh;
   const effectiveIsRefreshing = isRefreshing || Boolean(sysRefresh?.isRefreshing);
   const initials = getUserInitials(currentUser?.name);
+
+  // Measure fixed header height exclusively in iOS standalone PWA mode so document content starts cleanly below it
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const root = document.documentElement;
+    if (!root.classList.contains("aven-ios-standalone")) return;
+    const el = headerRef.current;
+    if (!el) return;
+    const updateHeight = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      if (h > 0) root.style.setProperty("--aven-standalone-header-h", `${h}px`);
+    };
+    updateHeight();
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(updateHeight);
+      ro.observe(el);
+    }
+    window.addEventListener("resize", updateHeight, { passive: true });
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", updateHeight);
+    };
+  }, [isHomeView, theme]);
 
   // Defense-in-depth: Admin and Sales rolling inactivity sessions never show a fixed countdown pill
   const uAny = currentUser as any;
@@ -186,7 +211,15 @@ export default function Header({
 
   return (
     <TooltipProvider delayDuration={150}>
+      <div
+        data-testid="ios-standalone-statusbar-plate"
+        aria-hidden="true"
+        className={`aven-ios-standalone-plate pointer-events-none no-print ${
+          isDark ? "bg-[#101013]" : "bg-[#FFFFFF]"
+        }`}
+      />
       <header
+        ref={headerRef}
         data-testid="erp-global-header"
         className={`relative isolate shrink-0 aven-safe-header sm:px-6 pb-2 border-b ${
           isDark

@@ -855,6 +855,9 @@ html.dark .aven-liquid-glass {
     -webkit-font-smoothing: subpixel-antialiased;
     transform: none !important;
   }
+  .aven-ios-standalone-plate {
+    display: none;
+  }
   .aven-safe-overlay-top {
     top: calc(3.6rem + env(safe-area-inset-top, 0px));
   }
@@ -902,6 +905,77 @@ html.dark .aven-liquid-glass {
 }
 
 @media screen and (max-width: 767px) {
+  /* iOS Standalone PWA (iOS 26+ WebApp scroll-edge blur suppression):
+     Use natural document-level scrolling + strictly opaque position:fixed top header & status-bar backing plate.
+     Strictly scoped to html.aven-ios-standalone — Safari browser, Desktop Web, and Android remain untouched. */
+  html.aven-ios-standalone,
+  html.aven-ios-standalone body {
+    height: auto !important;
+    min-height: 100dvh;
+    overflow-x: clip !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  html.aven-ios-standalone #screen_app_root {
+    height: auto !important;
+    min-height: 100dvh !important;
+    overflow: visible !important;
+  }
+
+  html.aven-ios-standalone #screen_app_root > main {
+    height: auto !important;
+    min-height: 100dvh !important;
+    overflow: visible !important;
+  }
+
+  html.aven-ios-standalone .aven-ios-standalone-plate {
+    display: block;
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: env(safe-area-inset-top, 0px);
+    z-index: 41;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    -webkit-filter: none !important;
+    filter: none !important;
+    transform: none !important;
+  }
+
+  html.aven-ios-standalone header[data-testid="erp-global-header"] {
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    width: 100% !important;
+    z-index: 40 !important;
+    isolation: isolate !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    -webkit-filter: none !important;
+    filter: none !important;
+    transform: none !important;
+    will-change: auto !important;
+  }
+
+  html.aven-ios-standalone #screen_app_root [data-testid="workspace-scroll-container"] {
+    height: auto !important;
+    overflow-y: visible !important;
+    overflow-x: clip !important;
+    padding-top: var(--aven-standalone-header-h, calc(60px + env(safe-area-inset-top, 0px))) !important;
+  }
+
+  html.aven-ios-standalone #screen_app_root [data-testid="workspace-scroll-container"][data-view="connect"] > div {
+    height: calc(100dvh - var(--aven-standalone-header-h, calc(60px + env(safe-area-inset-top, 0px)))) !important;
+  }
+
+  html.aven-ios-standalone #screen_app_root [data-testid="workspace-scroll-container"][data-view="mail"] .sticky.top-0,
+  html.aven-ios-standalone #screen_app_root .aquote-workspace-shell > div > div.sticky {
+    top: var(--aven-standalone-header-h, calc(60px + env(safe-area-inset-top, 0px))) !important;
+  }
+
   #screen_app_root [data-testid="workspace-scroll-container"]:not([data-view="connect"]):not([data-view="mail"]) {
     padding-bottom: calc(74px + env(safe-area-inset-bottom, 0px));
     padding-left: env(safe-area-inset-left, 0px);

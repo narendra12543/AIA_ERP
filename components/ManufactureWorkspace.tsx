@@ -33,7 +33,7 @@ export default function ManufactureWorkspace({ theme }: ManufactureWorkspaceProp
 
   const [bomForm, setBomForm] = useState({ finishedItemName: "", componentItemId: "", componentName: "", qtyPerUnit: "1" });
   const [woForm, setWoForm] = useState({ itemName: "", bomId: "", plannedQty: "1", targetDate: "" });
-  const [qcForm, setQcForm] = useState({ entityRef: "", result: "Pass", ncrNotes: "" });
+  const [qcForm, setQcForm] = useState({ entityRef: "", result: "Pass", ncrNotes: "", reworkRequired: false });
   const [dcForm, setDcForm] = useState({ clientName: "", challanType: "Delivery", vehicleNo: "", transporter: "" });
   const [instForm, setInstForm] = useState({ clientName: "", equipmentName: "", serialNo: "", warrantyMonths: "12" });
 
@@ -175,9 +175,43 @@ export default function ManufactureWorkspace({ theme }: ManufactureWorkspaceProp
                 <div>
                   <span className="font-mono text-[11px] opacity-65 mr-2">{wo.wo_number}</span>
                   <span className="font-semibold">{wo.item_name}</span>
-                  <span className="ml-2 text-[11px] opacity-70">Qty {wo.completed_qty}/{wo.planned_qty} · {wo.current_stage}</span>
+                  <span className="ml-2 text-[11px] opacity-70">Qty {wo.completed_qty}/{wo.planned_qty} · {wo.current_stage || "Queued"}</span>
                 </div>
-                <span className="text-[11px] px-2 py-0.5 rounded border border-black/15 dark:border-white/15">{wo.status}</span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {wo.status !== "Completed" && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const r = await fetch("/api/manufacture", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ action: "log_job_card", workOrderId: wo.id, stageName: "Shop Floor Fabrication", hoursLogged: 2 }),
+                          });
+                          if (r.ok) { toast.success(`Job card logged for ${wo.wo_number}.`); await loadAll(); }
+                        }}
+                        className="text-[11px] px-2 py-0.5 rounded border border-black/20 dark:border-white/20 cursor-pointer"
+                      >
+                        + Job Card
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const r = await fetch("/api/manufacture", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ action: "complete_wo", workOrderId: wo.id }),
+                          });
+                          if (r.ok) { toast.success(`${wo.wo_number} marked Completed.`); await loadAll(); }
+                        }}
+                        className="text-[11px] px-2 py-0.5 rounded border border-black/20 dark:border-white/20 font-medium cursor-pointer"
+                      >
+                        Mark Complete
+                      </button>
+                    </>
+                  )}
+                  <span className="text-[11px] px-2 py-0.5 rounded border border-black/15 dark:border-white/15">{wo.status}</span>
+                </div>
               </div>
             ))}
           </div>
@@ -275,11 +309,11 @@ export default function ManufactureWorkspace({ theme }: ManufactureWorkspaceProp
               });
               if (res.ok) {
                 toast.success("Quality inspection recorded.");
-                setQcForm({ entityRef: "", result: "Pass", ncrNotes: "" });
+                setQcForm({ entityRef: "", result: "Pass", ncrNotes: "", reworkRequired: false });
                 await loadAll();
               }
             }}
-            className="grid grid-cols-1 sm:grid-cols-4 gap-2"
+            className="grid grid-cols-1 sm:grid-cols-5 gap-2 items-center"
           >
             <input required placeholder="WO / GRN Reference" value={qcForm.entityRef} onChange={(e) => setQcForm({ ...qcForm, entityRef: e.target.value })} className={inputCls} />
             <select value={qcForm.result} onChange={(e) => setQcForm({ ...qcForm, result: e.target.value })} className={inputCls}>
@@ -288,6 +322,10 @@ export default function ManufactureWorkspace({ theme }: ManufactureWorkspaceProp
               <option value="Fail">Fail (NCR)</option>
             </select>
             <input placeholder="Checklist / NCR Notes" value={qcForm.ncrNotes} onChange={(e) => setQcForm({ ...qcForm, ncrNotes: e.target.value })} className={inputCls} />
+            <label className="text-[11.5px] flex items-center gap-1.5 px-1">
+              <input type="checkbox" checked={qcForm.reworkRequired} onChange={(e) => setQcForm({ ...qcForm, reworkRequired: e.target.checked })} />
+              Rework Required
+            </label>
             <button type="submit" className={`h-8 px-3 rounded-[8px] text-[12px] font-medium ${isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"}`}>
               <ClipboardCheck className="w-3.5 h-3.5 inline mr-1" />
               Record QC
@@ -367,9 +405,32 @@ export default function ManufactureWorkspace({ theme }: ManufactureWorkspaceProp
             </button>
           </form>
           {installations.map((i) => (
-            <div key={i.id} className="p-2.5 rounded-[9px] border border-black/10 dark:border-white/10 text-[12px] flex justify-between">
+            <div key={i.id} className="p-2.5 rounded-[9px] border border-black/10 dark:border-white/10 text-[12px] flex flex-wrap justify-between items-center gap-2">
               <span><strong>{i.handover_no}</strong> · {i.client_name} · {i.warranty_months}m warranty</span>
-              <span>{i.status}</span>
+              <div className="flex items-center gap-2">
+                <span>{i.status}</span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const r = await fetch("/api/serials", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({
+                        itemName: i.client_name ? `${i.handover_no} System` : i.handover_no,
+                        projectId: i.project_id || null,
+                        financeOrderId: i.finance_order_id || null,
+                        warrantyMonths: Number(i.warranty_months || 12),
+                      }),
+                    });
+                    const d = await r.json().catch(() => ({}));
+                    if (r.ok) toast.success(`Serial ${d.serial?.serial_no} & QR registered.`);
+                    else toast.error(d.error || "Could not generate QR serial.");
+                  }}
+                  className="text-[11px] px-2 py-0.5 rounded border border-current/20 cursor-pointer"
+                >
+                  Generate Serial QR
+                </button>
+              </div>
             </div>
           ))}
         </div>

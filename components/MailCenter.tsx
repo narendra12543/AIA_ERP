@@ -246,10 +246,16 @@ interface MailCenterProps {
 }
 
 interface PendingAttachment {
+  id?: string;
   filename: string;
   contentType: string;
-  base64: string;
+  base64?: string;
+  storageRefId?: string;
   sizeBytes: number;
+  uploadStatus?: "uploading" | "uploaded" | "error";
+  uploadProgress?: number;
+  uploadError?: string;
+  rawFile?: File;
 }
 
 function getAuthHeaders(): Record<string, string> {
@@ -304,6 +310,7 @@ export default function MailCenter({
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const mailDrawerRef = useRef<HTMLDivElement>(null);
   const mailScrimRef = useRef<HTMLDivElement>(null);
+  const uploadXhrMapRef = useRef<Map<string, XMLHttpRequest>>(new Map());
   const mailDragXRef = useRef<number | null>(null);
   const mailSwipeRef = useRef<{ startX: number; startY: number; startTime: number; locked: "h" | "v" | null }>({
     startX: 0,
@@ -927,7 +934,7 @@ export default function MailCenter({
         const rawAtts = Array.isArray(rawTab?.attachments) ? rawTab.attachments : [];
         const usableAtts: PendingAttachment[] = [];
         for (const a of rawAtts) {
-          if (a?.omittedOnRecovery || !a?.base64) {
+          if (a?.omittedOnRecovery || (!a?.base64 && !a?.storageRefId)) {
             if (a?.filename && !omittedFiles.includes(String(a.filename))) {
               omittedFiles.push(String(a.filename));
             }
@@ -1038,13 +1045,20 @@ export default function MailCenter({
       })();
 
       const sigTask = (async () => {
-        const sigRes = await fetch("/api/mail/signatures", { cache: "no-store", credentials: "same-origin", headers: getAuthHeaders() }).catch(() => null);
+        const [sigRes, prefRes] = await Promise.all([
+          fetch("/api/mail/signatures", { cache: "no-store", credentials: "same-origin", headers: getAuthHeaders() }).catch(() => null),
+          fetch("/api/mail/signatures/preferences", { cache: "no-store", credentials: "same-origin", headers: getAuthHeaders() }).catch(() => null),
+        ]);
         const sigData = sigRes?.ok ? await sigRes.json().catch(() => null) : null;
+        const prefData = prefRes?.ok ? await prefRes.json().catch(() => null) : null;
         if (Array.isArray(sigData) && sigData.length > 0) {
           setSignatures(sigData);
-          const def = sigData.find((s) => s.is_default) || sigData[0];
+          const prefId = prefData?.default_signature_id || prefData?.defaultSignatureId;
+          const def = (prefId && sigData.find((s) => s.id === prefId)) || sigData.find((s) => s.is_default) || sigData[0];
           setDefaultSigId((prevId) => (prevId && sigData.some((s) => s.id === prevId) ? prevId : def.id));
-          setDefaultIncludeSignature(def.auto_insert !== false);
+          setDefaultIncludeSignature(
+            prefData && prefData.auto_insert !== undefined ? prefData.auto_insert !== false : def.auto_insert !== false
+          );
         }
       })();
 
@@ -1227,17 +1241,268 @@ export default function MailCenter({
     setAttachingStatus("");
 
     if (!result || !targetTabId) return;
+    if (result.sizeBytes > 10 * 1024 * 1024) {
+      setStatusBanner({
+        type: "error",
+        text: `${result.fileName} (${(result.sizeBytes / 1024 / 1024).toFixed(2)} MB) exceeds the 10 MB per-attachment limit.`,
+      });
+      return;
+    }
+    const currentTab = composeTabsRef.current.find((t) => t.tabId === targetTabId);
+    const existingInlineBytes = (currentTab?.attachments || [])
+      .filter((a) => !a.storageRefId && a.base64 && a.filename !== result.fileName)
+      .reduce((s, a) => s + a.sizeBytes, 0);
+    const existingBase64Chars = (currentTab?.attachments || [])
+      .filter((a) => !a.storageRefId && a.base64 && a.filename !== result.fileName)
+      .reduce((s, a) => s + (a.base64?.length || 0), 0);
+    const activeHtmlBytes = currentTab
+      ? new Blob([buildFinalEmailHtml(currentTab, targetTabId === activeComposeTabIdRef.current && editor ? editor.getHTML() : currentTab.bodyHtml)]).size
+      : 0;
+    const projectedJsonBytes = activeHtmlBytes + existingBase64Chars + result.base64.length + 4096;
+
+    if (
+      result.sizeBytes > 1.5 * 1024 * 1024 ||
+      existingInlineBytes + result.sizeBytes > 2 * 1024 * 1024 ||
+      projectedJsonBytes > 3_400_000
+    ) {
+      const byteStr = atob(result.base64);
+      const bytes = new Uint8Array(byteStr.length);
+      for (let i = 0; i < byteStr.length; i++) bytes[i] = byteStr.charCodeAt(i);
+      const pdfFile = new File([bytes], result.fileName, { type: "application/pdf" });
+      void uploadDirectMailAttachment(pdfFile, targetTabId);
+      return;
+    }
     updateComposeTab(targetTabId, (prev) => ({
       ...prev,
       attachments: [
         ...prev.attachments.filter((a) => a.filename !== result.fileName),
         {
+          id: `inline_${Date.now()}`,
           filename: result.fileName,
           contentType: "application/pdf",
           base64: result.base64,
           sizeBytes: result.sizeBytes,
+          uploadStatus: "uploaded",
+          uploadProgress: 100,
         },
       ],
+    }));
+  }
+
+  async function uploadDirectMailAttachment(file: File, targetTabId: string, retryLocalId?: string): Promise<string | null> {
+    const localId = retryLocalId || `mup_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const tabMailboxId =
+      composeTabsRef.current.find((t) => t.tabId === targetTabId)?.mailboxId || activeMailbox?.id || null;
+
+    updateComposeTab(targetTabId, (prev) => ({
+      ...prev,
+      attachments: [
+        ...prev.attachments.filter((a) => (retryLocalId ? a.id !== retryLocalId : a.filename !== file.name)),
+        {
+          id: localId,
+          filename: file.name,
+          contentType: file.type || "application/octet-stream",
+          sizeBytes: file.size,
+          uploadStatus: "uploading",
+          uploadProgress: 5,
+          rawFile: file,
+        },
+      ],
+    }));
+
+    try {
+      const signRes = await fetch("/api/mail/attachments/sign", {
+        method: "POST",
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          mailboxId: tabMailboxId,
+          fileName: file.name,
+          mimeType: file.type || "application/octet-stream",
+          sizeBytes: file.size,
+        }),
+      });
+      const signData = await signRes.json().catch(() => ({}));
+      if (!signRes.ok || !signData?.attachmentRefId || !signData?.uploadUrl) {
+        throw new Error(signData?.error || "Could not authorize attachment upload.");
+      }
+
+      const attachmentRefId = String(signData.attachmentRefId);
+      await new Promise<void>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        uploadXhrMapRef.current.set(localId, xhr);
+        xhr.open("POST", signData.uploadUrl);
+        if (signData.mode === "local_direct") {
+          const authHdrs = getAuthHeaders();
+          if (authHdrs["x-tab-session"]) xhr.setRequestHeader("x-tab-session", authHdrs["x-tab-session"]);
+        }
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            const pct = Math.min(95, Math.max(8, Math.round((ev.loaded / ev.total) * 90)));
+            updateComposeTab(targetTabId, (prev) => ({
+              ...prev,
+              attachments: prev.attachments.map((a) => (a.id === localId ? { ...a, uploadProgress: pct } : a)),
+            }));
+          }
+        };
+        xhr.onload = () => {
+          uploadXhrMapRef.current.delete(localId);
+          if (xhr.status >= 200 && xhr.status < 300) resolve();
+          else {
+            let errTxt = `Upload failed (HTTP ${xhr.status}).`;
+            try {
+              const parsed = JSON.parse(xhr.responseText || "{}");
+              if (parsed?.error?.message) errTxt = parsed.error.message;
+              else if (parsed?.error) errTxt = String(parsed.error);
+            } catch {}
+            reject(new Error(errTxt));
+          }
+        };
+        xhr.onerror = () => {
+          uploadXhrMapRef.current.delete(localId);
+          reject(new Error("Network error while uploading attachment."));
+        };
+        xhr.onabort = () => {
+          uploadXhrMapRef.current.delete(localId);
+          reject(new Error("UPLOAD_CANCELLED"));
+        };
+        const fd = new FormData();
+        if (signData.fields && typeof signData.fields === "object") {
+          for (const [k, v] of Object.entries(signData.fields)) {
+            fd.append(k, String(v));
+          }
+        }
+        fd.append("file", file);
+        xhr.send(fd);
+      });
+
+      if (signData.mode === "cloudinary_direct") {
+        const compRes = await fetch("/api/mail/attachments/complete", {
+          method: "POST",
+          headers: getAuthHeaders(),
+          body: JSON.stringify({ attachmentRefId }),
+        });
+        const compData = await compRes.json().catch(() => ({}));
+        if (!compRes.ok || !compData?.success) {
+          throw new Error(compData?.error || "Uploaded attachment verification failed.");
+        }
+      }
+
+      updateComposeTab(targetTabId, (prev) => ({
+        ...prev,
+        attachments: prev.attachments.map((a) =>
+          a.id === localId
+            ? {
+                ...a,
+                base64: undefined,
+                storageRefId: attachmentRefId,
+                uploadStatus: "uploaded",
+                uploadProgress: 100,
+                uploadError: undefined,
+                rawFile: undefined,
+              }
+            : a
+        ),
+      }));
+      return attachmentRefId;
+    } catch (err: any) {
+      if (err?.message === "UPLOAD_CANCELLED") {
+        updateComposeTab(targetTabId, (prev) => ({
+          ...prev,
+          attachments: prev.attachments.filter((a) => a.id !== localId),
+        }));
+        return null;
+      }
+      updateComposeTab(targetTabId, (prev) => ({
+        ...prev,
+        attachments: prev.attachments.map((a) =>
+          a.id === localId
+            ? {
+                ...a,
+                uploadStatus: "error",
+                uploadError: err?.message || "Attachment upload failed.",
+              }
+            : a
+        ),
+      }));
+      return null;
+    }
+  }
+
+  async function ensureAttachmentsWithinJsonBudget(
+    tabId: string,
+    htmlString: string,
+    initialAttachments?: PendingAttachment[]
+  ): Promise<{ ok: boolean; attachments: PendingAttachment[] }> {
+    const INLINE_RAW_BUDGET = 2 * 1024 * 1024;
+    const SAFE_JSON_BUDGET = 3_400_000;
+    const htmlUtf8Bytes = new Blob([htmlString || ""]).size;
+    const working = (
+      initialAttachments ||
+      composeTabsRef.current.find((t) => t.tabId === tabId)?.attachments ||
+      []
+    ).map((a) => ({ ...a }));
+
+    const calcState = (list: PendingAttachment[]) => {
+      const inlineList = list.filter((a) => !a.storageRefId && a.base64);
+      const inlineRaw = inlineList.reduce((s, a) => s + a.sizeBytes, 0);
+      const attJsonBytes = list.reduce(
+        (s, a) => s + (a.storageRefId ? 240 : (a.base64?.length || 0) + 200),
+        0
+      );
+      return { inlineList, inlineRaw, estJsonBytes: htmlUtf8Bytes + attJsonBytes + 4096 };
+    };
+
+    let { inlineList, inlineRaw, estJsonBytes } = calcState(working);
+    if (inlineList.length === 0 || (inlineRaw <= INLINE_RAW_BUDGET && estJsonBytes <= SAFE_JSON_BUDGET)) {
+      return { ok: true, attachments: working };
+    }
+
+    // Promote largest inline Base64 attachments to private direct storage deterministically without relying on async React re-renders
+    const candidates = inlineList
+      .map((a, _i, arr) => ({ idx: working.indexOf(a), item: a, arrLen: arr.length }))
+      .sort((a, b) => b.item.sizeBytes - a.item.sizeBytes);
+    for (const { idx, item: att } of candidates) {
+      ({ inlineRaw, estJsonBytes } = calcState(working));
+      if (inlineRaw <= INLINE_RAW_BUDGET && estJsonBytes <= SAFE_JSON_BUDGET) break;
+      if (!att.base64 || idx < 0) continue;
+      const byteStr = atob(att.base64);
+      const bytes = new Uint8Array(byteStr.length);
+      for (let i = 0; i < byteStr.length; i++) bytes[i] = byteStr.charCodeAt(i);
+      const file = new File([bytes], att.filename, { type: att.contentType || "application/pdf" });
+      const refId = await uploadDirectMailAttachment(file, tabId, att.id);
+      if (!refId) {
+        return { ok: false, attachments: working };
+      }
+      working[idx] = {
+        ...working[idx],
+        id: refId,
+        base64: undefined,
+        storageRefId: refId,
+        uploadStatus: "uploaded",
+        uploadProgress: 100,
+        uploadError: undefined,
+        rawFile: undefined,
+      };
+    }
+
+    const finalCheck = calcState(working);
+    if (finalCheck.estJsonBytes > SAFE_JSON_BUDGET) {
+      return { ok: false, attachments: working };
+    }
+    return { ok: true, attachments: working };
+  }
+
+  function cancelAttachmentUpload(targetTabId: string, att: PendingAttachment) {
+    if (att.id) {
+      const xhr = uploadXhrMapRef.current.get(att.id);
+      if (xhr) {
+        xhr.abort();
+        return;
+      }
+    }
+    updateComposeTab(targetTabId, (prev) => ({
+      ...prev,
+      attachments: prev.attachments.filter((a) => a.filename !== att.filename),
     }));
   }
 
@@ -1249,31 +1514,23 @@ export default function MailCenter({
         setStatusBanner({ type: "error", text: `Blocked unsafe file type: ${file.name}` });
         return;
       }
-      if (file.size > 3 * 1024 * 1024) {
+      if (file.size > 10 * 1024 * 1024) {
         setStatusBanner({
           type: "error",
-          text: `${file.name} (${(file.size / 1024 / 1024).toFixed(1)} MB) exceeds the 3 MB attachment limit (4.5 MB Vercel serverless payload cap with Base64 encoding).`,
+          text: `${file.name} (${(file.size / 1024 / 1024).toFixed(1)} MB) exceeds the 10 MB per-file attachment limit.`,
         });
         return;
       }
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = String(reader.result || "");
-        const base64 = result.includes(",") ? result.split(",")[1] : result;
-        updateComposeTab(targetTabId, (prev) => ({
-          ...prev,
-          attachments: [
-            ...prev.attachments.filter((a) => a.filename !== file.name),
-            {
-              filename: file.name,
-              contentType: file.type || "application/octet-stream",
-              base64,
-              sizeBytes: file.size,
-            },
-          ],
-        }));
-      };
-      reader.readAsDataURL(file);
+      const curTab = composeTabsRef.current.find((t) => t.tabId === targetTabId);
+      const curTotal = (curTab?.attachments || []).filter((a) => a.filename !== file.name).reduce((s, a) => s + a.sizeBytes, 0);
+      if (curTotal + file.size > 15 * 1024 * 1024) {
+        setStatusBanner({
+          type: "error",
+          text: `Adding ${file.name} exceeds the 15 MB total message attachment limit.`,
+        });
+        return;
+      }
+      void uploadDirectMailAttachment(file, targetTabId);
     });
   }
 
@@ -1302,6 +1559,21 @@ export default function MailCenter({
   }
 
   function downloadAttachment(att: PendingAttachment) {
+    if (att.storageRefId) {
+      void fetch(`/api/mail/attachments/${encodeURIComponent(att.storageRefId)}`, { headers: getAuthHeaders() })
+        .then((r) => (r.ok ? r.blob() : Promise.reject()))
+        .then((blob) => {
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = att.filename;
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(url), 10000);
+        })
+        .catch(() => setStatusBanner({ type: "error", text: `Failed to download ${att.filename}.` }));
+      return;
+    }
+    if (!att.base64) return;
     const link = document.createElement("a");
     link.href = `data:${att.contentType};base64,${att.base64}`;
     link.download = att.filename;
@@ -1309,6 +1581,17 @@ export default function MailCenter({
   }
 
   function previewAttachment(att: PendingAttachment) {
+    if (att.storageRefId) {
+      void fetch(`/api/mail/attachments/${encodeURIComponent(att.storageRefId)}?disposition=inline`, { headers: getAuthHeaders() })
+        .then((r) => (r.ok ? r.blob() : Promise.reject()))
+        .then((blob) => {
+          const url = URL.createObjectURL(blob);
+          window.open(url, "_blank", "noopener");
+        })
+        .catch(() => setStatusBanner({ type: "error", text: `Failed to preview ${att.filename}.` }));
+      return;
+    }
+    if (!att.base64) return;
     const byteChars = atob(att.base64);
     const bytes = new Uint8Array(byteChars.length);
     for (let i = 0; i < byteChars.length; i++) bytes[i] = byteChars.charCodeAt(i);
@@ -1393,11 +1676,19 @@ export default function MailCenter({
       return;
     }
 
+    if (targetTab.attachments.some((a) => a.uploadStatus === "uploading")) {
+      setStatusBanner({ type: "error", text: "Please wait for attachments to finish uploading before sending." });
+      return;
+    }
+    if (targetTab.attachments.some((a) => a.uploadStatus === "error")) {
+      setStatusBanner({ type: "error", text: "Retry or remove failed attachment(s) before sending." });
+      return;
+    }
     const totalBytes = targetTab.attachments.reduce((s, a) => s + a.sizeBytes, 0);
-    if (totalBytes > 3 * 1024 * 1024) {
+    if (totalBytes > 15 * 1024 * 1024) {
       setStatusBanner({
         type: "error",
-        text: "Total attachment size exceeds the 3 MB raw limit (required to stay within Vercel's 4.5 MB serverless request cap after Base64 encoding).",
+        text: "Total attachment size exceeds the 15 MB email limit.",
       });
       return;
     }
@@ -1415,6 +1706,16 @@ export default function MailCenter({
 
     updateComposeTab(tid, { sending: true, bodyHtml: currentBodyHtml });
     try {
+      const budgetResult = await ensureAttachmentsWithinJsonBudget(tid, finalHtml, targetTab.attachments);
+      if (!budgetResult.ok) {
+        updateComposeTab(tid, { sending: false });
+        setStatusBanner({
+          type: "error",
+          text: "Combined email body and attachments exceed the upload payload limit. Remove or shrink inline images/attachments and retry.",
+        });
+        return;
+      }
+      const sendAttachments = budgetResult.attachments;
       const res = await fetch("/api/mail/messages", {
         method: "POST",
         headers: getAuthHeaders(),
@@ -1430,11 +1731,20 @@ export default function MailCenter({
           bcc: committedBcc.nextChips.join(", "),
           subject: targetTab.subject,
           body_html: finalHtml,
-          attachments: targetTab.attachments.map((a) => ({
-            filename: a.filename,
-            contentType: a.contentType,
-            base64: a.base64,
-          })),
+          attachments: sendAttachments.map((a) =>
+            a.storageRefId
+              ? {
+                  filename: a.filename,
+                  contentType: a.contentType,
+                  sizeBytes: a.sizeBytes,
+                  storageRefId: a.storageRefId,
+                }
+              : {
+                  filename: a.filename,
+                  contentType: a.contentType,
+                  base64: a.base64,
+                }
+          ),
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -1518,26 +1828,33 @@ export default function MailCenter({
       return;
     }
 
-    const totalAttachBytes = targetTab.attachments.reduce((s, a) => s + a.sizeBytes, 0);
-    if (totalAttachBytes > 3 * 1024 * 1024) {
-      setStatusBanner({
-        type: "error",
-        text: "Draft attachments exceed the 3 MB raw limit.",
-      });
+    if (targetTab.attachments.some((a) => a.uploadStatus === "uploading")) {
+      setStatusBanner({ type: "error", text: "Wait for attachment upload to finish before saving draft." });
       return;
     }
 
     updateComposeTab(tid, { savingDraft: true, bodyHtml: currentHtml });
     try {
-      const attachmentPayload = targetTab.attachments.map((a) => ({
-        name: a.filename,
-        mimeType: a.contentType,
-        size: a.sizeBytes,
-        filename: a.filename,
-        contentType: a.contentType,
-        sizeBytes: a.sizeBytes,
-        base64: a.base64,
-      }));
+      const draftBudget = await ensureAttachmentsWithinJsonBudget(tid, currentHtml, targetTab.attachments);
+      if (!draftBudget.ok) {
+        updateComposeTab(tid, { savingDraft: false });
+        setStatusBanner({
+          type: "error",
+          text: "Draft body and attachments exceed the safe payload limit. Remove or shrink oversized inline images.",
+        });
+        return;
+      }
+      const attachmentPayload = draftBudget.attachments
+        .filter((a) => a.storageRefId || a.base64)
+        .map((a) => ({
+          name: a.filename,
+          mimeType: a.contentType,
+          size: a.sizeBytes,
+          filename: a.filename,
+          contentType: a.contentType,
+          sizeBytes: a.sizeBytes,
+          ...(a.storageRefId ? { storageRefId: a.storageRefId } : { base64: a.base64 }),
+        }));
       const res = await fetch("/api/mail/drafts", {
         method: "POST",
         headers: getAuthHeaders(),
@@ -1771,23 +2088,25 @@ export default function MailCenter({
   async function handleSignatureLogoUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file || !editingSig) return;
-    const reader = new FileReader();
-    reader.onload = async () => {
-      const res = await fetch("/api/upload", {
-        method: "POST",
-        headers: getAuthHeaders(),
-        body: JSON.stringify({ fileName: file.name, dataUrl: reader.result }),
-      });
-      const data = await res.json();
-      if (res.ok && data.url) {
-        const currentHtml = editingSig.html_content || "";
-        const updatedHtml = currentHtml.includes("<img")
-          ? currentHtml.replace(/src="[^"]*"/, `src="${data.url}"`)
-          : `${currentHtml}<br/><img src="${data.url}" alt="Company Logo" style="height:46px;width:auto;" />`;
-        setEditingSig({ ...editingSig, logo_url: data.url, html_content: updatedHtml });
-      }
-    };
-    reader.readAsDataURL(file);
+    const fd = new FormData();
+    fd.append("file", file);
+    const hdrs = getAuthHeaders();
+    delete (hdrs as any)["Content-Type"];
+    const res = await fetch("/api/upload", {
+      method: "POST",
+      headers: hdrs,
+      body: fd,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.url) {
+      const currentHtml = editingSig.html_content || "";
+      const updatedHtml = currentHtml.includes("<img")
+        ? currentHtml.replace(/src="[^"]*"/, `src="${data.url}"`)
+        : `${currentHtml}<br/><img src="${data.url}" alt="Company Logo" style="height:46px;width:auto;" />`;
+      setEditingSig({ ...editingSig, logo_url: data.url, html_content: updatedHtml });
+    } else {
+      setStatusBanner({ type: "error", text: data?.error || "Signature logo upload failed." });
+    }
     e.target.value = "";
   }
 
@@ -2848,6 +3167,29 @@ export default function MailCenter({
               >
                 Discard
               </button>
+              {(() => {
+                const mbxEmail = String(
+                  (mailboxes.find((m) => m.id === (activeComposeTab.mailboxId || activeMailbox?.id)) || activeMailbox)?.email_address || ""
+                ).toLowerCase();
+                const mbxDom = mbxEmail.includes("@") ? mbxEmail.split("@").pop() || "" : "";
+                const allRecs = [...activeComposeTab.toChips, ...activeComposeTab.ccChips, ...activeComposeTab.bccChips];
+                const extDoms = Array.from(
+                  new Set(
+                    allRecs
+                      .map((addr) => String(addr).trim().toLowerCase().replace(/^.*<([^<>]+)>$/, "$1").split("@").pop() || "")
+                      .filter((dom) => dom && dom !== mbxDom && !dom.endsWith("avenautomation.in"))
+                  )
+                );
+                if (extDoms.length === 0) return null;
+                return (
+                  <span
+                    title={`External recipient domain(s): ${extDoms.join(", ")}`}
+                    className="hidden md:inline-flex items-center gap-1 px-2 h-6 rounded-full text-[10px] font-medium border border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300"
+                  >
+                    External: {extDoms[0]}{extDoms.length > 1 ? ` +${extDoms.length - 1}` : ""}
+                  </span>
+                );
+              })()}
             </div>
 
             <div className="flex items-center gap-1.5">
@@ -3068,6 +3410,15 @@ export default function MailCenter({
                   placeholder="Type email & press Enter"
                   isDark={isDark}
                   directory={recipientDirectory}
+                  onFetchSuggestions={async (q, signal) => {
+                    const res = await fetch(`/api/mail/recipients?q=${encodeURIComponent(q)}`, {
+                      headers: getAuthHeaders(),
+                      signal,
+                    });
+                    if (!res.ok) return [];
+                    const d = await res.json().catch(() => ({}));
+                    return Array.isArray(d.recipients) ? d.recipients : [];
+                  }}
                   rightActions={
                     <>
                       <button
@@ -3169,6 +3520,15 @@ export default function MailCenter({
                   placeholder="Add CC recipient..."
                   isDark={isDark}
                   directory={recipientDirectory}
+                  onFetchSuggestions={async (q, signal) => {
+                    const res = await fetch(`/api/mail/recipients?q=${encodeURIComponent(q)}`, {
+                      headers: getAuthHeaders(),
+                      signal,
+                    });
+                    if (!res.ok) return [];
+                    const d = await res.json().catch(() => ({}));
+                    return Array.isArray(d.recipients) ? d.recipients : [];
+                  }}
                 />
               )}
 
@@ -3184,6 +3544,15 @@ export default function MailCenter({
                   placeholder="Add BCC recipient..."
                   isDark={isDark}
                   directory={recipientDirectory}
+                  onFetchSuggestions={async (q, signal) => {
+                    const res = await fetch(`/api/mail/recipients?q=${encodeURIComponent(q)}`, {
+                      headers: getAuthHeaders(),
+                      signal,
+                    });
+                    if (!res.ok) return [];
+                    const d = await res.json().catch(() => ({}));
+                    return Array.isArray(d.recipients) ? d.recipients : [];
+                  }}
                 />
               )}
 
@@ -3624,46 +3993,109 @@ export default function MailCenter({
                     className="hidden"
                   />
                 </label>
-                <span className="text-[11px] opacity-60">Max 3 MB per file &amp; total</span>
+                <span className="text-[11px] opacity-60">Up to 10 MB/file · 15 MB total (Direct private upload)</span>
                 {attachingStatus && <span className="text-[11px] text-emerald-500 font-medium">{attachingStatus}</span>}
               </div>
               {activeComposeTab.attachments.length > 0 && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                   {activeComposeTab.attachments.map((att) => (
                     <div
-                      key={att.filename}
-                      className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs border ${
-                        isDark ? "bg-[#101010] border-[#363636]" : "bg-[#FFFFFF] border-[#DADADA]"
+                      key={att.id || att.filename}
+                      className={`flex flex-col gap-1.5 px-3 py-2 rounded-lg text-xs border ${
+                        att.uploadStatus === "error"
+                          ? "border-rose-500/50 bg-rose-500/5"
+                          : isDark
+                          ? "bg-[#101010] border-[#363636]"
+                          : "bg-[#FFFFFF] border-[#DADADA]"
                       }`}
                     >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <FileText className="w-4 h-4 text-[#525252] dark:text-[#B5B5B5] shrink-0" />
-                        <div className="min-w-0">
-                          <div className="truncate font-medium" title={att.filename}>{att.filename}</div>
-                          <div className="text-[10px] opacity-60">{(att.sizeBytes / 1024).toFixed(1)} KB</div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <FileText className="w-4 h-4 text-[#525252] dark:text-[#B5B5B5] shrink-0" />
+                          <div className="min-w-0">
+                            <div className="truncate font-medium" title={att.filename}>{att.filename}</div>
+                            <div className="text-[10px] opacity-60">
+                              {att.sizeBytes >= 1024 * 1024
+                                ? `${(att.sizeBytes / 1024 / 1024).toFixed(2)} MB`
+                                : `${(att.sizeBytes / 1024).toFixed(1)} KB`}
+                              {att.uploadStatus === "uploading" ? ` · Uploading ${att.uploadProgress || 0}%` : ""}
+                              {att.storageRefId && att.uploadStatus !== "uploading" ? " · Encrypted Temp" : ""}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {att.uploadStatus === "uploading" ? (
+                            <button
+                              type="button"
+                              onClick={() => cancelAttachmentUpload(activeComposeTab.tabId, att)}
+                              className="px-1.5 py-0.5 rounded border border-rose-500/40 text-[10px] text-rose-500 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          ) : att.uploadStatus === "error" ? (
+                            <>
+                              {att.rawFile && (
+                                <button
+                                  type="button"
+                                  onClick={() => void uploadDirectMailAttachment(att.rawFile!, activeComposeTab.tabId, att.id)}
+                                  className="px-1.5 py-0.5 rounded border border-amber-500/40 text-[10px] text-amber-500 cursor-pointer"
+                                >
+                                  Retry
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => cancelAttachmentUpload(activeComposeTab.tabId, att)}
+                                className="p-1 text-rose-500 cursor-pointer"
+                                title="Remove"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button type="button" onClick={() => previewAttachment(att)} className="p-1 opacity-75 hover:opacity-100 cursor-pointer" title="Preview">
+                                <Eye className="w-3.5 h-3.5" />
+                              </button>
+                              <button type="button" onClick={() => downloadAttachment(att)} className="p-1 opacity-75 hover:opacity-100 cursor-pointer" title="Download">
+                                <Download className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (att.storageRefId && !activeComposeTab.draftId) {
+                                    void fetch(`/api/mail/attachments/${encodeURIComponent(att.storageRefId)}`, {
+                                      method: "DELETE",
+                                      headers: getAuthHeaders(),
+                                    }).catch(() => {});
+                                  }
+                                  updateComposeTab(activeComposeTab.tabId, (prev) => ({
+                                    ...prev,
+                                    attachments: prev.attachments.filter((a) => a.filename !== att.filename),
+                                  }));
+                                }}
+                                className="p-1 text-rose-500 hover:text-rose-400 cursor-pointer"
+                                title="Remove"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
                         </div>
                       </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button type="button" onClick={() => previewAttachment(att)} className="p-1 opacity-75 hover:opacity-100 cursor-pointer" title="Preview">
-                          <Eye className="w-3.5 h-3.5" />
-                        </button>
-                        <button type="button" onClick={() => downloadAttachment(att)} className="p-1 opacity-75 hover:opacity-100 cursor-pointer" title="Download">
-                          <Download className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateComposeTab(activeComposeTab.tabId, (prev) => ({
-                              ...prev,
-                              attachments: prev.attachments.filter((a) => a.filename !== att.filename),
-                            }))
-                          }
-                          className="p-1 text-rose-500 hover:text-rose-400 cursor-pointer"
-                          title="Remove"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                      {att.uploadStatus === "uploading" && (
+                        <div className="h-1 w-full rounded bg-black/10 dark:bg-white/10 overflow-hidden">
+                          <div
+                            className="h-full bg-[#080808] dark:bg-[#FFFFFF] transition-all"
+                            style={{ width: `${att.uploadProgress || 10}%` }}
+                          />
+                        </div>
+                      )}
+                      {att.uploadStatus === "error" && att.uploadError && (
+                        <div className="text-[10px] text-rose-500 truncate" title={att.uploadError}>
+                          {att.uploadError}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -3758,12 +4190,15 @@ export default function MailCenter({
                       }
                       const restoredAttachments: PendingAttachment[] = Array.isArray(draftAny.attachments)
                         ? draftAny.attachments
-                            .filter((a: any) => a && (a.filename || a.name) && a.base64)
+                            .filter((a: any) => a && (a.filename || a.name) && (a.base64 || a.storageRefId))
                             .map((a: any) => ({
+                              id: a.storageRefId ? String(a.storageRefId) : undefined,
                               filename: String(a.filename || a.name),
                               contentType: String(a.contentType || a.mimeType || "application/pdf"),
-                              base64: String(a.base64),
+                              ...(a.storageRefId ? { storageRefId: String(a.storageRefId) } : { base64: String(a.base64) }),
                               sizeBytes: Number(a.sizeBytes || a.size || 0),
+                              uploadStatus: "uploaded" as const,
+                              uploadProgress: 100,
                             }))
                         : [];
                       const draftCc = parseEmailList(d.cc_emails || "");

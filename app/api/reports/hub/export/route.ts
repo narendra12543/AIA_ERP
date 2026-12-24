@@ -10,7 +10,7 @@ import {
 } from "@/lib/reports-hub";
 import { sanitizeCsvExcelCell } from "@/lib/accounting-engine";
 import { generateCaConsolidatedWorkbookBuffer } from "@/lib/ca-workbook";
-import { renderHtmlToPdfBuffer } from "@/lib/vector-pdf";
+import { inlineSafePdfAssets, renderHtmlToPdfBuffer } from "@/lib/vector-pdf";
 
 export const dynamic = "force-dynamic";
 
@@ -68,14 +68,14 @@ export async function GET(req: NextRequest) {
         exportAll: true,
       }),
       query(`SELECT data FROM company_info WHERE id = 'primary' LIMIT 1`, []).catch(() => null),
-      query(`SELECT name, gstin, address, city, state, logo_url FROM company_profiles WHERE is_active = true ORDER BY is_default DESC, id ASC LIMIT 1`, []).catch(() => null),
+      query(`SELECT name, gstin, address, city, state, logo_url FROM company_profiles WHERE is_active = true ORDER BY is_default DESC, created_at ASC, id ASC LIMIT 1`, []).catch(() => null),
     ]);
 
     const prof = profRes?.rows?.[0];
     const compData = compRes?.rows?.[0]?.data && typeof compRes.rows[0].data === "object" ? compRes.rows[0].data : null;
     const companyName = prof?.name || compData?.companyName || compData?.name || "AVEN INDUSTRIAL AUTOMATION";
     const companyGstin = prof?.gstin || compData?.gstin || "";
-    const logoUrl = prof?.logo_url || "/assets/logo.png";
+    const logoUrl = prof?.logo_url || compData?.logo || "/assets/aven_logo.png";
     const generatedAt = new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" });
     const appliedFilters = [
       sp.get("client") ? `Customer: ${sp.get("client")}` : "",
@@ -154,7 +154,8 @@ ${payload.reconciliationNote ? `<div style="margin-top:8px;font-size:8.5px;color
 </body></html>`;
 
       if (format === "pdf") {
-        const pdfBytes = await renderHtmlToPdfBuffer(html, {
+        const safeHtml = await inlineSafePdfAssets(html);
+        const pdfBytes = await renderHtmlToPdfBuffer(safeHtml, {
           landscape: true,
           marginMm: { top: "10mm", right: "10mm", bottom: "14mm", left: "10mm" },
           displayHeaderFooter: true,
@@ -270,7 +271,7 @@ ${payload.reconciliationNote ? `<div style="margin-top:8px;font-size:8.5px;color
 
     const colCount = Math.max(2, payload.columns.length);
     sheet.mergeCells(1, 1, 1, colCount);
-    sheet.getCell(1, 1).value = companyName;
+    sheet.getCell(1, 1).value = companyGstin ? `${companyName} (GSTIN: ${companyGstin})` : companyName;
     sheet.getCell(1, 1).font = { bold: true, size: 14 };
 
     sheet.mergeCells(2, 1, 2, colCount);

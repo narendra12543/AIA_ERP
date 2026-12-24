@@ -5,6 +5,7 @@ import { normalizeRole } from "@/lib/permissions";
 import { authorizeMailboxAction } from "@/lib/mail-auth";
 import { sanitizeEmailHtml, stripHtmlToText } from "@/lib/email-sanitizer";
 import { getEmailDraftsColumns } from "@/lib/mail-drafts";
+import { cleanupUnusedMailTempAttachments } from "@/lib/mail-attachments";
 
 export async function POST(req: NextRequest) {
   const auth = await authenticateRequest(req, { requiredPermission: "mail.compose" });
@@ -23,7 +24,28 @@ export async function POST(req: NextRequest) {
     const bccEmails = String(body.bcc_emails || "").trim();
     const subject = String(body.subject || "").trim().slice(0, 300);
     const bodyHtml = sanitizeEmailHtml(String(body.body_html || ""));
-    const attachments = Array.isArray(body.attachments) ? body.attachments : [];
+    const rawAttachments = Array.isArray(body.attachments) ? body.attachments : [];
+    const attachments: any[] = [];
+    for (const att of rawAttachments) {
+      if (att?.storageRefId) {
+        const refId = String(att.storageRefId).trim();
+        const ownRes = await query(`SELECT owner_user_id FROM mail_temp_attachments WHERE id = $1 LIMIT 1`, [refId]).catch(() => null);
+        if (!ownRes?.rows?.[0] || ownRes.rows[0].owner_user_id !== auth.user.userId) {
+          return NextResponse.json({ error: "Forbidden: Draft references invalid or cross-user attachment." }, { status: 403 });
+        }
+        attachments.push({
+          name: att.name || att.filename,
+          mimeType: att.mimeType || att.contentType,
+          size: att.size || att.sizeBytes,
+          filename: att.filename || att.name,
+          contentType: att.contentType || att.mimeType,
+          sizeBytes: att.sizeBytes || att.size,
+          storageRefId: refId,
+        });
+      } else if (att?.base64) {
+        attachments.push(att);
+      }
+    }
 
     // Allow incomplete drafts (body only, subject only, recipients only, attachments only);
     // reject only completely empty drafts.
@@ -145,7 +167,14 @@ export async function DELETE(req: NextRequest) {
       }
     }
 
+    const prevDraftRes = await query(`SELECT attachments FROM email_drafts WHERE id = $1 LIMIT 1`, [id]).catch(() => null);
+    const prevAtts = Array.isArray(prevDraftRes?.rows?.[0]?.attachments) ? prevDraftRes.rows[0].attachments : [];
+    const prevRefIds = prevAtts.map((a: any) => String(a?.storageRefId || "").trim()).filter(Boolean);
+
     await query(`DELETE FROM email_drafts WHERE id = $1`, [id]);
+    if (prevRefIds.length > 0) {
+      await cleanupUnusedMailTempAttachments(prevRefIds).catch(() => {});
+    }
     return NextResponse.json({ success: true });
   } catch (err: any) {
     return NextResponse.json({ error: "Failed to delete email draft." }, { status: 500 });

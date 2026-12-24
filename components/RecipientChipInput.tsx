@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { parseEmailList } from "@/lib/email-sanitizer";
 
@@ -81,6 +81,7 @@ interface RecipientChipInputProps {
   placeholder?: string;
   isDark?: boolean;
   directory?: RecipientDirectoryEntry[];
+  onFetchSuggestions?: (query: string, signal: AbortSignal) => Promise<RecipientDirectoryEntry[]>;
   rightActions?: React.ReactNode;
 }
 
@@ -94,26 +95,57 @@ export function RecipientChipInput({
   placeholder = "Type email & press Enter",
   isDark = false,
   directory = [],
+  onFetchSuggestions,
   rightActions,
 }: RecipientChipInputProps) {
   const [errorHint, setErrorHint] = useState<string>("");
   const [focused, setFocused] = useState(false);
+  const [remoteSuggestions, setRemoteSuggestions] = useState<RecipientDirectoryEntry[]>([]);
+  const [activeIdx, setActiveIdx] = useState<number>(-1);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!focused || !onFetchSuggestions) return;
+    const q = inputValue.trim();
+    if (q.length < 1) {
+      setRemoteSuggestions([]);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const res = await onFetchSuggestions(q, controller.signal);
+        if (!controller.signal.aborted && Array.isArray(res)) {
+          setRemoteSuggestions(res);
+          setActiveIdx(-1);
+        }
+      } catch {}
+    }, 170);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [focused, inputValue, onFetchSuggestions]);
 
   const safeChips = useMemo(() => parseEmailList(chips), [chips]);
 
   const suggestions = useMemo(() => {
     const q = inputValue.trim().toLowerCase();
-    if (!focused || q.length < 1 || directory.length === 0) return [];
+    if (!focused || q.length < 1) return [];
     const existingSet = new Set(safeChips.map((e) => e.toLowerCase()));
-    return directory
-      .filter(
-        (d) =>
-          !existingSet.has(d.email.toLowerCase()) &&
-          (d.label.toLowerCase().includes(q) || d.email.toLowerCase().includes(q))
-      )
-      .slice(0, 6);
-  }, [directory, focused, inputValue, safeChips]);
+    const combined = new Map<string, RecipientDirectoryEntry>();
+    for (const d of remoteSuggestions) {
+      const k = d.email.toLowerCase();
+      if (!existingSet.has(k) && !combined.has(k)) combined.set(k, d);
+    }
+    for (const d of directory) {
+      const k = d.email.toLowerCase();
+      if (!existingSet.has(k) && !combined.has(k) && (d.label.toLowerCase().includes(q) || k.includes(q))) {
+        combined.set(k, d);
+      }
+    }
+    return Array.from(combined.values()).slice(0, 8);
+  }, [directory, remoteSuggestions, focused, inputValue, safeChips]);
 
   const tryCommit = (textToCommit: string) => {
     const trimmed = textToCommit.trim();
@@ -199,7 +231,26 @@ export function RecipientChipInput({
                 }
               }}
               onKeyDown={(e) => {
-                if ((e.key === "Enter" || e.key === "," || e.key === ";") && inputValue.trim()) {
+                if (suggestions.length > 0 && e.key === "ArrowDown") {
+                  e.preventDefault();
+                  setActiveIdx((prev) => (prev + 1) % suggestions.length);
+                } else if (suggestions.length > 0 && e.key === "ArrowUp") {
+                  e.preventDefault();
+                  setActiveIdx((prev) => (prev <= 0 ? suggestions.length - 1 : prev - 1));
+                } else if (suggestions.length > 0 && e.key === "Escape") {
+                  setFocused(false);
+                  setActiveIdx(-1);
+                } else if (suggestions.length > 0 && activeIdx >= 0 && (e.key === "Enter" || e.key === "Tab")) {
+                  e.preventDefault();
+                  const chosen = suggestions[activeIdx];
+                  if (chosen) {
+                    const { nextChips } = commitRecipientText(safeChips, chosen.email);
+                    onChipsChange(nextChips);
+                    onInputChange("");
+                    setActiveIdx(-1);
+                    setErrorHint("");
+                  }
+                } else if ((e.key === "Enter" || e.key === "," || e.key === ";") && inputValue.trim()) {
                   e.preventDefault();
                   tryCommit(inputValue);
                 } else if (e.key === "Tab" && inputValue.trim()) {
@@ -223,23 +274,30 @@ export function RecipientChipInput({
 
             {suggestions.length > 0 && (
               <div
+                role="listbox"
+                aria-label={`${fieldLabel} suggestions`}
                 className={`absolute left-0 top-full mt-1 w-72 max-w-[80vw] z-40 rounded-lg border shadow-xl p-1 space-y-0.5 ${
                   isDark ? "bg-[#121212] border-[#363636] text-[#F5F5F5]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]"
                 }`}
               >
-                {suggestions.map((s) => (
+                {suggestions.map((s, sIdx) => (
                   <button
                     key={s.email}
                     type="button"
+                    role="option"
+                    aria-selected={sIdx === activeIdx}
                     onMouseDown={(e) => {
                       e.preventDefault();
                       const { nextChips } = commitRecipientText(safeChips, s.email);
                       onChipsChange(nextChips);
                       onInputChange("");
+                      setActiveIdx(-1);
                       setErrorHint("");
                     }}
                     className={`w-full text-left px-2 py-1.5 rounded text-[11px] flex items-center justify-between gap-2 cursor-pointer ${
-                      isDark ? "hover:bg-[#1E1E1E]" : "hover:bg-[#F4F4F5]"
+                      sIdx === activeIdx
+                        ? isDark ? "bg-[#25252B]" : "bg-[#E4E4E7]"
+                        : isDark ? "hover:bg-[#1E1E1E]" : "hover:bg-[#F4F4F5]"
                     }`}
                   >
                     <span className="truncate font-medium">{s.label}</span>

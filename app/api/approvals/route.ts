@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { executeExpenseWorkflowAction } from "@/lib/expense-approvals";
 import { ConcurrencyConflictError } from "@/lib/db-integrity";
@@ -6,6 +7,8 @@ import { authenticateRequest, logAudit } from "@/lib/auth";
 import { hasPermission, isCanonicalAdminSubject } from "@/lib/permissions";
 import { createCentralNotification } from "@/lib/notifications";
 import { recordEntityTimeline } from "@/lib/erp-core";
+import { triggerDomainAutomationEvent } from "@/lib/task-automation";
+import { UNDELEGATABLE_APPROVAL_KINDS } from "@/lib/delegation";
 
 export const dynamic = "force-dynamic";
 
@@ -44,8 +47,12 @@ export async function GET(req: NextRequest) {
   const canStoreAdj = isAdmin || hasPermission(auth.user, "store.adjust_approve");
   const canDrawing = isAdmin || hasPermission(auth.user, "drawings.approve");
   const canLeave = isAdmin || hasPermission(auth.user, "people.leave_approve");
+  const activeDelegations = Array.isArray(auth.user.activeDelegations) ? auth.user.activeDelegations : [];
+  const delegatedKinds = new Set(activeDelegations.flatMap((d) => d.approvalKinds || []));
+  const canPayrollApprove = isAdmin || hasPermission(auth.user, "hr.payroll_approve");
+  const canAccessReq = isAdmin;
 
-  if (!canPo && !canExpense && !canCampaign && !canSecurity && !canDlpShare && !canStoreAdj && !canDrawing && !canLeave && !hasPermission(auth.user, "approvals.view")) {
+  if (!canPo && !canExpense && !canCampaign && !canSecurity && !canDlpShare && !canStoreAdj && !canDrawing && !canLeave && !canPayrollApprove && delegatedKinds.size === 0 && !hasPermission(auth.user, "approvals.view")) {
     return NextResponse.json({ items: [], pendingCount: 0 });
   }
 
@@ -56,17 +63,17 @@ export async function GET(req: NextRequest) {
       canPo
         ? query(`SELECT COUNT(*)::int AS cnt FROM purchase_orders WHERE approval_status IN ('Pending Approval', 'Submitted')`, []).catch(() => null)
         : Promise.resolve(null),
-      canExpense
-        ? query(`SELECT COUNT(*)::int AS cnt FROM expense_claims WHERE status IN ('Submitted', 'Pending Approval', 'Pending')`, []).catch(() => null)
+      canExpense || delegatedKinds.has("expense_claim")
+        ? query(`SELECT COUNT(*)::int AS cnt FROM expense_claims WHERE status IN ('Submitted', 'Under Review', 'Pending Approval', 'Pending')`, []).catch(() => null)
         : Promise.resolve(null),
-      canCampaign
+      canCampaign || delegatedKinds.has("campaign")
         ? query(`SELECT COUNT(*)::int AS cnt FROM mail_campaigns WHERE status = 'Pending Approval'`, []).catch(() => null)
         : Promise.resolve(null),
       canSecurity
         ? query(`SELECT COUNT(*)::int AS cnt FROM trusted_devices WHERE approval_status IN ('Pending', 'Pending Approval')`, []).catch(() => null)
         : Promise.resolve(null),
       canDlpShare
-        ? query(`SELECT COUNT(*)::int AS cnt FROM enterprise_share_links WHERE approval_status = 'Pending' AND revoked_at IS NULL`, []).catch(() => null)
+        ? query(`SELECT COUNT(*)::int AS cnt FROM enterprise_share_links WHERE approval_status IN ('Pending', 'Pending_Approval') AND revoked_at IS NULL`, []).catch(() => null)
         : Promise.resolve(null),
       query(`SELECT approval_kind FROM central_approval_requests WHERE status = 'Pending' LIMIT 100`, []).catch(() => null),
     ]);
@@ -78,11 +85,13 @@ export async function GET(req: NextRequest) {
       const kind = String(r.approval_kind || "");
       const allowed =
         isAdmin ||
-        (kind === "stock_adjustment" && canStoreAdj) ||
-        (kind === "drawing" && canDrawing) ||
-        (kind === "leave_request" && canLeave) ||
-        (kind === "whatsapp_campaign" && canCampaign) ||
-        (kind === "purchase_requisition" && hasPermission(auth.user, "purchase_order.approve"));
+        (kind === "stock_adjustment" && (canStoreAdj || delegatedKinds.has("stock_adjustment"))) ||
+        (kind === "drawing" && (canDrawing || delegatedKinds.has("drawing"))) ||
+        (kind === "leave_request" && (canLeave || delegatedKinds.has("leave_request"))) ||
+        (kind === "whatsapp_campaign" && (canCampaign || delegatedKinds.has("whatsapp_campaign"))) ||
+        (kind === "purchase_requisition" && hasPermission(auth.user, "purchase_order.approve")) ||
+        (kind === "access_request" && canAccessReq) ||
+        (kind === "payroll_run" && canPayrollApprove);
       if (allowed) total++;
     }
     return NextResponse.json({ pendingCount: total });
@@ -99,7 +108,7 @@ export async function GET(req: NextRequest) {
           []
         ).catch(() => null)
       : Promise.resolve(null),
-    canExpense
+    canExpense || delegatedKinds.has("expense_claim")
       ? query(
           `SELECT ec.id, ec.claim_no,
                   COALESCE(u.name, ep.full_name, u.email, ec.paid_to) AS employee_name,
@@ -119,7 +128,7 @@ export async function GET(req: NextRequest) {
           []
         ).catch(() => null)
       : Promise.resolve(null),
-    canCampaign
+    canCampaign || delegatedKinds.has("campaign")
       ? query(
           `SELECT id, name, subject, COALESCE(created_by_name, created_by, 'Marketing') AS created_by_email, total_recipients, updated_at, status
            FROM mail_campaigns
@@ -142,7 +151,7 @@ export async function GET(req: NextRequest) {
       ? query(
           `SELECT id, title, resource_ref, COALESCE(created_by_name, created_by, 'Employee') AS created_by_email, created_at, approval_status
            FROM enterprise_share_links
-           WHERE approval_status = 'Pending' AND revoked_at IS NULL
+           WHERE approval_status IN ('Pending', 'Pending_Approval') AND revoked_at IS NULL
            ORDER BY created_at DESC LIMIT 50`,
           []
         ).catch(() => null)
@@ -254,11 +263,13 @@ export async function GET(req: NextRequest) {
     const kind = String(r.approval_kind || "");
     const allowed =
       isAdmin ||
-      (kind === "stock_adjustment" && canStoreAdj) ||
-      (kind === "drawing" && canDrawing) ||
-      (kind === "leave_request" && canLeave) ||
-      (kind === "whatsapp_campaign" && canCampaign) ||
-      (kind === "purchase_requisition" && hasPermission(auth.user, "purchase_order.approve"));
+      (kind === "stock_adjustment" && (canStoreAdj || delegatedKinds.has("stock_adjustment"))) ||
+      (kind === "drawing" && (canDrawing || delegatedKinds.has("drawing"))) ||
+      (kind === "leave_request" && (canLeave || delegatedKinds.has("leave_request"))) ||
+      (kind === "whatsapp_campaign" && (canCampaign || delegatedKinds.has("whatsapp_campaign"))) ||
+      (kind === "purchase_requisition" && hasPermission(auth.user, "purchase_order.approve")) ||
+      (kind === "access_request" && canAccessReq) ||
+      (kind === "payroll_run" && canPayrollApprove);
     if (!allowed) continue;
     items.push({
       id: r.id,
@@ -408,6 +419,17 @@ export async function POST(req: NextRequest) {
       }
 
       await logAudit(auth.user.userId, `PO_${nextStatus.toUpperCase().replace(/\s+/g, "_")}`, { po_number: row.po_number, curVer, remarks }, { actorName: auth.user.name, module: "purchase_order", recordRef: row.po_number, outcome: "SUCCESS" });
+      if (nextStatus === "Approved") {
+        await triggerDomainAutomationEvent({
+          event: "po.issued",
+          companyId: row.issuing_company_id || "primary",
+          entityType: "purchase_order",
+          entityId: id,
+          entityRef: row.po_number,
+          actorUserId: auth.user.userId,
+          actorName: auth.user.name,
+        }).catch(() => {});
+      }
       return NextResponse.json({ success: true, item: updatedData });
     } catch (e: any) {
       await client.query("ROLLBACK").catch(() => {});
@@ -431,6 +453,16 @@ export async function POST(req: NextRequest) {
         reason: remarks || body.reason || null,
         note: remarks || body.note || null,
       });
+      if (result.status === 200 && action === "approve" && result.body?.item?.paid_by === "Self") {
+        await triggerDomainAutomationEvent({
+          event: "expense.approved",
+          entityType: "expense_claim",
+          entityId: String(id),
+          entityRef: String(result.body?.item?.claim_no || id),
+          actorUserId: auth.user.userId,
+          actorName: auth.user.name,
+        }).catch(() => {});
+      }
       return NextResponse.json(result.body, { status: result.status });
     } catch (e: any) {
       if (e instanceof ConcurrencyConflictError) {
@@ -451,9 +483,9 @@ export async function POST(req: NextRequest) {
     }
     const nextStatus = action === "approve" ? "Approved" : action === "reject" ? "Rejected" : "Draft";
     const res = await query(
-      `UPDATE mail_campaigns SET status = $1, approved_by_user_id = $2, approved_at = CURRENT_TIMESTAMP, approval_notes = $3, updated_at = CURRENT_TIMESTAMP
-       WHERE id = $4 AND status = 'Pending Approval' RETURNING *`,
-      [nextStatus, auth.user.userId, remarks || null, id]
+      `UPDATE mail_campaigns SET status = $1, approved_by = $2, approved_by_name = $3, approved_at = CURRENT_TIMESTAMP, rejection_reason = $4, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $5 AND status = 'Pending Approval' RETURNING *`,
+      [nextStatus, auth.user.userId, auth.user.name, action === "approve" ? null : (remarks || null), id]
     );
     if (!res || res.rows.length === 0) return NextResponse.json({ error: "Pending campaign not found." }, { status: 404 });
     await logAudit(auth.user.userId, `CAMPAIGN_${nextStatus.toUpperCase()}`, { id, remarks }, { actorName: auth.user.name, module: "marketing", recordRef: id, outcome: "SUCCESS" });
@@ -490,11 +522,11 @@ export async function POST(req: NextRequest) {
     const nextStatus = action === "approve" ? "Approved" : "Rejected";
     const res = await query(
       `UPDATE enterprise_share_links
-       SET approval_status = $1,
-           approved_by_user_id = $2,
+       SET approval_status = $1::varchar,
+           approved_by = $2,
            approved_at = CURRENT_TIMESTAMP,
-           revoked_at = CASE WHEN $1 = 'Rejected' THEN CURRENT_TIMESTAMP ELSE revoked_at END
-       WHERE id = $3 AND approval_status = 'Pending' AND revoked_at IS NULL
+           revoked_at = CASE WHEN $1::text = 'Rejected' THEN CURRENT_TIMESTAMP ELSE revoked_at END
+       WHERE id = $3 AND approval_status IN ('Pending', 'Pending_Approval') AND revoked_at IS NULL
        RETURNING *`,
       [nextStatus, auth.user.userId, id]
     );
@@ -508,18 +540,43 @@ export async function POST(req: NextRequest) {
   if (!existingCen || existingCen.rows.length === 0) {
     return NextResponse.json({ error: "Pending approval request not found or already decided." }, { status: 404 });
   }
-  const cenKind = String(existingCen.rows[0].approval_kind || "");
+  const cenTargetRow = existingCen.rows[0];
+  const cenKind = String(cenTargetRow.approval_kind || "");
+  const activeDels = Array.isArray(auth.user.activeDelegations) ? auth.user.activeDelegations : [];
+  const matchingDel = !UNDELEGATABLE_APPROVAL_KINDS.has(cenKind)
+    ? activeDels.find((d) => (d.approvalKinds || []).includes(cenKind))
+    : undefined;
+
+  if (!isAdmin && matchingDel) {
+    if (cenTargetRow.requested_by_user_id === auth.user.userId) {
+      return NextResponse.json({ error: "Forbidden: Delegated approver cannot approve their own request." }, { status: 403 });
+    }
+    const reqAmt = Number(cenTargetRow.amount || 0);
+    if (matchingDel.maxMonetaryLimit !== null && reqAmt > Number(matchingDel.maxMonetaryLimit)) {
+      return NextResponse.json(
+        { error: `Forbidden: Request amount (${reqAmt}) exceeds delegated limit (${matchingDel.maxMonetaryLimit}).` },
+        { status: 403 }
+      );
+    }
+  }
+
   const allowedCen =
     isAdmin ||
+    Boolean(matchingDel) ||
     (cenKind === "stock_adjustment" && hasPermission(auth.user, "store.adjust_approve")) ||
     (cenKind === "drawing" && hasPermission(auth.user, "drawings.approve")) ||
     (cenKind === "leave_request" && hasPermission(auth.user, "people.leave_approve")) ||
     (cenKind === "whatsapp_campaign" && (hasPermission(auth.user, "marketing.approve") || hasPermission(auth.user, "mail.campaigns_approve"))) ||
-    (cenKind === "purchase_requisition" && hasPermission(auth.user, "purchase_order.approve"));
+    (cenKind === "purchase_requisition" && hasPermission(auth.user, "purchase_order.approve")) ||
+    (cenKind === "scope_variation" && (hasPermission(auth.user, "projects.manage") || hasPermission(auth.user, "finance.orders"))) ||
+    (cenKind === "payroll_run" && hasPermission(auth.user, "hr.payroll_approve"));
   if (!allowedCen) {
     return NextResponse.json({ error: `Forbidden: Missing approval permission for ${cenKind || "this request"}.` }, { status: 403 });
   }
   const nextCenStatus = action === "approve" ? "Approved" : action === "reject" ? "Rejected" : "Changes Requested";
+  if (cenKind === "leave_request" && !isAdmin && existingCen.rows[0].requested_by_user_id === auth.user.userId) {
+    return NextResponse.json({ error: "Forbidden: Self-approval of leave requests is not permitted." }, { status: 403 });
+  }
   const cenRes = await query(
     `UPDATE central_approval_requests
      SET status = $1, remarks = $2, decided_by_user_id = $3, decided_by_name = $4, decided_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
@@ -531,6 +588,102 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Pending approval request not found or already decided." }, { status: 404 });
   }
   const cenRow = cenRes.rows[0];
+
+  // Execute domain state transitions for linked central approval kinds
+  if (cenKind === "leave_request" && cenRow.entity_id) {
+    await query(
+      `UPDATE employee_leave_requests SET status = $1, reviewed_by = $2, reviewed_at = CURRENT_TIMESTAMP WHERE id = $3`,
+      [nextCenStatus === "Approved" ? "Approved" : "Rejected", auth.user.email, cenRow.entity_id]
+    ).catch(() => {});
+  } else if (cenKind === "drawing" && cenRow.entity_id) {
+    const isAppr = nextCenStatus === "Approved";
+    await query(
+      `UPDATE project_drawings
+       SET approval_status = $1,
+           locked_for_production = $2,
+           approved_by = CASE WHEN $2 THEN $3 ELSE approved_by END,
+           approved_at = CASE WHEN $2 THEN CURRENT_TIMESTAMP ELSE approved_at END,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $4`,
+      [isAppr ? "Approved" : nextCenStatus, isAppr, auth.user.email, cenRow.entity_id]
+    ).catch(() => {});
+    if (isAppr) {
+      await triggerDomainAutomationEvent({
+        event: "drawing.approved",
+        companyId: cenRow.company_id || "primary",
+        entityType: "drawing",
+        entityId: cenRow.entity_id,
+        entityRef: cenRow.entity_ref || cenRow.entity_id,
+        actorUserId: auth.user.userId,
+        actorName: auth.user.name,
+      });
+    }
+  } else if (cenKind === "payroll_run" && cenRow.entity_id) {
+    await query(
+      `UPDATE payroll_runs SET status = $1, approved_by = CASE WHEN $1 = 'Approved' THEN $2 ELSE approved_by END, approved_at = CASE WHEN $1 = 'Approved' THEN CURRENT_TIMESTAMP ELSE approved_at END, updated_at = CURRENT_TIMESTAMP WHERE id = $3`,
+      [nextCenStatus, auth.user.email, cenRow.entity_id]
+    ).catch(() => {});
+  } else if (cenKind === "scope_variation" && cenRow.entity_id) {
+    await query(
+      `UPDATE order_scope_variations
+       SET internal_status = $1, approved_by = $2, approved_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $3`,
+      [nextCenStatus, auth.user.name, cenRow.entity_id]
+    ).catch(() => {});
+  } else if (cenKind === "stock_adjustment" && nextCenStatus === "Approved" && cenRow.entity_id) {
+    const qtyMatch = String(cenRow.remarks || cenRow.title || "").match(/Qty\s*=\s*(-?\d+(?:\.\d+)?)/i) || String(cenRow.title || "").match(/\(([+-]?\d+(?:\.\d+)?)\)/);
+    const costMatch = String(cenRow.remarks || "").match(/Cost\s*=\s*(\d+(?:\.\d+)?)/i);
+    const adjQty = qtyMatch ? Number(qtyMatch[1]) : 0;
+    const unitCost = costMatch ? Number(costMatch[1]) : 0;
+    const whId = String(cenRow.entity_ref || "wh_main").trim() || "wh_main";
+    if (Number.isFinite(adjQty) && adjQty !== 0) {
+      const pool = getDbPool();
+      if (pool) {
+        const client = await pool.connect();
+        try {
+          await client.query("BEGIN");
+          const bRes = await client.query(`SELECT * FROM stock_balances WHERE warehouse_id = $1 AND item_id = $2 FOR UPDATE`, [whId, cenRow.entity_id]);
+          const curBal = Number(bRes.rows[0]?.quantity_on_hand || 0);
+          const nextBal = Number((curBal + adjQty).toFixed(3));
+          if (nextBal >= 0) {
+            const balId = bRes.rows[0]?.id || `sb_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
+            await client.query(
+              `INSERT INTO stock_balances (id, warehouse_id, item_id, quantity_on_hand, available_qty, avg_unit_cost, updated_at)
+               VALUES ($1,$2,$3,$4,$4,$5,CURRENT_TIMESTAMP)
+               ON CONFLICT (warehouse_id, item_id) DO UPDATE SET
+                 quantity_on_hand = $4,
+                 available_qty = $4 - stock_balances.reserved_qty,
+                 updated_at = CURRENT_TIMESTAMP`,
+              [balId, whId, cenRow.entity_id, nextBal, unitCost]
+            );
+            await client.query(
+              `INSERT INTO stock_movements (id, company_id, warehouse_id, item_id, movement_type, qty_delta, unit_cost, reference_type, reference_id, notes, created_by)
+               VALUES ($1,$2,$3,$4,'Adjustment',$5,$6,'central_approval',$7,$8,$9)`,
+              [`sm_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`, cenRow.company_id || "primary", whId, cenRow.entity_id, adjQty, unitCost, id, `Approved adjustment: ${cenRow.remarks || ""}`, auth.user.email]
+            );
+          }
+          await client.query("COMMIT");
+        } catch {
+          await client.query("ROLLBACK").catch(() => {});
+        } finally {
+          client.release();
+        }
+      }
+    }
+  }
+  if (cenRow.requested_by_user_id && cenRow.requested_by_user_id !== auth.user.userId) {
+    await createCentralNotification({
+      targetUserId: String(cenRow.requested_by_user_id),
+      title: `${cenKind.replace(/_/g, " ")} ${nextCenStatus}`,
+      message: `${cenRow.title} (${nextCenStatus})${remarks ? ` · ${remarks}` : ""}`,
+      module: "approvals",
+      category: "approval",
+      recordRef: cenRow.entity_ref || id,
+      linkView: cenKind === "leave_request" ? "people" : "approvals",
+      linkRef: cenRow.entity_id || id,
+      createdByUserId: auth.user.userId,
+    });
+  }
   await recordEntityTimeline({
     entityType: cenRow.entity_type,
     entityId: cenRow.entity_id,

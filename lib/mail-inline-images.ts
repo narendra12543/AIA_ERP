@@ -368,6 +368,8 @@ export interface ZohoInlineAttachmentMeta {
   storeName: string;
   attachmentName: string;
   attachmentPath: string;
+  isInline: true;
+  cid: string;
 }
 
 export interface PreparedOutgoingInlineResult {
@@ -438,6 +440,8 @@ export async function prepareOutgoingInlineImages(opts: {
         storeName: "mock_inline_store",
         attachmentName: fileName,
         attachmentPath: `/Mail/mock-inline-${fileName}`,
+        isInline: true,
+        cid: fileName,
       };
       uploadedByHash.set(digest, { cid: fileName, attachment: meta });
       inlineAttachments.push(meta);
@@ -462,13 +466,16 @@ export async function prepareOutgoingInlineImages(opts: {
       if (!uploadedItem?.storeName || !uploadedItem?.attachmentPath) {
         continue;
       }
+      const attachmentName = String(uploadedItem.attachmentName || fileName);
+      const cidRef =
+        normalizeEmailCid(uploadedItem.cid || uploadedItem.contentId || "") || attachmentName;
       const meta: ZohoInlineAttachmentMeta = {
         storeName: String(uploadedItem.storeName),
-        attachmentName: String(uploadedItem.attachmentName || fileName),
+        attachmentName,
         attachmentPath: String(uploadedItem.attachmentPath),
+        isInline: true,
+        cid: cidRef,
       };
-      const cidRef =
-        normalizeEmailCid(uploadedItem.cid || uploadedItem.contentId || "") || meta.attachmentName;
       uploadedByHash.set(digest, { cid: cidRef, attachment: meta });
       inlineAttachments.push(meta);
       cidBySrc.set(src, { cid: cidRef, attachmentName: meta.attachmentName });

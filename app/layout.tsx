@@ -64,7 +64,7 @@ export default function RootLayout({
       <head>
         <script
           dangerouslySetInnerHTML={{
-            __html: `(function(){try{var t=localStorage.getItem("aven_theme");var r=document.documentElement;if(t==="dark"){r.classList.remove("light");r.classList.add("dark");}else{r.classList.remove("dark");r.classList.add("light");}if("serviceWorker"in navigator&&window.isSecureContext){window.addEventListener("load",function(){navigator.serviceWorker.register("/sw.js").catch(function(){});});}}catch(e){}})();`,
+            __html: `(function(){try{var t=localStorage.getItem("aven_theme");var r=document.documentElement;if(t==="dark"){r.classList.remove("light");r.classList.add("dark");}else{r.classList.remove("dark");r.classList.add("light");}var ua=navigator.userAgent||"";var isIos=/iPad|iPhone|iPod/.test(ua)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);var syncStandalone=function(){var isSa=navigator.standalone===true||(window.matchMedia&&window.matchMedia("(display-mode: standalone)").matches);if(isIos&&isSa){r.classList.add("aven-ios-standalone");}else{r.classList.remove("aven-ios-standalone");}};syncStandalone();if(window.matchMedia){var mq=window.matchMedia("(display-mode: standalone)");if(mq&&mq.addEventListener){mq.addEventListener("change",syncStandalone);}}if("serviceWorker"in navigator&&window.isSecureContext){window.addEventListener("load",function(){navigator.serviceWorker.register("/sw.js").catch(function(){});});}}catch(e){}})();`,
           }}
         />
       </head>

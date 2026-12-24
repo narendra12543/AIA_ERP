@@ -769,13 +769,22 @@ export async function runAiWriteAssist(params: {
     };
   }
 
-  const { protectedText, tokenMap, protectedCount } = protectSensitiveBusinessData(rawText);
+  const { protectedText, tokenMap } = protectSensitiveBusinessData(rawText);
+  const protectedContextData: AiSafeContextData = {};
+  for (const [k, v] of Object.entries(contextData)) {
+    if (typeof v === "string") {
+      protectedContextData[k as keyof AiSafeContextData] = protectSensitiveBusinessData(v, tokenMap).protectedText as any;
+    } else if (v !== undefined) {
+      protectedContextData[k as keyof AiSafeContextData] = v as any;
+    }
+  }
+  const protectedCount = tokenMap.size;
 
   const geminiResult = await callGeminiProvider({
     mode,
     contextType,
     text: protectedText,
-    contextData,
+    contextData: protectedContextData,
     aiCfg,
     signal: params.signal,
   });

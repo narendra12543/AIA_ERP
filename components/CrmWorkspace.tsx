@@ -96,6 +96,10 @@ export default function CrmWorkspace({
     leadId: "",
     siteAddress: "",
     visitDate: new Date().toISOString().slice(0, 10),
+    electricalSpecs: "",
+    civilRequirements: "",
+    constraints: "",
+    followUpActions: "",
     notes: "",
   });
   const [saving, setSaving] = useState(false);
@@ -586,7 +590,7 @@ export default function CrmWorkspace({
                 });
                 if (res.ok) {
                   toast.success("Site visit logged.");
-                  setVisitForm({ leadId: "", siteAddress: "", visitDate: new Date().toISOString().slice(0, 10), notes: "" });
+                  setVisitForm({ leadId: "", siteAddress: "", visitDate: new Date().toISOString().slice(0, 10), electricalSpecs: "", civilRequirements: "", constraints: "", followUpActions: "", notes: "" });
                   await loadCrm();
                 }
               }}
@@ -597,6 +601,10 @@ export default function CrmWorkspace({
                 {leads.map((l) => <option key={l.id} value={l.id}>{l.lead_no} — {l.company_name}</option>)}
               </select>
               <input required placeholder="Factory / Site Address" value={visitForm.siteAddress} onChange={(e) => setVisitForm({ ...visitForm, siteAddress: e.target.value })} className={inputCls} />
+              <input placeholder="Electrical / Power Specs (e.g. 415V 3-Phase)" value={visitForm.electricalSpecs} onChange={(e) => setVisitForm({ ...visitForm, electricalSpecs: e.target.value })} className={inputCls} />
+              <input placeholder="Civil / Floor Clearance Notes" value={visitForm.civilRequirements} onChange={(e) => setVisitForm({ ...visitForm, civilRequirements: e.target.value })} className={inputCls} />
+              <input placeholder="Site Constraints / Access" value={visitForm.constraints} onChange={(e) => setVisitForm({ ...visitForm, constraints: e.target.value })} className={inputCls} />
+              <input placeholder="Follow-up Action" value={visitForm.followUpActions} onChange={(e) => setVisitForm({ ...visitForm, followUpActions: e.target.value })} className={inputCls} />
               <input placeholder="Measurements & Engineer Notes" value={visitForm.notes} onChange={(e) => setVisitForm({ ...visitForm, notes: e.target.value })} className={inputCls} />
               <button type="submit" className={`h-8 px-3 rounded-[8px] text-[12px] font-medium ${isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"}`}>
                 <MapPin className="w-3.5 h-3.5 inline mr-1" />
@@ -605,12 +613,26 @@ export default function CrmWorkspace({
             </form>
           )}
           <div className="space-y-1.5">
-            {siteVisits.map((sv) => (
-              <div key={sv.id} className="p-3 rounded-[10px] border border-black/10 dark:border-white/10 text-[12px]">
-                <div className="font-semibold">{sv.visit_date} · {sv.site_address}</div>
-                <div className="opacity-70">{sv.notes} (Engineer: {sv.engineer_email})</div>
-              </div>
-            ))}
+            {siteVisits.map((sv) => {
+              const m = sv.measurements_json || sv.measurements || {};
+              const power = m.electricalSpecs || (sv.electrical_available ? "Available" : "");
+              const constr = sv.installation_constraints || sv.constraints || "";
+              const vStat = m.visitStatus || "Completed";
+              return (
+                <div key={sv.id} className="p-3 rounded-[10px] border border-black/10 dark:border-white/10 text-[12px] space-y-0.5">
+                  <div className="font-semibold flex flex-wrap justify-between gap-2">
+                    <span>{sv.visit_date} · {sv.site_address}</span>
+                    <span className="text-[11px] px-2 py-0.5 rounded border border-current/15">{vStat}</span>
+                  </div>
+                  <div className="opacity-70">{sv.notes} (Engineer: {sv.engineer_email})</div>
+                  {(power || sv.civil_requirements || constr || sv.follow_up_actions) && (
+                    <div className="text-[11px] opacity-65">
+                      {[power && `Power: ${power}`, sv.civil_requirements && `Civil: ${sv.civil_requirements}`, constr && `Constraints: ${constr}`, sv.follow_up_actions && `Next: ${sv.follow_up_actions}`].filter(Boolean).join(" · ")}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

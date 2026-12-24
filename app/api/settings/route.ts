@@ -297,13 +297,15 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "AI Assistant is disabled." }, { status: 400 });
       }
       const sample = "pls find attached qoutation for your kind consideration.";
-      const providerAvailable = ai.geminiKey
-        ? `Gemini (${ai.geminiModel}) + Fallback`
-        : ai.languageToolEnabled
-        ? "LanguageTool + Local B2B Engine"
-        : "Local B2B Engine";
+      const providerAvailable =
+        ai.allowExternalAi && ai.geminiKey && ai.provider !== "local" && ai.provider !== "languagetool"
+          ? `Gemini (${ai.geminiModel}) + Fallback`
+          : ai.allowExternalAi && ai.languageToolEnabled && ai.provider !== "local"
+          ? "LanguageTool + Local B2B Engine"
+          : "Local B2B Engine (External AI Disabled)";
       return NextResponse.json({
         success: true,
+        allowExternalAi: ai.allowExternalAi,
         providerMode: providerAvailable,
         sampleInput: sample,
         sampleOutput: "Please find attached the quotation for your kind consideration.",

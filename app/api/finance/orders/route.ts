@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { query, initDb, isDbConfigured } from "@/lib/db";
-import { authenticateRequest, logAudit } from "@/lib/auth";
+import { authenticateRequest, checkOriginCsrf, logAudit } from "@/lib/auth";
 import { getCurrentBusinessDate, getFYDateRange, getFYFromDate, normalizeFYCode } from "@/lib/financial-year";
 import { effectiveCustomerPaymentSql } from "@/lib/payment-aggregation";
 import {
@@ -10,9 +10,11 @@ import {
   saveIdempotencyResult,
   withTransaction,
 } from "@/lib/db-integrity";
-import { redactOrderConfidentialFields, normalizeRole } from "@/lib/permissions";
+import { redactOrderConfidentialFields, normalizeRole, hasPermission } from "@/lib/permissions";
 import { companyProfilesTableExists, resolveDocumentIssuingSnapshot } from "@/lib/company-profiles-server";
 import { getPermittedCompanyIdsForUser } from "@/lib/erp-core";
+import { ensureEnterpriseConnectivitySchema } from "@/lib/db-connectivity";
+import { linkOrderToProject, normalizeWorkflowType } from "@/lib/order-tracking";
 import {
   CostingValidationError,
   computeOrderItemCosting,
@@ -549,7 +551,71 @@ export async function POST(req: NextRequest) {
     }
 
     if (!txResult.replayed && txResult.orderNo) {
-      await logAudit(auth.user.userId, "FINANCE_ORDER_CREATED", { orderNo: txResult.orderNo, clientName, basicValue, totalOrderValue }, { actorName: auth.user.name, module: "finance_orders", recordRef: txResult.orderNo, outcome: "SUCCESS" });
+      await ensureEnterpriseConnectivitySchema().catch(() => {});
+      const wfType = normalizeWorkflowType(body.workflow_type || body.workflowType);
+      let resolvedQuoteId = body.quotation_id ? String(body.quotation_id).trim() : null;
+      if (!resolvedQuoteId && quotationNo) {
+        const qR = await query(`SELECT id FROM quotes WHERE quotation_no = $1 LIMIT 1`, [quotationNo]).catch(() => null);
+        if (qR?.rows?.[0]?.id) resolvedQuoteId = String(qR.rows[0].id);
+      }
+      await query(
+        `UPDATE finance_orders
+         SET workflow_type = $1,
+             quotation_id = COALESCE(quotation_id, $2),
+             project_id = COALESCE(project_id, $3),
+             payment_due_date = COALESCE(payment_due_date, $4::date)
+         WHERE id = $5`,
+        [
+          wfType,
+          resolvedQuoteId,
+          body.project_id || null,
+          body.payment_due_date && /^\d{4}-\d{2}-\d{2}$/.test(String(body.payment_due_date)) ? String(body.payment_due_date) : null,
+          txResult.body.id,
+        ]
+      ).catch(() => {});
+
+      // Persist product_id / bom_id / spec_profile_id links onto created order items by sort_order
+      if (Array.isArray(itemsInput) && itemsInput.length > 0) {
+        for (let idx = 0; idx < itemsInput.length; idx++) {
+          const rawIt = itemsInput[idx] || {};
+          if (rawIt.product_id || rawIt.bom_id || rawIt.spec_profile_id) {
+            await query(
+              `UPDATE finance_order_items
+               SET product_id = COALESCE($1, product_id),
+                   bom_id = COALESCE($2, bom_id),
+                   spec_profile_id = COALESCE($3, spec_profile_id),
+                   workflow_type = $4
+               WHERE order_id = $5 AND sort_order = $6`,
+              [
+                rawIt.product_id ? String(rawIt.product_id) : null,
+                rawIt.bom_id ? String(rawIt.bom_id) : null,
+                rawIt.spec_profile_id ? String(rawIt.spec_profile_id) : null,
+                wfType,
+                txResult.body.id,
+                idx,
+              ]
+            ).catch(() => {});
+          }
+        }
+      }
+
+      const projLink = await linkOrderToProject({
+        orderId: txResult.body.id,
+        projectId: body.project_id ? String(body.project_id) : null,
+        quotationId: resolvedQuoteId,
+        workflowType: wfType,
+        actorUserId: auth.user.userId,
+        actorName: auth.user.name,
+        autoCreateIfMissing: body.auto_create_project !== false,
+      }).catch(() => ({ project: null, created: false }));
+
+      await logAudit(auth.user.userId, "FINANCE_ORDER_CREATED", { orderNo: txResult.orderNo, clientName, basicValue, totalOrderValue, projectId: projLink.project?.id || null, workflowType: wfType }, { actorName: auth.user.name, module: "finance_orders", recordRef: txResult.orderNo, outcome: "SUCCESS" });
+      return NextResponse.json({
+        ...txResult.body,
+        workflow_type: wfType,
+        project_id: projLink.project?.id || body.project_id || null,
+        project_no: projLink.project?.project_no || null,
+      });
     }
     return NextResponse.json(txResult.body);
   } catch (err: any) {
@@ -764,5 +830,47 @@ export async function PUT(req: NextRequest) {
     return NextResponse.json(txResult.body);
   } catch (err: any) {
     return mapFinanceOrderDbError(err, "Failed to update order.");
+  }
+}
+
+export async function PATCH(req: NextRequest) {
+  if (!checkOriginCsrf(req)) return NextResponse.json({ error: "Origin CSRF check failed." }, { status: 403 });
+  const auth = await authenticateRequest(req);
+  if ("error" in auth) return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
+  if (!hasPermission(auth.user, "finance.orders") && !hasPermission(auth.user, "projects.manage") && auth.user.role !== "Admin") {
+    return NextResponse.json({ error: "Forbidden: Order update permission required." }, { status: 403 });
+  }
+  try {
+    await initDb();
+    const body = await req.json();
+    const id = String(body.id || "").trim();
+    const nextExecStatus = body.execution_status ? String(body.execution_status).trim() : null;
+    if (!id || !nextExecStatus) {
+      return NextResponse.json({ error: "Order id and execution_status are required." }, { status: 400 });
+    }
+    const ALLOWED_EXEC = new Set(["Pending", "In Engineering", "In Procurement", "In Production", "Ready for Dispatch", "Dispatched", "Installed", "Delivered", "Completed", "On Hold"]);
+    if (!ALLOWED_EXEC.has(nextExecStatus)) {
+      return NextResponse.json({ error: "Invalid execution status." }, { status: 400 });
+    }
+    const expectedVersion = body.expected_version !== undefined ? Number(body.expected_version) : undefined;
+    const res = await withTransaction(async (client) => {
+      const exRes = await client.query(`SELECT id, order_no, COALESCE(version, 1) AS version, execution_status FROM finance_orders WHERE id = $1 FOR UPDATE`, [id]);
+      const ex = exRes.rows[0];
+      if (!ex) return { status: 404 as const, body: { error: "Order not found." } };
+      const curVer = Number(ex.version || 1);
+      if (expectedVersion !== undefined && expectedVersion !== curVer) {
+        return { status: 409 as const, body: { error: `Order modified elsewhere (v${curVer}). Refresh and retry.`, code: "VERSION_CONFLICT" } };
+      }
+      const upd = await client.query(
+        `UPDATE finance_orders SET execution_status = $1, version = COALESCE(version, 1) + 1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 RETURNING version`,
+        [nextExecStatus, id]
+      );
+      return { status: 200 as const, body: { success: true, execution_status: nextExecStatus, version: Number(upd.rows[0]?.version || curVer + 1) }, orderNo: ex.order_no, prev: ex.execution_status };
+    });
+    if (res.status !== 200) return NextResponse.json(res.body, { status: res.status });
+    await logAudit(auth.user.userId, "FINANCE_ORDER_EXECUTION_UPDATED", { orderNo: res.orderNo, prev: res.prev, next: nextExecStatus }, { actorName: auth.user.name, module: "finance_orders", recordRef: res.orderNo, outcome: "SUCCESS" });
+    return NextResponse.json(res.body);
+  } catch (err: any) {
+    return mapFinanceOrderDbError(err, "Failed to update execution status.");
   }
 }

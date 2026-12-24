@@ -130,6 +130,7 @@ interface EmployeeProfile {
   designation?: string;
   department?: string;
   phone?: string;
+  mobile?: string;
   joining_date?: string;
   status: string;
 }
@@ -542,9 +543,9 @@ export default function StaffPortalView({
   const handleMarkNotifRead = async (id?: number) => {
     try {
       await fetch("/api/notifications", {
-        method: "PUT",
+        method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(id ? { id } : { markAll: true }),
+        body: JSON.stringify(id ? { id } : { markAllRead: true }),
       });
       await loadAll();
     } catch {
@@ -1394,7 +1395,7 @@ export default function StaffPortalView({
             </div>
             <div className={`p-3 rounded-[6px] border ${subCardBg}`}>
               <p className={AVEN_TYPOGRAPHY.secondary}>Phone</p>
-              <p className={`font-medium mt-0.5 tabular-nums ${textHeader}`}>{profile?.phone || "—"}</p>
+              <p className={`font-medium mt-0.5 tabular-nums ${textHeader}`}>{profile?.mobile || profile?.phone || "—"}</p>
             </div>
           </div>
 

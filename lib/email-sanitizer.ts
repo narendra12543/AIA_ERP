@@ -110,13 +110,13 @@ export function sanitizeSensitiveBusinessData(text: string): {
     redactedCount++;
     return "[REDACTED_EMAIL]";
   });
-  // Phone numbers (+91 / 10-digit Indian mobile / landline patterns)
-  sanitized = sanitized.replace(/(?:\+91[\s-]?)?\b[6-9]\d{4}[\s-]?\d{5}\b/g, () => {
+  // International & Indian Phone numbers (+XX / 10-digit Indian mobile / landline patterns)
+  sanitized = sanitized.replace(/(?:\+\d{1,3}[\s-]?)?(?:\b[6-9]\d{4}[\s-]?\d{5}\b|\(\d{2,5}\)[\s-]?\d{6,8}\b)/g, () => {
     redactedCount++;
     return "[REDACTED_PHONE]";
   });
-  // Commercial prices & currency amounts (₹ / Rs. / INR)
-  sanitized = sanitized.replace(/(?:₹|Rs\.?|INR)\s*[\d,]+(?:\.\d{1,2})?/gi, () => {
+  // Commercial prices & currency amounts (INR / Rs / USD / EUR / $)
+  sanitized = sanitized.replace(/(?:₹|Rs\.?|INR|USD|EUR|\$|€)\s*[\d,]+(?:\.\d{1,2})?/gi, () => {
     redactedCount++;
     return "[REDACTED_PRICE]";
   });
@@ -138,13 +138,16 @@ export function sanitizeSensitiveBusinessData(text: string): {
  * Protects sensitive business/customer values with reversible request-scoped tokens
  * before sending text to an external AI provider, and restores them afterward.
  */
-export function protectSensitiveBusinessData(text: string): {
+export function protectSensitiveBusinessData(
+  text: string,
+  sharedMap?: Map<string, string>
+): {
   protectedText: string;
   tokenMap: Map<string, string>;
   protectedCount: number;
 } {
-  const tokenMap = new Map<string, string>();
-  let idx = 0;
+  const tokenMap = sharedMap || new Map<string, string>();
+  let idx = tokenMap.size;
   let out = text;
 
   const patterns = [
@@ -153,8 +156,8 @@ export function protectSensitiveBusinessData(text: string): {
     /\b[A-Z]{4}0[A-Z0-9]{6}\b/g, // IFSC
     /\b\d{11,18}\b/g, // Bank account
     /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, // Email
-    /(?:\+91[\s-]?)?\b[6-9]\d{4}[\s-]?\d{5}\b/g, // Phone
-    /(?:₹|Rs\.?|INR)\s*[\d,]+(?:\.\d{1,2})?/gi, // Commercial prices
+    /(?:\+\d{1,3}[\s-]?)?(?:\b[6-9]\d{4}[\s-]?\d{5}\b|\(\d{2,5}\)[\s-]?\d{6,8}\b)/g, // Phone
+    /(?:₹|Rs\.?|INR|USD|EUR|\$|€)\s*[\d,]+(?:\.\d{1,2})?/gi, // Commercial prices (INR, USD, EUR)
     /\bM\/s\.?\s+[A-Z][A-Za-z0-9 &.,-]{2,50}/g, // Customer org name
     /(?:[-,\s])\b[1-9]\d{5}\b/g, // PIN code
   ];
@@ -167,7 +170,7 @@ export function protectSensitiveBusinessData(text: string): {
     });
   }
 
-  return { protectedText: out, tokenMap, protectedCount: idx };
+  return { protectedText: out, tokenMap, protectedCount: tokenMap.size };
 }
 
 export function restoreSensitiveBusinessData(

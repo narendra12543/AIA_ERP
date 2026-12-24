@@ -11,6 +11,7 @@ import {
   recordEntityTimeline,
 } from "@/lib/erp-core";
 import { DEFAULT_WORKSPACE_ID } from "@/lib/workspace";
+import { ensureEnterpriseConnectivitySchema } from "@/lib/db-connectivity";
 
 export const dynamic = "force-dynamic";
 
@@ -311,12 +312,19 @@ export async function POST(req: NextRequest) {
   }
 
   if (action === "create_site_visit") {
+    await ensureEnterpriseConnectivitySchema();
     const id = `sv_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+    const measObj = {
+      ...(typeof body.measurements === "object" && body.measurements ? body.measurements : {}),
+      electricalSpecs: String(body.electricalSpecs || ""),
+      visitStatus: String(body.visitStatus || "Completed"),
+    };
     const res = await query(
       `INSERT INTO crm_site_visits (
-         id, workspace_id, company_id, lead_id, client_id, project_id,
-         visit_date, site_address, engineer_email, measurements, photo_urls, notes
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12) RETURNING *`,
+         id, workspace_id, company_id, lead_id, client_id, project_id, quotation_id, finance_order_id,
+         visit_date, site_address, engineer_email, measurements, measurements_json, electrical_available,
+         civil_requirements, installation_constraints, follow_up_actions, photo_urls, notes
+       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$12::jsonb,$13,$14,$15,$16,$17::jsonb,$18) RETURNING *`,
       [
         id,
         DEFAULT_WORKSPACE_ID,
@@ -324,15 +332,60 @@ export async function POST(req: NextRequest) {
         body.leadId || null,
         body.clientId || null,
         body.projectId || null,
+        body.quotationId || null,
+        body.financeOrderId || null,
         String(body.visitDate || new Date().toISOString().slice(0, 10)),
         String(body.siteAddress || ""),
         String(body.engineerEmail || auth.user.email),
-        JSON.stringify(body.measurements || {}),
+        JSON.stringify(measObj),
+        body.electricalAvailable !== undefined ? Boolean(body.electricalAvailable) : Boolean(body.electricalSpecs),
+        String(body.civilRequirements || ""),
+        String(body.constraints || body.installationConstraints || ""),
+        String(body.followUpActions || ""),
         JSON.stringify(Array.isArray(body.photoUrls) ? body.photoUrls : []),
         String(body.notes || ""),
       ]
     );
+    if (body.projectId || body.financeOrderId) {
+      await recordEntityTimeline({
+        companyId,
+        entityType: body.financeOrderId ? "order" : "project",
+        entityId: String(body.financeOrderId || body.projectId),
+        eventType: "SITE_SURVEY_LOGGED",
+        summary: `Site Survey logged at ${body.siteAddress || "Site"} (${body.visitStatus || "Completed"})`,
+        actorUserId: auth.user.userId,
+        actorName: auth.user.name,
+      });
+    }
     return NextResponse.json({ success: true, siteVisit: res?.rows[0] });
+  }
+
+  if (action === "update_site_visit") {
+    await ensureEnterpriseConnectivitySchema();
+    const visitId = String(body.id || "").trim();
+    if (!visitId) return NextResponse.json({ error: "Site visit id required." }, { status: 400 });
+    const upd = await query(
+      `UPDATE crm_site_visits
+       SET quotation_id = COALESCE($1, quotation_id),
+           finance_order_id = COALESCE($2, finance_order_id),
+           project_id = COALESCE($3, project_id),
+           civil_requirements = COALESCE($4, civil_requirements),
+           installation_constraints = COALESCE($5, installation_constraints),
+           follow_up_actions = COALESCE($6, follow_up_actions),
+           notes = COALESCE($7, notes)
+       WHERE id = $8 RETURNING *`,
+      [
+        body.quotationId || null,
+        body.financeOrderId || null,
+        body.projectId || null,
+        body.civilRequirements !== undefined ? String(body.civilRequirements) : null,
+        body.constraints !== undefined || body.installationConstraints !== undefined ? String(body.constraints ?? body.installationConstraints) : null,
+        body.followUpActions !== undefined ? String(body.followUpActions) : null,
+        body.notes !== undefined ? String(body.notes) : null,
+        visitId,
+      ]
+    );
+    return NextResponse.json({ success: true, siteVisit: upd?.rows?.[0] });
   }
 
   if (action === "link_quotation") {

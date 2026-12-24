@@ -198,8 +198,8 @@ export async function POST(req: NextRequest) {
       }
       const mailboxes = await getAuthorizedMailboxes(auth.user);
       const zohoAcct =
-        mailboxes.find((m) => m.is_enabled && m.capabilities.send && m.is_default && (isZohoMockEnabled() || m.connection_status === "connected")) ||
-        mailboxes.find((m) => m.is_enabled && m.capabilities.send && (isZohoMockEnabled() || m.connection_status === "connected"));
+        mailboxes.find((m) => m.is_enabled && m.capabilities.send && m.is_default && (isZohoMockEnabled() || String(m.connection_status || "").toLowerCase() === "connected")) ||
+        mailboxes.find((m) => m.is_enabled && m.capabilities.send && (isZohoMockEnabled() || String(m.connection_status || "").toLowerCase() === "connected"));
       if (!zohoAcct) {
         return NextResponse.json(
           { error: "No authorized company Zoho Mail account connected for your user. Configure aMail before sending customer reminders." },

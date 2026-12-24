@@ -38,6 +38,22 @@ const VALID_TYPES: ReportsHubType[] = [
   "project_profitability",
   "opening_balance_statement",
   "physical_cash_verification",
+  "sales_pipeline_summary",
+  "project_execution_tracker",
+  "production_qc_summary",
+  "inventory_reservations_serials",
+  "dispatch_installation_register",
+  "service_amc_register",
+  "employee_accountability_updates",
+  "employee_register",
+  "department_register",
+  "attendance_register",
+  "leave_report",
+  "payroll_register",
+  "salary_payment_report",
+  "asset_custody_report",
+  "joining_offboarding_report",
+  "final_settlement_report",
 ];
 
 export async function GET(req: NextRequest) {

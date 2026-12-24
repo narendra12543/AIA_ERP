@@ -123,7 +123,6 @@ export type PermissionKey =
   | "finance.opening_balances"
   | "finance.balances_view"
   | "accounting.activate"
-  | "audit_logs.view"
   | "audit_logs.export"
   | "audit_logs.verify_integrity"
   | "crm.view"
@@ -174,7 +173,18 @@ export type PermissionKey =
   | "aleads.campaign_send"
   | "aleads.templates_manage"
   | "aleads.providers_manage"
-  | "aleads.audit_view";
+  | "aleads.audit_view"
+  | "hr.employees_view"
+  | "hr.employees_manage"
+  | "hr.onboarding_propose"
+  | "hr.attendance_manage"
+  | "hr.payroll_prepare"
+  | "hr.payroll_approve"
+  | "hr.recruitment_manage"
+  | "hr.offboarding_manage"
+  | "hr.confidential_view"
+  | "reports.hr"
+  | "delegation.manage";
 
 export interface PermissionGroup {
   category: string;
@@ -387,6 +397,22 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
       { key: "aleads.templates_manage", label: "Manage Brand Templates", description: "Configure AVEN and EVORA templates, logos, and brochures" },
       { key: "aleads.providers_manage", label: "Manage Discovery Providers", description: "Configure Google Places API keys, budgets, quotas, and kill switches" },
       { key: "aleads.audit_view", label: "View aLeads Audit & Usage", description: "Inspect provider usage, budgets, and source provenance" },
+    ],
+  },
+  {
+    category: "Enterprise HR, Payroll & Delegated Authority",
+    items: [
+      { key: "hr.employees_view", label: "View Employee Master", description: "View unified ERP & non-ERP employee master directory" },
+      { key: "hr.employees_manage", label: "Manage Employee Master", description: "Create & maintain employee master records and non-ERP worker profiles" },
+      { key: "hr.onboarding_propose", label: "Propose ERP Onboarding", description: "Submit HR onboarding & role proposals for Administrator activation" },
+      { key: "hr.attendance_manage", label: "Manage Attendance & Holidays", description: "Manage attendance register, site/remote modes, regularizations & holidays" },
+      { key: "hr.payroll_prepare", label: "Prepare Payroll & Payslips", description: "Manage salary structures, compute monthly payroll runs & payslips" },
+      { key: "hr.payroll_approve", label: "Approve & Pay Payroll", description: "Verify, approve & mark monthly payroll runs paid with bank Ref/UTR" },
+      { key: "hr.recruitment_manage", label: "Manage Recruitment Pipeline", description: "Track candidates, offers & convert hires to Employee Master" },
+      { key: "hr.offboarding_manage", label: "Manage Controlled Offboarding", description: "Coordinate exit checklists, work handover & full-and-final settlement" },
+      { key: "hr.confidential_view", label: "View Confidential HR Docs", description: "View masked IDs and HR employment records (subject to personal policy)" },
+      { key: "reports.hr", label: "View & Export HR Reports", description: "Access Employee, Attendance, Leave, Payroll & Offboarding registers in aReports" },
+      { key: "delegation.manage", label: "Manage Delegated Authority", description: "Delegate own permitted approvals within scoped monetary limits & expiry" },
     ],
   },
 ];
@@ -667,9 +693,12 @@ export function redactOrderConfidentialFields(
   if (policy.hide_manufacturing_cost) {
     delete copy.total_product_cost;
     delete copy.direct_cost;
+    delete copy.estimated_cost;
+    delete copy.estimated_material_cost;
+    delete copy.actual_material_cost;
     if (Array.isArray(copy.items)) {
       copy.items = copy.items.map((it: any) => {
-        const { manufacturing_cost, manufacturing_cost_unit, total_cost, gross_profit, profit_pct, ...rest } = it;
+        const { manufacturing_cost, manufacturing_cost_unit, total_cost, unit_cost, cost_price, gross_profit, profit_pct, ...rest } = it;
         return rest;
       });
     }
@@ -678,6 +707,9 @@ export function redactOrderConfidentialFields(
     delete copy.gross_profit;
     delete copy.gross_profit_margin;
     delete copy.net_profit;
+    delete copy.total_project_profit;
+    delete copy.maintenance_profit;
+    delete copy.maint_profit;
     if (Array.isArray(copy.items)) {
       copy.items = copy.items.map((it: any) => {
         const { gross_profit, profit_pct, ...rest } = it;
@@ -935,7 +967,8 @@ export function canAccessReportsHub(user: PermissionSubject): boolean {
     hasPermission(user, "reports.view") ||
     hasPermission(user, "finance.reports") ||
     hasPermission(user, "reports.export") ||
-    hasPermission(user, "reports.confidential")
+    hasPermission(user, "reports.confidential") ||
+    hasPermission(user, "reports.hr")
   );
 }
 
@@ -1079,9 +1112,28 @@ export function canAccessService(user: PermissionSubject): boolean {
 
 export function canAccessPeople(user: PermissionSubject): boolean {
   return (
+    canAccessPersonalSettings(user) ||
     hasPermission(user, "employees.manage") ||
+    hasPermission(user, "hr.employees_view") ||
+    hasPermission(user, "hr.employees_manage") ||
+    hasPermission(user, "hr.attendance_manage") ||
+    hasPermission(user, "hr.payroll_prepare") ||
+    hasPermission(user, "hr.payroll_approve") ||
+    hasPermission(user, "hr.recruitment_manage") ||
+    hasPermission(user, "hr.offboarding_manage") ||
     hasPermission(user, "people.leave_manage") ||
     hasPermission(user, "people.leave_approve")
+  );
+}
+
+export function canAccessHrReports(user: PermissionSubject): boolean {
+  return (
+    isCanonicalAdminSubject(user) ||
+    hasPermission(user, "reports.hr") ||
+    hasPermission(user, "hr.employees_view") ||
+    hasPermission(user, "hr.payroll_prepare") ||
+    hasPermission(user, "hr.payroll_approve") ||
+    hasPermission(user, "employees.manage")
   );
 }
 
@@ -1101,7 +1153,7 @@ export function canAccessApprovals(user: PermissionSubject): boolean {
 }
 
 export function canAccessTasks(user: PermissionSubject): boolean {
-  return hasPermission(user, "tasks.view") || hasPermission(user, "tasks.manage") || isCanonicalAdminSubject(user);
+  return canAccessPersonalSettings(user) || hasPermission(user, "tasks.view") || hasPermission(user, "tasks.manage") || isCanonicalAdminSubject(user);
 }
 
 export function canAccessPersonalSettings(user: PermissionSubject): boolean {
