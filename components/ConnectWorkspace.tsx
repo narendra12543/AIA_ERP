@@ -95,7 +95,7 @@ interface ConnectWorkspaceProps {
   currentUser: User;
   enableCalendar?: boolean;
   initialSection?: string;
-  onNavigateModule?: (view: string) => void;
+  onNavigateModule?: (view: string, ctx?: any) => void;
   onEmailReport?: (info: { title: string; reportRef: string; periodLabel: string; pdfAttachment?: any }) => void;
   onOpenHelpGuide?: (topic?: string) => void;
 }
@@ -1427,7 +1427,13 @@ export default function ConnectWorkspace({
         {/* Calendar Workspace */}
         {section === "calendar" && canViewCalendar && (
           <div className="flex-1 overflow-y-auto p-3 sm:p-4 min-w-0">
-            <LazyCalendarWorkspace theme={theme} currentUser={currentUser} directoryUsers={directoryUsers} />
+            <LazyCalendarWorkspace
+              theme={theme}
+              currentUser={currentUser}
+              directoryUsers={directoryUsers}
+              onEmailReport={onEmailReport}
+              onNavigateModule={onNavigateModule}
+            />
           </div>
         )}
 

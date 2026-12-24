@@ -55,6 +55,34 @@ export default function OrderWorkspaceModal({
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<any>(null);
   const [tracking, setTracking] = useState<any>(null);
+  const [assignableUsers, setAssignableUsers] = useState<any[]>([]);
+  const [schedForm, setSchedForm] = useState<{
+    confirmedDate: string;
+    committedDeliveryDate: string;
+    plannedInstallStartDate: string;
+    plannedInstallEndDate: string;
+    priority: string;
+    plannedStartDate: string;
+    targetDate: string;
+    actualCompletionDate: string;
+    projectManagerEmail: string;
+    assignedUserIds: string[];
+  }>({
+    confirmedDate: "",
+    committedDeliveryDate: "",
+    plannedInstallStartDate: "",
+    plannedInstallEndDate: "",
+    priority: "Normal",
+    plannedStartDate: "",
+    targetDate: "",
+    actualCompletionDate: "",
+    projectManagerEmail: "",
+    assignedUserIds: [],
+  });
+  const [planEditorOpen, setPlanEditorOpen] = useState(false);
+  const [planHolidayWarnings, setPlanHolidayWarnings] = useState<Array<{ date: string; reason: string }>>([]);
+  const [expandedStageKey, setExpandedStageKey] = useState<string | null>(null);
+  const [stageEdits, setStageEdits] = useState<Record<string, any>>({});
   const [activeTab, setActiveTab] = useState<"summary" | "tracking" | "variations" | "invoices" | "procurement" | "deliveries" | "followups">("summary");
   const [varForm, setVarForm] = useState({ title: "", variationType: "Customer Modification", requestedChange: "", reason: "", costImpact: "", revenueImpact: "", scheduleImpactDays: "0" });
   const [savingTrack, setSavingTrack] = useState(false);
@@ -97,7 +125,41 @@ export default function OrderWorkspaceModal({
       ]);
       if (trRes && trRes.ok) {
         const trJson = await trRes.json().catch(() => null);
-        if (trJson?.tracking) setTracking(trJson.tracking);
+        if (trJson?.tracking) {
+          setTracking(trJson.tracking);
+          const prj = trJson.tracking.project || {};
+          const oRow = trJson.tracking.order || {};
+          const rawAssigned = Array.isArray(prj.assigned_user_ids) ? prj.assigned_user_ids : [];
+          setSchedForm({
+            confirmedDate: oRow.confirmed_date ? String(oRow.confirmed_date).slice(0, 10) : oRow.order_date ? String(oRow.order_date).slice(0, 10) : "",
+            committedDeliveryDate: oRow.committed_delivery_date ? String(oRow.committed_delivery_date).slice(0, 10) : prj.target_date ? String(prj.target_date).slice(0, 10) : "",
+            plannedInstallStartDate: oRow.planned_install_start_date ? String(oRow.planned_install_start_date).slice(0, 10) : "",
+            plannedInstallEndDate: oRow.planned_install_end_date ? String(oRow.planned_install_end_date).slice(0, 10) : "",
+            priority: String(oRow.priority || "Normal"),
+            plannedStartDate: prj.planned_start_date ? String(prj.planned_start_date).slice(0, 10) : prj.start_date ? String(prj.start_date).slice(0, 10) : "",
+            targetDate: prj.target_date ? String(prj.target_date).slice(0, 10) : "",
+            actualCompletionDate: prj.actual_completion_date ? String(prj.actual_completion_date).slice(0, 10) : "",
+            projectManagerEmail: prj.project_manager_email ? String(prj.project_manager_email) : "",
+            assignedUserIds: rawAssigned.map((x: any) => String(x)),
+          });
+          const nextStageEdits: Record<string, any> = {};
+          for (const st of trJson.tracking.stages || []) {
+            nextStageEdits[st.stage_key] = {
+              plannedStartDate: st.planned_start_date ? String(st.planned_start_date).slice(0, 10) : "",
+              plannedDate: st.planned_date ? String(st.planned_date).slice(0, 10) : "",
+              revisedTargetDate: st.revised_target_date ? String(st.revised_target_date).slice(0, 10) : "",
+              dependsOnStageKey: st.depends_on_stage_key || "",
+              delayReason: st.delay_reason || "",
+              evidenceNotes: st.evidence_notes || "",
+              evidenceUrl: st.evidence_url || "",
+              revisionReason: "",
+            };
+          }
+          setStageEdits(nextStageEdits);
+        }
+        if (Array.isArray(trJson?.assignableUsers)) {
+          setAssignableUsers(trJson.assignableUsers);
+        }
       }
       if (res.ok) {
         const json = await res.json();
@@ -720,33 +782,322 @@ export default function OrderWorkspaceModal({
                     ))}
                   </div>
 
-                  <div className={`p-3 rounded-xl border space-y-2 ${cardCls}`}>
-                    <h4 className="font-semibold text-[12.5px]">Execution Stage Progress</h4>
-                    <div className="space-y-1.5">
-                      {(tracking.stages || []).map((st: any) => (
-                        <div key={st.id} className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg border border-current/10 text-[12px]">
-                          <div>
-                            <span className="font-medium">{st.stage_order}. {st.stage_label}</span>
-                            <span className={`ml-2 text-[11px] ${mutedCls}`}>{st.assigned_department}{st.actual_date ? ` · ${String(st.actual_date).slice(0, 10)}` : ""}</span>
-                          </div>
-                          <select
-                            value={st.status}
-                            onChange={async (e) => {
-                              const r = await fetch("/api/orders/tracking", {
-                                method: "POST",
-                                headers: { "Content-Type": "application/json", ...getTabHeaders() },
-                                body: JSON.stringify({ action: "update_stage", orderId: ord.id, stageKey: st.stage_key, status: e.target.value }),
-                              });
-                              if (r.ok) { notify.success(`${st.stage_label} updated.`); await loadWorkspace(); }
-                            }}
-                            className={`${AVEN_SURFACES.input} !h-7 !text-[11px] !w-auto`}
-                          >
-                            {["Pending", "In Progress", "Completed", "Blocked", "Skipped"].map((s) => (
-                              <option key={s} value={s}>{s}</option>
-                            ))}
-                          </select>
+                  <div className={`p-3 rounded-xl border space-y-2.5 ${cardCls}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="font-semibold text-[12.5px] flex items-center gap-2">
+                          Order Schedule &amp; Execution Plan
+                          <span className="px-2 py-0.5 rounded-full text-[10.5px] border border-current/20">
+                            Priority: {schedForm.priority}
+                          </span>
+                        </h4>
+                        <div className={`text-[11px] ${mutedCls}`}>
+                          {schedForm.confirmedDate ? `Confirmed: ${schedForm.confirmedDate} · ` : ""}
+                          {schedForm.committedDeliveryDate ? `Delivery Target: ${schedForm.committedDeliveryDate}` : "No delivery date planned"}
+                          {schedForm.plannedInstallStartDate ? ` · Install: ${schedForm.plannedInstallStartDate}${schedForm.plannedInstallEndDate ? `→${schedForm.plannedInstallEndDate}` : ""}` : ""}
                         </div>
-                      ))}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setPlanEditorOpen((v) => !v)}
+                          className="h-7 px-3 rounded-[8px] text-[11.5px] font-medium border border-current/20 hover:bg-current/5 cursor-pointer"
+                        >
+                          {planEditorOpen ? "Hide Planner" : "Plan Order / Edit Schedule"}
+                        </button>
+                        {planEditorOpen && (
+                          <button
+                            type="button"
+                            disabled={savingTrack}
+                            onClick={async () => {
+                              setSavingTrack(true);
+                              try {
+                                const r = await fetch("/api/orders/tracking", {
+                                  method: "POST",
+                                  headers: { "Content-Type": "application/json", ...getTabHeaders() },
+                                  body: JSON.stringify({
+                                    action: "update_plan",
+                                    orderId: ord.id,
+                                    confirmedDate: schedForm.confirmedDate || null,
+                                    committedDeliveryDate: schedForm.committedDeliveryDate || schedForm.targetDate || null,
+                                    plannedInstallStartDate: schedForm.plannedInstallStartDate || null,
+                                    plannedInstallEndDate: schedForm.plannedInstallEndDate || null,
+                                    priority: schedForm.priority,
+                                    plannedStartDate: schedForm.plannedStartDate || null,
+                                    targetDate: schedForm.committedDeliveryDate || schedForm.targetDate || null,
+                                    actualCompletionDate: schedForm.actualCompletionDate || null,
+                                    projectManagerEmail: schedForm.projectManagerEmail || undefined,
+                                    assignedUserIds: schedForm.assignedUserIds,
+                                  }),
+                                });
+                                const j = await r.json().catch(() => ({}));
+                                if (r.ok) {
+                                  setPlanHolidayWarnings(Array.isArray(j.holidayWarnings) ? j.holidayWarnings : []);
+                                  notify.success("Order plan & team assignments saved.");
+                                  await loadWorkspace();
+                                } else {
+                                  notify.error(j.error || "Unable to update order schedule.");
+                                }
+                              } finally {
+                                setSavingTrack(false);
+                              }
+                            }}
+                            className="h-7 px-3 rounded-[8px] text-[11.5px] font-medium bg-[#080808] dark:bg-white text-white dark:text-[#080808] cursor-pointer disabled:opacity-50"
+                          >
+                            Save Order Plan
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {planHolidayWarnings.length > 0 && (
+                      <div className="p-2 rounded-lg border border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-600 dark:text-amber-400">
+                        Holiday / Weekly-Off Notice: {planHolidayWarnings.map((w) => `${w.date} (${w.reason})`).join(", ")}. Confirm customer dates if intentional.
+                      </div>
+                    )}
+
+                    {planEditorOpen && (
+                      <div className="space-y-2.5 pt-1 border-t border-current/10">
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                          <label className="space-y-0.5 text-[11px]">
+                            <span className={mutedCls}>Confirmation Date</span>
+                            <input type="date" aria-label="Order Confirmation Date" value={schedForm.confirmedDate} onChange={(e) => setSchedForm((p) => ({ ...p, confirmedDate: e.target.value }))} className={`${AVEN_SURFACES.input} !h-8`} />
+                          </label>
+                          <label className="space-y-0.5 text-[11px]">
+                            <span className={mutedCls}>Committed Delivery Date</span>
+                            <input type="date" aria-label="Committed Delivery Date" value={schedForm.committedDeliveryDate} onChange={(e) => setSchedForm((p) => ({ ...p, committedDeliveryDate: e.target.value, targetDate: e.target.value }))} className={`${AVEN_SURFACES.input} !h-8`} />
+                          </label>
+                          <label className="space-y-0.5 text-[11px]">
+                            <span className={mutedCls}>Planned Start Date</span>
+                            <input type="date" aria-label="Order Planned Start Date" value={schedForm.plannedStartDate} onChange={(e) => setSchedForm((p) => ({ ...p, plannedStartDate: e.target.value }))} className={`${AVEN_SURFACES.input} !h-8`} />
+                          </label>
+                          <label className="space-y-0.5 text-[11px]">
+                            <span className={mutedCls}>Priority</span>
+                            <select aria-label="Order Priority" value={schedForm.priority} onChange={(e) => setSchedForm((p) => ({ ...p, priority: e.target.value }))} className={`${AVEN_SURFACES.input} !h-8`}>
+                              {["Low", "Normal", "High", "Critical"].map((pr) => <option key={pr} value={pr}>{pr}</option>)}
+                            </select>
+                          </label>
+                          <label className="space-y-0.5 text-[11px]">
+                            <span className={mutedCls}>Planned Install Start</span>
+                            <input type="date" aria-label="Planned Install Start Date" value={schedForm.plannedInstallStartDate} onChange={(e) => setSchedForm((p) => ({ ...p, plannedInstallStartDate: e.target.value }))} className={`${AVEN_SURFACES.input} !h-8`} />
+                          </label>
+                          <label className="space-y-0.5 text-[11px]">
+                            <span className={mutedCls}>Planned Install Completion</span>
+                            <input type="date" aria-label="Planned Install End Date" value={schedForm.plannedInstallEndDate} onChange={(e) => setSchedForm((p) => ({ ...p, plannedInstallEndDate: e.target.value }))} className={`${AVEN_SURFACES.input} !h-8`} />
+                          </label>
+                          <label className="space-y-0.5 text-[11px]">
+                            <span className={mutedCls}>Actual Completion</span>
+                            <input type="date" aria-label="Order Actual Completion Date" value={schedForm.actualCompletionDate} onChange={(e) => setSchedForm((p) => ({ ...p, actualCompletionDate: e.target.value }))} className={`${AVEN_SURFACES.input} !h-8`} />
+                          </label>
+                          <label className="space-y-0.5 text-[11px]">
+                            <span className={mutedCls}>Project Lead / Manager</span>
+                            <select aria-label="Order Project Manager" value={schedForm.projectManagerEmail} onChange={(e) => setSchedForm((p) => ({ ...p, projectManagerEmail: e.target.value }))} className={`${AVEN_SURFACES.input} !h-8`}>
+                              <option value="">Select Lead...</option>
+                              {assignableUsers.map((u) => (
+                                <option key={u.id} value={u.email}>{u.name} ({u.role})</option>
+                              ))}
+                            </select>
+                          </label>
+                        </div>
+                        {assignableUsers.length > 0 && (
+                          <div className="space-y-1">
+                            <div className={`text-[11px] ${mutedCls}`}>Assigned Team Members ({schedForm.assignedUserIds.length})</div>
+                            <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                              {assignableUsers.map((u) => {
+                                const uid = String(u.id);
+                                const active = schedForm.assignedUserIds.includes(uid);
+                                return (
+                                  <button
+                                    key={uid}
+                                    type="button"
+                                    onClick={() =>
+                                      setSchedForm((p) => ({
+                                        ...p,
+                                        assignedUserIds: active ? p.assignedUserIds.filter((x) => x !== uid) : [...p.assignedUserIds, uid],
+                                      }))
+                                    }
+                                    className={`px-2 py-0.5 rounded-full text-[11px] border cursor-pointer ${
+                                      active
+                                        ? isDark ? "bg-white text-[#080808] border-white font-medium" : "bg-[#080808] text-white border-[#080808] font-medium"
+                                        : "border-current/20 opacity-75 hover:opacity-100"
+                                    }`}
+                                  >
+                                    {u.name}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className={`p-3 rounded-xl border space-y-2 ${cardCls}`}>
+                    <h4 className="font-semibold text-[12.5px]">Execution Stage Progress &amp; Dependencies</h4>
+                    <div className="space-y-1.5">
+                      {(tracking.stages || []).map((st: any) => {
+                        const ed = stageEdits[st.stage_key] || {};
+                        const isExp = expandedStageKey === st.stage_key;
+                        const revHist: any[] = Array.isArray(st.revision_history_json) ? st.revision_history_json : [];
+                        return (
+                          <div key={st.id} className="p-2 rounded-lg border border-current/10 text-[12px] space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="min-w-0 flex-1">
+                                <span className="font-medium">{st.stage_order}. {st.stage_label}</span>
+                                <span className={`ml-2 text-[11px] ${mutedCls}`}>
+                                  {st.assigned_department}
+                                  {st.assigned_user_name ? ` · Lead: ${st.assigned_user_name}` : ""}
+                                  {st.planned_start_date ? ` · Start: ${String(st.planned_start_date).slice(0, 10)}` : ""}
+                                  {st.revised_target_date || st.planned_date ? ` · Target: ${String(st.revised_target_date || st.planned_date).slice(0, 10)}` : ""}
+                                  {st.actual_date ? ` · Done: ${String(st.actual_date).slice(0, 10)}` : ""}
+                                  {revHist.length > 0 ? ` · (${revHist.length} rev)` : ""}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <select
+                                  aria-label={`Assign ${st.stage_label}`}
+                                  value={st.assigned_user_id || ""}
+                                  onChange={async (e) => {
+                                    const uid = e.target.value;
+                                    if (!uid) return;
+                                    const u = assignableUsers.find((x) => String(x.id) === uid);
+                                    const r = await fetch("/api/orders/tracking", {
+                                      method: "POST",
+                                      headers: { "Content-Type": "application/json", ...getTabHeaders() },
+                                      body: JSON.stringify({
+                                        action: "update_stage",
+                                        orderId: ord.id,
+                                        stageKey: st.stage_key,
+                                        status: st.status,
+                                        assignedUserId: uid,
+                                        assignedUserName: u?.name || undefined,
+                                      }),
+                                    });
+                                    if (r.ok) { notify.success(`Assigned ${u?.name || "employee"} to ${st.stage_label}.`); await loadWorkspace(); }
+                                  }}
+                                  className={`${AVEN_SURFACES.input} !h-7 !text-[11px] !w-36`}
+                                >
+                                  <option value="">Assign Employee...</option>
+                                  {assignableUsers.map((u) => (
+                                    <option key={u.id} value={u.id}>{u.name}</option>
+                                  ))}
+                                </select>
+                                <select
+                                  aria-label={`Status for ${st.stage_label}`}
+                                  value={st.status}
+                                  onChange={async (e) => {
+                                    const r = await fetch("/api/orders/tracking", {
+                                      method: "POST",
+                                      headers: { "Content-Type": "application/json", ...getTabHeaders() },
+                                      body: JSON.stringify({ action: "update_stage", orderId: ord.id, stageKey: st.stage_key, status: e.target.value }),
+                                    });
+                                    const j = await r.json().catch(() => ({}));
+                                    if (r.ok) { notify.success(`${st.stage_label} updated.`); await loadWorkspace(); }
+                                    else notify.error(j.error || "Unable to update stage status.");
+                                  }}
+                                  className={`${AVEN_SURFACES.input} !h-7 !text-[11px] !w-auto`}
+                                >
+                                  {["Pending", "In Progress", "Completed", "Blocked", "Skipped"].map((s) => (
+                                    <option key={s} value={s}>{s}</option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedStageKey(isExp ? null : st.stage_key)}
+                                  className="h-7 px-2 rounded border border-current/20 text-[11px] cursor-pointer"
+                                >
+                                  {isExp ? "Close" : "Schedule / Notes"}
+                                </button>
+                              </div>
+                            </div>
+                            {isExp && (
+                              <div className="pt-2 border-t border-current/10 space-y-2">
+                                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-[11px]">
+                                  <label className="space-y-0.5">
+                                    <span className={mutedCls}>Planned Start</span>
+                                    <input type="date" value={ed.plannedStartDate || ""} onChange={(e) => setStageEdits((m) => ({ ...m, [st.stage_key]: { ...m[st.stage_key], plannedStartDate: e.target.value } }))} className={`${AVEN_SURFACES.input} !h-7 !text-[11px]`} />
+                                  </label>
+                                  <label className="space-y-0.5">
+                                    <span className={mutedCls}>Target Date</span>
+                                    <input type="date" value={ed.plannedDate || ""} onChange={(e) => setStageEdits((m) => ({ ...m, [st.stage_key]: { ...m[st.stage_key], plannedDate: e.target.value } }))} className={`${AVEN_SURFACES.input} !h-7 !text-[11px]`} />
+                                  </label>
+                                  <label className="space-y-0.5">
+                                    <span className={mutedCls}>Revised Target Date</span>
+                                    <input type="date" value={ed.revisedTargetDate || ""} onChange={(e) => setStageEdits((m) => ({ ...m, [st.stage_key]: { ...m[st.stage_key], revisedTargetDate: e.target.value } }))} className={`${AVEN_SURFACES.input} !h-7 !text-[11px]`} />
+                                  </label>
+                                  <label className="space-y-0.5">
+                                    <span className={mutedCls}>Depends On Stage</span>
+                                    <select value={ed.dependsOnStageKey || ""} onChange={(e) => setStageEdits((m) => ({ ...m, [st.stage_key]: { ...m[st.stage_key], dependsOnStageKey: e.target.value } }))} className={`${AVEN_SURFACES.input} !h-7 !text-[11px]`}>
+                                      <option value="">No dependency</option>
+                                      {(tracking.stages || []).filter((x: any) => x.stage_key !== st.stage_key).map((x: any) => (
+                                        <option key={x.stage_key} value={x.stage_key}>{x.stage_order}. {x.stage_label}</option>
+                                      ))}
+                                    </select>
+                                  </label>
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                                  <input placeholder="Delay / revision reason" value={ed.delayReason || ""} onChange={(e) => setStageEdits((m) => ({ ...m, [st.stage_key]: { ...m[st.stage_key], delayReason: e.target.value, revisionReason: e.target.value } }))} className={`${AVEN_SURFACES.input} !h-7 !text-[11px]`} />
+                                  <input placeholder="Work notes & verification" value={ed.evidenceNotes || ""} onChange={(e) => setStageEdits((m) => ({ ...m, [st.stage_key]: { ...m[st.stage_key], evidenceNotes: e.target.value } }))} className={`${AVEN_SURFACES.input} !h-7 !text-[11px]`} />
+                                  <div className="flex gap-1.5">
+                                    <input placeholder="Evidence URL (optional)" value={ed.evidenceUrl || ""} onChange={(e) => setStageEdits((m) => ({ ...m, [st.stage_key]: { ...m[st.stage_key], evidenceUrl: e.target.value } }))} className={`${AVEN_SURFACES.input} !h-7 !text-[11px] flex-1`} />
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        const r = await fetch("/api/orders/tracking", {
+                                          method: "POST",
+                                          headers: { "Content-Type": "application/json", ...getTabHeaders() },
+                                          body: JSON.stringify({
+                                            action: "update_stage",
+                                            orderId: ord.id,
+                                            stageKey: st.stage_key,
+                                            plannedStartDate: ed.plannedStartDate || undefined,
+                                            plannedDate: ed.plannedDate || undefined,
+                                            revisedTargetDate: ed.revisedTargetDate || undefined,
+                                            dependsOnStageKey: ed.dependsOnStageKey || null,
+                                            delayReason: ed.delayReason,
+                                            revisionReason: ed.revisionReason || ed.delayReason,
+                                            evidenceNotes: ed.evidenceNotes,
+                                            evidenceUrl: ed.evidenceUrl,
+                                          }),
+                                        });
+                                        const j = await r.json().catch(() => ({}));
+                                        if (r.ok) {
+                                          if (Array.isArray(j.holidayWarnings) && j.holidayWarnings.length > 0) {
+                                            setPlanHolidayWarnings(j.holidayWarnings);
+                                          }
+                                          notify.success(`${st.stage_label} schedule saved.`);
+                                          await loadWorkspace();
+                                        } else {
+                                          notify.error(j.error || "Failed to save stage schedule.");
+                                        }
+                                      }}
+                                      className="h-7 px-2.5 rounded bg-[#080808] dark:bg-white text-white dark:text-[#080808] text-[11px] font-medium cursor-pointer shrink-0"
+                                    >
+                                      Save Stage
+                                    </button>
+                                  </div>
+                                </div>
+                                {(revHist.length > 0 || st.actual_start_at || st.actual_completed_at) && (
+                                  <div className={`text-[10.5px] ${mutedCls} space-y-0.5`}>
+                                    {(st.actual_start_at || st.actual_completed_at) && (
+                                      <div>
+                                        {st.actual_start_at ? `Started: ${String(st.actual_start_at).slice(0, 16).replace("T", " ")} · ` : ""}
+                                        {st.actual_completed_at ? `Completed: ${String(st.actual_completed_at).slice(0, 16).replace("T", " ")}` : ""}
+                                      </div>
+                                    )}
+                                    {revHist.length > 0 && (
+                                      <div>
+                                        Target Revisions: {revHist.map((rv) => `${rv.previousDate} -> ${rv.revisedDate} (${rv.changedBy})`).join(" | ")}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
 

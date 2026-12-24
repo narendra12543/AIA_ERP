@@ -13,6 +13,7 @@ import {
 import { DEFAULT_WORKSPACE_ID } from "@/lib/workspace";
 import { ensureEnterpriseConnectivitySchema } from "@/lib/db-connectivity";
 import { linkOrderToProject, normalizeWorkflowType } from "@/lib/order-tracking";
+import { createCentralNotification } from "@/lib/notifications";
 
 export const dynamic = "force-dynamic";
 
@@ -61,7 +62,7 @@ export async function GET(req: NextRequest) {
     });
   }
 
-  const [projectsRes, milestonesRes] = await Promise.all([
+  const [projectsRes, milestonesRes, empRes] = await Promise.all([
     query(
       permittedCompanies
         ? `SELECT * FROM erp_projects WHERE company_id = ANY($1::text[]) ORDER BY updated_at DESC LIMIT 200`
@@ -69,11 +70,13 @@ export async function GET(req: NextRequest) {
       permittedCompanies ? [permittedCompanies] : []
     ).catch(() => null),
     query(`SELECT * FROM project_milestones ORDER BY due_date ASC LIMIT 300`, []).catch(() => null),
+    query(`SELECT id, name, email, role FROM users WHERE status = 'active' AND offboarded_at IS NULL ORDER BY name ASC`, []).catch(() => ({ rows: [] })),
   ]);
 
   return NextResponse.json({
     projects: projectsRes?.rows || [],
     milestones: milestonesRes?.rows || [],
+    employees: empRes?.rows || [],
   });
 }
 
@@ -197,6 +200,18 @@ export async function POST(req: NextRequest) {
     await ensureEnterpriseConnectivitySchema();
     const id = String(body.id || "").trim();
     if (!id) return NextResponse.json({ error: "Project id required." }, { status: 400 });
+    const prevRes = await query(`SELECT project_no, assigned_user_ids FROM erp_projects WHERE id = $1 LIMIT 1`, [id]).catch(() => null);
+    const prevAssigned: string[] = Array.isArray(prevRes?.rows?.[0]?.assigned_user_ids)
+      ? prevRes.rows[0].assigned_user_ids.map((x: any) => String(x))
+      : [];
+    const plannedStartDate = body.plannedStartDate && /^\d{4}-\d{2}-\d{2}$/.test(String(body.plannedStartDate)) ? String(body.plannedStartDate) : null;
+    const startDate = body.startDate && /^\d{4}-\d{2}-\d{2}$/.test(String(body.startDate)) ? String(body.startDate) : plannedStartDate;
+    const targetDate = body.targetDate !== undefined ? String(body.targetDate || "").trim() : null;
+    const actualCompletionDate = body.actualCompletionDate && /^\d{4}-\d{2}-\d{2}$/.test(String(body.actualCompletionDate)) ? String(body.actualCompletionDate) : null;
+    const assignedUserIds = Array.isArray(body.assignedUserIds)
+      ? Array.from(new Set(body.assignedUserIds.map((x: any) => String(x || "").trim()).filter(Boolean)))
+      : null;
+
     const res = await query(
       `UPDATE erp_projects
        SET status = COALESCE($1, status),
@@ -206,8 +221,14 @@ export async function POST(req: NextRequest) {
            next_action = COALESCE($5, next_action),
            delay_reason = COALESCE($6, delay_reason),
            finance_order_id = COALESCE($7, finance_order_id),
+           planned_start_date = COALESCE($8::date, planned_start_date),
+           start_date = COALESCE($9, start_date),
+           target_date = COALESCE($10, target_date),
+           actual_completion_date = COALESCE($11::date, actual_completion_date),
+           project_manager_email = COALESCE($12, project_manager_email),
+           assigned_user_ids = COALESCE($13::jsonb, assigned_user_ids),
            updated_at = CURRENT_TIMESTAMP
-       WHERE id = $8 RETURNING *`,
+       WHERE id = $14 RETURNING *`,
       [
         body.status || null,
         body.progressPercent !== undefined ? Number(body.progressPercent) : null,
@@ -216,19 +237,43 @@ export async function POST(req: NextRequest) {
         body.nextAction !== undefined ? String(body.nextAction) : null,
         body.delayReason !== undefined ? String(body.delayReason) : null,
         body.financeOrderId || null,
+        plannedStartDate,
+        startDate,
+        targetDate,
+        actualCompletionDate,
+        body.projectManagerEmail !== undefined ? String(body.projectManagerEmail || "").trim() : null,
+        assignedUserIds ? JSON.stringify(assignedUserIds) : null,
         id,
       ]
     );
-    if (body.financeOrderId && res?.rows?.[0]) {
+    const updatedProj = res?.rows?.[0];
+    if (body.financeOrderId && updatedProj) {
       await linkOrderToProject({
         orderId: String(body.financeOrderId),
         projectId: id,
-        workflowType: res.rows[0].workflow_type,
+        workflowType: updatedProj.workflow_type,
         actorUserId: auth.user.userId,
         actorName: auth.user.name,
       }).catch(() => {});
     }
-    return NextResponse.json({ success: true, project: res?.rows[0] });
+    if (assignedUserIds && updatedProj) {
+      for (const uid of assignedUserIds
+        .map((x: unknown) => String(x))
+        .filter((u) => u && u !== auth.user.userId && !prevAssigned.includes(u))) {
+        await createCentralNotification({
+          targetUserId: uid,
+          title: `Assigned to Project ${updatedProj.project_no}`,
+          message: `${auth.user.name} assigned you to "${updatedProj.title}"${targetDate ? ` (Target: ${targetDate})` : ""}.`,
+          module: "projects",
+          category: "system",
+          recordRef: updatedProj.project_no,
+          linkView: "projects",
+          linkRef: id,
+          createdByUserId: auth.user.userId,
+        }).catch(() => {});
+      }
+    }
+    return NextResponse.json({ success: true, project: updatedProj });
   }
 
   if (action === "add_milestone") {

@@ -44,7 +44,16 @@ export default function ProjectsWorkspace({ theme, currentUser }: ProjectsWorksp
   const [projects, setProjects] = useState<any[]>([]);
   const [milestones, setMilestones] = useState<any[]>([]);
   const [drawings, setDrawings] = useState<any[]>([]);
+  const [employeesList, setEmployeesList] = useState<any[]>([]);
   const [selectedProject, setSelectedProject] = useState<any>(null);
+  const [schedDraft, setSchedDraft] = useState<{
+    plannedStartDate: string;
+    targetDate: string;
+    actualCompletionDate: string;
+    progressPercent: string;
+    projectManagerEmail: string;
+    assignedUserIds: string[];
+  }>({ plannedStartDate: "", targetDate: "", actualCompletionDate: "", progressPercent: "0", projectManagerEmail: "", assignedUserIds: [] });
 
   const [showNewPrj, setShowNewPrj] = useState(false);
   const [prjForm, setPrjForm] = useState({ title: "", clientName: "", budgetAmount: "", targetDate: "", financeOrderId: "", workflowType: "Custom Manufacturing" });
@@ -69,8 +78,14 @@ export default function ProjectsWorkspace({ theme, currentUser }: ProjectsWorksp
       }
       if (pRes.ok) {
         const pd = await pRes.json();
-        setProjects(pd.projects || []);
+        const nextPrj = pd.projects || [];
+        setProjects(nextPrj);
         setMilestones(pd.milestones || []);
+        setEmployeesList(pd.employees || []);
+        setSelectedProject((cur: any) => {
+          if (!cur) return null;
+          return nextPrj.find((x: any) => x.id === cur.id) || cur;
+        });
       }
       if (dRes.ok) {
         const dd = await dRes.json();
@@ -84,6 +99,19 @@ export default function ProjectsWorkspace({ theme, currentUser }: ProjectsWorksp
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (!selectedProject) return;
+    const rawAssigned = Array.isArray(selectedProject.assigned_user_ids) ? selectedProject.assigned_user_ids : [];
+    setSchedDraft({
+      plannedStartDate: selectedProject.planned_start_date ? String(selectedProject.planned_start_date).slice(0, 10) : selectedProject.start_date ? String(selectedProject.start_date).slice(0, 10) : "",
+      targetDate: selectedProject.target_date ? String(selectedProject.target_date).slice(0, 10) : "",
+      actualCompletionDate: selectedProject.actual_completion_date ? String(selectedProject.actual_completion_date).slice(0, 10) : "",
+      progressPercent: String(selectedProject.progress_percent ?? 0),
+      projectManagerEmail: selectedProject.project_manager_email || "",
+      assignedUserIds: rawAssigned.map((x: any) => String(x)),
+    });
+  }, [selectedProject]);
 
   const surfaceCls = `aven-liquid-glass rounded-[14px] border ${
     isDark ? "border-white/12 text-[#F5F5F5]" : "border-black/10 text-[#0A0A0A]"
@@ -277,43 +305,100 @@ export default function ProjectsWorkspace({ theme, currentUser }: ProjectsWorksp
                     </div>
                   </div>
                   {canManage && (
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 pb-1">
-                      <input
-                        placeholder={selectedProject.next_action || "Next Action..."}
-                        value={nextActionDraft}
-                        onChange={(e) => setNextActionDraft(e.target.value)}
-                        className={inputCls}
-                      />
-                      <input
-                        placeholder={selectedProject.delay_reason || "Delay Reason (if any)..."}
-                        value={delayReasonDraft}
-                        onChange={(e) => setDelayReasonDraft(e.target.value)}
-                        className={inputCls}
-                      />
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const r = await fetch("/api/projects", {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({
-                              action: "update_project",
-                              id: selectedProject.id,
-                              nextAction: nextActionDraft || selectedProject.next_action || "",
-                              delayReason: delayReasonDraft || selectedProject.delay_reason || "",
-                            }),
-                          });
-                          if (r.ok) {
-                            toast.success("Project tracking notes saved.");
-                            setNextActionDraft("");
-                            setDelayReasonDraft("");
-                            await loadData();
-                          }
-                        }}
-                        className={`h-8 px-2.5 rounded-[8px] text-[11.5px] font-medium border border-black/15 dark:border-white/15`}
-                      >
-                        Save Next Action / Delay
-                      </button>
+                    <div className="space-y-2 pb-1.5 border-b border-black/10 dark:border-white/10">
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-1.5">
+                        <label className="text-[10.5px] space-y-0.5">
+                          <span className="opacity-65">Planned Start</span>
+                          <input type="date" aria-label="Project Planned Start Date" value={schedDraft.plannedStartDate} onChange={(e) => setSchedDraft((s) => ({ ...s, plannedStartDate: e.target.value }))} className={`${inputCls} w-full`} />
+                        </label>
+                        <label className="text-[10.5px] space-y-0.5">
+                          <span className="opacity-65">Target Date</span>
+                          <input type="date" aria-label="Project Target Date" value={schedDraft.targetDate} onChange={(e) => setSchedDraft((s) => ({ ...s, targetDate: e.target.value }))} className={`${inputCls} w-full`} />
+                        </label>
+                        <label className="text-[10.5px] space-y-0.5">
+                          <span className="opacity-65">Actual Completion</span>
+                          <input type="date" aria-label="Project Actual Completion Date" value={schedDraft.actualCompletionDate} onChange={(e) => setSchedDraft((s) => ({ ...s, actualCompletionDate: e.target.value }))} className={`${inputCls} w-full`} />
+                        </label>
+                        <label className="text-[10.5px] space-y-0.5">
+                          <span className="opacity-65">Progress %</span>
+                          <input type="number" min={0} max={100} aria-label="Project Progress Percent" value={schedDraft.progressPercent} onChange={(e) => setSchedDraft((s) => ({ ...s, progressPercent: e.target.value }))} className={`${inputCls} w-full`} />
+                        </label>
+                      </div>
+                      {employeesList.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="opacity-65">Assigned Team:</span>
+                          {employeesList.map((emp) => {
+                            const uid = String(emp.id);
+                            const active = schedDraft.assignedUserIds.includes(uid);
+                            return (
+                              <button
+                                key={uid}
+                                type="button"
+                                onClick={() =>
+                                  setSchedDraft((s) => ({
+                                    ...s,
+                                    assignedUserIds: active ? s.assignedUserIds.filter((x) => x !== uid) : [...s.assignedUserIds, uid],
+                                  }))
+                                }
+                                className={`px-2 py-0.5 rounded-full border cursor-pointer ${
+                                  active
+                                    ? isDark ? "bg-white text-[#080808] border-white font-medium" : "bg-[#080808] text-white border-[#080808] font-medium"
+                                    : "border-current/20 opacity-75"
+                                }`}
+                              >
+                                {emp.name}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                        <input
+                          placeholder={selectedProject.next_action || "Next Action..."}
+                          value={nextActionDraft}
+                          onChange={(e) => setNextActionDraft(e.target.value)}
+                          className={inputCls}
+                        />
+                        <input
+                          placeholder={selectedProject.delay_reason || "Delay Reason (if any)..."}
+                          value={delayReasonDraft}
+                          onChange={(e) => setDelayReasonDraft(e.target.value)}
+                          className={inputCls}
+                        />
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const r = await fetch("/api/projects", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({
+                                action: "update_project",
+                                id: selectedProject.id,
+                                plannedStartDate: schedDraft.plannedStartDate || undefined,
+                                targetDate: schedDraft.targetDate,
+                                actualCompletionDate: schedDraft.actualCompletionDate || undefined,
+                                progressPercent: Number(schedDraft.progressPercent || 0),
+                                projectManagerEmail: schedDraft.projectManagerEmail || undefined,
+                                assignedUserIds: schedDraft.assignedUserIds,
+                                nextAction: nextActionDraft || selectedProject.next_action || "",
+                                delayReason: delayReasonDraft || selectedProject.delay_reason || "",
+                              }),
+                            });
+                            if (r.ok) {
+                              toast.success("Project schedule, team & notes saved.");
+                              setNextActionDraft("");
+                              setDelayReasonDraft("");
+                              await loadData();
+                            } else {
+                              const j = await r.json().catch(() => ({}));
+                              toast.error(j.error || "Unable to update project.");
+                            }
+                          }}
+                          className={`h-8 px-2.5 rounded-[8px] text-[11.5px] font-medium border border-black/15 dark:border-white/15 cursor-pointer`}
+                        >
+                          Save Schedule &amp; Notes
+                        </button>
+                      </div>
                     </div>
                   )}
                   {canManage && (

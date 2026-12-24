@@ -79,6 +79,18 @@ const nextConfig = {
         ],
       },
       {
+        source: "/sw.js",
+        headers: [
+          { key: "Cache-Control", value: "no-store, no-cache, must-revalidate" },
+        ],
+      },
+      {
+        source: "/manifest.webmanifest",
+        headers: [
+          { key: "Cache-Control", value: "no-cache, must-revalidate" },
+        ],
+      },
+      {
         source: "/activate",
         headers: [
           { key: "Referrer-Policy", value: "no-referrer" },

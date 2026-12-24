@@ -29,6 +29,18 @@ interface PeopleWorkspaceProps {
   currentUser: User;
 }
 
+function getTabHeaders(): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = sessionStorage.getItem("aven_tab_session");
+    if (raw) {
+      const tok = JSON.parse(raw)?.token;
+      if (tok) return { "x-tab-session": tok };
+    }
+  } catch {}
+  return {};
+}
+
 export default function PeopleWorkspace({ theme, currentUser }: PeopleWorkspaceProps) {
   const isDark = theme === "dark";
   const isAdmin = isCanonicalAdminSubject(currentUser);
@@ -44,6 +56,7 @@ export default function PeopleWorkspace({ theme, currentUser }: PeopleWorkspaceP
   const canRecruit = isAdmin || hasPermission(currentUser, "hr.recruitment_manage") || canWriteEmp;
   const canOffboard = isAdmin || hasPermission(currentUser, "hr.offboarding_manage") || canWriteEmp;
   const canDelegate = isAdmin || hasPermission(currentUser, "delegation.manage") || canApproveLeave || hasPermission(currentUser, "expenses.approve");
+  const canManageHolidays = isAdmin || hasPermission(currentUser, "hr.attendance_manage") || canWriteEmp;
 
   const [tab, setTab] = useState<
     "workspace" | "attendance" | "payroll" | "employees_master" | "recruitment" | "leave" | "assets" | "holidays" | "directory" | "handover" | "delegations"
@@ -87,6 +100,21 @@ export default function PeopleWorkspace({ theme, currentUser }: PeopleWorkspaceP
   const [leaveForm, setLeaveForm] = useState({ leaveType: "Casual", startDate: "", endDate: "", reason: "" });
   const [assetForm, setAssetForm] = useState({ assetTag: "", assetName: "", category: "IT / Laptop", assignedToUserId: "" });
   const [handoverForm, setHandoverForm] = useState({ fromUserId: "", toUserId: "" });
+  const [weeklyOffs, setWeeklyOffs] = useState<number[]>([0]);
+  const [holidayForm, setHolidayForm] = useState({
+    holidayDate: "",
+    name: "",
+    holidayType: "Company Holiday",
+    isWorkingException: false,
+    notes: "",
+  });
+  const [holidayBusy, setHolidayBusy] = useState(false);
+  const [editingEmpId, setEditingEmpId] = useState<string | null>(null);
+  const [empEditForm, setEmpEditForm] = useState<{ department: string; designation: string; reportingManagerId: string; employmentStatus: string }>({
+    department: "", designation: "", reportingManagerId: "", employmentStatus: "Active",
+  });
+  const [departmentsList, setDepartmentsList] = useState<any[]>([]);
+  const [actingForm, setActingForm] = useState({ departmentId: "", actingManagerUserId: "", actingUntil: "", reason: "" });
   const [directoryMeetOnbOpen, setDirectoryMeetOnbOpen] = useState(false);
   const [directoryMeetErr, setDirectoryMeetErr] = useState<string | null>(null);
   const [callingEmpId, setCallingEmpId] = useState<string>("");
@@ -131,7 +159,7 @@ export default function PeopleWorkspace({ theme, currentUser }: PeopleWorkspaceP
     try {
       const targetUid = uid || selectedEmpUserId || currentUser.id;
       const qs = targetUid !== currentUser.id ? `?employeeUserId=${encodeURIComponent(targetUid)}` : "";
-      const res = await fetch(`/api/people/workspace${qs}`, { cache: "no-store" });
+      const res = await fetch(`/api/people/workspace${qs}`, { cache: "no-store", headers: getTabHeaders() });
       if (res.ok) {
         setWorkspaceData(await res.json());
       }
@@ -143,12 +171,14 @@ export default function PeopleWorkspace({ theme, currentUser }: PeopleWorkspaceP
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [pRes, aRes, payRes, dRes, arRes] = await Promise.all([
-        fetch("/api/people", { cache: "no-store" }),
-        fetch("/api/hr/attendance", { cache: "no-store" }).catch(() => null),
-        fetch("/api/hr/payroll", { cache: "no-store" }).catch(() => null),
-        fetch("/api/delegations", { cache: "no-store" }).catch(() => null),
-        fetch("/api/access-requests", { cache: "no-store" }).catch(() => null),
+      const hdrs = getTabHeaders();
+      const [pRes, aRes, payRes, dRes, arRes, deptRes] = await Promise.all([
+        fetch("/api/people", { cache: "no-store", headers: hdrs }),
+        fetch("/api/hr/attendance", { cache: "no-store", headers: hdrs }).catch(() => null),
+        fetch("/api/hr/payroll", { cache: "no-store", headers: hdrs }).catch(() => null),
+        fetch("/api/delegations", { cache: "no-store", headers: hdrs }).catch(() => null),
+        fetch("/api/access-requests", { cache: "no-store", headers: hdrs }).catch(() => null),
+        fetch("/api/departments", { cache: "no-store", headers: hdrs }).catch(() => null),
       ]);
       if (pRes.ok) {
         const d = await pRes.json();
@@ -156,6 +186,7 @@ export default function PeopleWorkspace({ theme, currentUser }: PeopleWorkspaceP
         setLeaveRequests(d.leaveRequests || []);
         setAssets(d.assets || []);
         setHolidays(d.holidays || []);
+        if (Array.isArray(d.weeklyOffs)) setWeeklyOffs(d.weeklyOffs);
       }
       if (aRes?.ok) setAttData(await aRes.json());
       if (payRes?.ok) setPayrollData(await payRes.json());
@@ -164,16 +195,20 @@ export default function PeopleWorkspace({ theme, currentUser }: PeopleWorkspaceP
         const ard = await arRes.json();
         setAccessRequests(ard.requests || []);
       }
+      if (deptRes?.ok) {
+        const dd = await deptRes.json();
+        setDepartmentsList(dd.departments || []);
+      }
       if (canManageEmp) {
-        const eRes = await fetch("/api/employees", { cache: "no-store" }).catch(() => null);
+        const eRes = await fetch("/api/employees", { cache: "no-store", headers: hdrs }).catch(() => null);
         if (eRes?.ok) setMasterEmployees((await eRes.json()).employees || []);
       }
       if (canRecruit) {
-        const rRes = await fetch("/api/hr/recruitment", { cache: "no-store" }).catch(() => null);
+        const rRes = await fetch("/api/hr/recruitment", { cache: "no-store", headers: hdrs }).catch(() => null);
         if (rRes?.ok) setCandidates((await rRes.json()).candidates || []);
       }
       if (canOffboard) {
-        const oRes = await fetch("/api/hr/offboarding", { cache: "no-store" }).catch(() => null);
+        const oRes = await fetch("/api/hr/offboarding", { cache: "no-store", headers: hdrs }).catch(() => null);
         if (oRes?.ok) setOffboardings((await oRes.json()).offboardings || []);
       }
     } finally {
@@ -479,12 +514,82 @@ export default function PeopleWorkspace({ theme, currentUser }: PeopleWorkspaceP
             <div className="font-semibold text-[13.5px]">Authoritative Employee Master ({masterEmployees.length})</div>
             <div className="space-y-1.5">
               {masterEmployees.map((emp: any) => (
-                <div key={emp.id} className={subBoxCls + " flex flex-wrap items-center justify-between gap-2 text-[12px]"}>
-                  <div>
-                    <strong>{emp.full_name}</strong> ({emp.employee_id}) · {emp.department_name || emp.department || "General"} · {emp.employment_type || "Permanent"}
-                    <div className="text-[11px] opacity-65">Login: {emp.has_erp_login ? emp.erp_access_status : "Non-ERP Worker"} {emp.work_email ? `· ${emp.work_email}` : ""}</div>
+                <div key={emp.id} className={subBoxCls + " space-y-2 text-[12px]"}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <strong>{emp.full_name}</strong> ({emp.employee_id}) · {emp.department_name || emp.department || "General"} · {emp.employment_type || "Permanent"}
+                      <div className="text-[11px] opacity-65">Login: {emp.has_erp_login ? emp.erp_access_status : "Non-ERP Worker"} {emp.work_email ? `· ${emp.work_email}` : ""}</div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] px-2 py-0.5 rounded bg-black/5 dark:bg-white/10">{emp.employment_status}</span>
+                      {canWriteEmp && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (editingEmpId === emp.id) {
+                              setEditingEmpId(null);
+                            } else {
+                              setEditingEmpId(emp.id);
+                              setEmpEditForm({
+                                department: emp.department || "",
+                                designation: emp.designation || "",
+                                reportingManagerId: emp.reporting_manager_employee_id || "",
+                                employmentStatus: emp.employment_status || "Active",
+                              });
+                            }
+                          }}
+                          className="h-7 px-2 rounded border border-current/20 text-[11px] cursor-pointer"
+                        >
+                          {editingEmpId === emp.id ? "Close" : "Edit Org / Status"}
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <span className="text-[11px] px-2 py-0.5 rounded bg-black/5 dark:bg-white/10">{emp.employment_status}</span>
+                  {canWriteEmp && editingEmpId === emp.id && (
+                    <div className="grid grid-cols-1 sm:grid-cols-5 gap-1.5 pt-1 border-t border-current/10">
+                      <input placeholder="Department" value={empEditForm.department} onChange={(e) => setEmpEditForm((f) => ({ ...f, department: e.target.value }))} className={inputCls} />
+                      <input placeholder="Designation" value={empEditForm.designation} onChange={(e) => setEmpEditForm((f) => ({ ...f, designation: e.target.value }))} className={inputCls} />
+                      <select value={empEditForm.reportingManagerId} onChange={(e) => setEmpEditForm((f) => ({ ...f, reportingManagerId: e.target.value }))} className={inputCls}>
+                        <option value="">Reporting Manager...</option>
+                        {masterEmployees.filter((m: any) => m.id !== emp.id).map((m: any) => (
+                          <option key={m.id} value={m.id}>{m.full_name} ({m.employee_id})</option>
+                        ))}
+                      </select>
+                      <select value={empEditForm.employmentStatus} onChange={(e) => setEmpEditForm((f) => ({ ...f, employmentStatus: e.target.value }))} className={inputCls}>
+                        {["Active", "Probation", "Notice Period", "Inactive"].map((st) => <option key={st} value={st}>{st}</option>)}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const mgr = masterEmployees.find((m: any) => m.id === empEditForm.reportingManagerId);
+                          const r = await fetch("/api/employees", {
+                            method: "PUT",
+                            headers: { "Content-Type": "application/json", ...getTabHeaders() },
+                            body: JSON.stringify({
+                              id: emp.id,
+                              department: empEditForm.department,
+                              designation: empEditForm.designation,
+                              reporting_manager_employee_id: empEditForm.reportingManagerId || null,
+                              reporting_manager_id: mgr?.user_id || null,
+                              reporting_manager: mgr?.full_name || null,
+                              employment_status: empEditForm.employmentStatus,
+                            }),
+                          });
+                          const d = await r.json().catch(() => ({}));
+                          if (r.ok) {
+                            toast.success("Employee org details updated.");
+                            setEditingEmpId(null);
+                            void loadData();
+                          } else {
+                            toast.error(d.error || "Update failed.");
+                          }
+                        }}
+                        className={`h-8 px-2.5 rounded-[8px] text-[11.5px] font-medium cursor-pointer ${isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"}`}
+                      >
+                        Save
+                      </button>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -1040,13 +1145,193 @@ export default function PeopleWorkspace({ theme, currentUser }: PeopleWorkspaceP
           </div>
         </div>
       ) : tab === "holidays" ? (
-        <div className={surfaceCls}>
-          {holidays.map((h) => (
-            <div key={h.date} className="p-2.5 rounded-[9px] border border-black/10 dark:border-white/10 text-[12px] flex items-center justify-between">
-              <span className="flex items-center gap-2 font-medium"><Calendar className="w-3.5 h-3.5" /> {h.name}</span>
-              <span className="font-mono">{h.date}</span>
+        <div className="space-y-4">
+          <div className={surfaceCls}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-[14px] font-semibold flex items-center gap-1.5">
+                  <Calendar className="w-4 h-4 text-rose-500" /> Company Holidays &amp; Weekly Off Rules
+                </h3>
+                <p className="text-[11px] opacity-65">
+                  Holidays appear in red across aCalendar and trigger scheduling warnings on tasks, order plans, and meetings.
+                </p>
+              </div>
+              <span className="text-[11px] px-2 py-0.5 rounded-full border border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400 font-medium">
+                {holidays.filter((h) => !h.is_working_exception).length} Holidays · {weeklyOffs.length} Weekly Off(s)
+              </span>
             </div>
-          ))}
+
+            <div className={subBoxCls}>
+              <div className="text-[11px] font-medium mb-1.5">Weekly Off Days</div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((label, idx) => {
+                  const active = weeklyOffs.includes(idx);
+                  return (
+                    <button
+                      key={label}
+                      type="button"
+                      disabled={!canManageHolidays || holidayBusy}
+                      onClick={async () => {
+                        const next = active ? weeklyOffs.filter((d) => d !== idx) : [...weeklyOffs, idx].sort();
+                        setHolidayBusy(true);
+                        try {
+                          const res = await fetch("/api/hr/holidays", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json", ...getTabHeaders() },
+                            body: JSON.stringify({ action: "set_weekly_offs", weeklyOffs: next }),
+                          });
+                          const d = await res.json();
+                          if (!res.ok) return toast.error(d.error || "Failed to update weekly offs.");
+                          setWeeklyOffs(next);
+                          toast.success("Weekly off rules updated.");
+                        } finally {
+                          setHolidayBusy(false);
+                        }
+                      }}
+                      className={`h-7 px-2.5 rounded-[7px] text-[11px] border font-medium cursor-pointer disabled:opacity-60 ${
+                        active
+                          ? "bg-rose-600 text-white border-rose-600"
+                          : isDark
+                          ? "bg-[#16161A] border-white/15 text-white/80"
+                          : "bg-white border-black/15 text-black/80"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {canManageHolidays && (
+              <div className={`${subBoxCls} space-y-2`} data-testid="holiday-create-panel">
+                <div className="text-[11.5px] font-medium">Add Company / Public Holiday or Exceptional Working Day</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                  <input
+                    type="date"
+                    aria-label="Holiday Date"
+                    value={holidayForm.holidayDate}
+                    onChange={(e) => setHolidayForm((f) => ({ ...f, holidayDate: e.target.value }))}
+                    className={inputCls}
+                  />
+                  <input
+                    type="text"
+                    aria-label="Holiday Name"
+                    placeholder="Holiday name (e.g. Gudi Padwa)"
+                    value={holidayForm.name}
+                    onChange={(e) => setHolidayForm((f) => ({ ...f, name: e.target.value }))}
+                    className={`lg:col-span-2 ${inputCls}`}
+                  />
+                  <select
+                    aria-label="Holiday Type"
+                    value={holidayForm.holidayType}
+                    onChange={(e) => setHolidayForm((f) => ({ ...f, holidayType: e.target.value }))}
+                    className={inputCls}
+                  >
+                    <option value="Public Holiday">Public Holiday</option>
+                    <option value="Company Holiday">Company Holiday</option>
+                    <option value="Optional Holiday">Optional Holiday</option>
+                    <option value="Plant Shutdown">Plant Shutdown</option>
+                  </select>
+                  <label className="flex items-center gap-1.5 text-[11px] px-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={holidayForm.isWorkingException}
+                      onChange={(e) => setHolidayForm((f) => ({ ...f, isWorkingException: e.target.checked }))}
+                    />
+                    Exceptional Working Day
+                  </label>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    placeholder="Optional notes (e.g. Factory & Office closed)"
+                    value={holidayForm.notes}
+                    onChange={(e) => setHolidayForm((f) => ({ ...f, notes: e.target.value }))}
+                    className={`flex-1 min-w-[200px] ${inputCls}`}
+                  />
+                  <button
+                    type="button"
+                    disabled={holidayBusy || !holidayForm.holidayDate || !holidayForm.name.trim()}
+                    onClick={async () => {
+                      setHolidayBusy(true);
+                      try {
+                        const res = await fetch("/api/hr/holidays", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json", ...getTabHeaders() },
+                          body: JSON.stringify({
+                            action: "add_holiday",
+                            ...holidayForm,
+                          }),
+                        });
+                        const d = await res.json();
+                        if (!res.ok) return toast.error(d.error || "Failed to save holiday.");
+                        toast.success(holidayForm.isWorkingException ? "Working-day exception saved." : "Holiday added.");
+                        setHolidayForm({ holidayDate: "", name: "", holidayType: "Company Holiday", isWorkingException: false, notes: "" });
+                        await loadData();
+                      } finally {
+                        setHolidayBusy(false);
+                      }
+                    }}
+                    className="h-8 px-3 rounded-[8px] bg-[#080808] dark:bg-white text-white dark:text-[#080808] text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                  >
+                    Save Holiday Rule
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              {holidays.map((h) => (
+                <div
+                  key={h.id || `${h.date}-${h.name}`}
+                  className={`p-2.5 rounded-[9px] border text-[12px] flex flex-wrap items-center justify-between gap-2 ${
+                    h.is_working_exception
+                      ? "border-emerald-500/30 bg-emerald-500/5"
+                      : "border-rose-500/25 bg-rose-500/[0.04]"
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <Calendar className={`w-3.5 h-3.5 shrink-0 ${h.is_working_exception ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`} />
+                    <span className={`font-semibold ${h.is_working_exception ? "text-emerald-700 dark:text-emerald-300" : "text-rose-700 dark:text-rose-300"}`}>
+                      {h.name}
+                    </span>
+                    <span className="text-[10.5px] px-1.5 py-0.5 rounded border border-black/10 dark:border-white/10 opacity-75">
+                      {h.is_working_exception ? "Working Exception" : h.holiday_type || "Holiday"}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-[11.5px]">{h.date}</span>
+                    {canManageHolidays && h.id && (
+                      <button
+                        type="button"
+                        disabled={holidayBusy}
+                        onClick={async () => {
+                          setHolidayBusy(true);
+                          try {
+                            const res = await fetch("/api/hr/holidays", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json", ...getTabHeaders() },
+                              body: JSON.stringify({ action: "delete_holiday", id: h.id }),
+                            });
+                            const d = await res.json();
+                            if (!res.ok) return toast.error(d.error || "Failed to delete holiday.");
+                            toast.success("Holiday rule removed.");
+                            await loadData();
+                          } finally {
+                            setHolidayBusy(false);
+                          }
+                        }}
+                        className="h-6 px-2 rounded border border-rose-500/30 text-rose-600 dark:text-rose-400 text-[10.5px] cursor-pointer"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       ) : tab === "directory" ? (
         <div className={surfaceCls}>
@@ -1098,6 +1383,57 @@ export default function PeopleWorkspace({ theme, currentUser }: PeopleWorkspaceP
         </div>
       ) : (
         <div className="space-y-4">
+          <div className={surfaceCls}>
+            <div className="font-semibold text-[13px]">Department Acting Managers ({(delegationsData.actingManagers || []).length})</div>
+            {canDelegate && departmentsList.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                <select value={actingForm.departmentId} onChange={(e) => setActingForm((a) => ({ ...a, departmentId: e.target.value }))} className={inputCls}>
+                  <option value="">Select Department...</option>
+                  {departmentsList.map((dep: any) => <option key={dep.id} value={dep.id}>{dep.name}</option>)}
+                </select>
+                <select value={actingForm.actingManagerUserId} onChange={(e) => setActingForm((a) => ({ ...a, actingManagerUserId: e.target.value }))} className={inputCls}>
+                  <option value="">Acting Manager User...</option>
+                  {employees.filter((e) => e.user_id).map((e) => <option key={e.user_id} value={e.user_id}>{e.name}</option>)}
+                </select>
+                <input type="date" value={actingForm.actingUntil} onChange={(e) => setActingForm((a) => ({ ...a, actingUntil: e.target.value }))} className={inputCls} />
+                <input placeholder="Reason" value={actingForm.reason} onChange={(e) => setActingForm((a) => ({ ...a, reason: e.target.value }))} className={inputCls} />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!actingForm.departmentId) return toast.error("Select a department.");
+                    const r = await fetch("/api/delegations", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json", ...getTabHeaders() },
+                      body: JSON.stringify({
+                        action: "set_acting_manager",
+                        departmentId: actingForm.departmentId,
+                        actingManagerUserId: actingForm.actingManagerUserId || null,
+                        actingUntil: actingForm.actingUntil || null,
+                        reason: actingForm.reason || "Acting department coverage",
+                      }),
+                    });
+                    const d = await r.json().catch(() => ({}));
+                    if (r.ok) {
+                      toast.success("Department acting manager updated.");
+                      void loadData();
+                    } else {
+                      toast.error(d.error || "Unable to set acting manager.");
+                    }
+                  }}
+                  className={`h-8 px-3 rounded-[8px] text-[12px] font-medium cursor-pointer ${isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"}`}
+                >
+                  Save Acting Manager
+                </button>
+              </div>
+            )}
+            {(delegationsData.actingManagers || []).map((am: any) => (
+              <div key={am.id} className={subBoxCls + " flex flex-wrap items-center justify-between gap-2 text-[12px]"}>
+                <div><strong>{am.name}</strong> · Acting: {am.acting_manager_name || "Assigned"} {am.acting_until ? `· Until ${String(am.acting_until).slice(0, 10)}` : ""}</div>
+                <span className="text-[11px] opacity-65">{am.acting_reason || ""}</span>
+              </div>
+            ))}
+          </div>
+
           <form onSubmit={async (e) => {
             e.preventDefault();
             const r = await fetch("/api/hr/offboarding", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "initiate_offboarding", ...offForm }) });

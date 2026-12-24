@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { authenticateRequest } from "@/lib/auth";
-import { getAuthorizedMailboxes } from "@/lib/mail-auth";
+import { authorizeMailboxAction, getAuthorizedMailboxes } from "@/lib/mail-auth";
+import { isZohoMockEnabled, zohoFetch } from "@/lib/zoho-mail";
 import { hasPermission, isCanonicalAdminSubject } from "@/lib/permissions";
 
 export const dynamic = "force-dynamic";
@@ -29,30 +30,77 @@ export async function GET(req: NextRequest) {
   }
 
   const qRaw = String(req.nextUrl.searchParams.get("q") || "").trim();
+  const requestedMailboxId = String(req.nextUrl.searchParams.get("mailboxId") || "").trim();
   const limit = Math.min(30, Math.max(5, Number(req.nextUrl.searchParams.get("limit") || 18)));
   const likeQ = `%${qRaw}%`;
 
   const mailboxes = await getAuthorizedMailboxes(auth.user).catch(() => []);
-  const allowedMailboxIds = mailboxes.filter((m) => m.can_read !== false).map((m) => m.id);
+  let allowedMailboxIds = mailboxes.filter((m) => m.capabilities?.read !== false).map((m) => m.id);
+  let activeLiveMailbox: (typeof mailboxes)[number] | null = null;
+
+  if (requestedMailboxId) {
+    const gate = await authorizeMailboxAction(auth.user, requestedMailboxId, "read");
+    if (gate.authorized === false) {
+      return NextResponse.json({ error: gate.error }, { status: gate.status });
+    }
+    allowedMailboxIds = [requestedMailboxId];
+    activeLiveMailbox = mailboxes.find((m) => m.id === requestedMailboxId) || null;
+  } else {
+    activeLiveMailbox = mailboxes.find((m) => m.is_default && m.connection_status === "Connected")
+      || mailboxes.find((m) => m.connection_status === "Connected")
+      || null;
+  }
 
   const canClients = isAdmin || hasPermission(auth.user, "clients.view") || hasPermission(auth.user, "quotations.view_all");
   const canVendors = isAdmin || hasPermission(auth.user, "vendors.view") || hasPermission(auth.user, "purchase_order.view_all");
 
-  const [userRes, clientRes, vendorRes, unifiedRes, cacheRes, histRes] = await Promise.all([
+  const zohoLivePromise: Promise<any[]> =
+    qRaw.length >= 1 &&
+    !isZohoMockEnabled() &&
+    activeLiveMailbox &&
+    activeLiveMailbox.connection_status === "Connected" &&
+    activeLiveMailbox.is_enabled !== false
+      ? Promise.race([
+          (async () => {
+            const out: any[] = [];
+            const [searchRes, contactsRes] = await Promise.allSettled([
+              zohoFetch(activeLiveMailbox!.id, `/messages/search?searchKey=${encodeURIComponent(qRaw)}&limit=15`),
+              zohoFetch(activeLiveMailbox!.id, `/contacts?searchKey=${encodeURIComponent(qRaw)}&limit=15`),
+            ]);
+            if (searchRes.status === "fulfilled" && Array.isArray(searchRes.value?.data)) {
+              out.push(...searchRes.value.data);
+            }
+            if (contactsRes.status === "fulfilled" && Array.isArray(contactsRes.value?.data)) {
+              for (const c of contactsRes.value.data) {
+                out.push({
+                  __isZohoContact: true,
+                  email: c.emailId || c.email || c.primaryEmail || "",
+                  name: [c.firstName, c.lastName].filter(Boolean).join(" ") || c.displayName || "",
+                });
+              }
+            }
+            return out;
+          })(),
+          new Promise<any[]>((resolve) => setTimeout(() => resolve([]), 1600)),
+        ]).catch(() => [])
+      : Promise.resolve([]);
+
+  const prefixQ = `${qRaw}%`;
+  const [userRes, clientRes, vendorRes, unifiedRes, cacheRes, histRes, zohoLiveRows] = await Promise.all([
     query(
       `SELECT name, email, role FROM users
        WHERE status = 'active' AND offboarded_at IS NULL
          AND ($1 = '' OR email ILIKE $2 OR name ILIKE $2)
-       ORDER BY name ASC LIMIT 12`,
-      [qRaw, likeQ]
+       ORDER BY CASE WHEN $1 <> '' AND (email ILIKE $3 OR name ILIKE $3) THEN 0 ELSE 1 END, name ASC LIMIT 25`,
+      [qRaw, likeQ, prefixQ]
     ).catch(() => ({ rows: [] })),
     canClients
       ? query(
           `SELECT name, email FROM clients
            WHERE COALESCE(email, '') <> ''
              AND ($1 = '' OR email ILIKE $2 OR name ILIKE $2)
-           ORDER BY name ASC LIMIT 12`,
-          [qRaw, likeQ]
+           ORDER BY CASE WHEN $1 <> '' AND (email ILIKE $3 OR name ILIKE $3) THEN 0 ELSE 1 END, name ASC LIMIT 25`,
+          [qRaw, likeQ, prefixQ]
         ).catch(() => ({ rows: [] }))
       : Promise.resolve({ rows: [] }),
     canVendors
@@ -60,18 +108,18 @@ export async function GET(req: NextRequest) {
           `SELECT name, email FROM vendors
            WHERE COALESCE(email, '') <> ''
              AND ($1 = '' OR email ILIKE $2 OR name ILIKE $2)
-           ORDER BY name ASC LIMIT 12`,
-          [qRaw, likeQ]
+           ORDER BY CASE WHEN $1 <> '' AND (email ILIKE $3 OR name ILIKE $3) THEN 0 ELSE 1 END, name ASC LIMIT 25`,
+          [qRaw, likeQ, prefixQ]
         ).catch(() => ({ rows: [] }))
       : Promise.resolve({ rows: [] }),
     query(
       `SELECT display_name, organization, primary_email, emails FROM unified_contacts
-       WHERE COALESCE(primary_email, '') <> ''
+       WHERE (COALESCE(primary_email, '') <> '' OR COALESCE(emails::text, '[]') <> '[]')
          AND COALESCE(is_deleted_remote, false) = false
          AND (COALESCE(is_private, false) = false OR owner_user_id = $1)
-         AND ($2 = '' OR primary_email ILIKE $3 OR display_name ILIKE $3 OR COALESCE(organization,'') ILIKE $3)
-       ORDER BY display_name ASC LIMIT 15`,
-      [auth.user.userId, qRaw, likeQ]
+         AND ($2 = '' OR COALESCE(primary_email,'') ILIKE $3 OR display_name ILIKE $3 OR COALESCE(organization,'') ILIKE $3 OR COALESCE(emails::text,'') ILIKE $3)
+       ORDER BY CASE WHEN $2 <> '' AND (COALESCE(primary_email,'') ILIKE $4 OR display_name ILIKE $4 OR COALESCE(organization,'') ILIKE $4) THEN 0 ELSE 1 END, display_name ASC LIMIT 30`,
+      [auth.user.userId, qRaw, likeQ, prefixQ]
     ).catch(() => ({ rows: [] })),
     allowedMailboxIds.length > 0
       ? query(
@@ -84,16 +132,19 @@ export async function GET(req: NextRequest) {
           [allowedMailboxIds, qRaw, likeQ]
         ).catch(() => ({ rows: [] }))
       : Promise.resolve({ rows: [] }),
-    // Privacy rule: query ONLY current user's sent history or authorized mailbox history, NEVER other users' private/BCC lists
+    // Privacy rule: query ONLY current user's sent history or selected authorized mailbox history, NEVER other users' private/BCC lists
     query(
       `SELECT to_emails, cc_emails FROM email_history
-       WHERE (user_id = $1 ${allowedMailboxIds.length > 0 ? "OR mailbox_id = ANY($4::text[])" : ""})
+       WHERE (${requestedMailboxId ? "mailbox_id = $4 AND (user_id = $1 OR mailbox_id = $4)" : `user_id = $1 ${allowedMailboxIds.length > 0 ? "OR mailbox_id = ANY($4::text[])" : ""}`})
          AND ($2 = '' OR COALESCE(to_emails,'') ILIKE $3 OR COALESCE(cc_emails,'') ILIKE $3)
        ORDER BY sent_at DESC NULLS LAST LIMIT 25`,
-      allowedMailboxIds.length > 0
-        ? [auth.user.userId, qRaw, likeQ, allowedMailboxIds]
-        : [auth.user.userId, qRaw, likeQ]
+      requestedMailboxId
+        ? [auth.user.userId, qRaw, likeQ, requestedMailboxId]
+        : allowedMailboxIds.length > 0
+          ? [auth.user.userId, qRaw, likeQ, allowedMailboxIds]
+          : [auth.user.userId, qRaw, likeQ]
     ).catch(() => ({ rows: [] })),
+    zohoLivePromise,
   ]);
 
   const seen = new Map<string, RecipientSuggestion>();
@@ -127,6 +178,16 @@ export async function GET(req: NextRequest) {
   for (const r of histRes?.rows || []) {
     for (const part of `${r.to_emails || ""},${r.cc_emails || ""}`.split(/[,;]/)) {
       if (part.trim()) add(part.trim(), "", "Sent History", "email_history");
+    }
+  }
+  for (const z of zohoLiveRows || []) {
+    if (z?.__isZohoContact) {
+      if (z.email) add(z.email, z.name || "", "Zoho Contact", "zoho_live");
+      continue;
+    }
+    if (z?.fromAddress) add(z.fromAddress, z.sender || "", "Zoho Mail", "zoho_live");
+    for (const part of `${z?.toAddress || ""},${z?.ccAddress || ""}`.split(/[,;]/)) {
+      if (part.trim()) add(part.trim(), "", "Zoho Mail", "zoho_live");
     }
   }
 

@@ -397,5 +397,47 @@ export async function PATCH(req: NextRequest) {
     });
   }
 
+  if (task.dedupe_key && String(task.dedupe_key).startsWith("ordstg:")) {
+    const [, ordId, stgKey] = String(task.dedupe_key).split(":");
+    if (ordId && stgKey) {
+      const mappedStageStatus =
+        nextStatus === "Completed"
+          ? "Completed"
+          : nextStatus === "In Progress"
+          ? "In Progress"
+          : nextStatus === "Blocked"
+          ? "Blocked"
+          : "Pending";
+      await query(
+        `UPDATE erp_order_stage_logs
+         SET status = $1,
+             assigned_user_id = $2,
+             assigned_user_name = $3,
+             actual_start_at = CASE WHEN $9::boolean THEN COALESCE(actual_start_at, CURRENT_TIMESTAMP) ELSE actual_start_at END,
+             actual_completed_at = CASE WHEN $10::boolean THEN COALESCE(actual_completed_at, CURRENT_TIMESTAMP) ELSE actual_completed_at END,
+             actual_date = CASE WHEN $10::boolean THEN COALESCE(actual_date, CURRENT_DATE) ELSE actual_date END,
+             evidence_notes = CASE WHEN $4 <> '' THEN $4 ELSE evidence_notes END,
+             evidence_url = CASE WHEN $5 <> '' THEN $5 ELSE evidence_url END,
+             updated_by = $6,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE finance_order_id = $7 AND stage_key = $8`,
+        [
+          mappedStageStatus,
+          nextAssigneeId,
+          nextAssigneeName,
+          String(body.workNotes ?? task.work_notes ?? ""),
+          String(body.completionEvidence ?? task.completion_evidence ?? ""),
+          auth.user.name,
+          ordId,
+          stgKey,
+          mappedStageStatus === "In Progress",
+          mappedStageStatus === "Completed",
+        ]
+      ).catch((e) => {
+        console.error("[tasks/PATCH] stage sync error:", e?.message || e);
+      });
+    }
+  }
+
   return NextResponse.json({ success: true, task: upd?.rows[0] });
 }

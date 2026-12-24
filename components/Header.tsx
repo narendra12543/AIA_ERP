@@ -188,9 +188,13 @@ export default function Header({
       ro.observe(el);
     }
     window.addEventListener("resize", updateHeight, { passive: true });
+    window.addEventListener("orientationchange", updateHeight, { passive: true });
+    window.addEventListener("pageshow", updateHeight, { passive: true });
     return () => {
       ro?.disconnect();
       window.removeEventListener("resize", updateHeight);
+      window.removeEventListener("orientationchange", updateHeight);
+      window.removeEventListener("pageshow", updateHeight);
     };
   }, [isHomeView, theme]);
 
@@ -366,8 +370,8 @@ export default function Header({
                   aria-label="Clear active record filter"
                   className={`h-7 w-7 rounded-full border inline-flex items-center justify-center cursor-pointer ${
                     isDark
-                      ? "bg-white/[0.06] border-white/15 text-[#D8D8E0] hover:bg-white/[0.12]"
-                      : "bg-white/80 border-black/10 text-[#3333A] hover:bg-black/[0.05]"
+                      ? "bg-[#24242A] border-[#34343C] text-[#D8D8E0] hover:bg-[#2F2F36]"
+                      : "bg-[#F5F5F7] border-[#D8D8DF] text-[#33333A] hover:bg-[#ECECF0]"
                   }`}
                 >
                   <X className="w-3 h-3" />

@@ -904,6 +904,38 @@ html.dark .aven-liquid-glass {
   }
 }
 
+@media screen {
+  html.aven-ios-standalone header[data-testid="erp-global-header"],
+  html.aven-ios-standalone header[data-testid="erp-global-header"] * {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+    -webkit-filter: none !important;
+    filter: none !important;
+  }
+
+  html.aven-ios-standalone.light header[data-testid="erp-global-header"],
+  html.aven-ios-standalone.light .aven-ios-standalone-plate {
+    background-color: #FFFFFF !important;
+    background-image: none !important;
+  }
+
+  html.aven-ios-standalone.dark header[data-testid="erp-global-header"],
+  html.aven-ios-standalone.dark .aven-ios-standalone-plate {
+    background-color: #101013 !important;
+    background-image: none !important;
+  }
+
+  html.aven-ios-standalone.light,
+  html.aven-ios-standalone.light body {
+    background-color: #FFFFFF !important;
+  }
+
+  html.aven-ios-standalone.dark,
+  html.aven-ios-standalone.dark body {
+    background-color: #101013 !important;
+  }
+}
+
 @media screen and (max-width: 767px) {
   /* iOS Standalone PWA (iOS 26+ WebApp scroll-edge blur suppression):
      Use natural document-level scrolling + strictly opaque position:fixed top header & status-bar backing plate.

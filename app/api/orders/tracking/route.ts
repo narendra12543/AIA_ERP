@@ -2,6 +2,9 @@ import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { ensureEnterpriseConnectivitySchema } from "@/lib/db-connectivity";
+import { ensureUnifiedPlanningCalendarSchema } from "@/lib/db-planning-calendar";
+import { checkHolidayOrWeeklyOffWarnings } from "@/lib/business-calendar";
+import { ensureAutoTask } from "@/lib/task-automation";
 import { authenticateRequest, checkOriginCsrf, logAudit } from "@/lib/auth";
 import {
   hasPermission,
@@ -15,6 +18,86 @@ import {
   normalizeWorkflowType,
 } from "@/lib/order-tracking";
 import { createCentralNotification } from "@/lib/notifications";
+
+async function syncOrderStageToTask(params: {
+  orderId: string;
+  orderNo: string;
+  companyId: string;
+  stageRow: any;
+  priority?: string;
+  actorUserId: string;
+  actorName: string;
+}) {
+  const st = params.stageRow;
+  if (!st || !params.orderId) return;
+  const dedupeKey = `ordstg:${params.orderId}:${st.stage_key}`;
+  const dueDateStr = st.revised_target_date || st.planned_date || st.planned_start_date || null;
+  const dueIso = dueDateStr ? `${String(dueDateStr).slice(0, 10)}T18:00:00+05:30` : null;
+  const mappedTaskStatus =
+    st.status === "Completed" || st.status === "Skipped"
+      ? "Completed"
+      : st.status === "In Progress"
+      ? "In Progress"
+      : st.status === "Blocked"
+      ? "Blocked"
+      : "Open";
+  const mappedPrio = params.priority === "Critical" ? "Urgent" : (["Low", "Normal", "High", "Urgent"].includes(String(params.priority)) ? String(params.priority) : "Normal");
+
+  const ex = await query(
+    `SELECT id FROM erp_tasks WHERE dedupe_key = $1 AND status NOT IN ('Cancelled') LIMIT 1`,
+    [dedupeKey]
+  ).catch(() => null);
+
+  if (ex?.rows?.[0]?.id) {
+    await query(
+      `UPDATE erp_tasks
+       SET status = $1,
+           priority = $2,
+           assigned_to_user_id = COALESCE($3, assigned_to_user_id),
+           assigned_to_name = COALESCE($4, assigned_to_name),
+           department = COALESCE($5, department),
+           due_at = COALESCE($6::timestamptz, due_at),
+           completed_at = CASE WHEN $10::boolean THEN COALESCE(completed_at, CURRENT_TIMESTAMP) ELSE NULL END,
+           work_notes = CASE WHEN $7 <> '' THEN $7 ELSE work_notes END,
+           completion_evidence = CASE WHEN $8 <> '' THEN $8 ELSE completion_evidence END,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $9`,
+      [
+        mappedTaskStatus,
+        mappedPrio,
+        st.assigned_user_id || null,
+        st.assigned_user_name || null,
+        st.assigned_department || null,
+        dueIso,
+        String(st.evidence_notes || ""),
+        String(st.evidence_url || ""),
+        ex.rows[0].id,
+        mappedTaskStatus === "Completed",
+      ]
+    ).catch(() => {});
+  } else if (st.assigned_user_id && mappedTaskStatus !== "Completed") {
+    const res = await ensureAutoTask({
+      dedupeKey,
+      companyId: params.companyId || "primary",
+      title: `${params.orderNo}: ${st.stage_label}`,
+      description: `Execution stage "${st.stage_label}" for ${params.orderNo} (${st.assigned_department || "Operations"}).`,
+      taskType: "order_stage",
+      priority: mappedPrio as any,
+      entityType: "order",
+      entityId: params.orderId,
+      entityRef: params.orderNo,
+      assignedToUserId: st.assigned_user_id,
+      department: st.assigned_department || "Operations",
+      sourceEvent: "order.stage_scheduled",
+      actorUserId: params.actorUserId,
+      actorName: params.actorName,
+      linkView: "finance",
+    });
+    if (res.task?.id && dueIso) {
+      await query(`UPDATE erp_tasks SET due_at = $1::timestamptz WHERE id = $2`, [dueIso, res.task.id]).catch(() => {});
+    }
+  }
+}
 
 export const dynamic = "force-dynamic";
 
@@ -47,6 +130,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }
   await ensureEnterpriseConnectivitySchema();
+  await ensureUnifiedPlanningCalendarSchema();
 
   const orderId = req.nextUrl.searchParams.get("orderId")?.trim();
   const trackerModule = req.nextUrl.searchParams.get("module")?.trim().toLowerCase();
@@ -55,11 +139,14 @@ export async function GET(req: NextRequest) {
     if (!canViewOrderTracking(auth.user)) {
       return NextResponse.json({ error: "Forbidden: Insufficient permissions to view order tracking." }, { status: 403 });
     }
-    const tracking = await buildSmartOrderTracking(orderId, { confidentialPolicy: auth.user.confidentialFields });
+    const [tracking, usersRes] = await Promise.all([
+      buildSmartOrderTracking(orderId, { confidentialPolicy: auth.user.confidentialFields }),
+      query(`SELECT id, name, email, role FROM users WHERE status = 'active' AND offboarded_at IS NULL ORDER BY name ASC LIMIT 200`, []).catch(() => ({ rows: [] })),
+    ]);
     if (!tracking) {
       return NextResponse.json({ error: "Order not found." }, { status: 404 });
     }
-    return NextResponse.json({ tracking });
+    return NextResponse.json({ tracking, assignableUsers: usersRes?.rows || [] });
   }
 
   // Universal Tracker Mode across ERP modules
@@ -258,6 +345,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }
   await ensureEnterpriseConnectivitySchema();
+  await ensureUnifiedPlanningCalendarSchema();
 
   let body: any = {};
   try {
@@ -288,17 +376,49 @@ export async function POST(req: NextRequest) {
   }
 
   if (action === "update_stage") {
+    await ensureUnifiedPlanningCalendarSchema();
     const orderId = String(body.orderId || "").trim();
     const stageKey = String(body.stageKey || "").trim();
-    const status = String(body.status || "In Progress").trim();
     if (!orderId || !stageKey) {
       return NextResponse.json({ error: "orderId and stageKey are required." }, { status: 400 });
     }
-    const ordRes = await query(`SELECT id, order_no, issuing_company_id, project_id, workflow_type FROM finance_orders WHERE id = $1 LIMIT 1`, [orderId]);
+    const ordRes = await query(
+      `SELECT id, order_no, issuing_company_id, project_id, workflow_type, priority FROM finance_orders WHERE id = $1 LIMIT 1`,
+      [orderId]
+    );
     const ord = ordRes?.rows?.[0];
     if (!ord) return NextResponse.json({ error: "Order not found." }, { status: 404 });
 
     await ensureOrderWorkflowStages(orderId, ord.workflow_type, ord.issuing_company_id || "primary", ord.project_id || null);
+
+    const curStRes = await query(
+      `SELECT * FROM erp_order_stage_logs WHERE finance_order_id = $1 AND stage_key = $2 LIMIT 1`,
+      [orderId, stageKey]
+    );
+    const curSt = curStRes?.rows?.[0];
+    if (!curSt) {
+      return NextResponse.json({ error: "Stage key not found for this order." }, { status: 404 });
+    }
+
+    const status = body.status ? String(body.status).trim() : curSt.status || "In Progress";
+    const depKey =
+      body.dependsOnStageKey !== undefined
+        ? (body.dependsOnStageKey ? String(body.dependsOnStageKey).trim() : null)
+        : curSt.depends_on_stage_key || null;
+
+    if (depKey && depKey !== stageKey && (status === "In Progress" || status === "Completed")) {
+      const depRes = await query(
+        `SELECT stage_label, status FROM erp_order_stage_logs WHERE finance_order_id = $1 AND stage_key = $2 LIMIT 1`,
+        [orderId, depKey]
+      );
+      const depRow = depRes?.rows?.[0];
+      if (depRow && depRow.status !== "Completed" && depRow.status !== "Skipped") {
+        return NextResponse.json(
+          { error: `Dependency check: "${depRow.stage_label}" must be Completed or Skipped before marking "${curSt.stage_label}" as ${status}.` },
+          { status: 400 }
+        );
+      }
+    }
 
     let assignedName = body.assignedUserName ? String(body.assignedUserName) : null;
     if (body.assignedUserId && !assignedName) {
@@ -306,15 +426,48 @@ export async function POST(req: NextRequest) {
       assignedName = uR?.rows?.[0]?.name || null;
     }
 
+    const toDateOrNull = (val: any) =>
+      val && /^\d{4}-\d{2}-\d{2}$/.test(String(val)) ? String(val) : null;
+    const effectivePlannedStart = toDateOrNull(body.plannedStartDate);
+    const effectivePlannedDate = toDateOrNull(body.plannedDate);
+    const effectiveRevisedDate = toDateOrNull(body.revisedTargetDate);
     const effectiveActualDate =
-      body.actualDate && /^\d{4}-\d{2}-\d{2}$/.test(String(body.actualDate))
-        ? String(body.actualDate)
-        : status === "Completed"
-          ? new Date().toISOString().slice(0, 10)
-          : null;
-    const effectivePlannedDate =
-      body.plannedDate && /^\d{4}-\d{2}-\d{2}$/.test(String(body.plannedDate))
-        ? String(body.plannedDate)
+      toDateOrNull(body.actualDate) ||
+      (status === "Completed" && !curSt.actual_date ? new Date().toISOString().slice(0, 10) : null);
+
+    // Record target-date revision history when target/revised date changes after an existing date
+    let nextRevHistory: any[] = Array.isArray(curSt.revision_history_json) ? [...curSt.revision_history_json] : [];
+    const prevTarget = curSt.revised_target_date
+      ? String(curSt.revised_target_date).slice(0, 10)
+      : curSt.planned_date
+      ? String(curSt.planned_date).slice(0, 10)
+      : null;
+    const newTarget = effectiveRevisedDate || effectivePlannedDate;
+    if (newTarget && prevTarget && newTarget !== prevTarget) {
+      nextRevHistory.push({
+        previousDate: prevTarget,
+        revisedDate: newTarget,
+        reason: String(body.revisionReason || body.delayReason || "Schedule revised"),
+        changedBy: auth.user.name,
+        changedAt: new Date().toISOString(),
+      });
+    }
+
+    const assignedTeamJson = Array.isArray(body.assignedTeam)
+      ? JSON.stringify(Array.from(new Set(body.assignedTeam.map((x: any) => String(x || "").trim()).filter(Boolean))))
+      : null;
+
+    const actualStartAt =
+      body.actualStartAt
+        ? new Date(String(body.actualStartAt)).toISOString()
+        : status === "In Progress" && !curSt.actual_start_at
+        ? new Date().toISOString()
+        : null;
+    const actualCompletedAt =
+      body.actualCompletedAt
+        ? new Date(String(body.actualCompletedAt)).toISOString()
+        : status === "Completed" && !curSt.actual_completed_at
+        ? new Date().toISOString()
         : null;
 
     const upd = await query(
@@ -323,23 +476,37 @@ export async function POST(req: NextRequest) {
            assigned_user_id = COALESCE($2, assigned_user_id),
            assigned_user_name = COALESCE($3, assigned_user_name),
            assigned_department = COALESCE($4, assigned_department),
-           planned_date = COALESCE($5::date, planned_date),
-           actual_date = COALESCE($6::date, actual_date),
-           delay_reason = COALESCE($7, delay_reason),
-           next_action = COALESCE($8, next_action),
-           evidence_url = COALESCE($9, evidence_url),
-           evidence_notes = COALESCE($10, evidence_notes),
-           updated_by = $11,
+           planned_start_date = COALESCE($5::date, planned_start_date),
+           planned_date = COALESCE($6::date, planned_date),
+           revised_target_date = COALESCE($7::date, revised_target_date),
+           revision_history_json = $8::jsonb,
+           actual_start_at = COALESCE($9::timestamptz, actual_start_at),
+           actual_completed_at = COALESCE($10::timestamptz, actual_completed_at),
+           actual_date = COALESCE($11::date, actual_date),
+           depends_on_stage_key = $12,
+           assigned_team_json = COALESCE($13::jsonb, assigned_team_json),
+           delay_reason = COALESCE($14, delay_reason),
+           next_action = COALESCE($15, next_action),
+           evidence_url = COALESCE($16, evidence_url),
+           evidence_notes = COALESCE($17, evidence_notes),
+           updated_by = $18,
            updated_at = CURRENT_TIMESTAMP
-       WHERE finance_order_id = $12 AND stage_key = $13
+       WHERE finance_order_id = $19 AND stage_key = $20
        RETURNING *`,
       [
         status,
         body.assignedUserId ? String(body.assignedUserId) : null,
         assignedName,
         body.assignedDepartment ? String(body.assignedDepartment) : null,
+        effectivePlannedStart,
         effectivePlannedDate,
+        effectiveRevisedDate,
+        JSON.stringify(nextRevHistory),
+        actualStartAt,
+        actualCompletedAt,
         effectiveActualDate,
+        depKey,
+        assignedTeamJson,
         body.delayReason !== undefined ? String(body.delayReason) : null,
         body.nextAction !== undefined ? String(body.nextAction) : null,
         body.evidenceUrl !== undefined ? String(body.evidenceUrl) : null,
@@ -349,30 +516,189 @@ export async function POST(req: NextRequest) {
         stageKey,
       ]
     );
-    if (!upd?.rows?.[0]) {
+    const updatedStage = upd?.rows?.[0];
+    if (!updatedStage) {
       return NextResponse.json({ error: "Stage key not found for this order." }, { status: 404 });
     }
-    if (ord.project_id && (body.delayReason !== undefined || body.nextAction !== undefined)) {
+
+    if (ord.project_id && (body.delayReason !== undefined || body.nextAction !== undefined || body.assignedUserId || assignedTeamJson)) {
       await query(
         `UPDATE erp_projects
          SET delay_reason = COALESCE($1, delay_reason),
              next_action = COALESCE($2, next_action),
              updated_at = CURRENT_TIMESTAMP
          WHERE id = $3`,
-        [body.delayReason !== undefined ? String(body.delayReason) : null, body.nextAction !== undefined ? String(body.nextAction) : null, ord.project_id]
+        [
+          body.delayReason !== undefined ? String(body.delayReason) : null,
+          body.nextAction !== undefined ? String(body.nextAction) : null,
+          ord.project_id,
+        ]
       ).catch(() => {});
     }
+
+    await syncOrderStageToTask({
+      orderId,
+      orderNo: ord.order_no,
+      companyId: ord.issuing_company_id || "primary",
+      stageRow: updatedStage,
+      priority: ord.priority || "Normal",
+      actorUserId: auth.user.userId,
+      actorName: auth.user.name,
+    });
+
+    if (body.assignedUserId && String(body.assignedUserId) !== auth.user.userId && String(body.assignedUserId) !== curSt.assigned_user_id) {
+      await createCentralNotification({
+        targetUserId: String(body.assignedUserId),
+        title: `Assigned Stage: ${updatedStage.stage_label} (${ord.order_no})`,
+        message: `${auth.user.name} assigned you to "${updatedStage.stage_label}"${newTarget ? ` (Target: ${newTarget})` : ""}.`,
+        module: "finance",
+        category: "system",
+        recordRef: ord.order_no,
+        linkView: "finance",
+        linkRef: `order:${orderId}`,
+        createdByUserId: auth.user.userId,
+      }).catch(() => {});
+    }
+
+    const holidayWarnings = await checkHolidayOrWeeklyOffWarnings(
+      [effectivePlannedStart, effectivePlannedDate, effectiveRevisedDate],
+      ord.issuing_company_id || "primary"
+    );
+
     await recordEntityTimeline({
-      companyId: ord.company_id || "primary",
+      companyId: ord.issuing_company_id || "primary",
       entityType: "order",
       entityId: orderId,
       entityRef: ord.order_no,
       eventType: "ORDER_STAGE_UPDATED",
-      summary: `${auth.user.name} marked ${upd.rows[0].stage_label} as ${status}${body.delayReason ? ` (Delay: ${body.delayReason})` : ""}`,
+      summary: `${auth.user.name} updated ${updatedStage.stage_label} -> ${status}${newTarget ? ` (Target: ${newTarget})` : ""}${body.delayReason ? ` · Delay: ${body.delayReason}` : ""}`,
       actorUserId: auth.user.userId,
       actorName: auth.user.name,
     });
-    return NextResponse.json({ success: true, stage: upd.rows[0] });
+    return NextResponse.json({ success: true, stage: updatedStage, holidayWarnings });
+  }
+
+  if (action === "update_schedule" || action === "update_plan") {
+    await ensureUnifiedPlanningCalendarSchema();
+    const orderId = String(body.orderId || "").trim();
+    if (!orderId) return NextResponse.json({ error: "orderId required." }, { status: 400 });
+    const ordRes = await query(`SELECT id, order_no, issuing_company_id, project_id, workflow_type FROM finance_orders WHERE id = $1 LIMIT 1`, [orderId]);
+    const ord = ordRes?.rows?.[0];
+    if (!ord) return NextResponse.json({ error: "Order not found." }, { status: 404 });
+
+    const nextWf = body.workflowType ? normalizeWorkflowType(body.workflowType) : ord.workflow_type;
+    let projId = ord.project_id ? String(ord.project_id) : "";
+    if (!projId) {
+      const linked = await linkOrderToProject({
+        orderId,
+        workflowType: nextWf || null,
+        actorUserId: auth.user.userId,
+        actorName: auth.user.name,
+        autoCreateIfMissing: true,
+      });
+      projId = String(linked?.project?.id || "");
+    } else if (body.workflowType) {
+      await ensureOrderWorkflowStages(orderId, nextWf, ord.issuing_company_id || "primary", projId);
+    }
+
+    const toDate = (v: any) => (v && /^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? String(v) : null);
+    const confirmedDate = toDate(body.confirmedDate);
+    const committedDeliveryDate = toDate(body.committedDeliveryDate || body.targetDate);
+    const plannedInstallStartDate = toDate(body.plannedInstallStartDate);
+    const plannedInstallEndDate = toDate(body.plannedInstallEndDate);
+    const plannedStartDate = toDate(body.plannedStartDate);
+    const targetDate = toDate(body.targetDate || body.committedDeliveryDate);
+    const actualCompletionDate = toDate(body.actualCompletionDate);
+    const priority = ["Low", "Normal", "High", "Critical"].includes(String(body.priority || "")) ? String(body.priority) : null;
+
+    await query(
+      `UPDATE finance_orders
+       SET confirmed_date = COALESCE($1::date, confirmed_date),
+           committed_delivery_date = COALESCE($2::date, committed_delivery_date),
+           planned_install_start_date = COALESCE($3::date, planned_install_start_date),
+           planned_install_end_date = COALESCE($4::date, planned_install_end_date),
+           priority = COALESCE($5, priority),
+           workflow_type = COALESCE($6, workflow_type),
+           completion_date = COALESCE($2::date, completion_date),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $7`,
+      [confirmedDate, committedDeliveryDate, plannedInstallStartDate, plannedInstallEndDate, priority, nextWf || null, orderId]
+    );
+
+    const assignedUserIds = Array.isArray(body.assignedUserIds)
+      ? Array.from(new Set(body.assignedUserIds.map((x: any) => String(x || "").trim()).filter(Boolean)))
+      : null;
+
+    let prevAssigned: string[] = [];
+    if (projId) {
+      const curProj = await query(`SELECT assigned_user_ids FROM erp_projects WHERE id = $1 LIMIT 1`, [projId]).catch(() => null);
+      if (Array.isArray(curProj?.rows?.[0]?.assigned_user_ids)) {
+        prevAssigned = curProj.rows[0].assigned_user_ids.map((x: any) => String(x));
+      }
+      await query(
+        `UPDATE erp_projects
+         SET planned_start_date = COALESCE($1::date, planned_start_date),
+             start_date = COALESCE($9, start_date),
+             target_date = COALESCE($10, target_date),
+             actual_completion_date = COALESCE($2::date, actual_completion_date),
+             project_manager_email = COALESCE($3, project_manager_email),
+             assigned_user_ids = COALESCE($4::jsonb, assigned_user_ids),
+             workflow_type = COALESCE($5, workflow_type),
+             next_action = COALESCE($6, next_action),
+             delay_reason = COALESCE($7, delay_reason),
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $8`,
+        [
+          plannedStartDate || confirmedDate,
+          actualCompletionDate,
+          body.projectManagerEmail !== undefined ? String(body.projectManagerEmail || "").trim() : null,
+          assignedUserIds ? JSON.stringify(assignedUserIds) : null,
+          nextWf || null,
+          body.nextAction !== undefined ? String(body.nextAction) : null,
+          body.delayReason !== undefined ? String(body.delayReason) : null,
+          projId,
+          plannedStartDate || confirmedDate || null,
+          targetDate || null,
+        ]
+      );
+    }
+
+    if (assignedUserIds) {
+      const newlyAdded = assignedUserIds
+        .map((x: unknown) => String(x))
+        .filter((uid) => uid && uid !== auth.user.userId && !prevAssigned.includes(uid));
+      for (const uid of newlyAdded) {
+        await createCentralNotification({
+          targetUserId: uid,
+          title: `Assigned to Order ${ord.order_no}`,
+          message: `${auth.user.name} assigned you to execution tracking for ${ord.order_no}${targetDate ? ` (Target: ${targetDate})` : ""}.`,
+          module: "projects",
+          category: "system",
+          recordRef: ord.order_no,
+          linkView: "projects",
+          linkRef: projId || orderId,
+          createdByUserId: auth.user.userId,
+        }).catch(() => {});
+      }
+    }
+
+    const holidayWarnings = await checkHolidayOrWeeklyOffWarnings(
+      [plannedStartDate, committedDeliveryDate, plannedInstallStartDate, plannedInstallEndDate],
+      ord.issuing_company_id || "primary"
+    );
+
+    await recordEntityTimeline({
+      companyId: ord.issuing_company_id || "primary",
+      entityType: "order",
+      entityId: orderId,
+      entityRef: ord.order_no,
+      eventType: "ORDER_SCHEDULE_UPDATED",
+      summary: `${auth.user.name} updated order plan${priority ? ` [${priority}]` : ""}${targetDate ? ` (Delivery Target: ${targetDate})` : ""}`,
+      actorUserId: auth.user.userId,
+      actorName: auth.user.name,
+    });
+    await logAudit(auth.user.userId, "ORDER_SCHEDULE_UPDATED", { orderId, projId, confirmedDate, committedDeliveryDate, plannedInstallStartDate, plannedInstallEndDate, priority, assignedUserIds }, { actorName: auth.user.name, module: "orders", recordRef: ord.order_no, outcome: "SUCCESS" });
+    return NextResponse.json({ success: true, projectId: projId, holidayWarnings });
   }
 
   if (action === "update_workflow") {

@@ -3805,8 +3805,29 @@ export default function Home() {
                   setHelpSection(mapped);
                   navigateWithUnsavedGuard("help");
                 }}
-                onNavigateModule={(v) => {
-                  if (v === "overview" || v === "quotation" || v === "purchase_orders" || v === "finance" || v === "staff_portal" || v === "mail" || v === "settings" || v === "personal_settings" || v === "help") {
+                onNavigateModule={(v, _ctx) => {
+                  const allowedViews = [
+                    "overview",
+                    "quotation",
+                    "purchase_orders",
+                    "finance",
+                    "staff_portal",
+                    "mail",
+                    "settings",
+                    "personal_settings",
+                    "help",
+                    "projects",
+                    "store",
+                    "manufacture",
+                    "service",
+                    "challans",
+                    "crm",
+                    "tasks",
+                    "people",
+                    "reports_hub",
+                    "approvals",
+                  ];
+                  if (allowedViews.includes(v)) {
                     navigateWithUnsavedGuard(v as AppView);
                   }
                 }}

@@ -4,11 +4,15 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import dynamic from "next/dynamic";
 import { notify } from "../lib/notify";
 import {
+  AlertTriangle,
   Calendar as CalendarIcon,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Copy,
   ExternalLink,
+  FolderKanban,
   Link2,
   Mail,
   MapPin,
@@ -49,6 +53,88 @@ interface CalendarWorkspaceProps {
   directoryUsers: Array<{ id: string; name: string; email: string; role: string }>;
   onOpenConnectConv?: (convId: string) => void;
   onEmailReport?: (info: { title: string; reportRef: string; periodLabel: string; pdfAttachment?: any }) => void;
+  onNavigateModule?: (view: string, ctx?: any) => void;
+}
+
+interface UnifiedOperationalEvent {
+  id: string;
+  sourceTable: string;
+  sourceId: string;
+  category: string;
+  categoryLabel: string;
+  title: string;
+  subtitle: string;
+  date: string;
+  endDate: string;
+  startAt?: string | null;
+  endAt?: string | null;
+  status: string;
+  priority?: string;
+  isOverdue: boolean;
+  isCompleted: boolean;
+  isHoliday?: boolean;
+  holidayType?: string;
+  department?: string | null;
+  assigneeUserId?: string | null;
+  assigneeName?: string | null;
+  projectId?: string | null;
+  projectNo?: string | null;
+  financeOrderId?: string | null;
+  orderNo?: string | null;
+  linkView: string;
+  linkRef: string;
+  meetLink?: string | null;
+  canReschedule: boolean;
+  raw?: any;
+}
+
+interface CompanyHolidayItem {
+  id?: string;
+  holiday_date: string;
+  name: string;
+  holiday_type: string;
+  is_optional?: boolean;
+  is_working_exception?: boolean;
+}
+
+function getCatBadgeCls(category: string, isOverdue?: boolean): string {
+  if (category === "holiday") return "bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/35";
+  if (isOverdue) return "bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/40";
+  switch (category) {
+    case "meeting":
+      return "bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/30";
+    case "order_stage":
+    case "installation":
+      return "bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 border-indigo-500/30";
+    case "procurement":
+    case "production":
+    case "drawing":
+      return "bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/30";
+    case "dispatch":
+    case "service":
+      return "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/30";
+    default:
+      return "bg-black/[0.05] dark:bg-white/[0.08] border-black/15 dark:border-white/15";
+  }
+}
+
+function shiftIsoDate(iso: string, deltaDays: number): string {
+  const d = new Date(`${iso}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return iso;
+  d.setUTCDate(d.getUTCDate() + deltaDays);
+  return d.toISOString().slice(0, 10);
+}
+
+function getCalendarTabHeaders(): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = sessionStorage.getItem("aven_tab_session");
+    if (raw) {
+      const tok = JSON.parse(raw)?.token;
+      if (tok) return { "x-tab-session": tok };
+    }
+  } catch {}
+  return {};
 }
 
 export default function CalendarWorkspace({
@@ -56,6 +142,7 @@ export default function CalendarWorkspace({
   currentUser,
   directoryUsers,
   onEmailReport,
+  onNavigateModule,
 }: CalendarWorkspaceProps) {
   const isDark = theme === "dark";
   const cardCls = isDark ? "bg-[#101010] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]";
@@ -77,6 +164,24 @@ export default function CalendarWorkspace({
     else notify.error(b.text);
   };
   const [selectedMeeting, setSelectedMeeting] = useState<any | null>(null);
+  const [operationalEvents, setOperationalEvents] = useState<UnifiedOperationalEvent[]>([]);
+  const [holidays, setHolidays] = useState<CompanyHolidayItem[]>([]);
+  const [weeklyOffs, setWeeklyOffs] = useState<number[]>([0]);
+  const [operationalSummary, setOperationalSummary] = useState<{ total: number; overdue: number; upcoming7d: number; today: number }>({
+    total: 0,
+    overdue: 0,
+    upcoming7d: 0,
+    today: 0,
+  });
+  const [categoryFilter, setCategoryFilter] = useState<string>("all");
+  const [employeeFilter, setEmployeeFilter] = useState<string>("all");
+  const [departmentFilter, setDepartmentFilter] = useState<string>("all");
+  const [overdueOnly, setOverdueOnly] = useState<boolean>(false);
+  const [searchText, setSearchText] = useState<string>("");
+  const [selectedOpEvent, setSelectedOpEvent] = useState<UnifiedOperationalEvent | null>(null);
+  const [reschedOpDate, setReschedOpDate] = useState<string>("");
+  const [reschedOpReason, setReschedOpReason] = useState<string>("");
+  const [holidayConfirmErr, setHolidayConfirmErr] = useState<string>("");
 
   // Create form state (IST next valid slot defaults)
   const [createOpen, setCreateOpen] = useState(false);
@@ -135,13 +240,21 @@ export default function CalendarWorkspace({
   const loadMeetings = useCallback(async (withGooglePull = false) => {
     setLoading(true);
     try {
+      const hdrs = getCalendarTabHeaders();
       const [mRes, tRes] = await Promise.all([
-        fetch(`/api/calendar?scope=${encodeURIComponent(scope)}${withGooglePull ? "&syncGoogle=1" : ""}`, { cache: "no-store" }),
-        fetch(`/api/calendar?mode=invite_targets`, { cache: "no-store" }),
+        fetch(
+          `/api/calendar?scope=${encodeURIComponent(scope)}&includeOperations=1${withGooglePull ? "&syncGoogle=1" : ""}`,
+          { cache: "no-store", headers: hdrs }
+        ),
+        fetch(`/api/calendar?mode=invite_targets`, { cache: "no-store", headers: hdrs }),
       ]);
       if (mRes.ok) {
         const json = await mRes.json();
         setMeetings(Array.isArray(json.meetings) ? json.meetings : []);
+        setOperationalEvents(Array.isArray(json.operationalEvents) ? json.operationalEvents : []);
+        setHolidays(Array.isArray(json.holidays) ? json.holidays : []);
+        if (Array.isArray(json.weeklyOffs)) setWeeklyOffs(json.weeklyOffs);
+        if (json.operationalSummary) setOperationalSummary(json.operationalSummary);
         if (withGooglePull && json.googleSyncResult) {
           if (json.googleSyncResult.synced) {
             setBanner({
@@ -240,16 +353,144 @@ export default function CalendarWorkspace({
     if (viewMode === "agenda") return expanded.filter((m) => !m.isRecurrenceOccurrence);
     return expanded.filter((m) => {
       const mDate = new Date(m.start_at);
+      const mIstDate = new Date(mDate.getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
       if (viewMode === "day") {
-        return mDate.toISOString().slice(0, 10) === anchorDate;
+        return mIstDate === anchorDate;
       }
       if (viewMode === "week") {
         const diffDays = (mDate.getTime() - base.getTime()) / 86400000;
-        return diffDays >= -1 && diffDays <= 7;
+        return diffDays >= -7 && diffDays <= 7;
       }
-      return mDate.getMonth() === base.getMonth() && mDate.getFullYear() === base.getFullYear();
+      return mIstDate.slice(0, 7) === anchorDate.slice(0, 7);
     });
   }, [meetings, viewMode, anchorDate]);
+
+  const displayedMeetings = useMemo(() => {
+    if (categoryFilter !== "all" && categoryFilter !== "meeting") return [];
+    if (overdueOnly) return [];
+    const q = searchText.trim().toLowerCase();
+    return filteredMeetings.filter((m) => {
+      if (employeeFilter !== "all") {
+        const isOrg = m.organizer_user_id === employeeFilter;
+        const isPart = Array.isArray(m.participants) && m.participants.some((p: any) => p.userId === employeeFilter);
+        if (!isOrg && !isPart) return false;
+      }
+      if (q) {
+        const hay = `${m.title || ""} ${m.agenda || ""} ${m.organizer_name || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [filteredMeetings, categoryFilter, employeeFilter, overdueOnly, searchText]);
+
+  const holidayByDate = useMemo(() => {
+    const map = new Map<string, CompanyHolidayItem[]>();
+    for (const h of holidays) {
+      const k = String(h.holiday_date || "").slice(0, 10);
+      if (!k) continue;
+      if (!map.has(k)) map.set(k, []);
+      map.get(k)!.push(h);
+    }
+    return map;
+  }, [holidays]);
+
+  const createDateHolidayWarning = useMemo(() => {
+    if (!dateStr) return "";
+    const list = holidayByDate.get(dateStr) || [];
+    const workingOverride = list.some((h) => h.is_working_exception);
+    const activeHol = list.filter((h) => !h.is_working_exception);
+    if (activeHol.length > 0) return `Company Holiday: ${activeHol.map((h) => h.name).join(", ")}`;
+    const dt = new Date(`${dateStr}T00:00:00Z`);
+    if (!workingOverride && !Number.isNaN(dt.getTime()) && weeklyOffs.includes(dt.getUTCDay())) {
+      return "Selected date is a configured Weekly Off.";
+    }
+    return "";
+  }, [dateStr, holidayByDate, weeklyOffs]);
+
+  const availableDepartments = useMemo(() => {
+    const s = new Set<string>();
+    for (const ev of operationalEvents) {
+      if (ev.department) s.add(String(ev.department));
+    }
+    return Array.from(s).sort();
+  }, [operationalEvents]);
+
+  const filteredOperationalEvents = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    return operationalEvents.filter((ev) => {
+      if (categoryFilter === "meeting") return false;
+      if (categoryFilter !== "all" && ev.category !== categoryFilter) return false;
+      if (employeeFilter !== "all" && ev.assigneeUserId !== employeeFilter) return false;
+      if (departmentFilter !== "all" && String(ev.department || "") !== departmentFilter) return false;
+      if (overdueOnly && !ev.isOverdue) return false;
+      if (q) {
+        const hay = `${ev.title} ${ev.subtitle} ${ev.assigneeName || ""} ${ev.orderNo || ""} ${ev.projectNo || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (viewMode === "day") return ev.date === anchorDate;
+      if (viewMode === "month") return ev.date.slice(0, 7) === anchorDate.slice(0, 7);
+      if (viewMode === "week") {
+        const d = new Date(`${anchorDate}T00:00:00Z`);
+        const dow = d.getUTCDay();
+        const start = shiftIsoDate(anchorDate, -dow);
+        const end = shiftIsoDate(start, 6);
+        return ev.date >= start && ev.date <= end;
+      }
+      return true;
+    });
+  }, [operationalEvents, categoryFilter, employeeFilter, departmentFilter, overdueOnly, searchText, viewMode, anchorDate]);
+
+  const weekGridDays = useMemo(() => {
+    const d = new Date(`${anchorDate}T00:00:00Z`);
+    const dow = Number.isNaN(d.getTime()) ? 0 : d.getUTCDay();
+    const start = shiftIsoDate(anchorDate, -dow);
+    return Array.from({ length: 7 }, (_, i) => shiftIsoDate(start, i));
+  }, [anchorDate]);
+
+  const monthGridDays = useMemo(() => {
+    const ym = anchorDate.slice(0, 7);
+    const first = new Date(`${ym}-01T00:00:00Z`);
+    if (Number.isNaN(first.getTime())) return [] as string[];
+    const start = shiftIsoDate(`${ym}-01`, -first.getUTCDay());
+    const nextMonth = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0));
+    const totalNeeded = first.getUTCDay() + nextMonth.getUTCDate() > 35 ? 42 : 35;
+    return Array.from({ length: totalNeeded }, (_, i) => shiftIsoDate(start, i));
+  }, [anchorDate]);
+
+  async function handleRescheduleOperationalItem(ev: UnifiedOperationalEvent, confirmHolidayException = false) {
+    if (!reschedOpDate) return;
+    setBusy(true);
+    setHolidayConfirmErr("");
+    try {
+      const res = await fetch("/api/calendar", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", ...getCalendarTabHeaders() },
+        body: JSON.stringify({
+          action: "reschedule_item",
+          sourceTable: ev.sourceTable,
+          sourceId: ev.sourceId,
+          newDate: reschedOpDate,
+          reason: reschedOpReason.trim(),
+          confirmHolidayException,
+        }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (res.status === 409 && j.code === "HOLIDAY_WARNING") {
+        setHolidayConfirmErr(j.error || "Selected date falls on a holiday or weekly off.");
+        return;
+      }
+      if (!res.ok) {
+        setBanner({ type: "err", text: j.error || "Failed to reschedule item." });
+        return;
+      }
+      setHolidayConfirmErr("");
+      setBanner({ type: "ok", text: `Rescheduled "${ev.title}" to ${reschedOpDate}.` });
+      setSelectedOpEvent((prev) => (prev ? { ...prev, date: reschedOpDate, endDate: reschedOpDate } : prev));
+      await loadMeetings();
+    } finally {
+      setBusy(false);
+    }
+  }
 
   const skipNextSlotResetRef = useRef(false);
 
@@ -596,12 +837,34 @@ export default function CalendarWorkspace({
             <option value="department">Department Calendar</option>
             {canManageAll && <option value="company">Company Calendar</option>}
           </select>
-          <input
-            type="date"
-            value={anchorDate}
-            onChange={(e) => setAnchorDate(e.target.value)}
-            className={`h-[30px] px-2 rounded-[5px] border text-[12px] ${inputCls}`}
-          />
+          <div className="inline-flex items-center gap-1">
+            <button
+              type="button"
+              aria-label="Previous Period"
+              onClick={() =>
+                setAnchorDate((d) => shiftIsoDate(d, viewMode === "month" ? -30 : viewMode === "week" ? -7 : -1))
+              }
+              className={`h-[30px] w-[30px] rounded-[5px] border inline-flex items-center justify-center cursor-pointer ${subCls}`}
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+            <input
+              type="date"
+              value={anchorDate}
+              onChange={(e) => setAnchorDate(e.target.value)}
+              className={`h-[30px] px-2 rounded-[5px] border text-[12px] ${inputCls}`}
+            />
+            <button
+              type="button"
+              aria-label="Next Period"
+              onClick={() =>
+                setAnchorDate((d) => shiftIsoDate(d, viewMode === "month" ? 30 : viewMode === "week" ? 7 : 1))
+              }
+              className={`h-[30px] w-[30px] rounded-[5px] border inline-flex items-center justify-center cursor-pointer ${subCls}`}
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -653,6 +916,99 @@ export default function CalendarWorkspace({
               </button>
             </>
           )}
+        </div>
+      </div>
+
+      {/* Unified Business Summary & Filters Strip */}
+      <div className={`border rounded-[6px] p-2.5 space-y-2 ${cardCls}`}>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className={`px-2 py-0.5 rounded border font-medium ${subCls}`}>
+              Today: <strong>{operationalSummary.today}</strong>
+            </span>
+            <span className={`px-2 py-0.5 rounded border font-medium ${subCls}`}>
+              Next 7 Days: <strong>{operationalSummary.upcoming7d}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => setOverdueOnly((v) => !v)}
+              className={`px-2 py-0.5 rounded border font-medium cursor-pointer ${
+                overdueOnly
+                  ? "bg-rose-600 text-white border-rose-600"
+                  : operationalSummary.overdue > 0
+                  ? "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+                  : subCls
+              }`}
+            >
+              Overdue: <strong>{operationalSummary.overdue}</strong>
+            </button>
+            <span className="px-2 py-0.5 rounded border border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300 font-medium">
+              Holidays: <strong>{holidays.filter((h) => !h.is_working_exception).length}</strong>
+            </span>
+          </div>
+          {(canManageAll || hasPermission(currentUser, "hr.attendance_manage")) && onNavigateModule && (
+            <button
+              type="button"
+              onClick={() => onNavigateModule("people", { tab: "holidays" })}
+              className={`h-6 px-2 rounded border text-[10.5px] font-medium cursor-pointer ${subCls}`}
+            >
+              Manage Holidays &amp; Weekly Offs
+            </button>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
+          <select
+            aria-label="Filter Category"
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+            className={`h-7 px-2 rounded-[5px] border text-[11.5px] ${inputCls}`}
+          >
+            <option value="all">All Modules &amp; Activities</option>
+            <option value="meeting">Meetings &amp; Google Meet</option>
+            <option value="order_stage">Order Schedule Stages</option>
+            <option value="task">Tasks &amp; Deadlines</option>
+            <option value="crm_visit">CRM Site Visits</option>
+            <option value="drawing">Design &amp; Drawings</option>
+            <option value="procurement">Procurement &amp; Imports</option>
+            <option value="production">Production &amp; QC</option>
+            <option value="dispatch">Dispatch &amp; Challans</option>
+            <option value="installation">Installation &amp; Handover</option>
+            <option value="service">Service &amp; AMC</option>
+            <option value="followup">Payment Follow-Ups</option>
+            <option value="leave">Approved Leave</option>
+            <option value="holiday">Company Holidays</option>
+          </select>
+          <select
+            aria-label="Filter Employee"
+            value={employeeFilter}
+            onChange={(e) => setEmployeeFilter(e.target.value)}
+            className={`h-7 px-2 rounded-[5px] border text-[11.5px] ${inputCls}`}
+          >
+            <option value="all">All Employees</option>
+            {directoryUsers.map((u) => (
+              <option key={u.id} value={u.id}>{u.name}</option>
+            ))}
+          </select>
+          {availableDepartments.length > 0 && (
+            <select
+              aria-label="Filter Department"
+              value={departmentFilter}
+              onChange={(e) => setDepartmentFilter(e.target.value)}
+              className={`h-7 px-2 rounded-[5px] border text-[11.5px] ${inputCls}`}
+            >
+              <option value="all">All Departments</option>
+              {availableDepartments.map((d) => (
+                <option key={d} value={d}>{d}</option>
+              ))}
+            </select>
+          )}
+          <input
+            type="text"
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
+            placeholder="Search order, project, task, meeting..."
+            className={`h-7 px-2 rounded-[5px] border text-[11.5px] flex-1 min-w-[160px] ${inputCls}`}
+          />
         </div>
       </div>
 
@@ -803,6 +1159,12 @@ export default function CalendarWorkspace({
               <input type="text" value={location} onChange={(e) => setLocation(e.target.value)} placeholder="Conference Room / Client Site" className={`w-full h-8 px-2 rounded-[5px] border text-[12px] ${inputCls}`} />
             </label>
           </div>
+          {createDateHolidayWarning && (
+            <div className="p-2 rounded border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[11.5px] flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>{createDateHolidayWarning} — You may still proceed if intentionally scheduling on an off day.</span>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[12px]">
             <label className="space-y-1">
@@ -1017,15 +1379,210 @@ export default function CalendarWorkspace({
         </form>
       )}
 
-      {/* Meetings List */}
+      {/* Unified Calendar Grid + List + Detail Panel */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
         <div className="lg:col-span-2 space-y-2">
-          {filteredMeetings.length === 0 ? (
-            <div className={`border rounded-[6px] p-6 text-center text-[12px] ${cardCls} ${mutedCls}`}>
-              No meetings found for this view and period.
+          {viewMode === "month" ? (
+            <div className={`border rounded-[6px] p-2.5 space-y-2 ${cardCls}`} data-testid="calendar-month-grid">
+              <div className="flex items-center justify-between text-[12px] font-semibold">
+                <span>
+                  {new Date(`${anchorDate.slice(0, 7)}-01T00:00:00Z`).toLocaleDateString("en-IN", {
+                    month: "long",
+                    year: "numeric",
+                    timeZone: "UTC",
+                  })}
+                </span>
+                <span className={`text-[10.5px] font-normal ${mutedCls}`}>Red cells = Holidays / Weekly Offs</span>
+              </div>
+              <div className="grid grid-cols-7 gap-1 text-[10.5px] text-center font-semibold opacity-70">
+                {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d, idx) => (
+                  <div key={d} className={weeklyOffs.includes(idx) ? "text-rose-600 dark:text-rose-400" : ""}>{d}</div>
+                ))}
+              </div>
+              <div className="grid grid-cols-7 gap-1">
+                {monthGridDays.map((dayIso) => {
+                  const inMonth = dayIso.slice(0, 7) === anchorDate.slice(0, 7);
+                  const dow = new Date(`${dayIso}T00:00:00Z`).getUTCDay();
+                  const hols = (holidayByDate.get(dayIso) || []).filter((h) => !h.is_working_exception);
+                  const isWorkingEx = (holidayByDate.get(dayIso) || []).some((h) => h.is_working_exception);
+                  const isOffDay = !isWorkingEx && (hols.length > 0 || weeklyOffs.includes(dow));
+                  const dayMtgs = displayedMeetings.filter(
+                    (m) => new Date(new Date(m.start_at).getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10) === dayIso
+                  );
+                  const dayOps = filteredOperationalEvents.filter((ev) => ev.date === dayIso && ev.category !== "holiday");
+                  return (
+                    <div
+                      key={dayIso}
+                      onClick={() => setAnchorDate(dayIso)}
+                      className={`min-h-[78px] p-1 rounded border text-[10px] space-y-0.5 cursor-pointer transition-colors ${
+                        dayIso === anchorDate
+                          ? "border-[#080808] dark:border-white"
+                          : isOffDay
+                          ? "border-rose-500/30 bg-rose-500/[0.05]"
+                          : "border-black/10 dark:border-white/10"
+                      } ${!inMonth ? "opacity-45" : ""}`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className={`font-mono font-semibold ${hols.length > 0 || isOffDay ? "text-rose-600 dark:text-rose-400" : ""}`}>
+                          {Number(dayIso.slice(8, 10))}
+                        </span>
+                        {hols.length > 0 && (
+                          <span className="px-1 rounded bg-rose-500/20 text-rose-700 dark:text-rose-300 text-[9px] truncate max-w-[64px]" title={hols[0].name}>
+                            {hols[0].name}
+                          </span>
+                        )}
+                      </div>
+                      {dayMtgs.slice(0, 2).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedOpEvent(null);
+                            const realId = m.parentMeetingId || m.id;
+                            const baseMtg = meetings.find((x) => x.id === realId) || m;
+                            setSelectedMeeting(baseMtg);
+                            setNotesDraft(baseMtg.notes_text || "");
+                            setDecisionsDraft(baseMtg.decisions_text || "");
+                            setFollowUpsDraft(Array.isArray(baseMtg.follow_up_actions) ? baseMtg.follow_up_actions : []);
+                          }}
+                          className={`w-full text-left px-1 py-0.5 rounded border truncate block cursor-pointer ${getCatBadgeCls("meeting")}`}
+                        >
+                          {m.title}
+                        </button>
+                      ))}
+                      {dayOps.slice(0, 3).map((ev) => (
+                        <button
+                          key={ev.id}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedMeeting(null);
+                            setSelectedOpEvent(ev);
+                            setReschedOpDate(ev.date);
+                            setHolidayConfirmErr("");
+                          }}
+                          className={`w-full text-left px-1 py-0.5 rounded border truncate block cursor-pointer ${getCatBadgeCls(ev.category, ev.isOverdue)}`}
+                        >
+                          {ev.title}
+                        </button>
+                      ))}
+                      {dayMtgs.length + dayOps.length > 5 && (
+                        <div className="text-[9px] opacity-60">+{dayMtgs.length + dayOps.length - 5} more</div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : viewMode === "week" ? (
+            <div className="grid grid-cols-1 sm:grid-cols-7 gap-1.5" data-testid="calendar-week-grid">
+              {weekGridDays.map((dayIso) => {
+                const hols = (holidayByDate.get(dayIso) || []).filter((h) => !h.is_working_exception);
+                const dow = new Date(`${dayIso}T00:00:00Z`).getUTCDay();
+                const isOff = hols.length > 0 || weeklyOffs.includes(dow);
+                const dayMtgs = displayedMeetings.filter(
+                  (m) => new Date(new Date(m.start_at).getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10) === dayIso
+                );
+                const dayOps = filteredOperationalEvents.filter((ev) => ev.date === dayIso && ev.category !== "holiday");
+                return (
+                  <div key={dayIso} className={`border rounded-[6px] p-2 space-y-1.5 min-h-[140px] ${isOff ? "border-rose-500/35 bg-rose-500/[0.04]" : cardCls}`}>
+                    <div className="text-[11px] font-semibold flex items-center justify-between border-b border-black/10 dark:border-white/10 pb-1">
+                      <span className={isOff ? "text-rose-600 dark:text-rose-400" : ""}>{dayIso.slice(5)}</span>
+                      {hols.length > 0 && <span className="text-[9px] text-rose-600 dark:text-rose-400 truncate max-w-[72px]">{hols[0].name}</span>}
+                    </div>
+                    {dayMtgs.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedOpEvent(null);
+                          setSelectedMeeting(m);
+                        }}
+                        className={`w-full text-left p-1 rounded border text-[10px] cursor-pointer ${getCatBadgeCls("meeting")}`}
+                      >
+                        <div className="font-semibold truncate">{m.title}</div>
+                      </button>
+                    ))}
+                    {dayOps.map((ev) => (
+                      <button
+                        key={ev.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedMeeting(null);
+                          setSelectedOpEvent(ev);
+                          setReschedOpDate(ev.date);
+                          setHolidayConfirmErr("");
+                        }}
+                        className={`w-full text-left p-1 rounded border text-[10px] cursor-pointer ${getCatBadgeCls(ev.category, ev.isOverdue)}`}
+                      >
+                        <div className="font-semibold truncate">{ev.title}</div>
+                        <div className="opacity-75 truncate">{ev.categoryLabel}</div>
+                      </button>
+                    ))}
+                    {dayMtgs.length === 0 && dayOps.length === 0 && (
+                      <div className="text-[10px] opacity-40">No events</div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           ) : (
-            filteredMeetings.map((m) => {
+            <>
+              {(holidayByDate.get(anchorDate) || []).filter((h) => !h.is_working_exception).length > 0 && (
+                <div className="p-2.5 rounded-[6px] border border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300 text-[12px] flex items-center justify-between">
+                  <span className="font-semibold">
+                    Holiday on {anchorDate}: {(holidayByDate.get(anchorDate) || []).map((h) => h.name).join(", ")}
+                  </span>
+                </div>
+              )}
+
+              {displayedMeetings.length === 0 && filteredOperationalEvents.length === 0 ? (
+                <div className={`border rounded-[6px] p-6 text-center text-[12px] ${cardCls} ${mutedCls}`}>
+                  No meetings or operational milestones found for this view and filter.
+                </div>
+              ) : (
+                <>
+                  {filteredOperationalEvents.map((ev) => (
+                    <div
+                      key={ev.id}
+                      onClick={() => {
+                        setSelectedMeeting(null);
+                        setSelectedOpEvent(ev);
+                        setReschedOpDate(ev.date);
+                        setReschedOpReason("");
+                        setHolidayConfirmErr("");
+                      }}
+                      className={`border rounded-[6px] p-2.5 cursor-pointer transition-colors ${
+                        selectedOpEvent?.id === ev.id ? "border-[#080808] dark:border-white" : ""
+                      } ${ev.isHoliday ? "border-rose-500/35 bg-rose-500/[0.05]" : cardCls}`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0 flex items-center gap-2">
+                          <span className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${getCatBadgeCls(ev.category, ev.isOverdue)}`}>
+                            {ev.categoryLabel}
+                          </span>
+                          <span className={`text-[12.5px] font-semibold truncate ${ev.isHoliday ? "text-rose-700 dark:text-rose-300" : ""}`}>
+                            {ev.title}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 text-[11px]">
+                          {ev.isOverdue && (
+                            <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-semibold">Overdue</span>
+                          )}
+                          <span className={`px-1.5 py-0.5 rounded border text-[10px] ${subCls}`}>{ev.status}</span>
+                          <span className="font-mono">{ev.date}</span>
+                        </div>
+                      </div>
+                      <div className={`text-[11px] mt-1 flex flex-wrap gap-3 ${mutedCls}`}>
+                        {ev.subtitle && <span>{ev.subtitle}</span>}
+                        {ev.assigneeName && <span>Assignee: <strong>{ev.assigneeName}</strong></span>}
+                        {ev.orderNo && <span>Order: {ev.orderNo}</span>}
+                        {ev.projectNo && <span>Project: {ev.projectNo}</span>}
+                      </div>
+                    </div>
+                  ))}
+                  {displayedMeetings.map((m) => {
               const myPart = Array.isArray(m.participants)
                 ? m.participants.find((p: any) => p.userId === currentUser.id)
                 : null;
@@ -1041,6 +1598,7 @@ export default function CalendarWorkspace({
                 <div
                   key={m.id}
                   onClick={() => {
+                    setSelectedOpEvent(null);
                     const realId = m.parentMeetingId || m.id;
                     const baseMtg = meetings.find((x) => x.id === realId) || m;
                     setSelectedMeeting(baseMtg);
@@ -1126,13 +1684,100 @@ export default function CalendarWorkspace({
                   )}
                 </div>
               );
-            })
+            })}
+                </>
+              )}
+            </>
           )}
         </div>
 
-        {/* Meeting Notes & Actions Panel */}
+        {/* Meeting / Operational Item Detail & Reschedule Panel */}
         <div className={`border rounded-[6px] p-3.5 space-y-3 h-fit ${cardCls}`}>
-          {selectedMeeting ? (
+          {selectedOpEvent ? (
+            <div className="space-y-3" data-testid="calendar-op-detail-panel">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <span className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${getCatBadgeCls(selectedOpEvent.category, selectedOpEvent.isOverdue)}`}>
+                    {selectedOpEvent.categoryLabel}
+                  </span>
+                  <h4 className="text-[13.5px] font-semibold mt-1">{selectedOpEvent.title}</h4>
+                  {selectedOpEvent.subtitle && (
+                    <p className={`text-[11px] mt-0.5 ${mutedCls}`}>{selectedOpEvent.subtitle}</p>
+                  )}
+                </div>
+                <span className={`text-[10px] px-1.5 py-0.5 rounded border ${subCls}`}>{selectedOpEvent.status}</span>
+              </div>
+
+              <div className={`p-2 rounded border space-y-1 text-[11px] ${subCls}`}>
+                <div><strong>Scheduled Date:</strong> <span className="font-mono">{selectedOpEvent.date}</span></div>
+                {selectedOpEvent.assigneeName && <div><strong>Assignee:</strong> {selectedOpEvent.assigneeName}</div>}
+                {selectedOpEvent.department && <div><strong>Department:</strong> {selectedOpEvent.department}</div>}
+                {selectedOpEvent.orderNo && <div><strong>Order:</strong> {selectedOpEvent.orderNo}</div>}
+                {selectedOpEvent.projectNo && <div><strong>Project:</strong> {selectedOpEvent.projectNo}</div>}
+                {selectedOpEvent.priority && <div><strong>Priority:</strong> {selectedOpEvent.priority}</div>}
+              </div>
+
+              {onNavigateModule && selectedOpEvent.linkView && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onNavigateModule(selectedOpEvent.linkView, {
+                      linkRef: selectedOpEvent.linkRef,
+                      financeOrderId: selectedOpEvent.financeOrderId,
+                      projectId: selectedOpEvent.projectId,
+                    })
+                  }
+                  className="w-full h-8 px-3 rounded-[6px] bg-[#080808] dark:bg-white text-white dark:text-[#080808] text-[12px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <FolderKanban className="w-3.5 h-3.5" /> Open in {selectedOpEvent.linkView}
+                </button>
+              )}
+
+              {selectedOpEvent.canReschedule && (
+                <div className={`p-2.5 rounded border space-y-2 ${subCls}`}>
+                  <div className="text-[11px] font-semibold">Reschedule Target Date (Synced to Module &amp; Tasks)</div>
+                  <input
+                    type="date"
+                    aria-label="New Target Date"
+                    value={reschedOpDate}
+                    onChange={(e) => {
+                      setReschedOpDate(e.target.value);
+                      setHolidayConfirmErr("");
+                    }}
+                    className={`w-full h-7 px-2 rounded border text-[11.5px] ${inputCls}`}
+                  />
+                  <input
+                    type="text"
+                    placeholder="Reason for date change (saved in audit log)..."
+                    value={reschedOpReason}
+                    onChange={(e) => setReschedOpReason(e.target.value)}
+                    className={`w-full h-7 px-2 rounded border text-[11.5px] ${inputCls}`}
+                  />
+                  {holidayConfirmErr && (
+                    <div className="p-2 rounded border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[11px] space-y-1.5">
+                      <div>{holidayConfirmErr}</div>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleRescheduleOperationalItem(selectedOpEvent, true)}
+                        className="h-6 px-2 rounded bg-amber-600 text-white text-[10.5px] font-medium cursor-pointer"
+                      >
+                        Confirm &amp; Reschedule Anyway
+                      </button>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busy || !reschedOpDate}
+                    onClick={() => void handleRescheduleOperationalItem(selectedOpEvent, false)}
+                    className={`w-full h-7 rounded border text-[11.5px] font-medium cursor-pointer ${cardCls}`}
+                  >
+                    {busy ? "Saving..." : "Update Schedule Date"}
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : selectedMeeting ? (
             <>
               <div className="flex items-center justify-between gap-2">
                 <h4 className="text-[13px] font-semibold truncate">{selectedMeeting.title}</h4>
@@ -1365,7 +2010,7 @@ export default function CalendarWorkspace({
             </>
           ) : (
             <p className={`text-[12px] ${mutedCls}`}>
-              Select a meeting to inspect agenda, Google Meet sync status, attendees, and record decisions.
+              Select any meeting, task, order milestone, dispatch, or holiday to inspect details, open the linked module, or reschedule directly.
             </p>
           )}
         </div>

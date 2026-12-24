@@ -3411,10 +3411,11 @@ export default function MailCenter({
                   isDark={isDark}
                   directory={recipientDirectory}
                   onFetchSuggestions={async (q, signal) => {
-                    const res = await fetch(`/api/mail/recipients?q=${encodeURIComponent(q)}`, {
-                      headers: getAuthHeaders(),
-                      signal,
-                    });
+                    const mbx = activeComposeTab.mailboxId || activeMailbox?.id || "";
+                    const res = await fetch(
+                      `/api/mail/recipients?q=${encodeURIComponent(q)}${mbx ? `&mailboxId=${encodeURIComponent(mbx)}` : ""}`,
+                      { headers: getAuthHeaders(), signal }
+                    );
                     if (!res.ok) return [];
                     const d = await res.json().catch(() => ({}));
                     return Array.isArray(d.recipients) ? d.recipients : [];
@@ -3521,10 +3522,11 @@ export default function MailCenter({
                   isDark={isDark}
                   directory={recipientDirectory}
                   onFetchSuggestions={async (q, signal) => {
-                    const res = await fetch(`/api/mail/recipients?q=${encodeURIComponent(q)}`, {
-                      headers: getAuthHeaders(),
-                      signal,
-                    });
+                    const mbx = activeComposeTab.mailboxId || activeMailbox?.id || "";
+                    const res = await fetch(
+                      `/api/mail/recipients?q=${encodeURIComponent(q)}${mbx ? `&mailboxId=${encodeURIComponent(mbx)}` : ""}`,
+                      { headers: getAuthHeaders(), signal }
+                    );
                     if (!res.ok) return [];
                     const d = await res.json().catch(() => ({}));
                     return Array.isArray(d.recipients) ? d.recipients : [];
@@ -3545,10 +3547,11 @@ export default function MailCenter({
                   isDark={isDark}
                   directory={recipientDirectory}
                   onFetchSuggestions={async (q, signal) => {
-                    const res = await fetch(`/api/mail/recipients?q=${encodeURIComponent(q)}`, {
-                      headers: getAuthHeaders(),
-                      signal,
-                    });
+                    const mbx = activeComposeTab.mailboxId || activeMailbox?.id || "";
+                    const res = await fetch(
+                      `/api/mail/recipients?q=${encodeURIComponent(q)}${mbx ? `&mailboxId=${encodeURIComponent(mbx)}` : ""}`,
+                      { headers: getAuthHeaders(), signal }
+                    );
                     if (!res.ok) return [];
                     const d = await res.json().catch(() => ({}));
                     return Array.isArray(d.recipients) ? d.recipients : [];

@@ -6,16 +6,9 @@ import { authenticateRequest, checkOriginCsrf, logAudit } from "@/lib/auth";
 import { hasPermission, isCanonicalAdminSubject } from "@/lib/permissions";
 import { DEFAULT_WORKSPACE_ID } from "@/lib/workspace";
 import { createCentralNotification } from "@/lib/notifications";
+import { getHolidaysAndWeeklyOffs } from "@/lib/business-calendar";
 
 export const dynamic = "force-dynamic";
-
-const DEFAULT_HOLIDAYS = [
-  { date: "2026-01-26", name: "Republic Day" },
-  { date: "2026-05-01", name: "Maharashtra Day / Labour Day" },
-  { date: "2026-08-15", name: "Independence Day" },
-  { date: "2026-10-02", name: "Gandhi Jayanti" },
-  { date: "2026-11-08", name: "Diwali Holiday" },
-];
 
 export async function GET(req: NextRequest) {
   const auth = await authenticateRequest(req);
@@ -86,12 +79,27 @@ export async function GET(req: NextRequest) {
     return { ...e, mobile: e.mobile ? "******" : "" };
   });
 
+  const holidayInfo = await getHolidaysAndWeeklyOffs("primary").catch(() => ({
+    holidays: [],
+    weeklyOffs: [0],
+    workDayStart: "09:30",
+    workDayEnd: "18:30",
+  }));
+
   return NextResponse.json({
     canManageAll,
     employees: sanitizedEmployees,
     leaveRequests: leaveRes?.rows || [],
     assets: assetRes?.rows || [],
-    holidays: DEFAULT_HOLIDAYS,
+    holidays: holidayInfo.holidays.map((h) => ({
+      id: h.id,
+      date: h.holiday_date,
+      name: h.name,
+      holiday_type: h.holiday_type,
+      is_optional: h.is_optional,
+      is_working_exception: h.is_working_exception,
+    })),
+    weeklyOffs: holidayInfo.weeklyOffs,
   });
 }
 

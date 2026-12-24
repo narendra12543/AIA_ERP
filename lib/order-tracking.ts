@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { query } from "./db";
 import { ensureEnterpriseConnectivitySchema } from "./db-connectivity";
+import { ensureUnifiedPlanningCalendarSchema } from "./db-planning-calendar";
 import { allocateEntityNumber, linkErpRecords, recordEntityTimeline } from "./erp-core";
 import { redactOrderConfidentialFields, type ConfidentialFieldPolicy } from "./permissions";
 import { triggerDomainAutomationEvent } from "./task-automation";
@@ -88,6 +89,7 @@ export async function ensureOrderWorkflowStages(
   projectId: string | null = null
 ): Promise<any[]> {
   await ensureEnterpriseConnectivitySchema();
+  await ensureUnifiedPlanningCalendarSchema();
   const wf = normalizeWorkflowType(workflowTypeRaw);
   if (wf === "Unclassified") {
     const existing = await query(
@@ -136,6 +138,7 @@ export async function linkOrderToProject(params: {
   autoCreateIfMissing?: boolean;
 }): Promise<{ project: any | null; created: boolean }> {
   await ensureEnterpriseConnectivitySchema();
+  await ensureUnifiedPlanningCalendarSchema();
   const ordRes = await query(`SELECT * FROM finance_orders WHERE id = $1 LIMIT 1`, [params.orderId]).catch(() => null);
   const order = ordRes?.rows?.[0];
   if (!order) return { project: null, created: false };

@@ -6,6 +6,7 @@ import { hasPermission } from "@/lib/permissions";
 import { isFeatureEnabled } from "@/lib/feature-flags";
 import { resolveAuthorizedWorkspace, verifyWorkspaceMembershipForUsers } from "@/lib/workspace";
 import { getEmployeeGoogleIdentityStatus, listUpcomingGoogleCalendarEvents, syncMeetingWithGoogleCalendar } from "@/lib/google-calendar";
+import { checkHolidayOrWeeklyOffWarnings, getUnifiedCalendarFeed, toIsoDate } from "@/lib/business-calendar";
 import {
   extractMeetCodeFromUrl,
   getGoogleMeetSpaceAndConferenceStatus,
@@ -264,7 +265,29 @@ export async function GET(req: NextRequest) {
     params
   );
 
-  return NextResponse.json({ meetings: res?.rows || [], googleSyncResult });
+  const includeOperations = req.nextUrl.searchParams.get("includeOperations") === "1" || mode === "unified";
+  let unifiedData: Awaited<ReturnType<typeof getUnifiedCalendarFeed>> | null = null;
+  if (includeOperations) {
+    unifiedData = await getUnifiedCalendarFeed(auth.user, {
+      scope,
+      startDate: req.nextUrl.searchParams.get("start") || undefined,
+      endDate: req.nextUrl.searchParams.get("end") || undefined,
+      employeeUserId: req.nextUrl.searchParams.get("employeeUserId") || undefined,
+      department: req.nextUrl.searchParams.get("department") || undefined,
+      projectId: req.nextUrl.searchParams.get("projectId") || undefined,
+      category: req.nextUrl.searchParams.get("category") || undefined,
+      overdueOnly: req.nextUrl.searchParams.get("overdueOnly") === "1",
+    }).catch(() => null);
+  }
+
+  return NextResponse.json({
+    meetings: res?.rows || [],
+    googleSyncResult,
+    operationalEvents: unifiedData?.events || [],
+    holidays: unifiedData?.holidays || [],
+    weeklyOffs: unifiedData?.weeklyOffs || [0],
+    operationalSummary: unifiedData?.summary || { total: 0, overdue: 0, upcoming7d: 0, today: 0 },
+  });
 }
 
 export async function POST(req: NextRequest) {
@@ -359,8 +382,9 @@ export async function POST(req: NextRequest) {
       { status: created.status }
     );
   }
+  const holidayWarnings = await checkHolidayOrWeeklyOffWarnings([startAt]).catch(() => []);
   if (created.deduplicated) {
-    return NextResponse.json({ meeting: created.meeting, deduplicated: true });
+    return NextResponse.json({ meeting: created.meeting, deduplicated: true, holidayWarnings });
   }
 
   await logAudit(
@@ -381,6 +405,7 @@ export async function POST(req: NextRequest) {
       sync: created.sync,
       connectMessageId: created.connectMessageId,
       zohoInvite: created.zohoInvite,
+      holidayWarnings,
     },
     { status: 201 }
   );
@@ -400,6 +425,83 @@ export async function PATCH(req: NextRequest) {
   const body = await req.json().catch(() => ({}));
   const meetingId = String(body.meetingId || "").trim();
   const action = String(body.action || "").toLowerCase();
+
+  if (action === "reschedule_item") {
+    if (!checkOriginCsrf(req)) {
+      return NextResponse.json({ error: "Invalid origin (CSRF)." }, { status: 403 });
+    }
+    const sourceTable = String(body.sourceTable || "").trim();
+    const sourceId = String(body.sourceId || "").trim();
+    const newDate = toIsoDate(body.newDate);
+    if (!sourceTable || !sourceId || !/^\d{4}-\d{2}-\d{2}$/.test(newDate)) {
+      return NextResponse.json({ error: "Valid sourceTable, sourceId, and newDate required." }, { status: 400 });
+    }
+    const holidayWarnings = await checkHolidayOrWeeklyOffWarnings([newDate]).catch(() => []);
+    if (holidayWarnings.length > 0 && body.confirmHolidayException !== true) {
+      return NextResponse.json(
+        {
+          error: `Selected date ${newDate} falls on ${holidayWarnings.map((w) => w.reason).join(", ")}. Confirm exception to proceed.`,
+          code: "HOLIDAY_WARNING",
+          holidayWarnings,
+        },
+        { status: 409 }
+      );
+    }
+
+    const canManage = hasPermission(auth.user, "calendar.manage") || hasPermission(auth.user, "projects.manage") || hasPermission(auth.user, "tasks.manage");
+    if (sourceTable === "erp_tasks") {
+      const tRes = await query(`SELECT id, task_no, title, assigned_to_user_id, created_by_user_id, dedupe_key FROM erp_tasks WHERE id = $1 LIMIT 1`, [sourceId]);
+      const t = tRes?.rows?.[0];
+      if (!t) return NextResponse.json({ error: "Task not found." }, { status: 404 });
+      if (!canManage && t.assigned_to_user_id !== auth.user.userId && t.created_by_user_id !== auth.user.userId) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
+      await query(`UPDATE erp_tasks SET due_at = $1::timestamptz, updated_at = CURRENT_TIMESTAMP WHERE id = $2`, [`${newDate}T18:00:00+05:30`, sourceId]);
+      if (t.dedupe_key && String(t.dedupe_key).startsWith("ordstg:")) {
+        const [, ordId, stgKey] = String(t.dedupe_key).split(":");
+        await query(`UPDATE erp_order_stage_logs SET revised_target_date = $1::date, updated_by = $2, updated_at = CURRENT_TIMESTAMP WHERE finance_order_id = $3 AND stage_key = $4`, [newDate, auth.user.name, ordId, stgKey]).catch(() => {});
+      }
+      return NextResponse.json({ success: true, newDate, holidayWarnings });
+    }
+    if (sourceTable === "erp_order_stage_logs") {
+      if (!canManage && !hasPermission(auth.user, "finance.orders")) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
+      const sRes = await query(`SELECT finance_order_id, stage_key, revised_target_date, planned_date, revision_history_json FROM erp_order_stage_logs WHERE id = $1 LIMIT 1`, [sourceId]);
+      const s = sRes?.rows?.[0];
+      if (!s) return NextResponse.json({ error: "Stage not found." }, { status: 404 });
+      const prev = toIsoDate(s.revised_target_date || s.planned_date);
+      const revHist = Array.isArray(s.revision_history_json) ? [...s.revision_history_json] : [];
+      if (prev && prev !== newDate) {
+        revHist.push({ previousDate: prev, revisedDate: newDate, reason: String(body.reason || "Rescheduled via aCalendar"), changedBy: auth.user.name, changedAt: new Date().toISOString() });
+      }
+      await query(
+        `UPDATE erp_order_stage_logs SET revised_target_date = $1::date, revision_history_json = $2::jsonb, updated_by = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $4`,
+        [newDate, JSON.stringify(revHist), auth.user.name, sourceId]
+      );
+      await query(
+        `UPDATE erp_tasks SET due_at = $1::timestamptz, updated_at = CURRENT_TIMESTAMP WHERE dedupe_key = $2 AND status NOT IN ('Cancelled')`,
+        [`${newDate}T18:00:00+05:30`, `ordstg:${s.finance_order_id}:${s.stage_key}`]
+      ).catch(() => {});
+      return NextResponse.json({ success: true, newDate, holidayWarnings });
+    }
+    if (sourceTable === "erp_projects") {
+      if (!canManage) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      await query(`UPDATE erp_projects SET target_date = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`, [newDate, sourceId]);
+      return NextResponse.json({ success: true, newDate, holidayWarnings });
+    }
+    if (sourceTable === "purchase_orders") {
+      if (!canManage && !hasPermission(auth.user, "purchase_order.create")) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      await query(`UPDATE purchase_orders SET expected_delivery_date = $1::date, updated_at = CURRENT_TIMESTAMP WHERE id = $2`, [newDate, sourceId]);
+      return NextResponse.json({ success: true, newDate, holidayWarnings });
+    }
+    if (sourceTable === "service_tickets") {
+      if (!canManage && !hasPermission(auth.user, "service.manage")) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      await query(`UPDATE service_tickets SET scheduled_visit_date = $1::date WHERE id = $2`, [newDate, sourceId]);
+      return NextResponse.json({ success: true, newDate, holidayWarnings });
+    }
+    return NextResponse.json({ error: "Rescheduling not supported for this record type." }, { status: 400 });
+  }
 
   const mtgRes = await query(`SELECT * FROM calendar_meetings WHERE id = $1 AND workspace_id = $2 LIMIT 1`, [meetingId, ws.workspaceId]);
   const mtg = mtgRes?.rows[0];
