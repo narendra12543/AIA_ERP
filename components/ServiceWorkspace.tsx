@@ -8,6 +8,7 @@ import UnifiedContactPickerModal, { PickedUnifiedContact } from "./UnifiedContac
 import WhatsAppQuickShareModal from "./WhatsAppQuickShareModal";
 import { WhatsAppIcon } from "./ui/whatsapp-icon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
+import ContextualReportMenu from "./ContextualReportMenu";
 
 interface ServiceWorkspaceProps {
   theme: "dark" | "light";
@@ -49,16 +50,16 @@ export default function ServiceWorkspace({ theme }: ServiceWorkspaceProps) {
     loadData();
   }, [loadData]);
 
-  const surfaceCls = `aven-liquid-glass rounded-[14px] border p-4 space-y-3 ${
-    isDark ? "border-white/12 text-[#F5F5F5]" : "border-black/10 text-[#0A0A0A]"
+  const surfaceCls = `rounded-[8px] border p-3 space-y-2.5 ${
+    isDark ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C] shadow-[0_1px_2px_rgba(23,27,32,0.04)]"
   }`;
-  const inputCls = `h-8 px-2.5 rounded-[8px] text-[12px] border outline-none ${
-    isDark ? "bg-[#16161A] border-white/15 text-white" : "bg-white border-black/15 text-[#080808]"
+  const inputCls = `h-8 px-2.5 rounded-[6px] text-[12px] border outline-none ${
+    isDark ? "bg-[#111418] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
   }`;
 
   return (
-    <div className="p-3 sm:p-4 md:p-6 max-w-7xl mx-auto w-full min-w-0 overflow-x-hidden space-y-4">
-      <div className={`${surfaceCls} flex flex-col sm:flex-row sm:items-center justify-between gap-3 space-y-0`}>
+    <div className="p-2.5 sm:p-4 max-w-7xl mx-auto w-full min-w-0 overflow-x-hidden space-y-2.5">
+      <div className={`${surfaceCls} flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 space-y-0`}>
         <div>
           <div className="flex items-center gap-2">
             <Wrench className="w-5 h-5" />
@@ -70,16 +71,24 @@ export default function ServiceWorkspace({ theme }: ServiceWorkspaceProps) {
             Track serialized machines, automatic warranty coverage checks, field service visits, and recurring AMC contracts.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={loadData}
-          className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 h-8 px-3 rounded-[8px] border text-[12px] font-medium self-start sm:self-auto cursor-pointer ${
-            isDark ? "border-white/15 hover:bg-white/10" : "border-black/15 hover:bg-black/5"
-          }`}
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-          <span>Refresh</span>
-        </button>
+        <div className="flex items-center gap-1.5 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={loadData}
+            className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 h-8 px-3 rounded-[6px] border text-[12px] font-medium cursor-pointer ${
+              isDark ? "border-[#373F48] hover:bg-[#232A31]" : "border-[#AAB1BA] hover:bg-[#F4F6F8]"
+            }`}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+            <span>Refresh</span>
+          </button>
+          <ContextualReportMenu
+            reportType="service_amc_register"
+            isDark={isDark}
+            testId="aservice-report-menu"
+            label="Service & AMC report actions"
+          />
+        </div>
       </div>
 
       <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">

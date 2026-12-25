@@ -114,20 +114,20 @@ export default function AuditLogsModal({ isOpen, onClose, theme = "dark" }: Audi
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-2 sm:p-4">
       <div
-        className={`rounded-xl max-w-5xl w-full p-4 sm:p-6 shadow-2xl border max-h-[92vh] flex flex-col ${
-          isDark ? "bg-[#101010] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]"
+        className={`rounded-[8px] max-w-5xl w-full p-3.5 sm:p-4 shadow-2xl border max-h-[92vh] flex flex-col ${
+          isDark ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
         }`}
       >
-        <div className={`flex items-center justify-between border-b pb-3 mb-4 shrink-0 ${isDark ? "border-[#363636]" : "border-[#DADADA]"}`}>
+        <div className={`flex items-center justify-between border-b pb-2.5 mb-3 shrink-0 ${isDark ? "border-[#373F48]" : "border-[#AAB1BA]"}`}>
           <div className="flex items-center gap-2.5">
-            <div className={`p-2 rounded-lg border ${isDark ? "bg-[#181818] border-[#363636] text-[#FFFFFF]" : "bg-[#F5F5F5] border-[#DADADA] text-[#080808]"}`}>
-              <ShieldAlert className="w-5 h-5" />
+            <div className={`p-1.5 rounded-[6px] border ${isDark ? "bg-[#232A31] border-[#373F48] text-[#F1F3F5]" : "bg-[#F4F6F8] border-[#AAB1BA] text-[#17191C]"}`}>
+              <ShieldAlert className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-sm sm:text-base font-semibold">Security &amp; Activity Audit Logs</h2>
-              <p className={`text-[11px] ${isDark ? "text-[#B5B5B5]" : "text-[#525252]"}`}>
+              <h2 className="text-sm font-semibold">Security &amp; Activity Audit Logs</h2>
+              <p className={`text-[11px] ${isDark ? "text-[#AAB5C1]" : "text-[#62676D]"}`}>
                 Total Events: {total} &bull; Passwords, tokens, and secrets are never logged
               </p>
             </div>

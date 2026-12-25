@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { CheckSquare, Plus, Loader2, Circle, CheckCircle2, Clock, ChevronDown, ChevronUp, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
+import ContextualReportMenu from "./ContextualReportMenu";
 
 interface ErpTaskRow {
   id: string;
@@ -155,8 +156,8 @@ export default function SharedTasksPanel({
 
   return (
     <div
-      className={`aven-liquid-glass rounded-[14px] border ${compact ? "p-3.5" : "p-4 sm:p-5"} space-y-3 ${
-        isDark ? "border-white/12 text-[#F5F5F5]" : "border-black/10 text-[#0A0A0A]"
+      className={`rounded-[8px] border ${compact ? "p-3" : "p-3.5 sm:p-4"} space-y-2.5 ${
+        isDark ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
       }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -194,13 +195,21 @@ export default function SharedTasksPanel({
           <button
             type="button"
             onClick={() => setShowNew((p) => !p)}
-            className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-[8px] text-[12px] font-medium cursor-pointer ${
-              isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"
+            className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-[6px] text-[12px] font-medium cursor-pointer ${
+              isDark ? "bg-[#E7EDF2] text-[#111418]" : "bg-[#080808] text-[#FFFFFF]"
             }`}
           >
             <Plus className="w-3.5 h-3.5" />
             New Task
           </button>
+          {!compact && (
+            <ContextualReportMenu
+              reportType="employee_accountability_updates"
+              isDark={isDark}
+              testId="tasks-report-menu"
+              label="Tasks report actions"
+            />
+          )}
         </div>
       </div>
 

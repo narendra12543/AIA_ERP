@@ -13,6 +13,7 @@ import {
 import { toast } from "sonner";
 import type { User } from "../lib/types";
 import { hasPermission, isCanonicalAdminSubject } from "../lib/permissions";
+import ContextualReportMenu from "./ContextualReportMenu";
 
 interface StoreInventoryWorkspaceProps {
   theme: "dark" | "light";
@@ -176,16 +177,16 @@ export default function StoreInventoryWorkspace({
     }
   };
 
-  const surfaceCls = `aven-liquid-glass rounded-[14px] border ${
-    isDark ? "border-white/12 text-[#F5F5F5]" : "border-black/10 text-[#0A0A0A]"
+  const surfaceCls = `rounded-[8px] border ${
+    isDark ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C] shadow-[0_1px_2px_rgba(23,27,32,0.04)]"
   }`;
-  const inputCls = `h-8 px-2.5 rounded-[8px] text-[12px] border outline-none ${
-    isDark ? "bg-[#16161A] border-white/15 text-white" : "bg-white border-black/15 text-[#080808]"
+  const inputCls = `h-8 px-2.5 rounded-[6px] text-[12px] border outline-none ${
+    isDark ? "bg-[#111418] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
   }`;
 
   return (
-    <div className="p-3 sm:p-4 md:p-6 max-w-7xl mx-auto space-y-4">
-      <div className={`${surfaceCls} p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3`}>
+    <div className="p-2.5 sm:p-4 max-w-7xl mx-auto space-y-2.5">
+      <div className={`${surfaceCls} p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5`}>
         <div>
           <div className="flex items-center gap-2">
             <Boxes className="w-5 h-5" />
@@ -205,13 +206,20 @@ export default function StoreInventoryWorkspace({
             placeholder="Search SKU or item..."
             className={`${inputCls} w-44`}
           />
+          <ContextualReportMenu
+            reportType={tab === "reservations" ? "inventory_reservations_serials" : "stock_valuation"}
+            filters={{ search: searchQ.trim() || undefined }}
+            isDark={isDark}
+            testId="astore-report-menu"
+            label="Inventory report actions"
+          />
           {canManage && (
             <>
               <button
                 type="button"
                 onClick={() => setShowItemForm((p) => !p)}
-                className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-[8px] text-[12px] font-medium border ${
-                  isDark ? "border-white/15 hover:bg-white/10" : "border-black/15 hover:bg-black/5"
+                className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-[6px] text-[12px] font-medium border cursor-pointer ${
+                  isDark ? "border-[#373F48] hover:bg-[#232A31]" : "border-[#AAB1BA] hover:bg-[#F4F6F8]"
                 }`}
               >
                 <PackagePlus className="w-3.5 h-3.5" />

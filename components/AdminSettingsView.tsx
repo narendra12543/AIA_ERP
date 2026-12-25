@@ -411,11 +411,11 @@ export default function AdminSettingsView({
   }
 
   const cardCls = isDark
-    ? "bg-[rgba(18,18,22,0.78)] backdrop-blur-xl border border-[#2C2C32] text-[#FFFFFF] shadow-[0_8px_24px_rgba(0,0,0,0.34)]"
-    : "bg-[rgba(255,255,255,0.82)] backdrop-blur-xl border border-white/85 text-[#080808] shadow-[0_8px_24px_rgba(15,23,42,0.05)]";
+    ? "bg-[#1B2026] border border-[#373F48] text-[#F1F3F5]"
+    : "bg-[#FFFFFF] border border-[#AAB1BA] text-[#17191C] shadow-[0_1px_2px_rgba(23,27,32,0.04)]";
   const inputCls = isDark
-    ? "bg-[rgba(12,12,16,0.88)] border-[#34343C] text-[#FFFFFF] placeholder-[#8E8E98]"
-    : "bg-[rgba(255,255,255,0.92)] border-[#DCDFE6] text-[#080808] placeholder-[#6B7280]";
+    ? "bg-[#111418] border-[#373F48] text-[#F1F3F5] placeholder-[#AAB5C1]"
+    : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C] placeholder-[#62676D]";
 
   if (authorizedSections.length === 0) {
     return (

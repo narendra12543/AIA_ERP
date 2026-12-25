@@ -305,12 +305,12 @@ export default function AiAssistControl({
           />
           <div
             data-testid="awrite-ai-menu"
-            className={`fixed inset-x-3 bottom-3 z-[135] max-h-[75vh] overflow-y-auto rounded-[14px] border p-2 shadow-2xl sm:absolute sm:inset-x-auto sm:bottom-full sm:mb-1.5 sm:w-64 sm:max-h-[420px] ${
+            className={`fixed inset-x-3 bottom-3 z-[135] max-h-[75vh] overflow-y-auto rounded-[8px] border p-2 shadow-2xl sm:absolute sm:inset-x-auto sm:bottom-full sm:mb-1.5 sm:w-64 sm:max-h-[420px] ${
               menuAlignRight ? "sm:right-0" : "sm:left-0"
             } ${
               isDark
-                ? "bg-[#121216]/98 border-white/15 text-[#F5F5F5] backdrop-blur-xl"
-                : "bg-white/98 border-black/15 text-[#080808] backdrop-blur-xl"
+                ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]"
+                : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
             }`}
           >
             <div className="px-2 py-1 mb-1 border-b border-black/10 dark:border-white/10 flex items-center justify-between">
@@ -442,7 +442,7 @@ export default function AiAssistControl({
       {/* Generate from Instructions mini dialog */}
       {promptModalOpen && (
         <div
-          className="fixed inset-0 z-[140] bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-3"
+          className="fixed inset-0 z-[140] bg-black/55 flex items-end sm:items-center justify-center p-3"
           onClick={() => setPromptModalOpen(false)}
         >
           <form
@@ -455,8 +455,8 @@ export default function AiAssistControl({
               setInstructionInput("");
               void runAi("generate", ins);
             }}
-            className={`aven-liquid-glass w-full max-w-md rounded-[14px] border p-4 space-y-3 shadow-2xl ${
-              isDark ? "border-white/15 bg-[#121216]/95 text-[#F5F5F5]" : "border-black/15 bg-white/95 text-[#080808]"
+            className={`w-full max-w-md rounded-[10px] border p-4 space-y-3 shadow-2xl ${
+              isDark ? "border-[#373F48] bg-[#1B2026] text-[#F1F3F5]" : "border-[#AAB1BA] bg-[#FFFFFF] text-[#17191C]"
             }`}
           >
             <div className="flex items-center justify-between">
@@ -509,13 +509,13 @@ export default function AiAssistControl({
       {preview && (
         <div
           data-testid="awrite-ai-preview-dialog"
-          className="fixed inset-0 z-[145] bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-2 sm:p-4"
+          className="fixed inset-0 z-[145] bg-black/55 flex items-end sm:items-center justify-center p-2 sm:p-4"
           onClick={() => setPreview(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className={`aven-liquid-glass w-full max-w-2xl rounded-[16px] border shadow-2xl overflow-hidden flex flex-col max-h-[88vh] ${
-              isDark ? "border-white/15 bg-[#121216]/98 text-[#F5F5F5]" : "border-black/15 bg-white/98 text-[#080808]"
+            className={`w-full max-w-2xl rounded-[10px] border shadow-2xl overflow-hidden flex flex-col max-h-[88vh] ${
+              isDark ? "border-[#373F48] bg-[#1B2026] text-[#F1F3F5]" : "border-[#AAB1BA] bg-[#FFFFFF] text-[#17191C]"
             }`}
           >
             <div className="px-4 py-3 border-b border-black/10 dark:border-white/10 flex items-center justify-between gap-2">

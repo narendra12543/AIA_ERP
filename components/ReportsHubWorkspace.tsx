@@ -53,6 +53,11 @@ const REPORT_CATALOG: Array<{
   hrPayroll?: boolean;
 }> = [
   { id: "business_insights", label: "Business Insights (Overview & Profit)", confidential: true },
+  { id: "quotation_register", label: "Quotation Register" },
+  { id: "order_execution_report", label: "Order Execution & Stage Schedule" },
+  { id: "crm_enquiries_visits", label: "CRM Enquiries & Site Visits" },
+  { id: "calendar_activities", label: "Calendar & Scheduled Operations" },
+  { id: "leads_opportunities", label: "aLeads Opportunities & Outreach" },
   { id: "sales_register", label: "Sales Register (Tax Invoices)" },
   { id: "purchase_register", label: "Purchase Register (Supplier Bills)" },
   { id: "po_register", label: "Purchase Order Register" },
@@ -139,7 +144,7 @@ export default function ReportsHubWorkspace({ theme, currentUser, initialReportT
     }
   }, [initialReportType, permittedReports]);
   const [fy, setFy] = useState<string>(selectedFY || currentFY);
-  const [periodPreset, setPeriodPreset] = useState<"full_fy" | "this_month" | "last_month" | "quarter" | "custom">("full_fy");
+  const [periodPreset, setPeriodPreset] = useState<"full_fy" | "this_month" | "last_month" | "quarter" | "custom" | "all_time">("full_fy");
   const [quarter, setQuarter] = useState<string>("");
   const [month, setMonth] = useState<string>("");
   const [fromDate, setFromDate] = useState<string>("");
@@ -365,9 +370,9 @@ export default function ReportsHubWorkspace({ theme, currentUser, initialReportT
     (paymentStatus !== "all" ? 1 : 0);
 
   return (
-    <div data-testid="areports-hub-workspace" className="w-full max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 py-3.5 space-y-3 text-xs">
+    <div data-testid="areports-hub-workspace" className="w-full max-w-[1440px] mx-auto px-2.5 sm:px-4 lg:px-5 py-2.5 space-y-2 text-xs">
       {/* Compact Header & Essential Controls */}
-      <div className={`${cardCls} p-3 sm:p-4 space-y-2.5`}>
+      <div className={`${cardCls} p-2.5 sm:p-3 space-y-2`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-[15px] sm:text-[16px] font-semibold flex items-center gap-2 tracking-tight">
             <BarChart3 className="w-4 h-4 shrink-0" />
@@ -393,7 +398,7 @@ export default function ReportsHubWorkspace({ theme, currentUser, initialReportT
               items={[
                 {
                   id: "pdf",
-                  label: "Download PDF",
+                  label: "PDF Report",
                   icon: Printer,
                   hidden: !canExport,
                   testId: "areports-export-pdf",
@@ -401,11 +406,22 @@ export default function ReportsHubWorkspace({ theme, currentUser, initialReportT
                 },
                 {
                   id: "xlsx",
-                  label: "Export Excel (.xlsx)",
+                  label: "Excel Report",
                   icon: Download,
                   hidden: !canExport,
                   testId: "areports-export-excel",
                   onClick: () => void handleDownload("xlsx"),
+                },
+                {
+                  id: "print",
+                  label: "Print",
+                  icon: Printer,
+                  hidden: !canExport,
+                  testId: "areports-export-print",
+                  onClick: () => {
+                    const url = `/api/reports/hub/export?${buildQueryString(1)}&format=print`;
+                    window.open(url, "_blank", "noopener,noreferrer");
+                  },
                 },
                 {
                   id: "csv",
@@ -500,7 +516,7 @@ export default function ReportsHubWorkspace({ theme, currentUser, initialReportT
               setAccountFilter("");
               setInsightsRevealed(false);
             }}
-            className={AVEN_SURFACES.select + " flex-1 min-w-[180px] h-8"}
+            className={AVEN_SURFACES.select + " !w-auto flex-1 min-w-[190px] h-8"}
           >
             {permittedReports.map((r) => (
               <option key={r.id} value={r.id} className={isDark ? "bg-[#121216]" : "bg-white"}>
@@ -513,7 +529,7 @@ export default function ReportsHubWorkspace({ theme, currentUser, initialReportT
             aria-label="Financial Year"
             value={fy}
             onChange={(e) => { setFy(e.target.value); setPage(1); }}
-            className={AVEN_SURFACES.select + " w-auto min-w-[116px] h-8"}
+            className={AVEN_SURFACES.select + " !w-auto min-w-[116px] shrink-0 h-8"}
           >
             {fys.map((f) => (
               <option key={f} value={f} className={isDark ? "bg-[#121216]" : "bg-white"}>
@@ -569,6 +585,7 @@ export default function ReportsHubWorkspace({ theme, currentUser, initialReportT
                 <option value="this_month">This Month</option>
                 <option value="last_month">Last Month</option>
                 <option value="quarter">Quarter</option>
+                <option value="all_time">All Time</option>
                 <option value="custom">Custom Date Range</option>
               </select>
             </label>
@@ -748,15 +765,15 @@ export default function ReportsHubWorkspace({ theme, currentUser, initialReportT
         <div className="overflow-x-auto" data-no-swipe-back="true">
           <table className="w-full border-collapse text-[12px]">
             <thead>
-              <tr className={isDark ? "bg-white/[0.04] border-b border-white/10" : "bg-black/[0.03] border-b border-black/10"}>
+              <tr className={isDark ? "bg-[#232A31] border-b border-[#373F48]" : "bg-[#F4F6F8] border-b border-[#AAB1BA]"}>
                 {(data?.columns || []).map((col: any) => (
-                  <th key={col.key} className={`px-3 py-2.5 font-semibold whitespace-nowrap ${col.align === "right" ? "text-right" : "text-left"}`}>
+                  <th key={col.key} className={`px-3 py-2 font-semibold whitespace-nowrap ${mutedCls} ${col.align === "right" ? "text-right" : "text-left"}`}>
                     {col.label}
                   </th>
                 ))}
               </tr>
             </thead>
-            <tbody className="divide-y divide-black/[0.06] dark:divide-white/[0.08]">
+            <tbody className="divide-y divide-[#AAB1BA] dark:divide-[#373F48]">
               {loading ? (
                 <tr>
                   <td colSpan={Math.max(1, data?.columns?.length || 1)} className="px-4 py-8 text-center opacity-60">
@@ -771,9 +788,9 @@ export default function ReportsHubWorkspace({ theme, currentUser, initialReportT
                 </tr>
               ) : (
                 (data?.rows || []).map((r: any, idx: number) => (
-                  <tr key={idx} className="hover:bg-black/[0.02] dark:hover:bg-white/[0.03]">
+                  <tr key={idx} className="h-[38px] hover:bg-[#F4F6F8]/70 dark:hover:bg-[#232A31]/70 transition-colors">
                     {(data?.columns || []).map((col: any) => (
-                      <td key={col.key} className={`px-3 py-2 whitespace-nowrap ${col.align === "right" ? "text-right tabular-nums" : "text-left"}`}>
+                      <td key={col.key} className={`px-3 py-1.5 whitespace-nowrap ${col.align === "right" ? "text-right tabular-nums" : "text-left"}`}>
                         {displayAmount(r[col.key], col.isCurrency)}
                       </td>
                     ))}
@@ -783,11 +800,11 @@ export default function ReportsHubWorkspace({ theme, currentUser, initialReportT
             </tbody>
             {data?.totals && Object.keys(data.totals).length > 0 && (
               <tfoot>
-                <tr className={isDark ? "bg-white/[0.06] font-semibold border-t border-white/15" : "bg-black/[0.04] font-semibold border-t border-black/15"}>
+                <tr className={isDark ? "bg-[#232A31] font-semibold border-t border-[#373F48]" : "bg-[#F4F6F8] font-semibold border-t border-[#AAB1BA]"}>
                   {(data?.columns || []).map((col: any, idx: number) => {
                     const totVal = data.totals[col.key];
                     return (
-                      <td key={col.key} className={`px-3 py-2.5 whitespace-nowrap ${col.align === "right" ? "text-right tabular-nums" : "text-left"}`}>
+                      <td key={col.key} className={`px-3 py-2 whitespace-nowrap ${col.align === "right" ? "text-right tabular-nums" : "text-left"}`}>
                         {idx === 0 ? "GRAND TOTAL (ALL FILTERED)" : totVal !== undefined ? displayAmount(totVal, col.isCurrency) : ""}
                       </td>
                     );
@@ -812,6 +829,11 @@ export default function ReportsHubWorkspace({ theme, currentUser, initialReportT
             }}
             isDark={isDark}
             itemLabel="records"
+            extraSummaryText={
+              typeof data?.uniqueClientsCount === "number"
+                ? `${data.uniqueClientsCount} unique clients`
+                : undefined
+            }
             testIdPrefix="reports-pagination"
           />
         )}

@@ -250,16 +250,16 @@ export default function StaffPortalView({
   const [previewReceipt, setPreviewReceipt] = useState<string | null>(null);
 
   const cardBg = isDark
-    ? "bg-[rgba(18,18,22,0.78)] backdrop-blur-xl border-[#2C2C32] text-[#FFFFFF] shadow-[0_8px_24px_rgba(0,0,0,0.34)]"
-    : "bg-[rgba(255,255,255,0.82)] backdrop-blur-xl border-white/85 text-[#080808] shadow-[0_8px_24px_rgba(15,23,42,0.05)]";
+    ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]"
+    : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C] shadow-[0_1px_2px_rgba(23,27,32,0.04)]";
   const subCardBg = isDark
-    ? "bg-[rgba(28,28,34,0.82)] border-[#34343C]"
-    : "bg-[rgba(244,245,248,0.88)] border-[#E2E4EA]";
+    ? "bg-[#232A31] border-[#373F48]"
+    : "bg-[#F4F6F8] border-[#AAB1BA]";
   const inputCls = isDark
-    ? "bg-[rgba(12,12,16,0.86)] border-[#34343C] text-[#FFFFFF] placeholder-[#8E8E98] focus:border-[#B5B5B5]"
-    : "bg-[rgba(255,255,255,0.92)] border-[#DCDFE6] text-[#080808] placeholder-[#6B7280] focus:border-[#525252]";
-  const textMuted = isDark ? "text-[#A1A1AA]" : "text-[#52525B]";
-  const textHeader = isDark ? "text-[#FFFFFF]" : "text-[#080808]";
+    ? "bg-[#111418] border-[#373F48] text-[#F1F3F5] placeholder-[#AAB5C1] focus:border-[#E7EDF2]"
+    : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C] placeholder-[#62676D] focus:border-[#080808]";
+  const textMuted = isDark ? "text-[#AAB5C1]" : "text-[#62676D]";
+  const textHeader = isDark ? "text-[#F1F3F5]" : "text-[#17191C]";
 
   const loadAll = useCallback(async () => {
     setLoading(true);

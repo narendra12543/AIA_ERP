@@ -761,7 +761,7 @@ export default function SecurityCenterSection({
 
       {/* INDIVIDUAL USER SECURITY DETAIL DRAWER / MODAL */}
       {selectedUser && (
-        <div className="fixed inset-0 z-[110] bg-black/60 backdrop-blur-xs flex justify-end">
+        <div className="fixed inset-0 z-[110] bg-black/60 flex justify-end">
           <div
             className={`w-full max-w-xl h-full overflow-y-auto border-l p-6 space-y-5 shadow-2xl ${cardBg}`}
             role="dialog"

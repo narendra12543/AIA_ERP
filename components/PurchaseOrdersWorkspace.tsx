@@ -27,6 +27,7 @@ import { AVEN_SURFACES } from "../lib/design-system";
 import { WhatsAppIcon } from "./ui/whatsapp-icon";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import ActionOverflowMenu from "./ActionOverflowMenu";
+import ContextualReportMenu from "./ContextualReportMenu";
 
 const LazyDelegatedManagement = dynamic(() => import("./AdminSettingsView"), { ssr: false });
 const LazyReportDialog = dynamic(() => import("./ReportExportShareDialog"), { ssr: false });
@@ -174,12 +175,12 @@ export default function PurchaseOrdersWorkspace({
   );
 
   const cardBg = isDark
-    ? "bg-[rgba(18,18,22,0.78)] backdrop-blur-xl border-[#2C2C32] text-[#FFFFFF] shadow-[0_8px_24px_rgba(0,0,0,0.34)]"
-    : "bg-[rgba(255,255,255,0.82)] backdrop-blur-xl border-white/85 text-[#080808] shadow-[0_8px_24px_rgba(15,23,42,0.05)]";
+    ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]"
+    : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C] shadow-[0_1px_2px_rgba(23,27,32,0.04)]";
   const subCardBg = isDark
-    ? "bg-[rgba(28,28,34,0.82)] border-[#34343C] text-[#FFFFFF]"
-    : "bg-[rgba(244,245,248,0.88)] border-[#E2E4EA] text-[#080808]";
-  const textMuted = isDark ? "text-[#A1A1AA]" : "text-[#52525B]";
+    ? "bg-[#232A31] border-[#373F48] text-[#F1F3F5]"
+    : "bg-[#F4F6F8] border-[#AAB1BA] text-[#17191C]";
+  const textMuted = isDark ? "text-[#AAB5C1]" : "text-[#62676D]";
 
   const handleSubmitForApproval = async () => {
     if (busyAction) return;
@@ -239,8 +240,9 @@ export default function PurchaseOrdersWorkspace({
   };
 
   return (
-    <div className="p-3 sm:p-4 md:p-6 max-w-7xl mx-auto w-full min-w-0 overflow-x-hidden space-y-5">
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+    <div className="p-2.5 sm:p-4 max-w-7xl mx-auto w-full min-w-0 overflow-x-hidden space-y-3">
+        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 flex-1 min-w-0">
           {(
             [
               { id: "overview", label: "Overview (Quick PO)" },
@@ -284,6 +286,15 @@ export default function PurchaseOrdersWorkspace({
               Workspace Management
             </button>
           )}
+        </div>
+        <div className="shrink-0 pb-1">
+          <ContextualReportMenu
+            reportType={workspaceSubTab === "imports" ? "import_register" : workspaceSubTab === "bills" ? "purchase_register" : workspaceSubTab === "supplier_payments" ? "supplier_payment_register" : "po_register"}
+            isDark={isDark}
+            testId="apurchase-report-menu"
+            label="Purchase & PO report actions"
+          />
+        </div>
         </div>
 
       {hasIntegratedManagement && workspaceSubTab === "management" && currentUser ? (

@@ -134,7 +134,12 @@ import {
   getCurrentFY,
   nextFYQuotationNo,
 } from "../lib/financial-year";
-import { exportElementsToPdf } from "../lib/pdf-export";
+
+// Heavy html2canvas/jsPDF export module is loaded lazily only when exporting a document PDF
+async function exportPdfLazily(opts: Parameters<typeof import("../lib/pdf-export").exportElementsToPdf>[0]) {
+  const { exportElementsToPdf } = await import("../lib/pdf-export");
+  return exportElementsToPdf(opts);
+}
 
 function defaultViewForRole(user: User | null): AppView {
   return getDefaultAuthorizedView(user);
@@ -342,24 +347,29 @@ export default function Home() {
     }
     let cancelled = false;
     const onHomeBoot = (ev: Event) => {
-      const cnt = (ev as CustomEvent)?.detail?.pendingPoCount;
+      const d = (ev as CustomEvent)?.detail;
+      const cnt = typeof d?.kpis?.pendingApprovalsCount === "number" ? d.kpis.pendingApprovalsCount : d?.pendingPoCount;
       if (!cancelled && typeof cnt === "number") setPendingApprovalCount(cnt);
     };
     window.addEventListener("aven:home-bootstrap", onHomeBoot);
-    const t = setTimeout(() => {
-      fetch("/api/approvals?summary=1")
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d) => {
-          if (!cancelled && d && typeof d.pendingCount === "number") {
-            setPendingApprovalCount(d.pendingCount);
-          }
-        })
-        .catch(() => {});
-    }, currentView === "approvals" ? 0 : 1800);
+    // On Home view, /api/dashboard/home already delivers the consolidated approval count via aven:home-bootstrap
+    const t =
+      currentView === "overview"
+        ? null
+        : setTimeout(() => {
+            fetch("/api/approvals?summary=1")
+              .then((r) => (r.ok ? r.json() : null))
+              .then((d) => {
+                if (!cancelled && d && typeof d.pendingCount === "number") {
+                  setPendingApprovalCount(d.pendingCount);
+                }
+              })
+              .catch(() => {});
+          }, currentView === "approvals" ? 0 : 1800);
     return () => {
       cancelled = true;
       window.removeEventListener("aven:home-bootstrap", onHomeBoot);
-      clearTimeout(t);
+      if (t) clearTimeout(t);
     };
   }, [currentUser, mustChangePassword, onboardingRequired]);
 
@@ -2095,6 +2105,18 @@ export default function Home() {
   // Direct High-Resolution Vector/Canvas PDF + Native Save As Picker
   // ============================================================
 
+  async function ensurePrintElementReady(elementId: string): Promise<HTMLElement | null> {
+    let el = document.getElementById(elementId);
+    if (el) return el;
+    setPrintSheetsMounted(true);
+    for (let i = 0; i < 15; i++) {
+      await new Promise((r) => setTimeout(r, 40));
+      el = document.getElementById(elementId);
+      if (el) return el;
+    }
+    return null;
+  }
+
   // 1. Export Official 2-Page Quotation PDF (Page 1 Technical + Page 2 Commercial Offer)
   async function handleExportQuotation() {
     if (exportInFlightRef.current) {
@@ -2109,15 +2131,15 @@ export default function Home() {
       }
       const activeQuote = currentQuoteRef.current || currentQuote;
       const fileName = buildQuotationPdfName(activeQuote.quotation_no, activeQuote.date);
-      const p1 = document.getElementById("export_page1");
-      const p2 = document.getElementById("export_table2");
+      const p1 = await ensurePrintElementReady("export_page1");
+      const p2 = await ensurePrintElementReady("export_table2");
       if (!p1 || !p2) {
         console.error("Quotation elements not found in DOM");
         return;
       }
 
       notify.info(`Preparing ${fileName}...`, { dedupeKey: `pdf_prep_${fileName}` });
-      const success = await exportElementsToPdf({
+      const success = await exportPdfLazily({
         fileName,
         elements: [p1, p2],
         onProgress: (msg) => {
@@ -2147,14 +2169,14 @@ export default function Home() {
       }
       const activeQuote = currentQuoteRef.current || currentQuote;
       const fileName = buildPIPdfName(activeQuote.pi_number, activeQuote.date);
-      const pi = document.getElementById("export_pi");
+      const pi = await ensurePrintElementReady("export_pi");
       if (!pi) {
         console.error("PI element not found in DOM");
         return;
       }
 
       notify.info(`Preparing ${fileName}...`, { dedupeKey: `pdf_prep_${fileName}` });
-      const success = await exportElementsToPdf({
+      const success = await exportPdfLazily({
         fileName,
         elements: [pi],
         onProgress: (msg) => {
@@ -2196,14 +2218,14 @@ export default function Home() {
       }
 
       const fileName = buildTIPdfName(activeQuote.tax_invoice_number, activeQuote.date);
-      const ti = document.getElementById("export_ti");
+      const ti = await ensurePrintElementReady("export_ti");
       if (!ti) {
         console.error("TI element not found in DOM");
         return;
       }
 
       notify.info(`Preparing ${fileName}...`, { dedupeKey: `pdf_prep_${fileName}` });
-      const success = await exportElementsToPdf({
+      const success = await exportPdfLazily({
         fileName,
         elements: [ti],
         onProgress: (msg) => {
@@ -2226,14 +2248,14 @@ export default function Home() {
       activePo?.po_number || "PO-2026-011",
       activePo?.po_date || currentQuote.date
     );
-    const po = document.getElementById("export_po");
+    const po = await ensurePrintElementReady("export_po");
     if (!po) {
       console.error("PO element not found in DOM");
       return;
     }
 
     notify.info(`Preparing ${fileName}...`, { dedupeKey: `pdf_prep_${fileName}` });
-    const success = await exportElementsToPdf({
+    const success = await exportPdfLazily({
       fileName,
       elements: [po],
       onProgress: (msg) => notify.info(msg, { dedupeKey: `pdf_prog_${fileName}` }),
@@ -2832,23 +2854,27 @@ export default function Home() {
     [currentUser]
   );
 
-  // Mount offscreen PDF export sheets asynchronously after interactive shell paints
+  // Mount offscreen PDF export sheets strictly when entering document/finance views or opening share modals
+  // so Home Overview never eagerly downloads printable chunks or template assets.
   useEffect(() => {
     if (!currentUser || mustChangePassword || onboardingRequired) return;
-    if (currentView === "quotation" || currentView === "purchase_orders" || currentView === "finance") {
+    if (
+      currentView === "quotation" ||
+      currentView === "purchase_orders" ||
+      currentView === "finance" ||
+      Boolean(quoteShareDocKind) ||
+      Boolean(quoteWaDocKind)
+    ) {
       setPrintSheetsMounted(true);
-      return;
     }
-    const timer = setTimeout(() => setPrintSheetsMounted(true), 400);
-    return () => clearTimeout(timer);
-  }, [currentUser, mustChangePassword, onboardingRequired, currentView]);
+  }, [currentUser, mustChangePassword, onboardingRequired, currentView, quoteShareDocKind, quoteWaDocKind]);
 
   // Premium Minimal Startup Screen (Zero description essay or splash footer; Platinum Light / Obsidian Dark + Safe Areas)
   if (isAuthChecking) {
     return (
       <div
         data-testid="startup-splash-screen"
-        className="min-h-[100dvh] bg-[#ECEEF2] dark:bg-[#08080A] text-[#080808] dark:text-[#FFFFFF] flex flex-col items-center justify-center px-6 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] select-none"
+        className="min-h-[100dvh] bg-gradient-to-br from-[#E1E5EA] via-[#D2D6DC] to-[#C2C6CC] dark:from-[#08080A] dark:via-[#08080A] dark:to-[#08080A] text-[#17191C] dark:text-[#FFFFFF] flex flex-col items-center justify-center px-6 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] select-none"
       >
         <div className="flex flex-col items-center text-center gap-3.5">
           <div className="w-12 h-12 rounded-[14px] bg-[#080808] dark:bg-white/10 border border-black/15 dark:border-white/20 shadow-lg flex items-center justify-center">
@@ -2875,6 +2901,8 @@ export default function Home() {
           handleLogin(u, s);
         }}
         availableUsers={users}
+        theme={theme}
+        onToggleTheme={() => handleToggleTheme(theme === "dark" ? "light" : "dark")}
         sessionMessage={sessionExpiredMsg}
       />
     );
@@ -3366,7 +3394,7 @@ export default function Home() {
 
           {/* 5-Minute Inactivity Session Warning Banner */}
           {showSessionWarning && (
-            <div className="fixed top-18 right-6 z-50 bg-rose-950/95 border border-rose-500/80 text-rose-200 px-4 py-3 rounded-[8px] shadow-2xl flex items-center gap-3 backdrop-blur-md animate-in fade-in slide-in-from-top-2 no-print">
+            <div className="fixed top-18 right-6 z-50 bg-rose-950 border border-rose-500/80 text-rose-200 px-4 py-3 rounded-[8px] shadow-xl flex items-center gap-3 animate-in fade-in slide-in-from-top-2 no-print">
               <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0" />
               <div>
                 <p className="text-[12px] leading-[18px] font-semibold text-white">Session Expiry Warning</p>

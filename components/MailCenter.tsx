@@ -1241,10 +1241,10 @@ export default function MailCenter({
     setAttachingStatus("");
 
     if (!result || !targetTabId) return;
-    if (result.sizeBytes > 10 * 1024 * 1024) {
+    if (result.sizeBytes > 10 * 1000 * 1000) {
       setStatusBanner({
         type: "error",
-        text: `${result.fileName} (${(result.sizeBytes / 1024 / 1024).toFixed(2)} MB) exceeds the 10 MB per-attachment limit.`,
+        text: `${result.fileName} (${(result.sizeBytes / 1_000_000).toFixed(2)} MB) exceeds the 10 MB per-attachment limit.`,
       });
       return;
     }
@@ -1514,10 +1514,10 @@ export default function MailCenter({
         setStatusBanner({ type: "error", text: `Blocked unsafe file type: ${file.name}` });
         return;
       }
-      if (file.size > 10 * 1024 * 1024) {
+      if (file.size > 10 * 1000 * 1000) {
         setStatusBanner({
           type: "error",
-          text: `${file.name} (${(file.size / 1024 / 1024).toFixed(1)} MB) exceeds the 10 MB per-file attachment limit.`,
+          text: `${file.name} (${(file.size / 1_000_000).toFixed(1)} MB) exceeds the 10 MB per-file attachment limit.`,
         });
         return;
       }
@@ -2111,11 +2111,11 @@ export default function MailCenter({
   }
 
   const cardCls = isDark
-    ? "bg-[rgba(18,18,22,0.78)] backdrop-blur-xl border border-[#2C2C32] text-[#FFFFFF] shadow-[0_8px_28px_rgba(0,0,0,0.34)]"
-    : "bg-[rgba(255,255,255,0.82)] backdrop-blur-xl border border-white/85 text-[#080808] shadow-[0_8px_24px_rgba(15,23,42,0.06)]";
+    ? "bg-[#1B2026] border border-[#373F48] text-[#F1F3F5]"
+    : "bg-[#FFFFFF] border border-[#AAB1BA] text-[#17191C] shadow-[0_1px_2px_rgba(23,27,32,0.04)]";
   const inputCls = isDark
-    ? "bg-[rgba(12,12,16,0.88)] border-[#34343C] text-[#FFFFFF] placeholder-[#8E8E98]"
-    : "bg-[rgba(255,255,255,0.92)] border-[#DCDFE6] text-[#080808] placeholder-[#6B7280]";
+    ? "bg-[#111418] border-[#373F48] text-[#F1F3F5] placeholder-[#AAB5C1]"
+    : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C] placeholder-[#62676D]";
 
   const shortMbx = activeMailbox?.email_address
     ? String(activeMailbox.email_address).split("@")[0]

@@ -2,7 +2,9 @@ import { query } from "./db";
 import { ensureEnterpriseConnectivitySchema } from "./db-connectivity";
 import { ensureV32EnterpriseSchema } from "./db-v32";
 import { getFYDateRange, normalizeFYCode, getCurrentFY, getCurrentBusinessDate, toIsoDate } from "./financial-year";
-import { canAccessHrReports, hasPermission, isCanonicalAdminSubject } from "./permissions";
+import { canAccessHrReports, getQuotationActionScope, hasPermission, isCanonicalAdminSubject } from "./permissions";
+import { parseQuotationHierarchy, RECOGNIZED_CONFIRMED_ORDER_STATUSES_SQL } from "./quote-ordering";
+import { getUnifiedCalendarFeed } from "./business-calendar";
 import {
   buildPaymentContext,
   effectiveCustomerPaymentFilterSql,
@@ -16,6 +18,11 @@ import {
 
 export type ReportsHubType =
   | "business_insights"
+  | "quotation_register"
+  | "order_execution_report"
+  | "crm_enquiries_visits"
+  | "calendar_activities"
+  | "leads_opportunities"
   | "sales_register"
   | "purchase_register"
   | "po_register"
@@ -62,7 +69,7 @@ export type ReportsHubType =
 export interface ReportFilterParams {
   reportType: ReportsHubType;
   fy?: string;
-  periodPreset?: "full_fy" | "this_month" | "last_month" | "quarter" | "custom";
+  periodPreset?: "full_fy" | "this_month" | "last_month" | "quarter" | "custom" | "all_time";
   month?: string;
   quarter?: string;
   fromDate?: string;
@@ -72,6 +79,8 @@ export interface ReportFilterParams {
   employee?: string;
   accountId?: string;
   orderNo?: string;
+  department?: string;
+  selectedIds?: string[];
   gstType?: string;
   paymentStatus?: string;
   docStatus?: string;
@@ -133,6 +142,34 @@ export function canAccessSpecificReport(user: any, reportType: ReportsHubType): 
       hasPermission(user, "finance.reports")
     );
   }
+  if (reportType === "quotation_register") {
+    return (
+      hasPermission(user, "reports.view") ||
+      hasPermission(user, "quotations.view_own") ||
+      hasPermission(user, "quotations.view_all")
+    );
+  }
+  if (reportType === "order_execution_report") {
+    return (
+      hasPermission(user, "reports.view") ||
+      hasPermission(user, "finance.orders") ||
+      hasPermission(user, "projects.view") ||
+      hasPermission(user, "finance.dashboard") ||
+      hasPermission(user, "finance.reports")
+    );
+  }
+  if (reportType === "crm_enquiries_visits" || reportType === "leads_opportunities") {
+    return (
+      hasPermission(user, "crm.view") ||
+      hasPermission(user, "crm.manage") ||
+      hasPermission(user, "aleads.view") ||
+      hasPermission(user, "marketing.view") ||
+      hasPermission(user, "reports.view")
+    );
+  }
+  if (reportType === "calendar_activities") {
+    return hasPermission(user, "calendar.view") || hasPermission(user, "reports.view");
+  }
   if (reportType === "po_register" || reportType === "purchase_register" || reportType === "supplier_payment_register" || reportType === "outstanding_payables" || reportType === "import_register" || reportType === "stock_valuation" || reportType === "inventory_reservations_serials") {
     return (
       hasPermission(user, "reports.view") ||
@@ -183,6 +220,10 @@ function resolveDateBounds(params: ReportFilterParams): { startDate?: string; en
   const toDate = (params.toDate || "").trim();
   const month = (params.month || "").trim();
   const quarter = (params.quarter || "").trim();
+
+  if (preset === "all_time") {
+    return { periodLabel: "All Time (Complete History)" };
+  }
 
   if (preset === "this_month" || preset === "last_month") {
     // Use IST wall clock date cleanly for Indian business months
@@ -274,6 +315,7 @@ export async function generateReportsHubPayload(
   monthlyChart?: Array<{ month: string; ordersConfirmed: number; invoicedSales: number; receipts: number; purchases: number; expenses: number }>;
   reconciliationNote?: string;
   pendingReconciliation?: { count: number; totalAmount: number; reasons: string[] };
+  uniqueClientsCount?: number;
 }> {
   await ensureEnterpriseConnectivitySchema();
   const reportType = rawParams.reportType;
@@ -287,9 +329,14 @@ export async function generateReportsHubPayload(
   const employeeFilter = (rawParams.employee || "").trim().toLowerCase();
   const accountFilter = (rawParams.accountId || "").trim().toLowerCase();
   const orderFilter = (rawParams.orderNo || "").trim().toLowerCase();
+  const departmentFilter = (rawParams.department || "").trim().toLowerCase();
+  const selectedIds = Array.isArray(rawParams.selectedIds)
+    ? rawParams.selectedIds.map((x) => String(x || "").trim()).filter(Boolean)
+    : [];
   const gstFilter = (rawParams.gstType || "all").trim().toUpperCase();
   const payFilter = (rawParams.paymentStatus || "all").trim().toLowerCase();
   const docFilter = (rawParams.docStatus || "all").trim().toLowerCase();
+  let uniqueClientsCount: number | undefined;
 
   const inDateRange = (d: unknown) => {
     const s = toIsoDateStr(d);
@@ -316,7 +363,322 @@ export async function generateReportsHubPayload(
     return false;
   };
 
-  if (reportType === "business_insights") {
+  let title = "";
+  let columns: ReportColumnDef[] = [];
+  let rows: any[] = [];
+  let totals: Record<string, number> = {};
+  let summaryCards: Array<{ label: string; value: number; isCurrency?: boolean; note?: string }> = [];
+  let reconciliationNote: string | undefined;
+
+  if (reportType === "quotation_register") {
+    title = "Quotation Register";
+    const isAdmin = isCanonicalAdminSubject(user);
+    const scope = isAdmin ? "all" : getQuotationActionScope(user, "view");
+    let scopeSql = "";
+    const params: any[] = [];
+    if (!isAdmin) {
+      if (scope === "own") {
+        params.push(user.userId);
+        scopeSql = ` AND q.created_by_user_id = $${params.length}`;
+      } else if (scope === "assigned") {
+        params.push(user.userId);
+        scopeSql = ` AND (q.assigned_user_id = $${params.length} OR q.created_by_user_id = $${params.length})`;
+      } else if (scope === "department" && user.departmentId) {
+        params.push(user.departmentId);
+        scopeSql = ` AND q.department_id = $${params.length}`;
+      }
+    }
+    const [qRes, linkedOrdersRes] = await Promise.all([
+      query(
+        `SELECT q.id, q.quotation_no, q.date, q.client_name, q.subject, q.product_type, q.updated_at
+         FROM quotes q
+         WHERE 1=1 ${scopeSql}
+         ORDER BY COALESCE(NULLIF(q.date, ''), TO_CHAR(q.updated_at, 'YYYY-MM-DD')) DESC, q.updated_at DESC
+         LIMIT 3000`,
+        params
+      ),
+      query(
+        `SELECT order_no, quotation_no
+         FROM finance_orders
+         WHERE quotation_no IS NOT NULL
+           AND TRIM(quotation_no) <> ''
+           AND ${RECOGNIZED_CONFIRMED_ORDER_STATUSES_SQL}`,
+        []
+      ).catch(() => ({ rows: [] })),
+    ]);
+
+    const orderByQNo = new Map<string, string>();
+    const orderByBaseKey = new Map<string, string>();
+    for (const o of linkedOrdersRes?.rows || []) {
+      const qn = String(o.quotation_no || "").trim();
+      const ono = String(o.order_no || "").trim();
+      if (!qn || !ono) continue;
+      orderByQNo.set(qn, ono);
+      const bk = parseQuotationHierarchy(qn).baseKey;
+      if (bk && !orderByBaseKey.has(bk)) orderByBaseKey.set(bk, ono);
+    }
+
+    const dedupMap = new Map<string, any>();
+    for (const r of qRes?.rows || []) {
+      const qn = String(r.quotation_no || "").trim();
+      if (!qn) continue;
+      if (dedupMap.has(String(r.id))) continue;
+      const parsed = parseQuotationHierarchy(qn, r.date);
+      const dtIso = toIsoDateStr(r.date || r.updated_at);
+      if (!inDateRange(dtIso)) continue;
+      if (selectedIds.length > 0 && !selectedIds.includes(String(r.id))) continue;
+      const orderRef = orderByQNo.get(qn) || orderByBaseKey.get(parsed.baseKey) || "—";
+      const row = {
+        id: String(r.id),
+        quotation_no: qn,
+        date: dtIso || "-",
+        client_name: String(r.client_name || "Customer"),
+        revision: `R${parsed.revNum}`,
+        order_ref: orderRef,
+        subject: String(r.subject || r.product_type || "Industrial Automation"),
+      };
+      if (clientFilter && !matchesSearchAndText(row.client_name, clientFilter)) continue;
+      if (
+        search &&
+        ![row.quotation_no, row.client_name, row.order_ref, row.subject].some((x) =>
+          matchesSearchAndText(x, search)
+        )
+      ) {
+        continue;
+      }
+      dedupMap.set(String(r.id), row);
+    }
+
+    rows = Array.from(dedupMap.values());
+    uniqueClientsCount = new Set(
+      rows.map((r) => String(r.client_name || "").trim().toLowerCase()).filter(Boolean)
+    ).size;
+
+    // Quotation Register intentionally omits Status column to eliminate false Status noise
+    columns = [
+      { key: "quotation_no", label: "Quotation no." },
+      { key: "date", label: "Date" },
+      { key: "client_name", label: "Customer" },
+      { key: "revision", label: "Revision" },
+      { key: "order_ref", label: "Order reference" },
+    ];
+    summaryCards = [
+      { label: "Total Quotations", value: rows.length },
+      { label: "Unique Customers", value: uniqueClientsCount },
+      { label: "With Order Ref", value: rows.filter((r) => r.order_ref !== "—").length },
+    ];
+  } else if (reportType === "order_execution_report") {
+    title = "Order Execution & Stage Schedule Report";
+    const params: any[] = [];
+    let whereSql = "WHERE 1=1";
+    if (orderFilter) {
+      params.push(`%${orderFilter}%`);
+      whereSql += ` AND LOWER(COALESCE(fo.order_no, '')) LIKE $${params.length}`;
+    }
+    if (selectedIds.length > 0) {
+      params.push(selectedIds);
+      whereSql += ` AND (fo.id = ANY($${params.length}::text[]) OR fo.order_no = ANY($${params.length}::text[]))`;
+    }
+    const res = await query(
+      `SELECT s.id, s.finance_order_id, fo.order_no, fo.client_name, fo.order_status,
+              s.stage_label, s.stage_order, COALESCE(s.assigned_user_name, s.assigned_department, 'Operations') AS assigned_to,
+              s.assigned_department, s.planned_date::text AS planned_date, s.actual_date::text AS actual_date,
+              s.status AS stage_status, s.delay_reason
+       FROM erp_order_stage_logs s
+       JOIN finance_orders fo ON fo.id = s.finance_order_id
+       ${whereSql}
+       ORDER BY fo.order_date DESC NULLS LAST, fo.order_no DESC, s.stage_order ASC
+       LIMIT 3000`,
+      params
+    ).catch(() => ({ rows: [] }));
+
+    const todayIso = getCurrentBusinessDate();
+    rows = (res?.rows || [])
+      .map((r: any) => {
+        const planned = toIsoDateStr(r.planned_date);
+        const actual = toIsoDateStr(r.actual_date);
+        const isCompleted = String(r.stage_status || "").toLowerCase() === "completed";
+        const isOverdue = !isCompleted && Boolean(planned) && planned < todayIso;
+        return {
+          order_no: String(r.order_no || "-"),
+          client_name: String(r.client_name || "-"),
+          stage_label: String(r.stage_label || "-"),
+          assigned_to: String(r.assigned_to || "Operations"),
+          department: String(r.assigned_department || "Operations"),
+          planned_date: planned || "—",
+          actual_date: actual || "—",
+          stage_status: isOverdue ? `${r.stage_status} (Overdue)` : String(r.stage_status || "Pending"),
+          delay_reason: String(r.delay_reason || "—"),
+        };
+      })
+      .filter((r: any) => !clientFilter || matchesSearchAndText(r.client_name, clientFilter))
+      .filter((r: any) => !departmentFilter || matchesSearchAndText(r.department, departmentFilter))
+      .filter(
+        (r: any) =>
+          !search ||
+          [r.order_no, r.client_name, r.stage_label, r.assigned_to, r.stage_status].some((x) =>
+            matchesSearchAndText(x, search)
+          )
+      );
+
+    columns = [
+      { key: "order_no", label: "Order No." },
+      { key: "client_name", label: "Customer" },
+      { key: "stage_label", label: "Execution Stage" },
+      { key: "assigned_to", label: "Assigned To" },
+      { key: "planned_date", label: "Target Date" },
+      { key: "actual_date", label: "Actual Date" },
+      { key: "stage_status", label: "Status" },
+      { key: "delay_reason", label: "Delay / Notes" },
+    ];
+    summaryCards = [
+      { label: "Total Stages", value: rows.length },
+      { label: "Completed", value: rows.filter((r) => String(r.stage_status).startsWith("Completed")).length },
+      { label: "Overdue Stages", value: rows.filter((r) => String(r.stage_status).includes("Overdue")).length },
+    ];
+  } else if (reportType === "crm_enquiries_visits") {
+    title = "CRM Enquiries, Leads & Site Visits Report";
+    const [leadsRes, visitsRes] = await Promise.all([
+      query(
+        `SELECT id, lead_no, company_name, contact_name, phone, stage, assigned_to, follow_up_date::text AS follow_up_date, created_at::text AS dt
+         FROM crm_leads ORDER BY created_at DESC LIMIT 500`,
+        []
+      ).catch(() => ({ rows: [] })),
+      query(
+        `SELECT sv.id, sv.visit_date, sv.site_address, sv.engineer_email, sv.follow_up_actions, sv.notes,
+                COALESCE(cl.company_name, 'Customer Site') AS company_name,
+                COALESCE(u.name, sv.engineer_email, 'Engineer') AS engineer_name
+         FROM crm_site_visits sv
+         LEFT JOIN crm_leads cl ON cl.id = sv.lead_id
+         LEFT JOIN users u ON LOWER(u.email) = LOWER(sv.engineer_email)
+         ORDER BY sv.visit_date DESC, sv.created_at DESC LIMIT 500`,
+        []
+      ).catch(() => ({ rows: [] })),
+    ]);
+
+    rows = [
+      ...(leadsRes?.rows || []).map((l: any) => ({
+        activity_type: "CRM Lead",
+        ref_no: String(l.lead_no || "-"),
+        date: toIsoDateStr(l.follow_up_date || l.dt) || "-",
+        customer: String(l.company_name || "-"),
+        contact_or_site: String(l.contact_name || "-"),
+        owner: String(l.assigned_to || "Sales"),
+        outcome: String(l.stage || "New"),
+      })),
+      ...(visitsRes?.rows || []).map((v: any) => ({
+        activity_type: "Site Visit",
+        ref_no: String(v.id || "-").slice(0, 14),
+        date: toIsoDateStr(v.visit_date) || "-",
+        customer: String(v.company_name || "-"),
+        contact_or_site: String(v.site_address || "-"),
+        owner: String(v.engineer_name || "Engineering"),
+        outcome: String(v.follow_up_actions || v.notes || "Completed").slice(0, 80),
+      })),
+    ]
+      .filter((r) => inDateRange(r.date))
+      .filter((r) => !clientFilter || matchesSearchAndText(r.customer, clientFilter))
+      .filter(
+        (r) =>
+          !search ||
+          [r.ref_no, r.customer, r.contact_or_site, r.owner, r.outcome].some((x) =>
+            matchesSearchAndText(x, search)
+          )
+      );
+
+    columns = [
+      { key: "activity_type", label: "Type" },
+      { key: "ref_no", label: "Ref No." },
+      { key: "date", label: "Date" },
+      { key: "customer", label: "Customer" },
+      { key: "contact_or_site", label: "Contact / Site" },
+      { key: "owner", label: "Owner" },
+      { key: "outcome", label: "Stage / Notes" },
+    ];
+    summaryCards = [
+      { label: "Total Records", value: rows.length },
+      { label: "Leads", value: rows.filter((r) => r.activity_type === "CRM Lead").length },
+      { label: "Site Visits", value: rows.filter((r) => r.activity_type === "Site Visit").length },
+    ];
+  } else if (reportType === "calendar_activities") {
+    title = "Calendar, Meetings & Scheduled Operations Report";
+    const feed = await getUnifiedCalendarFeed(user, {
+      scope: hasPermission(user, "calendar.manage") ? "company" : "personal",
+      startDate,
+      endDate,
+    }).catch(() => ({ events: [] }));
+
+    rows = (feed.events || [])
+      .map((ev) => ({
+        date: ev.date,
+        category: ev.categoryLabel,
+        title: ev.title,
+        department: ev.department || "General",
+        owner: ev.assigneeName || "Team",
+        ref_no: ev.orderNo || ev.projectNo || ev.linkRef || "—",
+        status: ev.isOverdue ? `${ev.status} (Overdue)` : ev.status,
+      }))
+      .filter((r) => !departmentFilter || matchesSearchAndText(r.department, departmentFilter))
+      .filter(
+        (r) =>
+          !search ||
+          [r.title, r.category, r.owner, r.ref_no, r.department, r.status].some((x) =>
+            matchesSearchAndText(x, search)
+          )
+      );
+
+    columns = [
+      { key: "date", label: "Date" },
+      { key: "category", label: "Category" },
+      { key: "title", label: "Activity / Event" },
+      { key: "department", label: "Department" },
+      { key: "owner", label: "Responsible" },
+      { key: "ref_no", label: "Reference" },
+      { key: "status", label: "Status" },
+    ];
+    summaryCards = [
+      { label: "Scheduled Items", value: rows.length },
+      { label: "Overdue", value: rows.filter((r) => String(r.status).includes("Overdue")).length },
+    ];
+  } else if (reportType === "leads_opportunities") {
+    title = "aLeads Opportunities & Qualified Contacts Report";
+    const res = await query(
+      `SELECT id, business_name, city, state, category, source, verification_status, outreach_status, created_at::text AS dt
+       FROM aleads_prospects
+       ORDER BY created_at DESC LIMIT 1000`,
+      []
+    ).catch(() => ({ rows: [] }));
+
+    rows = (res?.rows || [])
+      .map((r: any) => ({
+        date: toIsoDateStr(r.dt) || "-",
+        business_name: String(r.business_name || "-"),
+        location: [r.city, r.state].filter(Boolean).join(", ") || "-",
+        category: String(r.category || "Industrial"),
+        source: String(r.source || "Directory"),
+        verification: String(r.verification_status || "Pending"),
+        outreach_status: String(r.outreach_status || "Not Contacted"),
+      }))
+      .filter((r: any) => inDateRange(r.date))
+      .filter(
+        (r: any) =>
+          !search ||
+          [r.business_name, r.location, r.category, r.source, r.outreach_status].some((x) =>
+            matchesSearchAndText(x, search)
+          )
+      );
+
+    columns = [
+      { key: "date", label: "Added Date" },
+      { key: "business_name", label: "Company Name" },
+      { key: "location", label: "City / State" },
+      { key: "category", label: "Industry" },
+      { key: "source", label: "Source" },
+      { key: "verification", label: "Verification" },
+      { key: "outreach_status", label: "Outreach Status" },
+    ];
+    summaryCards = [{ label: "Total Prospects", value: rows.length }];
+  } else if (reportType === "business_insights") {
     const [qRes, ordRes, invRes, pendInvRes, neverIssuedRes, payRes, spRes, directCostRes, expRes] = await Promise.all([
       query(`SELECT date, COALESCE(total, 0) AS total, COALESCE(data->>'status', 'Draft') AS status FROM quotes`, []),
       query(`SELECT id, order_no, order_date::text AS order_date, basic_value, total_order_value, order_status FROM finance_orders`, []),
@@ -505,16 +867,7 @@ export async function generateReportsHubPayload(
       reconciliationNote:
         "Order Overview and Tax Invoice Accounting are separated: orders, advances and direct costs are tracked even when Tax Invoices have not yet been issued.",
     };
-  }
-
-  let title = "";
-  let columns: ReportColumnDef[] = [];
-  let rows: any[] = [];
-  let totals: Record<string, number> = {};
-  let summaryCards: Array<{ label: string; value: number; isCurrency?: boolean; note?: string }> = [];
-  let reconciliationNote: string | undefined;
-
-  if (reportType === "sales_register") {
+  } else if (reportType === "sales_register") {
     title = "Sales Register (Finalized Tax Invoices & Notes)";
     const [invRes, payRes, allocRes] = await Promise.all([
       query(
@@ -2765,5 +3118,6 @@ export async function generateReportsHubPayload(
     totals,
     summaryCards,
     reconciliationNote,
+    uniqueClientsCount,
   };
 }

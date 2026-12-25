@@ -119,8 +119,11 @@ export default function NotificationBell({ theme, onNavigateView }: Notification
     };
     window.addEventListener("aven:home-bootstrap", onBoot);
     // Delay full notification list sync so Home shell paints cleanly first, then sync deltas on focus/online
-    const bootTimer = setTimeout(() => void fetchNotifications(), 1200);
-    const t = setInterval(() => void fetchNotifications(), 30000);
+    const bootTimer = setTimeout(() => void fetchNotifications(), 2600);
+    const t = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void fetchNotifications();
+    }, 45000);
     const onReconnect = () => void fetchNotifications();
     const onSwMessage = (ev: MessageEvent) => {
       const msg = ev?.data;

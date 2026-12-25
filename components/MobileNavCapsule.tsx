@@ -312,7 +312,7 @@ export default function MobileNavCapsule({
                     setSalesHubOpen(false);
                     act.onClick();
                   }}
-                  className="w-full text-left p-3 rounded-[14px] border border-current/10 bg-white/70 dark:bg-white/[0.05] hover:bg-white dark:hover:bg-white/[0.09] transition cursor-pointer"
+                  className="w-full text-left p-2.5 rounded-[8px] border border-current/10 bg-[#FFFFFF] dark:bg-[#1B2026] hover:bg-[#F4F6F8] dark:hover:bg-[#232A31] transition cursor-pointer"
                 >
                   <div className="text-[13px] font-semibold">{act.label}</div>
                   <div className="text-[11px] opacity-65">{act.desc}</div>
@@ -360,7 +360,7 @@ export default function MobileNavCapsule({
                     setPurchaseHubOpen(false);
                     act.onClick();
                   }}
-                  className="w-full text-left p-3 rounded-[14px] border border-current/10 bg-white/70 dark:bg-white/[0.05] hover:bg-white dark:hover:bg-white/[0.09] transition cursor-pointer"
+                  className="w-full text-left p-2.5 rounded-[8px] border border-current/10 bg-[#FFFFFF] dark:bg-[#1B2026] hover:bg-[#F4F6F8] dark:hover:bg-[#232A31] transition cursor-pointer"
                 >
                   <div className="text-[13px] font-semibold">{act.label}</div>
                   <div className="text-[11px] opacity-65">{act.desc}</div>
@@ -448,14 +448,14 @@ export default function MobileNavCapsule({
                               setAppSearch("");
                               onSelectView(item.id);
                             }}
-                            className={`text-left p-2.5 rounded-[14px] border flex items-start gap-2.5 transition-all cursor-pointer ${
+                            className={`text-left p-2.5 rounded-[8px] border flex items-start gap-2.5 transition-all cursor-pointer ${
                               active
                                 ? isDark
-                                  ? "bg-[#FFFFFF] text-[#080808] border-[#FFFFFF]"
+                                  ? "bg-[#E7EDF2] text-[#111418] border-[#E7EDF2]"
                                   : "bg-[#080808] text-[#FFFFFF] border-[#080808]"
                                 : isDark
-                                ? "bg-white/[0.04] border-white/[0.09] hover:bg-white/[0.08]"
-                                : "bg-white/75 border-black/[0.08] hover:bg-white"
+                                ? "bg-[#1B2026] border-[#373F48] hover:bg-[#232A31]"
+                                : "bg-[#FFFFFF] border-[#AAB1BA] hover:bg-[#F4F6F8]"
                             }`}
                           >
                             <span

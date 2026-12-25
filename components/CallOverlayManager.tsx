@@ -182,6 +182,9 @@ export default function CallOverlayManager({
     }
   }, [isActiveSession, currentUserId]);
 
+  const hasActiveRing =
+    incoming.length > 0 || outgoing.some((o) => o.status === "ringing" || o.status === "initiating");
+
   useEffect(() => {
     if (!isActiveSession || !currentUserId) {
       stopAllCallSounds();
@@ -189,20 +192,29 @@ export default function CallOverlayManager({
       setOutgoing([]);
       return;
     }
-    const initTimer = setTimeout(() => void pollCalls(), 650);
-    const pollId = setInterval(() => void pollCalls(), 5000);
+    const initTimer = setTimeout(() => void pollCalls(), 2400);
+    // Adaptive visibility-aware polling: 4s when an active call is ringing, 12s when idle
+    const pollId = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void pollCalls();
+    }, hasActiveRing ? 4000 : 12000);
     const onCallInitiated = () => {
       void unlockCallAudio();
       void pollCalls();
     };
+    const onVisibility = () => {
+      if (!document.hidden) void pollCalls();
+    };
     window.addEventListener("aven:calls-refresh", onCallInitiated);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       clearTimeout(initTimer);
       clearInterval(pollId);
       window.removeEventListener("aven:calls-refresh", onCallInitiated);
+      document.removeEventListener("visibilitychange", onVisibility);
       stopAllCallSounds();
     };
-  }, [isActiveSession, currentUserId, pollCalls]);
+  }, [isActiveSession, currentUserId, pollCalls, hasActiveRing]);
 
   // Run 1-second ring timer tick ONLY while an incoming or outgoing call card is actively ringing
   useEffect(() => {
@@ -273,10 +285,10 @@ export default function CallOverlayManager({
   const hasCards = incoming.length > 0 || outgoing.length > 0 || prefsOpen;
   if (!isActiveSession || !hasCards) return null;
 
-  const cardCls = `aven-liquid-glass rounded-[14px] border shadow-2xl p-3.5 ${
+  const cardCls = `rounded-[10px] border shadow-2xl p-3.5 ${
     isDark
-      ? "border-white/20 !bg-[#111216]/95 !text-[#F5F5F5]"
-      : "border-black/15 !bg-white/95 dark:!bg-[#111216]/95 !text-[#080808] dark:!text-[#F5F5F5] dark:border-white/20"
+      ? "border-[#373F48] bg-[#1B2026] text-[#F1F3F5]"
+      : "border-[#AAB1BA] bg-[#FFFFFF] text-[#17191C]"
   }`;
 
   return (

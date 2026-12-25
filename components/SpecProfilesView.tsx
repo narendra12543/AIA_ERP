@@ -418,7 +418,7 @@ export default function SpecProfilesView({
 
       {/* Add / Edit Specification Modal */}
       {isSpecModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <div className={`w-full max-w-md rounded-xl border p-5 shadow-2xl ${cardBg}`}>
             <div className="flex items-center justify-between border-b pb-3 mb-4">
               <h3 className={`text-sm font-semibold ${textHeader}`}>
@@ -483,7 +483,7 @@ export default function SpecProfilesView({
 
       {/* New Profile Modal */}
       {isProfileModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <div className={`w-full max-w-md rounded-xl border p-5 shadow-2xl ${cardBg}`}>
             <div className="flex items-center justify-between border-b pb-3 mb-4">
               <h3 className={`text-sm font-semibold ${textHeader}`}>Create New Spec Profile</h3>

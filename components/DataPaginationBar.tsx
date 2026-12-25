@@ -16,6 +16,7 @@ export interface DataPaginationBarProps {
   itemLabel?: string;
   selectedCount?: number;
   onClearSelection?: () => void;
+  extraSummaryText?: string;
   testIdPrefix?: string;
 }
 
@@ -32,6 +33,7 @@ export default function DataPaginationBar({
   itemLabel = "records",
   selectedCount = 0,
   onClearSelection,
+  extraSummaryText,
   testIdPrefix = "pagination",
 }: DataPaginationBarProps) {
   const safeTotalPages = Math.max(1, Number(totalPages || 1));
@@ -56,25 +58,26 @@ export default function DataPaginationBar({
   }, [safePage, safeTotalPages]);
 
   const btnBase = isDark
-    ? "border-white/15 bg-white/[0.06] hover:bg-white/[0.12] text-white disabled:opacity-40"
-    : "border-black/12 bg-white hover:bg-black/[0.04] text-[#09090B] disabled:opacity-40";
+    ? "border-[#373F48] bg-[#232A31] hover:bg-[#2B333B] text-[#F1F3F5] disabled:opacity-40"
+    : "border-[#AAB1BA] bg-[#FFFFFF] hover:bg-[#F4F6F8] text-[#17191C] disabled:opacity-40";
   const activeCls = isDark
-    ? "bg-white text-[#09090B] border-white font-semibold"
-    : "bg-[#09090B] text-white border-[#09090B] font-semibold";
+    ? "bg-[#E7EDF2] text-[#111418] border-[#E7EDF2] font-semibold"
+    : "bg-[#080808] text-[#FFFFFF] border-[#080808] font-semibold";
   const selectCls = isDark
-    ? "bg-[#141418] border-white/15 text-white"
-    : "bg-white border-black/15 text-[#09090B]";
-  const mutedCls = isDark ? "text-[#A1A1AA]" : "text-[#52525B]";
+    ? "bg-[#111418] border-[#373F48] text-[#F1F3F5]"
+    : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]";
+  const mutedCls = isDark ? "text-[#AAB5C1]" : "text-[#62676D]";
 
   return (
     <div
       data-testid={`${testIdPrefix}-bar`}
-      className="px-3 sm:px-4 py-2.5 border-t border-current/10 flex flex-wrap items-center justify-between gap-2.5 text-[12px]"
+      className="px-3 sm:px-3.5 py-2 border-t border-[#AAB1BA] dark:border-[#373F48] flex flex-wrap items-center justify-between gap-2 text-[12px]"
     >
       <div className="flex flex-wrap items-center gap-2 min-w-0">
         <span data-testid={`${testIdPrefix}-summary`} className={`${mutedCls} tabular-nums`}>
           Showing <strong className="text-current">{startRow}-{endRow}</strong> of{" "}
           <strong className="text-current">{totalItems}</strong> {itemLabel}
+          {extraSummaryText ? ` · ${extraSummaryText}` : ""}
         </span>
         {selectedCount > 0 && (
           <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-current/15 text-[11px]">

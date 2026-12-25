@@ -31,6 +31,8 @@ import type { User } from "../lib/types";
 import { hasPermission } from "../lib/permissions";
 import { addMinutesToIstTime, getNextValidIstSlot, isPastIstDateTime } from "../lib/ist-time";
 import AiAssistControl from "./AiAssistControl";
+import CompactFilterPopover from "./CompactFilterPopover";
+import ContextualReportMenu from "./ContextualReportMenu";
 import UnifiedContactPickerModal, { PickedUnifiedContact } from "./UnifiedContactPickerModal";
 import GoogleMeetOnboardingModal, {
   clearPendingMeetAction,
@@ -145,15 +147,15 @@ export default function CalendarWorkspace({
   onNavigateModule,
 }: CalendarWorkspaceProps) {
   const isDark = theme === "dark";
-  const cardCls = isDark ? "bg-[#101010] border-[#363636] text-[#FFFFFF]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]";
-  const subCls = isDark ? "bg-[#181818] border-[#363636]" : "bg-[#F5F5F5] border-[#DADADA]";
-  const inputCls = isDark ? "bg-[#080808] border-[#363636] text-[#FFFFFF] placeholder-[#B5B5B5]" : "bg-[#FFFFFF] border-[#DADADA] text-[#080808] placeholder-[#525252]";
-  const mutedCls = isDark ? "text-[#B5B5B5]" : "text-[#525252]";
+  const cardCls = isDark ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]";
+  const subCls = isDark ? "bg-[#232A31] border-[#373F48]" : "bg-[#F4F6F8] border-[#AAB1BA]";
+  const inputCls = isDark ? "bg-[#111418] border-[#373F48] text-[#F1F3F5] placeholder-[#AAB5C1]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C] placeholder-[#62676D]";
+  const mutedCls = isDark ? "text-[#AAB5C1]" : "text-[#62676D]";
 
   const canCreate = hasPermission(currentUser, "calendar.create");
   const canManageAll = hasPermission(currentUser, "calendar.manage");
 
-  const [viewMode, setViewMode] = useState<"agenda" | "day" | "week" | "month">("agenda");
+  const [viewMode, setViewMode] = useState<"agenda" | "day" | "week" | "month">("month");
   const [scope, setScope] = useState<"personal" | "department" | "company">("personal");
   const [anchorDate, setAnchorDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [meetings, setMeetings] = useState<any[]>([]);
@@ -809,206 +811,270 @@ export default function CalendarWorkspace({
     }
   }
 
+  const monthLabel = new Date(`${anchorDate.slice(0, 7)}-01T00:00:00Z`).toLocaleDateString("en-IN", {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+  const activeCalendarFilterCount =
+    (scope !== "personal" ? 1 : 0) +
+    (categoryFilter !== "all" ? 1 : 0) +
+    (employeeFilter !== "all" ? 1 : 0) +
+    (departmentFilter !== "all" ? 1 : 0) +
+    (overdueOnly ? 1 : 0) +
+    (searchText.trim() ? 1 : 0);
+
+  const upcomingNext7 = useMemo(() => {
+    const todayIso = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+    const endIso = shiftIsoDate(todayIso, 7);
+    const items: Array<{
+      id: string;
+      kind: "meeting" | "op";
+      dateIso: string;
+      title: string;
+      subtitle: string;
+      badge: string;
+      category: string;
+      isOverdue?: boolean;
+      raw: any;
+    }> = [];
+    for (const m of displayedMeetings) {
+      if (m.status === "cancelled") continue;
+      const d = new Date(new Date(m.start_at).getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+      if (d < todayIso || d > endIso) continue;
+      items.push({
+        id: `m_${m.id}`,
+        kind: "meeting",
+        dateIso: d,
+        title: m.title,
+        subtitle: m.meet_link ? "Google Meet" : m.location || "Meeting",
+        badge: "Scheduled",
+        category: "meeting",
+        raw: m,
+      });
+    }
+    for (const ev of filteredOperationalEvents) {
+      if (ev.date < todayIso || ev.date > endIso) continue;
+      items.push({
+        id: `op_${ev.id}`,
+        kind: "op",
+        dateIso: ev.date,
+        title: ev.title,
+        subtitle: ev.department || ev.categoryLabel || "Operations",
+        badge: ev.isHoliday ? "Holiday" : ev.isOverdue ? "Overdue" : ev.status || "Scheduled",
+        category: ev.category,
+        isOverdue: ev.isOverdue,
+        raw: ev,
+      });
+    }
+    items.sort((a, b) => a.dateIso.localeCompare(b.dateIso));
+    return items.slice(0, 8);
+  }, [displayedMeetings, filteredOperationalEvents]);
+
   return (
-    <div className="space-y-3 min-w-0">
-      {/* Toolbar */}
-      <div className={`border rounded-[6px] p-3 flex flex-wrap items-center justify-between gap-2 ${cardCls}`}>
+    <div className="space-y-2.5 min-w-0">
+      {/* Row 1: Title + Primary Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+        <h1 className="text-[16px] sm:text-[18px] font-semibold tracking-tight">Calendar &amp; Meetings</h1>
+        <div className="flex items-center gap-1.5">
+          {canCreate && (
+            <button
+              type="button"
+              data-testid="calendar-new-meeting-btn"
+              onClick={() => setCreateOpen((v) => !v)}
+              className="h-[32px] px-3 rounded-[6px] bg-[#080808] dark:bg-[#E7EDF2] text-[#FFFFFF] dark:text-[#111418] hover:opacity-92 text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" /> New Event
+            </button>
+          )}
+          <ContextualReportMenu
+            reportType="calendar_activities"
+            filters={{
+              department: departmentFilter !== "all" ? departmentFilter : undefined,
+              search: searchText.trim() || undefined,
+              fromDate: `${anchorDate.slice(0, 7)}-01`,
+            }}
+            isDark={isDark}
+            testId="calendar-report-overflow"
+            label="Calendar report & quick actions"
+            extraItems={[
+              {
+                id: "cal_refresh",
+                label: "Refresh Calendar",
+                icon: RefreshCw,
+                onClick: () => void loadMeetings(false),
+              },
+              ...(canManageAll
+                ? [
+                    {
+                      id: "cal_google_sync",
+                      label: "Sync Google Calendar",
+                      icon: CalendarIcon,
+                      onClick: () => void loadMeetings(true),
+                    },
+                  ]
+                : []),
+              ...(canCreate
+                ? [
+                    {
+                      id: "cal_meet_now",
+                      label: "Meet Now (Instant Room)",
+                      icon: Video,
+                      testId: "calendar-meet-now-btn",
+                      onClick: () => void handleMeetNow(),
+                    },
+                    {
+                      id: "cal_join_link",
+                      label: "Join via Meet Link",
+                      icon: Link2,
+                      onClick: () => setJoinLinkOpen((v) => !v),
+                    },
+                  ]
+                : []),
+            ]}
+          />
+        </div>
+      </div>
+
+      {/* Row 2: Compact Precision Toolbar */}
+      <div className={`border rounded-[8px] px-2.5 py-2 flex flex-wrap items-center justify-between gap-2 ${cardCls}`}>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            aria-label="Previous Period"
+            onClick={() =>
+              setAnchorDate((d) => shiftIsoDate(d, viewMode === "month" ? -30 : viewMode === "week" ? -7 : -1))
+            }
+            className={`h-[30px] w-[30px] rounded-[6px] border inline-flex items-center justify-center cursor-pointer ${subCls}`}
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+          </button>
+          <span className="text-[13px] sm:text-[14px] font-semibold px-1 min-w-[115px] text-center">
+            {monthLabel}
+          </span>
+          <button
+            type="button"
+            aria-label="Next Period"
+            onClick={() =>
+              setAnchorDate((d) => shiftIsoDate(d, viewMode === "month" ? 30 : viewMode === "week" ? 7 : 1))
+            }
+            className={`h-[30px] w-[30px] rounded-[6px] border inline-flex items-center justify-center cursor-pointer ${subCls}`}
+          >
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setAnchorDate(new Date().toISOString().slice(0, 10))}
+            className={`h-[30px] px-2.5 rounded-[6px] border text-[11.5px] font-medium cursor-pointer ${subCls}`}
+          >
+            Today
+          </button>
+        </div>
+
         <div className="flex flex-wrap items-center gap-1.5">
-          {(["agenda", "day", "week", "month"] as const).map((m) => (
+          {(["day", "week", "month", "agenda"] as const).map((m) => (
             <button
               key={m}
               type="button"
               onClick={() => setViewMode(m)}
-              className={`h-[30px] px-2.5 rounded-[5px] border text-[12px] font-medium capitalize cursor-pointer ${
+              className={`h-[30px] px-2.5 rounded-[6px] border text-[11.5px] font-medium capitalize cursor-pointer ${
                 viewMode === m
-                  ? "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] border-[#080808] dark:border-[#FFFFFF]"
+                  ? "bg-[#080808] dark:bg-[#E7EDF2] text-[#FFFFFF] dark:text-[#111418] border-[#080808] dark:border-[#E7EDF2]"
                   : `${subCls} ${mutedCls}`
               }`}
             >
               {m}
             </button>
           ))}
-          <select
-            value={scope}
-            onChange={(e) => setScope(e.target.value as any)}
-            className={`h-[30px] px-2 rounded-[5px] border text-[12px] ${inputCls}`}
+          <CompactFilterPopover
+            title="Calendar Filters"
+            activeCount={activeCalendarFilterCount}
+            isDark={isDark}
+            testIdPrefix="calendar-filter"
+            onClear={() => {
+              setScope("personal");
+              setCategoryFilter("all");
+              setEmployeeFilter("all");
+              setDepartmentFilter("all");
+              setOverdueOnly(false);
+              setSearchText("");
+            }}
           >
-            <option value="personal">Personal Calendar</option>
-            <option value="department">Department Calendar</option>
-            {canManageAll && <option value="company">Company Calendar</option>}
-          </select>
-          <div className="inline-flex items-center gap-1">
-            <button
-              type="button"
-              aria-label="Previous Period"
-              onClick={() =>
-                setAnchorDate((d) => shiftIsoDate(d, viewMode === "month" ? -30 : viewMode === "week" ? -7 : -1))
-              }
-              className={`h-[30px] w-[30px] rounded-[5px] border inline-flex items-center justify-center cursor-pointer ${subCls}`}
-            >
-              <ChevronLeft className="w-3.5 h-3.5" />
-            </button>
-            <input
-              type="date"
-              value={anchorDate}
-              onChange={(e) => setAnchorDate(e.target.value)}
-              className={`h-[30px] px-2 rounded-[5px] border text-[12px] ${inputCls}`}
-            />
-            <button
-              type="button"
-              aria-label="Next Period"
-              onClick={() =>
-                setAnchorDate((d) => shiftIsoDate(d, viewMode === "month" ? 30 : viewMode === "week" ? 7 : 1))
-              }
-              className={`h-[30px] w-[30px] rounded-[5px] border inline-flex items-center justify-center cursor-pointer ${subCls}`}
-            >
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => void loadMeetings(false)}
-            className={`h-[30px] px-2.5 rounded-[8px] border text-[12px] inline-flex items-center gap-1 cursor-pointer ${subCls}`}
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
-          </button>
-          {canManageAll && (
-            <button
-              type="button"
-              onClick={() => void loadMeetings(true)}
-              disabled={loading}
-              className={`h-[30px] px-2.5 rounded-[8px] border text-[12px] inline-flex items-center gap-1 cursor-pointer ${subCls}`}
-              title="Pull and synchronize events from connected Google Calendar"
-            >
-              <CalendarIcon className="w-3.5 h-3.5" /> Sync Google
-            </button>
-          )}
-          {canCreate && (
-            <>
-              <button
-                type="button"
-                onClick={() => setJoinLinkOpen((v) => !v)}
-                className={`h-[30px] px-2.5 rounded-[8px] border text-[12px] inline-flex items-center gap-1 cursor-pointer ${subCls}`}
-                title="Join using an existing Google Meet link"
-              >
-                <Link2 className="w-3.5 h-3.5" /> Join Link
-              </button>
-              <button
-                type="button"
-                data-testid="calendar-meet-now-btn"
-                onClick={() => void handleMeetNow()}
-                disabled={busy}
-                className={`h-[30px] px-3 rounded-[5px] border text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer ${subCls}`}
-                title="Create an instant Google Meet space via Meet REST API"
-              >
-                <Video className="w-3.5 h-3.5" /> Meet Now
-              </button>
-              <button
-                type="button"
-                data-testid="calendar-new-meeting-btn"
-                onClick={() => setCreateOpen((v) => !v)}
-                className="h-[30px] px-3 rounded-[5px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" /> Schedule Meeting
-              </button>
-            </>
-          )}
-        </div>
-      </div>
-
-      {/* Unified Business Summary & Filters Strip */}
-      <div className={`border rounded-[6px] p-2.5 space-y-2 ${cardCls}`}>
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className={`px-2 py-0.5 rounded border font-medium ${subCls}`}>
-              Today: <strong>{operationalSummary.today}</strong>
-            </span>
-            <span className={`px-2 py-0.5 rounded border font-medium ${subCls}`}>
-              Next 7 Days: <strong>{operationalSummary.upcoming7d}</strong>
-            </span>
-            <button
-              type="button"
-              onClick={() => setOverdueOnly((v) => !v)}
-              className={`px-2 py-0.5 rounded border font-medium cursor-pointer ${
-                overdueOnly
-                  ? "bg-rose-600 text-white border-rose-600"
-                  : operationalSummary.overdue > 0
-                  ? "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300"
-                  : subCls
-              }`}
-            >
-              Overdue: <strong>{operationalSummary.overdue}</strong>
-            </button>
-            <span className="px-2 py-0.5 rounded border border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300 font-medium">
-              Holidays: <strong>{holidays.filter((h) => !h.is_working_exception).length}</strong>
-            </span>
-          </div>
-          {(canManageAll || hasPermission(currentUser, "hr.attendance_manage")) && onNavigateModule && (
-            <button
-              type="button"
-              onClick={() => onNavigateModule("people", { tab: "holidays" })}
-              className={`h-6 px-2 rounded border text-[10.5px] font-medium cursor-pointer ${subCls}`}
-            >
-              Manage Holidays &amp; Weekly Offs
-            </button>
-          )}
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
-          <select
-            aria-label="Filter Category"
-            value={categoryFilter}
-            onChange={(e) => setCategoryFilter(e.target.value)}
-            className={`h-7 px-2 rounded-[5px] border text-[11.5px] ${inputCls}`}
-          >
-            <option value="all">All Modules &amp; Activities</option>
-            <option value="meeting">Meetings &amp; Google Meet</option>
-            <option value="order_stage">Order Schedule Stages</option>
-            <option value="task">Tasks &amp; Deadlines</option>
-            <option value="crm_visit">CRM Site Visits</option>
-            <option value="drawing">Design &amp; Drawings</option>
-            <option value="procurement">Procurement &amp; Imports</option>
-            <option value="production">Production &amp; QC</option>
-            <option value="dispatch">Dispatch &amp; Challans</option>
-            <option value="installation">Installation &amp; Handover</option>
-            <option value="service">Service &amp; AMC</option>
-            <option value="followup">Payment Follow-Ups</option>
-            <option value="leave">Approved Leave</option>
-            <option value="holiday">Company Holidays</option>
-          </select>
-          <select
-            aria-label="Filter Employee"
-            value={employeeFilter}
-            onChange={(e) => setEmployeeFilter(e.target.value)}
-            className={`h-7 px-2 rounded-[5px] border text-[11.5px] ${inputCls}`}
-          >
-            <option value="all">All Employees</option>
-            {directoryUsers.map((u) => (
-              <option key={u.id} value={u.id}>{u.name}</option>
-            ))}
-          </select>
-          {availableDepartments.length > 0 && (
-            <select
-              aria-label="Filter Department"
-              value={departmentFilter}
-              onChange={(e) => setDepartmentFilter(e.target.value)}
-              className={`h-7 px-2 rounded-[5px] border text-[11.5px] ${inputCls}`}
-            >
-              <option value="all">All Departments</option>
-              {availableDepartments.map((d) => (
-                <option key={d} value={d}>{d}</option>
-              ))}
-            </select>
-          )}
-          <input
-            type="text"
-            value={searchText}
-            onChange={(e) => setSearchText(e.target.value)}
-            placeholder="Search order, project, task, meeting..."
-            className={`h-7 px-2 rounded-[5px] border text-[11.5px] flex-1 min-w-[160px] ${inputCls}`}
-          />
+            <div className="space-y-2">
+              <label className="block space-y-1">
+                <span className={`text-[11px] font-medium ${mutedCls}`}>Calendar Scope</span>
+                <select value={scope} onChange={(e) => setScope(e.target.value as any)} className={`w-full h-8 px-2 rounded-[6px] border text-[12px] ${inputCls}`}>
+                  <option value="personal">Personal Calendar</option>
+                  <option value="department">Department Calendar</option>
+                  {canManageAll && <option value="company">Company Calendar</option>}
+                </select>
+              </label>
+              <label className="block space-y-1">
+                <span className={`text-[11px] font-medium ${mutedCls}`}>Category</span>
+                <select aria-label="Filter Category" value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)} className={`w-full h-8 px-2 rounded-[6px] border text-[12px] ${inputCls}`}>
+                  <option value="all">All Modules &amp; Activities</option>
+                  <option value="meeting">Meetings &amp; Google Meet</option>
+                  <option value="order_stage">Order Schedule Stages</option>
+                  <option value="task">Tasks &amp; Deadlines</option>
+                  <option value="crm_visit">CRM Site Visits</option>
+                  <option value="drawing">Design &amp; Drawings</option>
+                  <option value="procurement">Procurement &amp; Imports</option>
+                  <option value="production">Production &amp; QC</option>
+                  <option value="dispatch">Dispatch &amp; Challans</option>
+                  <option value="installation">Installation &amp; Handover</option>
+                  <option value="service">Service &amp; AMC</option>
+                  <option value="followup">Payment Follow-Ups</option>
+                  <option value="leave">Approved Leave</option>
+                  <option value="holiday">Company Holidays</option>
+                </select>
+              </label>
+              <label className="block space-y-1">
+                <span className={`text-[11px] font-medium ${mutedCls}`}>Employee</span>
+                <select aria-label="Filter Employee" value={employeeFilter} onChange={(e) => setEmployeeFilter(e.target.value)} className={`w-full h-8 px-2 rounded-[6px] border text-[12px] ${inputCls}`}>
+                  <option value="all">All Employees</option>
+                  {directoryUsers.map((u) => (
+                    <option key={u.id} value={u.id}>{u.name}</option>
+                  ))}
+                </select>
+              </label>
+              {availableDepartments.length > 0 && (
+                <label className="block space-y-1">
+                  <span className={`text-[11px] font-medium ${mutedCls}`}>Department</span>
+                  <select aria-label="Filter Department" value={departmentFilter} onChange={(e) => setDepartmentFilter(e.target.value)} className={`w-full h-8 px-2 rounded-[6px] border text-[12px] ${inputCls}`}>
+                    <option value="all">All Departments</option>
+                    {availableDepartments.map((d) => (
+                      <option key={d} value={d}>{d}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <label className="block space-y-1">
+                <span className={`text-[11px] font-medium ${mutedCls}`}>Search</span>
+                <input
+                  type="text"
+                  value={searchText}
+                  onChange={(e) => setSearchText(e.target.value)}
+                  placeholder="Order, project, task, meeting..."
+                  className={`w-full h-8 px-2 rounded-[6px] border text-[12px] ${inputCls}`}
+                />
+              </label>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <label className="inline-flex items-center gap-1.5 text-[11.5px] cursor-pointer">
+                  <input type="checkbox" checked={overdueOnly} onChange={(e) => setOverdueOnly(e.target.checked)} />
+                  <span>Overdue only ({operationalSummary.overdue})</span>
+                </label>
+                {(canManageAll || hasPermission(currentUser, "hr.attendance_manage")) && onNavigateModule && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateModule("people", { tab: "holidays" })}
+                    className={`h-7 px-2 rounded-[6px] border text-[11px] font-medium cursor-pointer ${subCls}`}
+                  >
+                    Holidays ({holidays.filter((h) => !h.is_working_exception).length})
+                  </button>
+                )}
+              </div>
+            </div>
+          </CompactFilterPopover>
         </div>
       </div>
 
@@ -1380,26 +1446,16 @@ export default function CalendarWorkspace({
       )}
 
       {/* Unified Calendar Grid + List + Detail Panel */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
-        <div className="lg:col-span-2 space-y-2">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5">
+        <div className="lg:col-span-8 space-y-2">
           {viewMode === "month" ? (
-            <div className={`border rounded-[6px] p-2.5 space-y-2 ${cardCls}`} data-testid="calendar-month-grid">
-              <div className="flex items-center justify-between text-[12px] font-semibold">
-                <span>
-                  {new Date(`${anchorDate.slice(0, 7)}-01T00:00:00Z`).toLocaleDateString("en-IN", {
-                    month: "long",
-                    year: "numeric",
-                    timeZone: "UTC",
-                  })}
-                </span>
-                <span className={`text-[10.5px] font-normal ${mutedCls}`}>Red cells = Holidays / Weekly Offs</span>
-              </div>
-              <div className="grid grid-cols-7 gap-1 text-[10.5px] text-center font-semibold opacity-70">
+            <div className={`border rounded-[8px] overflow-hidden ${cardCls}`} data-testid="calendar-month-grid">
+              <div className={`grid grid-cols-7 border-b text-[11px] text-center font-medium py-1.5 ${isDark ? "bg-[#232A31] border-[#373F48]" : "bg-[#F4F6F8] border-[#AAB1BA]"}`}>
                 {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d, idx) => (
-                  <div key={d} className={weeklyOffs.includes(idx) ? "text-rose-600 dark:text-rose-400" : ""}>{d}</div>
+                  <div key={d} className={weeklyOffs.includes(idx) ? "text-rose-600 dark:text-rose-400" : mutedCls}>{d}</div>
                 ))}
               </div>
-              <div className="grid grid-cols-7 gap-1">
+              <div className="grid grid-cols-7 divide-x divide-y divide-[#AAB1BA] dark:divide-[#373F48]">
                 {monthGridDays.map((dayIso) => {
                   const inMonth = dayIso.slice(0, 7) === anchorDate.slice(0, 7);
                   const dow = new Date(`${dayIso}T00:00:00Z`).getUTCDay();
@@ -1414,12 +1470,12 @@ export default function CalendarWorkspace({
                     <div
                       key={dayIso}
                       onClick={() => setAnchorDate(dayIso)}
-                      className={`min-h-[78px] p-1 rounded border text-[10px] space-y-0.5 cursor-pointer transition-colors ${
+                      className={`min-h-[64px] p-1 text-[10px] space-y-0.5 cursor-pointer transition-colors ${
                         dayIso === anchorDate
-                          ? "border-[#080808] dark:border-white"
+                          ? "ring-1 ring-inset ring-[#080808] dark:ring-[#E7EDF2]"
                           : isOffDay
-                          ? "border-rose-500/30 bg-rose-500/[0.05]"
-                          : "border-black/10 dark:border-white/10"
+                          ? "bg-rose-500/[0.06]"
+                          : ""
                       } ${!inMonth ? "opacity-45" : ""}`}
                     >
                       <div className="flex items-center justify-between">
@@ -1432,6 +1488,11 @@ export default function CalendarWorkspace({
                           </span>
                         )}
                       </div>
+                      {hols.length === 0 && isOffDay && (
+                        <div className="text-[9px] text-rose-600/90 dark:text-rose-400/90 leading-tight truncate">
+                          Weekly off
+                        </div>
+                      )}
                       {dayMtgs.slice(0, 2).map((m) => (
                         <button
                           key={m.id}
@@ -1473,6 +1534,10 @@ export default function CalendarWorkspace({
                     </div>
                   );
                 })}
+              </div>
+              <div className={`px-2.5 py-1 border-t border-[#AAB1BA] dark:border-[#373F48] text-[10px] flex items-center justify-between ${mutedCls}`}>
+                <span>Red cells = Holidays / Weekly Offs</span>
+                <span>Next 7 days: {operationalSummary.upcoming7d}</span>
               </div>
             </div>
           ) : viewMode === "week" ? (
@@ -1691,8 +1756,23 @@ export default function CalendarWorkspace({
           )}
         </div>
 
-        {/* Meeting / Operational Item Detail & Reschedule Panel */}
-        <div className={`border rounded-[6px] p-3.5 space-y-3 h-fit ${cardCls}`}>
+        {/* Right Panel: Selected Item Detail OR Upcoming Next 7 Days */}
+        <div className={`lg:col-span-4 border rounded-[8px] overflow-hidden h-fit ${cardCls}`}>
+          {(selectedOpEvent || selectedMeeting) && (
+            <div className="px-3 py-2 border-b border-[#AAB1BA] dark:border-[#373F48] flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedOpEvent(null);
+                  setSelectedMeeting(null);
+                }}
+                className="inline-flex items-center gap-1 text-[11.5px] font-medium opacity-80 hover:opacity-100 cursor-pointer"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" /> Upcoming (Next 7 days)
+              </button>
+            </div>
+          )}
+          <div className="p-3 space-y-3">
           {selectedOpEvent ? (
             <div className="space-y-3" data-testid="calendar-op-detail-panel">
               <div className="flex items-start justify-between gap-2">
@@ -2009,10 +2089,55 @@ export default function CalendarWorkspace({
               </div>
             </>
           ) : (
-            <p className={`text-[12px] ${mutedCls}`}>
-              Select any meeting, task, order milestone, dispatch, or holiday to inspect details, open the linked module, or reschedule directly.
-            </p>
+            <div className="space-y-2" data-testid="calendar-upcoming-panel">
+              <div className="flex items-center justify-between pb-1.5 border-b border-[#AAB1BA] dark:border-[#373F48]">
+                <h3 className="text-[13.5px] font-semibold tracking-tight">Upcoming</h3>
+                <span className={`text-[11px] font-medium ${mutedCls}`}>Next 7 days</span>
+              </div>
+              {upcomingNext7.length === 0 ? (
+                <p className={`text-[12px] py-4 text-center ${mutedCls}`}>
+                  No upcoming events scheduled in the next 7 days.
+                </p>
+              ) : (
+                <div className="divide-y divide-[#AAB1BA] dark:divide-[#373F48]">
+                  {upcomingNext7.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        if (item.kind === "meeting") {
+                          setSelectedOpEvent(null);
+                          setSelectedMeeting(item.raw);
+                        } else {
+                          setSelectedMeeting(null);
+                          setSelectedOpEvent(item.raw);
+                          setReschedOpDate(item.raw.date);
+                          setHolidayConfirmErr("");
+                        }
+                      }}
+                      className="w-full py-2 flex items-center justify-between gap-2 text-left hover:bg-[#F4F6F8] dark:hover:bg-[#232A31] px-1.5 -mx-1.5 rounded-[6px] transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className={`w-7 h-7 rounded-[6px] border flex items-center justify-center shrink-0 ${subCls}`}>
+                          <CalendarIcon className="w-3.5 h-3.5 opacity-80" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-[12.5px] font-medium truncate">{item.title}</div>
+                          <div className={`text-[11px] truncate ${mutedCls}`}>
+                            {item.dateIso.slice(5)} · {item.subtitle}
+                          </div>
+                        </div>
+                      </div>
+                      <span className={`px-2 py-0.5 rounded-[5px] border text-[10px] font-medium whitespace-nowrap shrink-0 ${getCatBadgeCls(item.category, item.isOverdue)}`}>
+                        {item.badge}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
+          </div>
         </div>
       </div>
 

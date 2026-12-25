@@ -16,7 +16,7 @@ const SheetOverlay = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <DialogPrimitive.Overlay
     ref={ref}
-    className={cn("fixed inset-0 z-50 bg-black/65 backdrop-blur-[2px] aven-fade-in", className)}
+    className={cn("fixed inset-0 z-50 bg-black/60 aven-fade-in", className)}
     {...props}
   />
 ));
@@ -31,7 +31,7 @@ const SheetContent = React.forwardRef<
     <DialogPrimitive.Content
       ref={ref}
       className={cn(
-        "fixed z-50 flex flex-col gap-0 bg-[#FFFFFF] dark:bg-[#101010] text-[#080808] dark:text-[#FFFFFF] border-[#DADADA] dark:border-[#363636] shadow-2xl transition-transform duration-200 ease-out inset-y-0 h-[100dvh] w-72 max-w-[85vw]",
+        "fixed z-50 flex flex-col gap-0 bg-[#FFFFFF] dark:bg-[#1B2026] text-[#17191C] dark:text-[#F1F3F5] border-[#AAB1BA] dark:border-[#373F48] shadow-2xl transition-transform duration-200 ease-out inset-y-0 h-[100dvh] w-72 max-w-[85vw]",
         side === "left" ? "left-0 border-r aven-slide-in-left" : "right-0 border-l",
         className
       )}

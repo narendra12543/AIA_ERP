@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import ExcelJS from "exceljs";
 import { initDb, query } from "@/lib/db";
-import { authenticateRequest, logAudit } from "@/lib/auth";
+import { authenticateRequest, createSecurityAlert, logAudit } from "@/lib/auth";
 import { canAccessReportsHub, hasPermission, isCanonicalAdminSubject } from "@/lib/permissions";
+import { recordExportFailure, recordRateLimitHit } from "@/lib/observability";
 import {
   canAccessSpecificReport,
   generateReportsHubPayload,
@@ -13,6 +14,22 @@ import { generateCaConsolidatedWorkbookBuffer } from "@/lib/ca-workbook";
 import { inlineSafePdfAssets, renderHtmlToPdfBuffer } from "@/lib/vector-pdf";
 
 export const dynamic = "force-dynamic";
+
+const exportBurstMap = new Map<string, number[]>();
+const EXPORT_BURST_WINDOW_MS = 5 * 60 * 1000;
+const EXPORT_BURST_MAX = 30;
+
+function checkExportRateLimit(userId: string): boolean {
+  const now = Date.now();
+  const prev = (exportBurstMap.get(userId) || []).filter((ts) => now - ts < EXPORT_BURST_WINDOW_MS);
+  if (prev.length >= EXPORT_BURST_MAX) {
+    exportBurstMap.set(userId, prev);
+    return false;
+  }
+  prev.push(now);
+  exportBurstMap.set(userId, prev);
+  return true;
+}
 
 function escHtml(v: unknown): string {
   return String(v ?? "")
@@ -27,24 +44,58 @@ export async function GET(req: NextRequest) {
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }
-  if (
-    !canAccessReportsHub(auth.user) ||
-    (!isCanonicalAdminSubject(auth.user) && !hasPermission(auth.user, "reports.export") && !hasPermission(auth.user, "finance.export"))
-  ) {
-    return NextResponse.json({ error: "Forbidden: Report export permission required." }, { status: 403 });
-  }
-
   const sp = req.nextUrl.searchParams;
   const reportType = (sp.get("reportType") || "sales_register") as ReportsHubType;
   const format = (sp.get("format") || "xlsx").toLowerCase();
 
+  const hasDocSpecificExport =
+    reportType === "quotation_register" && hasPermission(auth.user, "quotations.export");
+  if (
+    (!canAccessReportsHub(auth.user) && !canAccessSpecificReport(auth.user, reportType)) ||
+    (!isCanonicalAdminSubject(auth.user) &&
+      !hasPermission(auth.user, "reports.export") &&
+      !hasPermission(auth.user, "finance.export") &&
+      !hasDocSpecificExport)
+  ) {
+    await logAudit(
+      auth.user.userId,
+      "REPORT_ACCESS_DENIED",
+      { reportType, format },
+      { actorName: auth.user.name, module: "reports", recordRef: reportType, outcome: "DENIED" }
+    ).catch(() => {});
+    return NextResponse.json({ error: "Forbidden: Report export permission required." }, { status: 403 });
+  }
+
   if (!canAccessSpecificReport(auth.user, reportType)) {
+    await logAudit(
+      auth.user.userId,
+      "REPORT_ACCESS_DENIED",
+      { reportType, format },
+      { actorName: auth.user.name, module: "reports", recordRef: reportType, outcome: "DENIED" }
+    ).catch(() => {});
     return NextResponse.json({ error: "Forbidden: Insufficient permission for this report." }, { status: 403 });
+  }
+
+  if (!checkExportRateLimit(auth.user.userId)) {
+    recordRateLimitHit();
+    await createSecurityAlert({
+      category: "BULK_EXPORT_ANOMALY",
+      severity: "warning",
+      title: "Rapid report export burst blocked",
+      message: `Rapid report export burst blocked (${reportType}/${format}).`,
+      actorEmail: auth.user.email,
+      targetRef: reportType,
+    }).catch(() => {});
+    return NextResponse.json(
+      { error: "Export rate limit exceeded. Please wait a few minutes before exporting more reports." },
+      { status: 429 }
+    );
   }
 
   try {
     await initDb();
-    const periodPreset = sp.get("periodPreset") as "full_fy" | "this_month" | "last_month" | "quarter" | "custom" | null;
+    const periodPreset = sp.get("periodPreset") as "full_fy" | "this_month" | "last_month" | "quarter" | "custom" | "all_time" | null;
+    const selectedIdsParam = (sp.get("selectedIds") || "").trim();
     const [payload, compRes, profRes] = await Promise.all([
       generateReportsHubPayload(auth.user, {
         reportType,
@@ -59,6 +110,8 @@ export async function GET(req: NextRequest) {
         employee: sp.get("employee") || undefined,
         accountId: sp.get("accountId") || undefined,
         orderNo: sp.get("orderNo") || undefined,
+        department: sp.get("department") || undefined,
+        selectedIds: selectedIdsParam ? selectedIdsParam.split(",").map((s) => s.trim()).filter(Boolean) : undefined,
         gstType: sp.get("gstType") || undefined,
         paymentStatus: sp.get("paymentStatus") || undefined,
         docStatus: sp.get("docStatus") || undefined,
@@ -163,6 +216,12 @@ ${payload.reconciliationNote ? `<div style="margin-top:8px;font-size:8.5px;color
           footerTemplate: `<div style="width:100%;font-size:8px;color:#71717a;padding:0 10mm;display:flex;justify-content:space-between;"><span>${escHtml(companyName)} - Confidential Financial Report</span><span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span></div>`,
         });
         const safePdfName = `${reportType}_${payload.periodLabel.replace(/[^a-zA-Z0-9_-]+/g, "_")}.pdf`;
+        await logAudit(
+          auth.user.userId,
+          "REPORT_EXPORTED",
+          { reportType, format: "pdf", periodLabel: payload.periodLabel, rowCount: payload.allFilteredCount },
+          { actorName: auth.user.name, module: "reports", recordRef: safePdfName, outcome: "SUCCESS" }
+        ).catch(() => {});
         return new NextResponse(new Uint8Array(pdfBytes), {
           status: 200,
           headers: {
@@ -174,6 +233,12 @@ ${payload.reconciliationNote ? `<div style="margin-top:8px;font-size:8.5px;color
         });
       }
 
+      await logAudit(
+        auth.user.userId,
+        "REPORT_EXPORTED",
+        { reportType, format: "print", periodLabel: payload.periodLabel, rowCount: payload.allFilteredCount },
+        { actorName: auth.user.name, module: "reports", recordRef: reportType, outcome: "SUCCESS" }
+      ).catch(() => {});
       return new NextResponse(html, {
         status: 200,
         headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
@@ -209,6 +274,12 @@ ${payload.reconciliationNote ? `<div style="margin-top:8px;font-size:8.5px;color
       }
       const csvBody = "\uFEFF" + lines.join("\r\n");
       const safeCsvName = `${reportType}_${payload.periodLabel.replace(/[^a-zA-Z0-9_-]+/g, "_")}.csv`;
+      await logAudit(
+        auth.user.userId,
+        "REPORT_EXPORTED",
+        { reportType, format: "csv", periodLabel: payload.periodLabel, rowCount: payload.allFilteredCount },
+        { actorName: auth.user.name, module: "reports", recordRef: safeCsvName, outcome: "SUCCESS" }
+      ).catch(() => {});
       return new NextResponse(csvBody, {
         status: 200,
         headers: {
@@ -309,6 +380,17 @@ ${payload.reconciliationNote ? `<div style="margin-top:8px;font-size:8.5px;color
           cell.value = Number(val || 0);
           cell.numFmt = "₹#,##0.00";
           cell.alignment = { horizontal: "right" };
+        } else if (typeof val === "string" && /^\d{4}-\d{2}-\d{2}$/.test(val.trim())) {
+          const parsedDt = new Date(`${val.trim()}T00:00:00Z`);
+          if (!Number.isNaN(parsedDt.getTime())) {
+            cell.value = parsedDt;
+            cell.numFmt = "yyyy-mm-dd";
+          } else {
+            cell.value = sanitizeCsvExcelCell(val);
+          }
+        } else if (typeof val === "number" && Number.isFinite(val)) {
+          cell.value = val;
+          cell.alignment = { horizontal: col.align || "right" };
         } else {
           cell.value = sanitizeCsvExcelCell(val ?? "");
         }
@@ -333,6 +415,12 @@ ${payload.reconciliationNote ? `<div style="margin-top:8px;font-size:8.5px;color
 
     const buf = await wb.xlsx.writeBuffer();
     const safeName = `${reportType}_${payload.periodLabel.replace(/[^a-zA-Z0-9_-]+/g, "_")}.xlsx`;
+    await logAudit(
+      auth.user.userId,
+      "REPORT_EXPORTED",
+      { reportType, format: "xlsx", periodLabel: payload.periodLabel, rowCount: payload.allFilteredCount },
+      { actorName: auth.user.name, module: "reports", recordRef: safeName, outcome: "SUCCESS" }
+    ).catch(() => {});
     return new NextResponse(Buffer.from(buf as ArrayBuffer), {
       status: 200,
       headers: {
@@ -342,6 +430,7 @@ ${payload.reconciliationNote ? `<div style="margin-top:8px;font-size:8.5px;color
       },
     });
   } catch (err: any) {
+    recordExportFailure("/api/reports/hub/export", reportType, format, err?.message || "Export failed");
     return NextResponse.json({ error: err?.message || "Failed to export report." }, { status: 500 });
   }
 }

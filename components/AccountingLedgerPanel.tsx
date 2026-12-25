@@ -98,11 +98,11 @@ export default function AccountingLedgerPanel({ isDark, currentUser }: Accountin
     loadData();
   }, [loadData]);
 
-  const cardCls = `aven-liquid-glass rounded-[14px] border p-4 space-y-3 ${
-    isDark ? "border-white/12 text-[#F5F5F5]" : "border-black/10 text-[#0A0A0A]"
+  const cardCls = `rounded-[8px] border p-3.5 space-y-2.5 ${
+    isDark ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
   }`;
-  const inputCls = `h-8 px-2.5 rounded-[8px] text-[12px] border outline-none ${
-    isDark ? "bg-[#16161A] border-white/15 text-white" : "bg-white border-black/15 text-[#080808]"
+  const inputCls = `h-8 px-2.5 rounded-[6px] text-[12px] border outline-none ${
+    isDark ? "bg-[#111418] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
   }`;
 
   if (loading && accounts.length === 0) {

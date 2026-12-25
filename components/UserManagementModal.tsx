@@ -580,7 +580,7 @@ export default function UserManagementModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-2 sm:p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-2 sm:p-4">
       <div className="bg-[#101010] border border-[#363636] rounded-xl max-w-4xl w-full p-4 sm:p-6 text-[#FFFFFF] shadow-2xl relative max-h-[92vh] flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[#363636] pb-3 sm:pb-4 mb-3 sm:mb-4 shrink-0">

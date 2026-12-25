@@ -142,9 +142,9 @@ export default function GoogleMeetOnboardingModal({
   };
 
   const overlayCls =
-    "fixed inset-0 z-[135] bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-2 sm:p-4";
-  const panelCls = `aven-liquid-glass w-full max-w-lg rounded-[16px] border shadow-2xl overflow-hidden flex flex-col max-h-[92vh] ${
-    isDark ? "border-white/15 bg-[#121216]/98 text-[#F5F5F5]" : "border-black/15 bg-white/98 text-[#080808]"
+    "fixed inset-0 z-[135] bg-black/60 flex items-end sm:items-center justify-center p-2 sm:p-4";
+  const panelCls = `w-full max-w-lg rounded-[10px] border shadow-2xl overflow-hidden flex flex-col max-h-[92vh] ${
+    isDark ? "border-[#373F48] bg-[#1B2026] text-[#F1F3F5]" : "border-[#AAB1BA] bg-[#FFFFFF] text-[#17191C]"
   }`;
 
   const needsReconnectNote =

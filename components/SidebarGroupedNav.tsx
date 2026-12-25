@@ -246,18 +246,18 @@ export default function SidebarGroupedNav({
                   setFlyoutFocusIdx(0);
                   setFlyoutGroupId((prev) => (prev === group.id ? null : group.id));
                 }}
-                className={`relative w-full h-10 rounded-[11px] flex items-center justify-center transition-all cursor-pointer border ${
+                className={`relative w-full h-9 rounded-[8px] flex items-center justify-center transition-all cursor-pointer border ${
                   groupHasActive
                     ? isDark
-                      ? "bg-white text-[#080808] border-white shadow-sm"
-                      : "bg-[#080808] text-white border-[#080808] shadow-sm"
+                      ? "bg-[#E7EDF2] text-[#111418] border-[#E7EDF2] shadow-sm"
+                      : "bg-[#080808] text-[#FFFFFF] border-[#080808] shadow-sm"
                     : flyoutGroupId === group.id
                     ? isDark
                       ? "bg-white/[0.14] text-white border-white/25"
-                      : "bg-black/[0.08] text-[#080808] border-black/15"
+                      : "bg-[#ECEFF3] text-[#080808] border-[#AAB1BA]"
                     : isDark
                     ? "text-[#D4D4DC] border-transparent hover:bg-white/[0.08]"
-                    : "text-[#3A3A44] border-transparent hover:bg-black/[0.05]"
+                    : "text-[#17191C] border-transparent hover:bg-[#F1F3F6]"
                 }`}
               >
                 {renderNavIcon(isSingle ? singleItem.iconKey : group.iconKey, "w-[17px] h-[17px]")}
@@ -289,16 +289,16 @@ export default function SidebarGroupedNav({
               type="button"
               data-testid={singleItem.testId}
               onClick={() => onSelectItem(singleItem)}
-              className={`w-full flex items-center justify-between gap-2.5 px-3 ${
-                isMobileSheet ? "py-2.5 text-[13.5px]" : "py-2 text-[12.5px]"
-              } rounded-[10px] font-medium transition-all cursor-pointer border ${
+              className={`w-full flex items-center justify-between gap-2 px-2.5 ${
+                isMobileSheet ? "py-2 text-[13px]" : "py-1.5 text-[12.5px]"
+              } rounded-[6px] font-medium transition-all cursor-pointer border ${
                 active
                   ? isDark
-                    ? "bg-white text-[#080808] border-white"
-                    : "bg-[#080808] text-white border-[#080808]"
+                    ? "bg-[#E7EDF2] text-[#111418] border-[#E7EDF2]"
+                    : "bg-[#080808] text-[#FFFFFF] border-[#080808]"
                   : isDark
                   ? "text-[#E5E5EB] border-transparent hover:bg-white/[0.08]"
-                  : "text-[#141418] border-transparent hover:bg-black/[0.05]"
+                  : "text-[#17191C] border-transparent hover:bg-[#F1F3F6]"
               }`}
             >
               <span className="flex items-center gap-2.5 min-w-0">
@@ -420,11 +420,11 @@ export default function SidebarGroupedNav({
           ref={flyoutRef}
           role="menu"
           aria-label={`${activeFlyoutGroup.label} workspaces`}
-          style={{ top: `${flyoutTop}px`, left: "76px", backdropFilter: "blur(24px)" }}
-          className={`fixed z-[120] w-[248px] max-h-[calc(100vh-24px)] overflow-y-auto rounded-[14px] border p-2 shadow-2xl ${
+          style={{ top: `${flyoutTop}px`, left: "76px" }}
+          className={`fixed z-[120] w-[248px] max-h-[calc(100vh-24px)] overflow-y-auto rounded-[8px] border p-2 shadow-2xl ${
             isDark
-              ? "bg-[#121216]/95 border-white/15 text-[#F5F5F5]"
-              : "bg-white/95 border-black/15 text-[#0A0A0A]"
+              ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]"
+              : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
           }`}
         >
           <div className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] opacity-55">

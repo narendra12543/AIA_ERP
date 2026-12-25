@@ -45,15 +45,78 @@ export function extractTrustedIp(req: NextRequest): string {
   );
 }
 
+const CAPACITOR_ORIGIN_ALLOWLIST = new Set([
+  "https://localhost",
+  "http://localhost",
+  "capacitor://localhost",
+  "ionic://localhost",
+]);
+
+function resolveTrustedRequestHost(req: NextRequest): string {
+  const directHost = (req.headers.get("host") || "").split(",")[0].trim();
+  const isTrustedProxy = Boolean(req.headers.get("x-vercel-id")) || process.env.TRUST_PROXY_HEADERS === "true";
+  const forwardedHost = (req.headers.get("x-forwarded-host") || "").split(",")[0].trim();
+  if (isTrustedProxy && forwardedHost) {
+    const fwdScheme = process.env.VERCEL ? "https" : req.nextUrl.protocol.replace(":", "") || "https";
+    if (
+      forwardedHost.toLowerCase() === directHost.toLowerCase() ||
+      isTrustedAppOrigin(`${fwdScheme}://${forwardedHost}`)
+    ) {
+      return forwardedHost;
+    }
+  }
+  return directHost;
+}
+
+function extractRequestDeviceCredentials(req: NextRequest, userId?: string): string[] {
+  const creds: string[] = [];
+  const hdrTok = (req.headers.get("x-aven-device-token") || "").trim();
+  if (hdrTok) creds.push(hdrTok);
+  if (userId) {
+    const scHash = crypto.createHash("sha256").update(String(userId)).digest("hex").slice(0, 12);
+    const sc = req.cookies.get(`aven_device_${scHash}`)?.value?.trim();
+    if (sc) creds.push(sc);
+  }
+  const legacy = req.cookies.get("aven_device")?.value?.trim();
+  if (legacy) creds.push(legacy);
+  if (!userId) {
+    for (const c of req.cookies.getAll()) {
+      if (c.name.startsWith("aven_device_") && c.value.trim()) creds.push(c.value.trim());
+    }
+  }
+  return Array.from(new Set(creds));
+}
+
+function isCapacitorCrossOriginRequest(req: NextRequest): boolean {
+  const origin = (req.headers.get("origin") || "").trim();
+  if (!origin || !CAPACITOR_ORIGIN_ALLOWLIST.has(origin.toLowerCase())) return false;
+  const host = resolveTrustedRequestHost(req);
+  try {
+    return new URL(origin).host.toLowerCase() !== host.toLowerCase();
+  } catch {
+    return true;
+  }
+}
+
 export function checkOriginCsrf(req: NextRequest): boolean {
   const method = req.method.toUpperCase();
   if (["GET", "HEAD", "OPTIONS"].includes(method)) return true;
 
-  const host = req.headers.get("host");
+  const host = resolveTrustedRequestHost(req);
   if (!host) return false;
 
   const origin = req.headers.get("origin");
   if (origin) {
+    if (isCapacitorCrossOriginRequest(req)) {
+      // Never trust spoofable User-Agent/device-ID headers alone; require actual session + cryptographic device credential
+      // which authenticateRequest subsequently verifies against trusted_devices in PostgreSQL.
+      const hasAuthCred = Boolean(
+        req.headers.get("x-tab-session")?.trim() ||
+          req.cookies.get("aven_session")?.value ||
+          req.headers.get("authorization")?.startsWith("Bearer ")
+      );
+      return hasAuthCred && extractRequestDeviceCredentials(req).length > 0;
+    }
     try {
       const parsed = new URL(origin);
       if (parsed.host.toLowerCase() !== host.toLowerCase()) return false;
@@ -1320,6 +1383,35 @@ export async function authenticateRequest(
       };
     }
     return { error: "Unauthorized: Invalid or expired session", status: 401 };
+  }
+
+  if (isCapacitorCrossOriginRequest(req)) {
+    const devCreds = extractRequestDeviceCredentials(req, session.userId);
+    if (devCreds.length === 0) {
+      return {
+        error: "Forbidden: Verified device credential required for native Capacitor request.",
+        status: 403,
+        code: "DEVICE_AUTHORIZATION_REQUIRED",
+      };
+    }
+    const devHashes = devCreds.map((c) => hashToken(c));
+    const devRes = await query(
+      `SELECT id
+       FROM trusted_devices
+       WHERE user_id = $1
+         AND device_token_hash = ANY($2::text[])
+         AND approval_status = 'Approved'
+         AND (expires_at IS NULL OR expires_at > NOW())
+       LIMIT 1`,
+      [session.userId, devHashes]
+    ).catch(() => null);
+    if (!devRes?.rows?.[0]) {
+      return {
+        error: "Forbidden: Registered approved device verification failed.",
+        status: 403,
+        code: "DEVICE_AUTHORIZATION_REQUIRED",
+      };
+    }
   }
 
   const opts: AuthGuardOptions =

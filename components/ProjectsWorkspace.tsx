@@ -15,6 +15,7 @@ import type { User } from "../lib/types";
 import { hasPermission, isCanonicalAdminSubject } from "../lib/permissions";
 import RecordLinksTimeline from "./RecordLinksTimeline";
 import SharedTasksPanel from "./SharedTasksPanel";
+import ContextualReportMenu from "./ContextualReportMenu";
 
 interface ProjectsWorkspaceProps {
   theme: "dark" | "light";
@@ -113,16 +114,16 @@ export default function ProjectsWorkspace({ theme, currentUser }: ProjectsWorksp
     });
   }, [selectedProject]);
 
-  const surfaceCls = `aven-liquid-glass rounded-[14px] border ${
-    isDark ? "border-white/12 text-[#F5F5F5]" : "border-black/10 text-[#0A0A0A]"
+  const surfaceCls = `rounded-[8px] border ${
+    isDark ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C] shadow-[0_1px_2px_rgba(23,27,32,0.04)]"
   }`;
-  const inputCls = `h-8 px-2.5 rounded-[8px] text-[12px] border outline-none ${
-    isDark ? "bg-[#16161A] border-white/15 text-white" : "bg-white border-black/15 text-[#080808]"
+  const inputCls = `h-8 px-2.5 rounded-[6px] text-[12px] border outline-none ${
+    isDark ? "bg-[#111418] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
   }`;
 
   return (
-    <div className="p-3 sm:p-4 md:p-6 max-w-7xl mx-auto space-y-4">
-      <div className={`${surfaceCls} p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3`}>
+    <div className="p-2.5 sm:p-4 max-w-7xl mx-auto space-y-2.5">
+      <div className={`${surfaceCls} p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5`}>
         <div>
           <div className="flex items-center gap-2">
             <FolderKanban className="w-5 h-5" />
@@ -135,12 +136,18 @@ export default function ProjectsWorkspace({ theme, currentUser }: ProjectsWorksp
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <ContextualReportMenu
+            reportType="project_execution_tracker"
+            isDark={isDark}
+            testId="aproject-report-menu"
+            label="Project report actions"
+          />
           {canManage && (
             <button
               type="button"
               onClick={() => setShowNewPrj((p) => !p)}
-              className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-[8px] text-[12px] font-medium ${
-                isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"
+              className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-[6px] text-[12px] font-medium cursor-pointer ${
+                isDark ? "bg-[#E7EDF2] text-[#111418]" : "bg-[#080808] text-[#FFFFFF]"
               }`}
             >
               <Plus className="w-3.5 h-3.5" />

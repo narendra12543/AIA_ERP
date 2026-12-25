@@ -442,9 +442,9 @@ export default function UnifiedContactPickerModal({
     }
   };
 
-  const overlayCls = "fixed inset-0 z-[140] bg-black/55 backdrop-blur-sm flex items-center justify-center p-3";
-  const panelCls = `aven-liquid-glass w-full max-w-2xl rounded-[16px] border shadow-2xl overflow-hidden flex flex-col max-h-[88vh] ${
-    isDark ? "border-white/15 bg-[#121216]/95 text-[#F5F5F5]" : "border-black/15 bg-white/95 text-[#0A0A0A]"
+  const overlayCls = "fixed inset-0 z-[140] bg-black/55 flex items-center justify-center p-3";
+  const panelCls = `w-full max-w-2xl rounded-[10px] border shadow-2xl overflow-hidden flex flex-col max-h-[88vh] ${
+    isDark ? "border-[#373F48] bg-[#1B2026] text-[#F1F3F5]" : "border-[#AAB1BA] bg-[#FFFFFF] text-[#17191C]"
   }`;
   const inputCls = `h-8 px-2.5 rounded-[8px] text-[12px] border outline-none ${
     isDark ? "bg-[#18181D] border-white/15 text-white" : "bg-white border-black/15 text-[#080808]"

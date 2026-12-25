@@ -4,92 +4,92 @@
 
 :root,
 html.light {
-  --background: #ECEEF2;
-  --foreground: #080808;
-  --card: rgba(255, 255, 255, 0.84);
-  --card-foreground: #080808;
-  --surface: rgba(255, 255, 255, 0.82);
-  --surface-secondary: rgba(244, 245, 248, 0.88);
-  --surface-hover: rgba(236, 238, 242, 0.9);
-  --surface-elevated: rgba(255, 255, 255, 0.92);
-  --sidebar-bg: rgba(255, 255, 255, 0.78);
-  --sidebar-fg: #080808;
+  --background: #D2D6DC;
+  --foreground: #17191C;
+  --card: #FFFFFF;
+  --card-foreground: #17191C;
+  --surface: #FFFFFF;
+  --surface-secondary: #F1F3F6;
+  --surface-hover: #ECEFF3;
+  --surface-elevated: #FFFFFF;
+  --sidebar-bg: #FFFFFF;
+  --sidebar-fg: #17191C;
   --sidebar-active-bg: #080808;
   --sidebar-active-fg: #FFFFFF;
-  --sidebar-border: rgba(15, 23, 42, 0.08);
+  --sidebar-border: #AAB1BA;
   --header-bg: #FFFFFF;
-  --popover: rgba(255, 255, 255, 0.94);
-  --popover-foreground: #080808;
+  --popover: #FFFFFF;
+  --popover-foreground: #17191C;
   --primary: #080808;
   --primary-foreground: #FFFFFF;
-  --secondary: #F3F4F6;
-  --secondary-foreground: #080808;
-  --muted: #F3F4F6;
-  --muted-foreground: #52525B;
-  --accent: #F3F4F6;
-  --accent-foreground: #080808;
+  --secondary: #F1F3F6;
+  --secondary-foreground: #17191C;
+  --muted: #F1F3F6;
+  --muted-foreground: #62676D;
+  --accent: #ECEFF3;
+  --accent-foreground: #17191C;
   --destructive: #dc2626;
-  --border: rgba(15, 23, 42, 0.1);
-  --border-interactive: rgba(15, 23, 42, 0.14);
-  --input: rgba(15, 23, 42, 0.14);
-  --input-bg: rgba(255, 255, 255, 0.92);
-  --ring: #525252;
+  --border: #AAB1BA;
+  --border-interactive: #8C949E;
+  --input: #AAB1BA;
+  --input-bg: #FFFFFF;
+  --ring: #080808;
   --tab-active-bg: #080808;
   --tab-active-fg: #FFFFFF;
-  --aven-glass-surface: rgba(255, 255, 255, 0.78);
-  --aven-glass-border: rgba(255, 255, 255, 0.85);
-  --aven-glass-outline: rgba(15, 23, 42, 0.08);
-  --aven-glass-shadow: 0 8px 28px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  --aven-glass-surface: #FFFFFF;
+  --aven-glass-border: #AAB1BA;
+  --aven-glass-outline: #AAB1BA;
+  --aven-glass-shadow: 0 2px 6px rgba(15, 17, 20, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.96);
 
-  /* AVEN360 Monochrome Enterprise Design System Tokens */
+  /* AVEN360 Glossy Titanium Silver Enterprise Design System Tokens */
   --aven-font-sans: var(--font-geist-sans), Geist, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --aven-font-body: 13px;
   --aven-font-table: 13px;
   --aven-control-h: 32px;
   --aven-control-h-sm: 30px;
   --aven-touch-target: 44px;
-  --aven-radius: 10px;
-  --aven-radius-card: 14px;
-  --aven-radius-dialog: 16px;
+  --aven-radius: 6px;
+  --aven-radius-card: 8px;
+  --aven-radius-dialog: 8px;
 }
 
 html.dark {
-  --background: #08080A;
-  --foreground: #FFFFFF;
-  --card: rgba(20, 20, 23, 0.84);
-  --card-foreground: #FFFFFF;
-  --surface: rgba(20, 20, 23, 0.82);
-  --surface-secondary: rgba(28, 28, 32, 0.88);
-  --surface-hover: rgba(36, 36, 40, 0.92);
-  --surface-elevated: rgba(26, 26, 30, 0.94);
-  --sidebar-bg: rgba(16, 16, 19, 0.82);
-  --sidebar-fg: #FFFFFF;
-  --sidebar-active-bg: #FFFFFF;
-  --sidebar-active-fg: #080808;
-  --sidebar-border: rgba(255, 255, 255, 0.09);
-  --header-bg: #0E0E11;
-  --popover: rgba(22, 22, 26, 0.96);
-  --popover-foreground: #FFFFFF;
-  --primary: #FFFFFF;
-  --primary-foreground: #080808;
-  --secondary: #18181B;
-  --secondary-foreground: #FFFFFF;
-  --muted: #18181B;
-  --muted-foreground: #A1A1AA;
-  --accent: #18181B;
-  --accent-foreground: #FFFFFF;
+  --background: #111418;
+  --foreground: #F1F3F5;
+  --card: #1B2026;
+  --card-foreground: #F1F3F5;
+  --surface: #1B2026;
+  --surface-secondary: #232A31;
+  --surface-hover: #232A31;
+  --surface-elevated: #1B2026;
+  --sidebar-bg: #1B2026;
+  --sidebar-fg: #F1F3F5;
+  --sidebar-active-bg: #E7EDF2;
+  --sidebar-active-fg: #111418;
+  --sidebar-border: #373F48;
+  --header-bg: #1B2026;
+  --popover: #1B2026;
+  --popover-foreground: #F1F3F5;
+  --primary: #E7EDF2;
+  --primary-foreground: #111418;
+  --secondary: #232A31;
+  --secondary-foreground: #F1F3F5;
+  --muted: #232A31;
+  --muted-foreground: #AAB5C1;
+  --accent: #232A31;
+  --accent-foreground: #F1F3F5;
   --destructive: #ef4444;
-  --border: rgba(255, 255, 255, 0.1);
-  --border-interactive: rgba(255, 255, 255, 0.16);
-  --input: rgba(255, 255, 255, 0.14);
-  --input-bg: rgba(14, 14, 16, 0.92);
-  --ring: #A1A1AA;
-  --tab-active-bg: #FFFFFF;
-  --tab-active-fg: #080808;
-  --aven-glass-surface: rgba(22, 22, 26, 0.78);
-  --aven-glass-border: rgba(255, 255, 255, 0.12);
-  --aven-glass-outline: rgba(255, 255, 255, 0.08);
-  --aven-glass-shadow: 0 12px 32px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --border: #373F48;
+  --border-interactive: #4A5460;
+  --input: #373F48;
+  --input-bg: #111418;
+  --ring: #E7EDF2;
+  --tab-active-bg: #E7EDF2;
+  --tab-active-fg: #111418;
+  --aven-glass-surface: #1B2026;
+  --aven-glass-border: #373F48;
+  --aven-glass-outline: #373F48;
+  --aven-glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
 }
 
 @keyframes avenFadeUp {
@@ -148,31 +148,17 @@ html.dark {
   animation: avenSlideInLeft 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
-/* Mobile Frosted-Glass Drawer Surface Helpers (Light: Obsidian Glass | Dark: Frost White Glass) */
+/* Mobile Precision Drawer Surface Helpers (Light: Obsidian | Dark: Platinum) */
 .aven-glass-drawer-light {
-  background: rgba(12, 12, 14, 0.90);
-  color: #FFFFFF;
+  background: rgba(20, 24, 29, 0.96);
+  color: #F1F3F5;
   border-color: rgba(255, 255, 255, 0.14);
-}
-@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .aven-glass-drawer-light {
-    background: linear-gradient(155deg, rgba(20, 20, 23, 0.62) 0%, rgba(8, 8, 10, 0.50) 100%);
-    -webkit-backdrop-filter: blur(20px);
-    backdrop-filter: blur(20px);
-  }
 }
 
 .aven-glass-drawer-dark {
-  background: rgba(244, 244, 246, 0.92);
-  color: #080808;
-  border-color: rgba(255, 255, 255, 0.32);
-}
-@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .aven-glass-drawer-dark {
-    background: linear-gradient(155deg, rgba(255, 255, 255, 0.72) 0%, rgba(232, 232, 236, 0.56) 100%);
-    -webkit-backdrop-filter: blur(20px);
-    backdrop-filter: blur(20px);
-  }
+  background: rgba(248, 250, 252, 0.96);
+  color: #171B20;
+  border-color: rgba(23, 27, 32, 0.16);
 }
 
 /* Preserve dark/light theme visual consistency on browser autofill */
@@ -220,11 +206,17 @@ body {
 }
 
 html.light #screen_app_root {
-  background-color: #E7EBF1;
+  background-color: #D2D6DC;
   background-image:
-    radial-gradient(1200px 580px at 8% -14%, rgba(255, 255, 255, 0.96), transparent 62%),
-    radial-gradient(900px 500px at 94% 6%, rgba(208, 216, 228, 0.72), transparent 64%),
-    linear-gradient(155deg, #F3F5F9 0%, #E4E8EF 52%, #EDF0F5 100%);
+    radial-gradient(1200px 560px at 8% -10%, rgba(255, 255, 255, 0.72), transparent 62%),
+    radial-gradient(960px 520px at 94% 12%, rgba(255, 255, 255, 0.42), transparent 64%),
+    linear-gradient(155deg, #E1E5EA 0%, #D2D6DC 48%, #C2C6CC 100%);
+}
+
+html.light [data-testid="erp-global-header"] {
+  background: linear-gradient(180deg, #FFFFFF 0%, #FAFBFB 100%);
+  border-color: #AAB1BA;
+  box-shadow: 0 1px 4px rgba(15, 17, 20, 0.06), inset 0 1px 0 #FFFFFF;
 }
 
 html.dark #screen_app_root {
@@ -236,12 +228,10 @@ html.dark #screen_app_root {
 }
 
 .aven-platinum-ribbon {
-  border-radius: 16px;
-  border: 1px solid rgba(255, 255, 255, 0.92);
-  background:
-    radial-gradient(520px 180px at 14% 0%, rgba(255, 255, 255, 0.96), transparent 70%),
-    linear-gradient(135deg, rgba(255, 255, 255, 0.86) 0%, rgba(235, 239, 246, 0.74) 55%, rgba(247, 249, 252, 0.84) 100%);
-  box-shadow: 0 12px 30px -10px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.98);
+  border-radius: 8px;
+  border: 1px solid #AAB1BA;
+  background: linear-gradient(180deg, #FFFFFF 0%, #F7F8FA 100%);
+  box-shadow: 0 2px 6px rgba(15, 17, 20, 0.06), inset 0 1px 0 #FFFFFF;
 }
 html.dark .aven-platinum-ribbon {
   border-color: rgba(255, 255, 255, 0.12);
@@ -252,46 +242,25 @@ html.dark .aven-platinum-ribbon {
 }
 
 .aven-liquid-glass {
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.88) 0%, rgba(247, 248, 251, 0.74) 100%);
-  border-color: rgba(255, 255, 255, 0.90);
-  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  background: #FFFFFF;
+  border-color: #AAB1BA;
+  box-shadow: 0 2px 6px rgba(15, 17, 20, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.96);
 }
 html.dark .aven-liquid-glass {
   background: linear-gradient(155deg, rgba(30, 30, 36, 0.84) 0%, rgba(16, 16, 20, 0.78) 100%);
   border-color: rgba(255, 255, 255, 0.12);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
-@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .aven-liquid-glass {
-    -webkit-backdrop-filter: blur(20px) saturate(150%);
-    backdrop-filter: blur(20px) saturate(150%);
-  }
-}
-
 .aven-glass-capsule-light {
-  background: rgba(255, 255, 255, 0.92);
-  border: 1px solid rgba(15, 23, 42, 0.09);
-  box-shadow: 0 16px 38px rgba(15, 23, 42, 0.15), inset 0 1.5px 0 rgba(255, 255, 255, 0.96);
-}
-@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .aven-glass-capsule-light {
-    background: linear-gradient(155deg, rgba(255, 255, 255, 0.88) 0%, rgba(242, 244, 249, 0.74) 100%);
-    -webkit-backdrop-filter: blur(24px) saturate(170%);
-    backdrop-filter: blur(24px) saturate(170%);
-  }
+  background: linear-gradient(180deg, #FFFFFF 0%, #F7F8FA 100%);
+  border: 1px solid #AAB1BA;
+  box-shadow: 0 8px 24px rgba(15, 17, 20, 0.12), inset 0 1px 0 #FFFFFF;
 }
 
 .aven-glass-capsule-dark {
-  background: rgba(20, 20, 23, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.58), inset 0 1.5px 0 rgba(255, 255, 255, 0.14);
-}
-@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .aven-glass-capsule-dark {
-    background: linear-gradient(155deg, rgba(32, 32, 38, 0.86) 0%, rgba(14, 14, 18, 0.78) 100%);
-    -webkit-backdrop-filter: blur(24px) saturate(160%);
-    backdrop-filter: blur(24px) saturate(160%);
-  }
+  background: #1B2026;
+  border: 1px solid #373F48;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 .aven-email-content {
@@ -868,23 +837,24 @@ html.dark .aven-liquid-glass {
     background: linear-gradient(135deg, rgba(255, 255, 255, 0.14) 0%, rgba(0, 0, 0, 0.28) 55%, rgba(255, 255, 255, 0.08) 100%);
   }
   .aven-workspace-tile {
-    border-radius: 15px;
-    border: 1px solid rgba(255, 255, 255, 0.92);
-    background: linear-gradient(155deg, rgba(255, 255, 255, 0.94) 0%, rgba(241, 245, 250, 0.78) 100%);
-    box-shadow: 0 8px 20px -6px rgba(15, 23, 42, 0.07), 0 0 0 1px rgba(15, 23, 42, 0.03), inset 0 1px 0 rgba(255, 255, 255, 0.98);
-    transition: transform 140ms ease, box-shadow 140ms ease, background 140ms ease;
+    border-radius: 6px;
+    border: 1px solid #AAB1BA;
+    background: linear-gradient(180deg, #FFFFFF 0%, #F7F8FA 100%);
+    box-shadow: 0 1px 2px rgba(15, 17, 20, 0.04), inset 0 1px 0 #FFFFFF;
+    transition: background-color 140ms ease, border-color 140ms ease;
   }
   .aven-workspace-tile:hover {
-    transform: translateY(-1.5px);
-    box-shadow: 0 14px 26px -6px rgba(15, 23, 42, 0.11), 0 0 0 1px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 1);
+    background: #F1F3F6;
+    border-color: #8C949E;
   }
   html.dark .aven-workspace-tile {
-    border-color: rgba(255, 255, 255, 0.13);
-    background: linear-gradient(155deg, rgba(36, 39, 48, 0.88) 0%, rgba(18, 20, 26, 0.84) 100%);
-    box-shadow: 0 10px 24px -6px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    border-color: #373F48;
+    background: #1B2026;
+    box-shadow: none;
   }
   html.dark .aven-workspace-tile:hover {
-    background: linear-gradient(155deg, rgba(48, 52, 62, 0.94) 0%, rgba(24, 27, 34, 0.90) 100%);
+    background: #232A31;
+    border-color: #4A5460;
   }
 }
 
@@ -915,24 +885,24 @@ html.dark .aven-liquid-glass {
 
   html.aven-ios-standalone.light header[data-testid="erp-global-header"],
   html.aven-ios-standalone.light .aven-ios-standalone-plate {
-    background-color: #FFFFFF !important;
+    background-color: #FDFEFF !important;
     background-image: none !important;
   }
 
   html.aven-ios-standalone.dark header[data-testid="erp-global-header"],
   html.aven-ios-standalone.dark .aven-ios-standalone-plate {
-    background-color: #101013 !important;
+    background-color: #1B2026 !important;
     background-image: none !important;
   }
 
   html.aven-ios-standalone.light,
   html.aven-ios-standalone.light body {
-    background-color: #FFFFFF !important;
+    background-color: #D2D6DC !important;
   }
 
   html.aven-ios-standalone.dark,
   html.aven-ios-standalone.dark body {
-    background-color: #101013 !important;
+    background-color: #111418 !important;
   }
 }
 

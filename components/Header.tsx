@@ -219,16 +219,16 @@ export default function Header({
         data-testid="ios-standalone-statusbar-plate"
         aria-hidden="true"
         className={`aven-ios-standalone-plate pointer-events-none no-print ${
-          isDark ? "bg-[#101013]" : "bg-[#FFFFFF]"
+          isDark ? "bg-[#1B2026]" : "bg-[#FFFFFF]"
         }`}
       />
       <header
         ref={headerRef}
         data-testid="erp-global-header"
-        className={`relative isolate shrink-0 aven-safe-header sm:px-6 pb-2 border-b ${
+        className={`relative isolate shrink-0 aven-safe-header sm:px-5 md:h-[50px] md:py-0 pb-1.5 border-b ${
           isDark
-            ? "bg-[#101013] border-white/[0.09] text-[#FFFFFF]"
-            : "bg-[#FFFFFF] border-black/[0.08] text-[#080808]"
+            ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]"
+            : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
         } flex items-center justify-between gap-2 sm:gap-3 z-40 no-print select-none`}
       >
         {/* LEFT SECTION */}
@@ -305,10 +305,10 @@ export default function Header({
                 data-testid="mobile-internal-back-btn"
                 onClick={canGoBack && onBack ? onBack : onToggleMobileMenu}
                 aria-label={canGoBack ? "Back" : "Open menu"}
-                className={`inline-flex items-center justify-center w-9 h-9 rounded-full border shrink-0 cursor-pointer ${
+                className={`inline-flex items-center justify-center w-9 h-9 rounded-[8px] border shrink-0 cursor-pointer ${
                   isDark
-                    ? "bg-[#1B1B1F] border-[#34343C] text-white"
-                    : "bg-[#F5F5F7] border-[#D8D8DF] text-[#080808]"
+                    ? "bg-[#232A31] border-[#373F48] text-[#F1F3F5]"
+                    : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
                 }`}
               >
                 {canGoBack && onBack ? <ArrowLeft className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
@@ -348,10 +348,10 @@ export default function Header({
                 data-testid="header-global-search-btn"
                 title="Global Search (Ctrl+K)"
                 aria-label="Global Search"
-                className={`inline-flex items-center gap-2 h-8 w-8 lg:w-auto px-0 lg:px-3 justify-center lg:justify-start rounded-full lg:rounded-[10px] border text-[12px] cursor-pointer shadow-sm ${
+                className={`inline-flex items-center gap-2 h-8 w-8 lg:w-auto px-0 lg:px-2.5 justify-center lg:justify-start rounded-[6px] border text-[12px] cursor-pointer shadow-[0_1px_2px_rgba(15,17,20,0.04)] ${
                   isDark
-                    ? "bg-[#1B1B1F] border-[#34343C] text-[#E4E4EC] hover:bg-[#24242A]"
-                    : "bg-[#F5F5F7] md:bg-[#FFFFFF] border-[#E0E0E6] text-[#27272E] hover:bg-[#ECECF0]"
+                    ? "bg-[#111418] border-[#373F48] text-[#F1F3F5] hover:bg-[#232A31]"
+                    : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C] hover:bg-[#F4F6F8]"
                 }`}
               >
                 <Search className="w-3.5 h-3.5 shrink-0" />

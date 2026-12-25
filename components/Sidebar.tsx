@@ -165,14 +165,14 @@ export default function Sidebar({
         onClick={onClick}
         className={`group relative w-full flex items-center ${
           isCollapsed ? "justify-center px-2" : "gap-2.5 px-3"
-        } py-1.5 min-h-[36px] md:min-h-[34px] rounded-[10px] text-[13px] leading-[18px] font-medium transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#71717A] ${
+        } py-1.5 min-h-[34px] rounded-[6px] text-[13px] leading-[18px] font-medium transition-colors duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#62676D] ${
           active
             ? isDark
-              ? "bg-[#FFFFFF] text-[#080808] shadow-sm"
-              : "bg-[#080808] text-[#FFFFFF] shadow-sm"
+              ? "bg-[#E7EDF2] text-[#111418]"
+              : "bg-[#080808] text-[#FFFFFF]"
             : isDark
-            ? "text-[#FFFFFF]/78 hover:text-[#FFFFFF] hover:bg-white/[0.08]"
-            : "text-[#080808]/75 hover:text-[#080808] hover:bg-black/[0.06]"
+            ? "text-[#AAB5C1] hover:text-[#F1F3F5] hover:bg-[#232A31]"
+            : "text-[#62676D] hover:text-[#17191C] hover:bg-[#F4F6F8]"
         }`}
       >
         <span className="shrink-0">{icon}</span>
@@ -619,14 +619,14 @@ export default function Sidebar({
 
   return (
     <TooltipProvider delayDuration={150}>
-      {/* Desktop Persistent Collapsible Sidebar (Adaptive Liquid Glass Monochrome) */}
+      {/* Desktop Persistent Collapsible Sidebar */}
       <aside
-        className={`hidden md:flex flex-col h-[100dvh] fixed left-0 top-0 z-40 select-none border-r transition-[width,background-color,color] duration-200 ease-out overflow-hidden no-print backdrop-blur-xl ${
+        className={`hidden md:flex flex-col h-[100dvh] fixed left-0 top-0 z-40 select-none border-r transition-[width,background-color,color] duration-200 ease-out overflow-hidden no-print ${
           collapsed ? "w-[68px]" : "w-64"
         } ${
           isDark
-            ? "bg-[#101013]/85 border-white/[0.09] text-[#FFFFFF]"
-            : "bg-white/75 border-black/[0.08] text-[#080808]"
+            ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]"
+            : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
         }`}
       >
         {renderSidebarBody(collapsed, false)}
@@ -652,8 +652,8 @@ export default function Sidebar({
             onTouchMove={handleDrawerTouchMove}
             onTouchEnd={handleDrawerTouchEnd}
             style={{ transform: "translate3d(0, 0, 0)" }}
-            className={`relative z-10 w-[80vw] max-w-[292px] h-full rounded-r-[24px] border-r flex flex-col overflow-hidden pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-[12px_0_32px_rgba(0,0,0,0.22)] will-change-transform aven-slide-in-left ${
-              isDark ? "aven-glass-capsule-dark text-[#FFFFFF]" : "aven-glass-capsule-light text-[#080808]"
+            className={`relative z-10 w-[80vw] max-w-[292px] h-full rounded-r-[14px] border-r flex flex-col overflow-hidden pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shadow-[12px_0_32px_rgba(0,0,0,0.22)] will-change-transform aven-slide-in-left ${
+              isDark ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
             }`}
           >
             {renderSidebarBody(false, true)}

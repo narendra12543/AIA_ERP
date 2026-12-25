@@ -187,7 +187,7 @@ export default function GlobalSearchModal({
 
   return (
     <div
-      className="fixed inset-0 z-[120] flex items-end sm:items-start justify-center sm:pt-[10vh] bg-black/50 backdrop-blur-[4px] p-0 sm:p-4"
+      className="fixed inset-0 z-[120] flex items-end sm:items-start justify-center sm:pt-[10vh] bg-black/55 p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Global ERP Search"

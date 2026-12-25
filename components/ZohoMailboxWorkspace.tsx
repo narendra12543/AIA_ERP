@@ -759,16 +759,16 @@ export default function ZohoMailboxWorkspace({
   const activeFolderName = activeFolderObj?.folderName || "Inbox";
 
   const cardCls = isDark
-    ? "bg-[rgba(18,18,22,0.78)] backdrop-blur-xl border-[#2C2C32] text-[#FFFFFF]"
-    : "bg-[rgba(255,255,255,0.84)] backdrop-blur-xl border-[#E2E4EA] text-[#080808]";
+    ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]"
+    : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]";
   const subCls = isDark
-    ? "bg-[rgba(28,28,34,0.82)] border-[#34343C] text-[#FFFFFF]"
-    : "bg-[rgba(244,245,248,0.88)] border-[#E2E4EA] text-[#080808]";
+    ? "bg-[#232A31] border-[#373F48] text-[#F1F3F5]"
+    : "bg-[#F4F6F8] border-[#AAB1BA] text-[#17191C]";
   const inputCls = isDark
-    ? "bg-[rgba(12,12,16,0.88)] border-[#34343C] text-[#FFFFFF] placeholder:text-[#8E8E98]"
-    : "bg-[rgba(255,255,255,0.92)] border-[#DCDFE6] text-[#080808] placeholder:text-[#6B7280]";
-  const mutedCls = isDark ? "text-[#A1A1AA]" : "text-[#52525B]";
-  const dividerCls = isDark ? "divide-[#2C2C32]" : "divide-[#E5E7EB]";
+    ? "bg-[#111418] border-[#373F48] text-[#F1F3F5] placeholder:text-[#AAB5C1]"
+    : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C] placeholder:text-[#62676D]";
+  const mutedCls = isDark ? "text-[#AAB5C1]" : "text-[#62676D]";
+  const dividerCls = isDark ? "divide-[#373F48]" : "divide-[#AAB1BA]";
 
   if (!accountsLoaded && mailboxes.length === 0) {
     return (
@@ -1534,7 +1534,7 @@ export default function ZohoMailboxWorkspace({
           aria-modal="true"
           aria-label={`Preview ${attachmentPreview.filename}`}
           data-testid="mail-attachment-preview-modal"
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex flex-col"
+          className="fixed inset-0 z-50 bg-black/80 flex flex-col"
           onClick={closeAttachmentPreview}
         >
           <div

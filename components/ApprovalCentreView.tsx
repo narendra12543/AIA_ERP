@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import type { NavigableAppView } from "@/lib/permissions";
+import ContextualReportMenu from "./ContextualReportMenu";
 
 export interface ApprovalItem {
   id: string;
@@ -132,10 +133,10 @@ export default function ApprovalCentreView({
     filterKind === "ALL" ? items : items.filter((i) => i.approvalKind === filterKind);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-2.5">
       <div
-        className={`aven-liquid-glass rounded-[14px] border p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
-          isDark ? "border-white/12 text-[#F5F5F5]" : "border-black/10 text-[#0A0A0A]"
+        className={`rounded-[8px] border p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 ${
+          isDark ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
         }`}
       >
         <div>
@@ -151,8 +152,8 @@ export default function ApprovalCentreView({
         </div>
         <div className="flex items-center gap-2">
           <span
-            className={`text-[11.5px] font-medium px-2.5 py-1 rounded-[8px] border ${
-              isDark ? "bg-white/[0.06] border-white/15" : "bg-black/[0.04] border-black/10"
+            className={`text-[11.5px] font-medium px-2.5 py-1 rounded-[6px] border ${
+              isDark ? "bg-[#232A31] border-[#373F48]" : "bg-[#F4F6F8] border-[#AAB1BA]"
             }`}
           >
             Pending: {items.length}
@@ -161,13 +162,19 @@ export default function ApprovalCentreView({
             type="button"
             onClick={fetchApprovals}
             disabled={loading}
-            className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-[8px] text-[12px] font-medium border transition-colors ${
-              isDark ? "border-white/15 hover:bg-white/10" : "border-black/15 hover:bg-black/5"
+            className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-[6px] text-[12px] font-medium border transition-colors cursor-pointer ${
+              isDark ? "border-[#373F48] hover:bg-[#232A31]" : "border-[#AAB1BA] hover:bg-[#F4F6F8]"
             }`}
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
             Refresh
           </button>
+          <ContextualReportMenu
+            reportType="needs_attention"
+            isDark={isDark}
+            testId="approvals-report-menu"
+            label="Approvals & exceptions report actions"
+          />
         </div>
       </div>
 
@@ -204,8 +211,8 @@ export default function ApprovalCentreView({
         </div>
       ) : visibleItems.length === 0 ? (
         <div
-          className={`rounded-[14px] border p-8 text-center text-[13px] opacity-65 ${
-            isDark ? "bg-white/[0.02] border-white/10" : "bg-white/75 border-black/10"
+          className={`rounded-[8px] border p-6 text-center text-[13px] opacity-65 ${
+            isDark ? "bg-[#1B2026] border-[#373F48]" : "bg-[#FFFFFF] border-[#AAB1BA]"
           }`}
         >
           No pending approvals in your authorization scope.
@@ -218,8 +225,8 @@ export default function ApprovalCentreView({
             return (
               <div
                 key={`${item.approvalKind}-${item.id}`}
-                className={`aven-liquid-glass rounded-[14px] border p-4 space-y-3 ${
-                  isDark ? "border-white/12 text-[#F5F5F5]" : "border-black/10 text-[#0A0A0A]"
+                className={`rounded-[8px] border p-3.5 space-y-2.5 ${
+                  isDark ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
                 }`}
               >
                 <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">

@@ -23,6 +23,7 @@ import type { User } from "../lib/types";
 import { hasPermission, isCanonicalAdminSubject } from "../lib/permissions";
 import { unlockCallAudio } from "../lib/call-sounds";
 import GoogleMeetOnboardingModal from "./GoogleMeetOnboardingModal";
+import ContextualReportMenu from "./ContextualReportMenu";
 
 interface PeopleWorkspaceProps {
   theme: "dark" | "light";
@@ -221,22 +222,22 @@ export default function PeopleWorkspace({ theme, currentUser }: PeopleWorkspaceP
     void loadWorkspace();
   }, [loadData, loadWorkspace]);
 
-  const surfaceCls = `aven-liquid-glass rounded-[14px] border p-4 space-y-3 ${
-    isDark ? "border-white/12 text-[#F5F5F5]" : "border-black/10 text-[#0A0A0A]"
+  const surfaceCls = `rounded-[8px] border p-3 ${
+    isDark ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C] shadow-[0_1px_2px_rgba(23,27,32,0.04)]"
   }`;
-  const subBoxCls = `p-2.5 rounded-[9px] border ${
-    isDark ? "border-white/10 bg-white/[0.02]" : "border-black/10 bg-black/[0.015]"
+  const subBoxCls = `p-2.5 rounded-[6px] border ${
+    isDark ? "border-[#373F48] bg-[#232A31]" : "border-[#AAB1BA] bg-[#F4F6F8]"
   }`;
-  const inputCls = `h-8 px-2.5 rounded-[8px] text-[12px] border outline-none ${
-    isDark ? "bg-[#16161A] border-white/15 text-white" : "bg-white border-black/15 text-[#080808]"
+  const inputCls = `h-8 px-2.5 rounded-[6px] text-[12px] border outline-none ${
+    isDark ? "bg-[#111418] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
   }`;
 
   const wsTasks = workspaceData?.tasks || { today: [], upcoming: [], overdue: [], completedRecent: [] };
   const acc = workspaceData?.accountability || { assignedCount: 0, openCount: 0, completedCount: 0, onTimeCompletedCount: 0, overdueCount: 0, hoursLoggedLast30d: 0 };
 
   return (
-    <div className="p-3 sm:p-4 md:p-6 max-w-7xl mx-auto space-y-4">
-      <div className={`${surfaceCls} flex flex-col sm:flex-row sm:items-center justify-between gap-3 space-y-0`}>
+    <div className="p-2.5 sm:p-4 max-w-7xl mx-auto space-y-2.5">
+      <div className={`${surfaceCls} flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 space-y-0`}>
         <div>
           <div className="flex items-center gap-2">
             <Users className="w-5 h-5" />
@@ -249,6 +250,12 @@ export default function PeopleWorkspace({ theme, currentUser }: PeopleWorkspaceP
           </p>
         </div>
         <div className="flex items-center gap-2 self-start sm:self-auto">
+          <ContextualReportMenu
+            reportType={tab === "payroll" ? "payroll_register" : tab === "attendance" ? "attendance_register" : "employee_register"}
+            isDark={isDark}
+            testId="apeople-report-menu"
+            label="People & HR report actions"
+          />
           {canManageEmp && employees.length > 0 && tab === "workspace" && (
             <select
               aria-label="Inspect Employee 360"

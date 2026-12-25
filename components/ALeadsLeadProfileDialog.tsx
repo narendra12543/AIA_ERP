@@ -209,7 +209,7 @@ export default function ALeadsLeadProfileDialog({
       data-testid="aleads-profile-dialog"
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/45 backdrop-blur-sm md:p-4"
+      className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/50 md:p-4"
       onClick={onClose}
     >
       <div

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { initDb } from "@/lib/db";
-import { authenticateRequest } from "@/lib/auth";
+import { authenticateRequest, logAudit } from "@/lib/auth";
 import { canAccessReportsHub } from "@/lib/permissions";
 import {
   canAccessSpecificReport,
@@ -12,6 +12,11 @@ export const dynamic = "force-dynamic";
 
 const VALID_TYPES: ReportsHubType[] = [
   "business_insights",
+  "quotation_register",
+  "order_execution_report",
+  "crm_enquiries_visits",
+  "calendar_activities",
+  "leads_opportunities",
   "sales_register",
   "purchase_register",
   "po_register",
@@ -61,16 +66,19 @@ export async function GET(req: NextRequest) {
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }
-  if (!canAccessReportsHub(auth.user)) {
-    return NextResponse.json({ error: "Forbidden: aReports access required." }, { status: 403 });
-  }
-
   const sp = req.nextUrl.searchParams;
-  const reportType = (sp.get("reportType") || "sales_register") as ReportsHubType;
+  const requestedType = sp.get("reportType");
+  const reportType = (requestedType || "sales_register") as ReportsHubType;
   if (!VALID_TYPES.includes(reportType)) {
     return NextResponse.json({ error: `Unsupported reportType: ${reportType}` }, { status: 400 });
   }
+  const hasScopedReportAccess = Boolean(requestedType) && canAccessSpecificReport(auth.user, reportType);
+  if (!canAccessReportsHub(auth.user) && !hasScopedReportAccess) {
+    await logAudit(auth.user.userId, "REPORT_ACCESS_DENIED", { reportType, mode: "view" }, { actorName: auth.user.name, module: "reports", outcome: "DENIED" }).catch(() => {});
+    return NextResponse.json({ error: "Forbidden: aReports access required." }, { status: 403 });
+  }
   if (!canAccessSpecificReport(auth.user, reportType)) {
+    await logAudit(auth.user.userId, "REPORT_ACCESS_DENIED", { reportType, mode: "view" }, { actorName: auth.user.name, module: "reports", recordRef: reportType, outcome: "DENIED" }).catch(() => {});
     return NextResponse.json(
       { error: `Forbidden: Missing authorization to view ${reportType}.`, code: "REPORT_FORBIDDEN" },
       { status: 403 }
@@ -79,7 +87,8 @@ export async function GET(req: NextRequest) {
 
   try {
     await initDb();
-    const periodPreset = sp.get("periodPreset") as "full_fy" | "this_month" | "last_month" | "quarter" | "custom" | null;
+    const periodPreset = sp.get("periodPreset") as "full_fy" | "this_month" | "last_month" | "quarter" | "custom" | "all_time" | null;
+    const selectedIdsParam = (sp.get("selectedIds") || "").trim();
     const payload = await generateReportsHubPayload(auth.user, {
       reportType,
       fy: sp.get("fy") || undefined,
@@ -93,6 +102,8 @@ export async function GET(req: NextRequest) {
       employee: sp.get("employee") || undefined,
       accountId: sp.get("accountId") || undefined,
       orderNo: sp.get("orderNo") || undefined,
+      department: sp.get("department") || undefined,
+      selectedIds: selectedIdsParam ? selectedIdsParam.split(",").map((s) => s.trim()).filter(Boolean) : undefined,
       gstType: sp.get("gstType") || undefined,
       paymentStatus: sp.get("paymentStatus") || undefined,
       docStatus: sp.get("docStatus") || undefined,

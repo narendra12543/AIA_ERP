@@ -188,22 +188,22 @@ export default function StepUpVerificationModal({
   }
 
   const cardCls = isDark
-    ? "bg-[#101010] border-[#363636] text-[#FFFFFF]"
-    : "bg-[#FFFFFF] border-[#DADADA] text-[#080808]";
-  const mutedCls = isDark ? "text-[#B5B5B5]" : "text-[#525252]";
+    ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]"
+    : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]";
+  const mutedCls = isDark ? "text-[#AAB5C1]" : "text-[#62676D]";
   const inputCls = isDark
-    ? "bg-[#080808] border-[#363636] text-[#FFFFFF] placeholder-[#737373]"
-    : "bg-[#FFFFFF] border-[#DADADA] text-[#080808] placeholder-[#737373]";
+    ? "bg-[#111418] border-[#373F48] text-[#F1F3F5] placeholder-[#737373]"
+    : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C] placeholder-[#62676D]";
   const primaryBtnCls = isDark
-    ? "bg-[#FFFFFF] text-[#080808] hover:bg-[#E5E5E5]"
-    : "bg-[#080808] text-[#FFFFFF] hover:bg-[#1C1C1C]";
+    ? "bg-[#E7EDF2] text-[#111418] hover:bg-[#FFFFFF]"
+    : "bg-[#080808] text-[#FFFFFF] hover:bg-[#1C1F24]";
   const secondaryBtnCls = isDark
-    ? "bg-[#181818] border-[#363636] text-[#FFFFFF] hover:bg-[#222222]"
-    : "bg-[#F5F5F5] border-[#DADADA] text-[#080808] hover:bg-[#EBEBEB]";
+    ? "bg-[#232A31] border-[#373F48] text-[#F1F3F5] hover:bg-[#2B333B]"
+    : "bg-[#F4F6F8] border-[#AAB1BA] text-[#17191C] hover:bg-[#ECEFF3]";
 
   return (
-    <div className="fixed inset-0 z-[120] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className={`w-full max-w-md rounded-xl border p-6 shadow-2xl space-y-4 ${cardCls}`}>
+    <div className="fixed inset-0 z-[120] bg-black/60 flex items-center justify-center p-4">
+      <div className={`w-full max-w-md rounded-[8px] border p-4 shadow-2xl space-y-3 ${cardCls}`}>
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${secondaryBtnCls}`}>

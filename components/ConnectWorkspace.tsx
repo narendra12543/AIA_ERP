@@ -151,18 +151,18 @@ export default function ConnectWorkspace({
 }: ConnectWorkspaceProps) {
   const isDark = theme === "dark";
   const cardCls = isDark
-    ? "bg-[rgba(18,18,22,0.78)] backdrop-blur-xl border-[#2C2C32] text-[#FFFFFF]"
-    : "bg-[rgba(255,255,255,0.80)] backdrop-blur-xl border-[#E4E6EC] text-[#080808]";
+    ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]"
+    : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]";
   const subCls = isDark
-    ? "bg-[rgba(28,28,34,0.82)] border-[#34343C] text-[#E4E4E7]"
-    : "bg-[rgba(244,245,248,0.88)] border-[#E2E4EA] text-[#18181B]";
+    ? "bg-[#232A31] border-[#373F48] text-[#F1F3F5]"
+    : "bg-[#F4F6F8] border-[#AAB1BA] text-[#17191C]";
   const popoverCls = isDark
-    ? "bg-[rgba(20,20,24,0.95)] backdrop-blur-2xl border-[#34343C] text-[#FFFFFF] shadow-[0_18px_40px_rgba(0,0,0,0.58)]"
-    : "bg-[rgba(255,255,255,0.94)] backdrop-blur-2xl border-[#E2E4EA] text-[#080808] shadow-[0_18px_40px_rgba(15,23,42,0.12)]";
+    ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5] shadow-[0_12px_28px_rgba(0,0,0,0.45)]"
+    : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C] shadow-[0_12px_28px_rgba(17,20,24,0.12)]";
   const inputCls = isDark
-    ? "bg-[rgba(12,12,16,0.85)] border-[#34343C] text-[#FFFFFF] placeholder-[#8E8E98]"
-    : "bg-[rgba(255,255,255,0.9)] border-[#DCDFE6] text-[#080808] placeholder-[#6B7280]";
-  const mutedCls = isDark ? "text-[#A1A1AA]" : "text-[#52525B]";
+    ? "bg-[#111418] border-[#373F48] text-[#F1F3F5] placeholder-[#AAB5C1]"
+    : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C] placeholder-[#62676D]";
+  const mutedCls = isDark ? "text-[#AAB5C1]" : "text-[#62676D]";
 
   const canMessage = hasPermission(currentUser, "connect.message");
   const canAnnouncements = hasPermission(currentUser, "connect.announcements");
@@ -2645,7 +2645,7 @@ export default function ConnectWorkspace({
                                   onTouchEnd={() => {
                                     if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
                                   }}
-                                  className={`px-3.5 py-2 space-y-1 transition-colors backdrop-blur-md ${
+                                  className={`px-3.5 py-2 space-y-1 transition-colors ${
                                     groupedWithPrev
                                       ? isMine
                                         ? "rounded-[18px] rounded-tr-[6px]"

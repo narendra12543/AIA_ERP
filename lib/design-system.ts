@@ -34,26 +34,26 @@ export const AVEN_TYPOGRAPHY = {
 } as const;
 
 export const AVEN_SURFACES = {
-  appBg: "bg-[#E9EDF3] dark:bg-[#060709]",
-  sidebarBg: "bg-[rgba(255,255,255,0.76)] dark:bg-[rgba(12,13,17,0.82)] backdrop-blur-xl",
-  headerBg: "bg-[rgba(255,255,255,0.76)] dark:bg-[rgba(12,13,17,0.80)] backdrop-blur-xl",
-  card: "rounded-[16px] border border-white/85 dark:border-white/[0.11] bg-[linear-gradient(155deg,rgba(255,255,255,0.88)_0%,rgba(243,246,251,0.72)_100%)] dark:bg-[linear-gradient(155deg,rgba(28,31,38,0.84)_0%,rgba(14,16,21,0.80)_100%)] backdrop-blur-md shadow-[0_14px_34px_-10px_rgba(15,23,42,0.08),0_0_0_1px_rgba(15,23,42,0.04),inset_0_1px_0_rgba(255,255,255,0.96)] dark:shadow-[0_16px_38px_-10px_rgba(0,0,0,0.58),inset_0_1px_0_rgba(255,255,255,0.12)] text-[#09090B] dark:text-[#FAFAFA]",
-  subTile: "rounded-[12px] border border-white/85 dark:border-white/[0.09] bg-[linear-gradient(160deg,rgba(255,255,255,0.84)_0%,rgba(246,248,252,0.68)_100%)] dark:bg-[linear-gradient(160deg,rgba(36,39,48,0.68)_0%,rgba(20,22,28,0.64)_100%)] shadow-[0_4px_14px_-4px_rgba(15,23,42,0.05),inset_0_1px_0_rgba(255,255,255,0.92)] dark:shadow-[0_6px_16px_-4px_rgba(0,0,0,0.38),inset_0_1px_0_rgba(255,255,255,0.08)]",
-  cardMuted: "rounded-[12px] border border-black/[0.07] dark:border-white/[0.09] bg-[rgba(243,245,249,0.78)] dark:bg-[rgba(26,28,34,0.78)]",
-  elevated: "rounded-[16px] border border-white/90 dark:border-white/[0.14] bg-[rgba(255,255,255,0.92)] dark:bg-[rgba(22,24,29,0.90)] backdrop-blur-xl shadow-[0_18px_44px_-12px_rgba(15,23,42,0.14),inset_0_1px_0_rgba(255,255,255,0.96)] dark:shadow-[0_20px_48px_-12px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,255,255,0.12)]",
+  appBg: "bg-[#D2D6DC] dark:bg-[#111418]",
+  sidebarBg: "bg-[#FFFFFF] dark:bg-[#1B2026]",
+  headerBg: "bg-[#FFFFFF] dark:bg-[#1B2026]",
+  card: "rounded-[8px] border border-[#AAB1BA] dark:border-[#373F48] bg-[#FFFFFF] dark:bg-[#1B2026] shadow-[0_2px_6px_rgba(15,17,20,0.06),inset_0_1px_0_rgba(255,255,255,0.96)] dark:shadow-none text-[#17191C] dark:text-[#F1F3F5]",
+  subTile: "rounded-[6px] border border-[#AAB1BA] dark:border-[#373F48] bg-[#F5F6F8] dark:bg-[#232A31] text-[#17191C] dark:text-[#F1F3F5]",
+  cardMuted: "rounded-[6px] border border-[#AAB1BA] dark:border-[#373F48] bg-[#F5F6F8] dark:bg-[#232A31]",
+  elevated: "rounded-[8px] border border-[#AAB1BA] dark:border-[#373F48] bg-[#FFFFFF] dark:bg-[#1B2026] shadow-[0_8px_24px_rgba(15,17,20,0.12),inset_0_1px_0_rgba(255,255,255,0.96)] dark:shadow-[0_14px_34px_rgba(0,0,0,0.45)]",
   neutralBtn:
-    "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[10px] border border-black/[0.09] dark:border-white/[0.14] bg-[linear-gradient(180deg,rgba(255,255,255,0.95),rgba(246,248,251,0.85))] dark:bg-[linear-gradient(180deg,rgba(36,39,46,0.88),rgba(22,24,29,0.88))] hover:bg-white dark:hover:bg-[rgba(44,48,56,0.95)] text-[#09090B] dark:text-[#FAFAFA] h-[34px] px-3.5 text-[12.5px] leading-[16px] font-medium shadow-[0_2px_6px_rgba(15,23,42,0.04),inset_0_1px_0_rgba(255,255,255,0.9)] dark:shadow-[0_2px_8px_rgba(0,0,0,0.3),inset_0_1px_0_rgba(255,255,255,0.08)] transition-all duration-150 cursor-pointer select-none disabled:pointer-events-none disabled:opacity-50",
+    "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] border border-[#AAB1BA] dark:border-[#373F48] bg-[#FFFFFF] dark:bg-[#232A31] hover:bg-[#F1F3F6] dark:hover:bg-[#2B333B] text-[#17191C] dark:text-[#F1F3F5] h-[30px] px-2.5 text-[12px] leading-[16px] font-medium shadow-[0_1px_2px_rgba(15,17,20,0.04)] transition-colors duration-150 cursor-pointer select-none disabled:pointer-events-none disabled:opacity-50",
   primaryBtn:
-    "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[10px] border border-[#09090B] dark:border-white/90 bg-[linear-gradient(180deg,#1F2024_0%,#08080A_100%)] dark:bg-[linear-gradient(180deg,#FFFFFF_0%,#E4E7EC_100%)] hover:opacity-92 text-[#FFFFFF] dark:text-[#08080A] h-[34px] px-3.5 text-[12.5px] leading-[16px] font-medium shadow-[0_6px_16px_-4px_rgba(9,9,11,0.32),inset_0_1px_0_rgba(255,255,255,0.18)] dark:shadow-[0_6px_16px_-4px_rgba(255,255,255,0.18),inset_0_1px_0_rgba(255,255,255,0.9)] transition-all duration-150 cursor-pointer select-none disabled:pointer-events-none disabled:opacity-50",
+    "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] border border-[#080808] dark:border-[#E7EDF2] bg-[#080808] dark:bg-[#E7EDF2] hover:bg-[#1C1F24] dark:hover:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#111418] h-[30px] px-3 text-[12px] leading-[16px] font-semibold shadow-[0_1px_3px_rgba(8,8,8,0.22),inset_0_1px_0_rgba(255,255,255,0.16)] transition-colors duration-150 cursor-pointer select-none disabled:pointer-events-none disabled:opacity-50",
   input:
-    "h-[40px] md:h-[34px] w-full rounded-[10px] border border-black/[0.10] dark:border-white/[0.14] bg-[rgba(255,255,255,0.88)] dark:bg-[rgba(12,13,17,0.86)] px-3 text-[16px] leading-[22px] md:text-[13px] md:leading-[18px] font-normal text-[#09090B] dark:text-[#FAFAFA] placeholder:text-[#6B7280] dark:placeholder:text-[#8E939E] shadow-[inset_0_1px_2px_rgba(15,23,42,0.03)] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#18181B] focus-visible:border-[#18181B] dark:focus-visible:ring-[#D4D4D8] dark:focus-visible:border-[#D4D4D8] disabled:cursor-not-allowed disabled:opacity-50",
+    "h-[36px] md:h-[32px] w-full rounded-[6px] border border-[#AAB1BA] dark:border-[#373F48] bg-[#FFFFFF] dark:bg-[#111418] px-2.5 text-[15px] leading-[20px] md:text-[12.5px] md:leading-[18px] font-normal text-[#17191C] dark:text-[#F1F3F5] placeholder:text-[#62676D] dark:placeholder:text-[#AAB5C1] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#080808] focus-visible:border-[#080808] dark:focus-visible:ring-[#E7EDF2] dark:focus-visible:border-[#E7EDF2] disabled:cursor-not-allowed disabled:opacity-50",
   select:
-    "h-[40px] md:h-[34px] w-full rounded-[10px] border border-black/[0.10] dark:border-white/[0.14] bg-[rgba(255,255,255,0.88)] dark:bg-[rgba(12,13,17,0.86)] px-3 text-[16px] leading-[22px] md:text-[13px] md:leading-[18px] font-normal text-[#09090B] dark:text-[#FAFAFA] shadow-[inset_0_1px_2px_rgba(15,23,42,0.03)] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#18181B] focus-visible:border-[#18181B] dark:focus-visible:ring-[#D4D4D8] dark:focus-visible:border-[#D4D4D8] disabled:cursor-not-allowed disabled:opacity-50",
+    "h-[36px] md:h-[32px] w-full rounded-[6px] border border-[#AAB1BA] dark:border-[#373F48] bg-[#FFFFFF] dark:bg-[#111418] px-2.5 text-[15px] leading-[20px] md:text-[12.5px] md:leading-[18px] font-normal text-[#17191C] dark:text-[#F1F3F5] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#080808] focus-visible:border-[#080808] dark:focus-visible:ring-[#E7EDF2] dark:focus-visible:border-[#E7EDF2] disabled:cursor-not-allowed disabled:opacity-50",
 } as const;
 
 export const AVEN_LAYOUT = {
-  workspacePadding: "px-3 py-3 sm:px-4 sm:py-4 md:px-6 md:py-5",
-  sectionGap: "space-y-3 md:space-y-4",
-  cardPadding: "p-2.5 sm:p-3 md:p-4",
-  cardGap: "gap-2.5 md:gap-3",
+  workspacePadding: "px-2.5 py-2.5 sm:px-4 sm:py-3 md:px-5 md:py-3.5",
+  sectionGap: "space-y-2 md:space-y-2.5",
+  cardPadding: "p-2.5 sm:p-3",
+  cardGap: "gap-2",
 } as const;

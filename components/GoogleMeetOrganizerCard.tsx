@@ -190,8 +190,8 @@ export default function GoogleMeetOrganizerCard({
       ? { label: "Checking...", tone: "border-black/20 dark:border-white/20 opacity-75" }
       : STATE_LABELS[effectiveState] || STATE_LABELS.not_connected;
 
-  const surfaceCls = `aven-liquid-glass rounded-[14px] border p-4 ${
-    isDark ? "border-white/12 text-[#F5F5F5]" : "border-black/10 text-[#0A0A0A]"
+  const surfaceCls = `rounded-[8px] border p-3.5 ${
+    isDark ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
   }`;
   const btnCls = `h-9 sm:h-8 px-3 rounded-[8px] border text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
     isDark ? "border-white/15 hover:bg-white/10" : "border-black/15 hover:bg-black/5"

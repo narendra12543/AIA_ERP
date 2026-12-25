@@ -162,8 +162,8 @@ export default function GoogleContactsSyncCard({
     }
   };
 
-  const cardCls = `aven-liquid-glass rounded-[14px] border p-4 space-y-3 ${
-    isDark ? "border-white/12 text-[#F5F5F5]" : "border-black/10 text-[#0A0A0A]"
+  const cardCls = `rounded-[8px] border p-3.5 space-y-2.5 ${
+    isDark ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
   }`;
   const subCls = isDark
     ? "bg-white/[0.04] border border-white/10"

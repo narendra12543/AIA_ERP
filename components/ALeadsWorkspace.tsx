@@ -38,6 +38,7 @@ import {
 } from "lucide-react";
 import { notify } from "../lib/notify";
 import { AVEN_LAYOUT, AVEN_SURFACES, AVEN_TYPOGRAPHY } from "../lib/design-system";
+import ContextualReportMenu from "./ContextualReportMenu";
 import {
   getAuthorizedALeadsBrands,
   hasPermission,
@@ -576,6 +577,12 @@ export default function ALeadsWorkspace({
                 )}
               </div>
             )}
+            <ContextualReportMenu
+              reportType="leads_opportunities"
+              isDark={isDark}
+              testId="aleads-report-menu"
+              label="aLeads report actions"
+            />
 
             <Tooltip>
               <TooltipTrigger asChild>

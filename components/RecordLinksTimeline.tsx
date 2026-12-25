@@ -116,10 +116,10 @@ export default function RecordLinksTimeline({
 
   return (
     <div
-      className={`rounded-[14px] border p-4 space-y-4 ${
+      className={`rounded-[8px] border p-3.5 space-y-3 ${
         isDark
-          ? "bg-white/[0.03] border-white/10 text-[#F5F5F5]"
-          : "bg-white/80 border-black/10 text-[#0A0A0A]"
+          ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]"
+          : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
       }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">

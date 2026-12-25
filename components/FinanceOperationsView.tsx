@@ -8,6 +8,7 @@ import DataPaginationBar from "./DataPaginationBar";
 import ReconciliationReviewModal from "./ReconciliationReviewModal";
 import ActionOverflowMenu from "./ActionOverflowMenu";
 import CompactFilterPopover from "./CompactFilterPopover";
+import ContextualReportMenu from "./ContextualReportMenu";
 import {
   CostingValidationError,
   computeOrderItemCosting,
@@ -420,19 +421,19 @@ export default function FinanceOperationsView({
 
   const [previewReceipt, setPreviewReceipt] = useState<string | null>(null);
 
-  // AVEN360 Signature Adaptive Liquid Glass Tokens
+  // AVEN360 V3.4 Precision Platinum & Obsidian Tokens
   const cardBg = isDark
-    ? "bg-[rgba(18,18,22,0.78)] backdrop-blur-xl border-[#2C2C32] text-[#FFFFFF] shadow-[0_8px_24px_rgba(0,0,0,0.34)]"
-    : "bg-[rgba(255,255,255,0.82)] backdrop-blur-xl border-white/85 text-[#080808] shadow-[0_8px_24px_rgba(15,23,42,0.05)]";
+    ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]"
+    : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C] shadow-[0_1px_2px_rgba(23,27,32,0.04)]";
   const subCardBg = isDark
-    ? "bg-[rgba(28,28,34,0.82)] border-[#34343C]"
-    : "bg-[rgba(244,245,248,0.88)] border-[#E2E4EA]";
+    ? "bg-[#232A31] border-[#373F48]"
+    : "bg-[#F4F6F8] border-[#AAB1BA]";
   const inputCls = isDark
-    ? "bg-[rgba(12,12,16,0.86)] border-[#34343C] text-[#FFFFFF] placeholder-[#8E8E98] focus:border-[#B5B5B5] focus:outline-none"
-    : "bg-[rgba(255,255,255,0.92)] border-[#DCDFE6] text-[#080808] placeholder-[#6B7280] focus:border-[#525252] focus:outline-none";
-  const textMuted = isDark ? "text-[#A1A1AA]" : "text-[#52525B]";
-  const textHeader = isDark ? "text-[#FFFFFF]" : "text-[#080808]";
-  const borderCol = isDark ? "border-[#2C2C32]" : "border-[#E2E4EA]";
+    ? "bg-[#111418] border-[#373F48] text-[#F1F3F5] placeholder-[#AAB5C1] focus:border-[#E7EDF2] focus:outline-none"
+    : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C] placeholder-[#62676D] focus:border-[#080808] focus:outline-none";
+  const textMuted = isDark ? "text-[#AAB5C1]" : "text-[#62676D]";
+  const textHeader = isDark ? "text-[#F1F3F5]" : "text-[#17191C]";
+  const borderCol = isDark ? "border-[#373F48]" : "border-[#AAB1BA]";
 
   const canApprove =
     currentUser?.role === "Admin" || currentUser?.permissions?.includes("expenses.approve");
@@ -1346,6 +1347,24 @@ export default function FinanceOperationsView({
             >
               <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
             </button>
+            <ContextualReportMenu
+              reportType={
+                activeTab === "payments"
+                  ? "customer_payment_register"
+                  : activeTab === "followups"
+                  ? "outstanding_receivables"
+                  : activeTab === "expenses"
+                  ? "expense_register"
+                  : activeTab === "accounting"
+                  ? "day_book"
+                  : "sales_register"
+              }
+              filters={{ fy: selectedFY }}
+              isDark={isDark}
+              canExport={canExport}
+              testId="afinance-report-menu"
+              label="Finance report actions"
+            />
           </>
         }
       />

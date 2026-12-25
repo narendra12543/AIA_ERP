@@ -23,7 +23,7 @@ export default function PublicLegalShell({
       <PlatinumWavesBackdrop />
 
       {/* Compact Public Monochrome Top Bar */}
-      <header className="relative z-10 w-full border-b border-[#FFFFFF]/10 bg-[#080808]/75 backdrop-blur-md">
+      <header className="relative z-10 w-full border-b border-[#373F48] bg-[#111418]">
         <div className="max-w-[980px] mx-auto px-4 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-3">
           <Link
             href="/"
@@ -80,7 +80,7 @@ export default function PublicLegalShell({
           </Link>
         </div>
 
-        <article className="rounded-2xl border border-[#A8A8A8]/30 bg-[linear-gradient(155deg,rgba(22,22,22,0.92)_0%,rgba(12,12,12,0.95)_60%,rgba(8,8,8,0.97)_100%)] backdrop-blur-md shadow-[0_24px_60px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.16)] p-5 sm:p-8 lg:p-10">
+        <article className="rounded-[10px] border border-[#373F48] bg-[#1B2026] shadow-[0_20px_48px_rgba(0,0,0,0.65)] p-5 sm:p-8 lg:p-10">
           <div className="border-b border-[#FFFFFF]/12 pb-5 sm:pb-6 mb-6 sm:mb-8">
             <p className="text-[11px] uppercase tracking-[0.18em] text-[#A8A8A8] font-medium">
               AVEN360 Enterprise Management System

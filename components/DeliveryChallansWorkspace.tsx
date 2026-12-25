@@ -22,6 +22,7 @@ import { exportElementsToPdf } from "../lib/pdf-export";
 import { formatIsoToDdMmYyyy } from "../lib/vba-engine";
 import DeliveryChallanDocument from "./DeliveryChallanDocument";
 import ActionOverflowMenu from "./ActionOverflowMenu";
+import ContextualReportMenu from "./ContextualReportMenu";
 import type { DeliveryChallanLineItem } from "../lib/challan-document";
 import type { CompanyInfo, User } from "../lib/types";
 
@@ -519,11 +520,13 @@ export default function DeliveryChallansWorkspace({
           >
             <Plus className="w-3.5 h-3.5" /> New Challan
           </button>
-          <ActionOverflowMenu
-            testId="challans-header-overflow"
+          <ContextualReportMenu
+            reportType="challan_register"
+            filters={{ search: search.trim() || undefined }}
             isDark={isDark}
+            testId="challans-header-overflow"
             label="Challan workspace actions"
-            items={[
+            extraItems={[
               {
                 id: "refresh",
                 label: "Refresh List",
@@ -1017,7 +1020,7 @@ export default function DeliveryChallansWorkspace({
       {/* Printable A4 Delivery Challan Modal */}
       {previewChallan && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-2 sm:p-4 overflow-y-auto"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-2 sm:p-4 overflow-y-auto"
           role="dialog"
           aria-modal="true"
           aria-label="Delivery Challan PDF Preview"

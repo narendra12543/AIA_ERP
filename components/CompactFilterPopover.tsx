@@ -113,7 +113,7 @@ export default function CompactFilterPopover({
           <div
             className={
               isMobile
-                ? "fixed inset-0 z-[9998] bg-black/45 backdrop-blur-xs flex items-end justify-center"
+                ? "fixed inset-0 z-[9998] bg-black/50 flex items-end justify-center"
                 : "fixed inset-0 z-[9998] pointer-events-none"
             }
           >
@@ -136,11 +136,11 @@ export default function CompactFilterPopover({
               className={`pointer-events-auto border shadow-2xl overflow-hidden flex flex-col ${
                 isMobile
                   ? "w-full max-h-[82dvh] rounded-t-[18px] pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]"
-                  : "rounded-[14px] max-h-[75vh]"
+                  : "rounded-[8px] max-h-[75vh]"
               } ${
                 isDark
-                  ? "bg-[#141418] border-white/[0.16] text-white"
-                  : "bg-white border-black/[0.12] text-[#09090B]"
+                  ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]"
+                  : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
               }`}
             >
               <div className="px-3.5 py-2.5 border-b border-current/10 flex items-center justify-between gap-2">

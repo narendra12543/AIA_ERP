@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { authenticateRequest } from "@/lib/auth";
 import { getFeatureFlags } from "@/lib/feature-flags";
+import { getObservabilitySnapshot } from "@/lib/observability";
 import { hasPermission, isCanonicalAdminSubject } from "@/lib/permissions";
 
 export const dynamic = "force-dynamic";
@@ -20,9 +21,10 @@ export async function GET(req: NextRequest) {
   const dbCheck = await query(`SELECT current_database() AS db, version() AS ver`, []).catch(() => null);
   const dbLatencyMs = Date.now() - t0;
 
-  const [migRes, jobsRes, sesRes, mailRes] = await Promise.all([
+  const [migRes, jobsRes, failedJobsRes, sesRes, mailRes] = await Promise.all([
     query(`SELECT COUNT(*)::int AS cnt, MAX(version) AS latest FROM schema_migrations`, []).catch(() => null),
     query(`SELECT COUNT(*)::int AS pending FROM background_jobs WHERE status IN ('pending','processing')`, []).catch(() => null),
+    query(`SELECT COUNT(*)::int AS failed FROM background_jobs WHERE status = 'failed'`, []).catch(() => null),
     query(`SELECT COUNT(*)::int AS active FROM sessions WHERE expires_at > CURRENT_TIMESTAMP`, []).catch(() => null),
     query(`SELECT COUNT(*)::int AS connected FROM mail_accounts`, []).catch(() => null),
   ]);
@@ -52,10 +54,12 @@ export async function GET(req: NextRequest) {
     },
     jobs: {
       pendingOrActive: Number(jobsRes?.rows[0]?.pending || 0),
+      failed: Number(failedJobsRes?.rows[0]?.failed || 0),
     },
     sessions: {
       activeCount: Number(sesRes?.rows[0]?.active || 0),
     },
+    observability: getObservabilitySnapshot(),
     featureFlags: getFeatureFlags(),
   });
 }

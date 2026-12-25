@@ -55,12 +55,12 @@ export default function ConnectDetailsPanel({
   if (!conversation) return null;
   const isDark = theme === "dark";
   const cardCls = isDark
-    ? "bg-[rgba(18,18,22,0.82)] backdrop-blur-xl border-[#2C2C32] text-[#FFFFFF]"
-    : "bg-[rgba(255,255,255,0.82)] backdrop-blur-xl border-[#E2E4EA] text-[#080808]";
+    ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]"
+    : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]";
   const subCls = isDark
-    ? "bg-[rgba(28,28,34,0.84)] border-[#34343C] text-[#E4E4E7]"
-    : "bg-[rgba(244,245,248,0.88)] border-[#E2E4EA] text-[#18181B]";
-  const mutedCls = isDark ? "text-[#A1A1AA]" : "text-[#52525B]";
+    ? "bg-[#232A31] border-[#373F48] text-[#F1F3F5]"
+    : "bg-[#F4F6F8] border-[#AAB1BA] text-[#17191C]";
+  const mutedCls = isDark ? "text-[#AAB5C1]" : "text-[#62676D]";
 
   const participants: any[] = Array.isArray(conversation.participants) ? conversation.participants : [];
   const pinnedMsgs = messages.filter((m) => Boolean(m.is_pinned) && !m.deleted_at);

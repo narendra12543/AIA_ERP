@@ -595,8 +595,8 @@ export default function PurchaseBillsPanel({
       )}
 
       {reversingPayId && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="Reverse Supplier Payment">
-          <div className={`w-full max-w-sm rounded-2xl border p-4 space-y-3 shadow-2xl ${isDark ? "bg-[#121216] border-white/15 text-white" : "bg-white border-black/15 text-[#080808]"}`}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-label="Reverse Supplier Payment">
+          <div className={`w-full max-w-sm rounded-[10px] border p-4 space-y-3 shadow-2xl ${isDark ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"}`}>
             <h4 className="text-[14px] font-semibold">Reverse Supplier Payment</h4>
             <input type="text" placeholder="Audit reason for reversal *" value={reverseReason} onChange={(e) => setReverseReason(e.target.value)} className={AVEN_SURFACES.input} />
             <div className="flex justify-end gap-2">
@@ -608,8 +608,8 @@ export default function PurchaseBillsPanel({
       )}
 
       {noteBill && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="Issue Supplier Debit Note">
-          <form onSubmit={handleIssueDebitNote} className={`w-full max-w-sm rounded-2xl border p-4 space-y-3 shadow-2xl ${isDark ? "bg-[#121216] border-white/15 text-white" : "bg-white border-black/15 text-[#080808]"}`}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-label="Issue Supplier Debit Note">
+          <form onSubmit={handleIssueDebitNote} className={`w-full max-w-sm rounded-[10px] border p-4 space-y-3 shadow-2xl ${isDark ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"}`}>
             <h4 className="text-[14px] font-semibold">Debit Note for Bill {noteBill.invoice_no}</h4>
             <input required type="number" step="0.01" min="1" placeholder="Taxable Return / Adjustment (₹) *" value={noteAmount} onChange={(e) => setNoteAmount(e.target.value)} className={AVEN_SURFACES.input} />
             <input type="number" step="0.01" min="0" placeholder="GST Reversal (₹)" value={noteTax} onChange={(e) => setNoteTax(e.target.value)} className={AVEN_SURFACES.input} />
@@ -623,8 +623,8 @@ export default function PurchaseBillsPanel({
       )}
 
       {payingBill && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="Record Supplier Payment">
-          <form onSubmit={handlePayBillSubmit} className={`w-full max-w-md rounded-2xl border p-4 space-y-3 shadow-2xl ${isDark ? "bg-[#121216] border-white/15 text-white" : "bg-white border-black/15 text-[#080808]"}`}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-label="Record Supplier Payment">
+          <form onSubmit={handlePayBillSubmit} className={`w-full max-w-md rounded-[10px] border p-4 space-y-3 shadow-2xl ${isDark ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"}`}>
             <h4 className="text-[14px] font-semibold">Pay Supplier Bill {payingBill.invoice_no}</h4>
             <p className={mutedCls}>{payingBill.vendor_name} · Bill Total {formatINR(payingBill.total_amount)}</p>
             <div className="grid grid-cols-2 gap-2">

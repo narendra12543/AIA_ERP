@@ -29,8 +29,27 @@ import { AVEN_SURFACES } from "../lib/design-system";
 import { AvenMonogram } from "./PlatinumShieldHero";
 import { notify } from "../lib/notify";
 import DataPaginationBar from "./DataPaginationBar";
-import ActionOverflowMenu from "./ActionOverflowMenu";
+import ContextualReportMenu from "./ContextualReportMenu";
+import { hasPermission, isCanonicalAdminSubject } from "../lib/permissions";
 import type { WorkspaceShortcutKey } from "../app/api/dashboard/home/route";
+
+interface DashboardScheduleItem {
+  id: string;
+  kind: string;
+  title: string;
+  dateIso: string;
+  meta: string;
+  statusLabel: string;
+  targetView: string;
+  targetId?: string;
+}
+
+interface DashboardKpis {
+  activeOrdersCount: number;
+  pendingApprovalsCount: number;
+  upcomingVisitsCount: number;
+  openTasksCount: number;
+}
 
 interface DashboardQuoteSummary {
   id: string;
@@ -149,18 +168,15 @@ function IstClockDatePill({ isDark }: { isDark: boolean }) {
   return (
     <div
       data-testid="home-datetime-pill"
-      className={`h-8 inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 rounded-full border text-[11.5px] sm:text-[12px] font-medium whitespace-nowrap shadow-sm min-w-0 ${
-        isDark
-          ? "bg-white/[0.06] border-white/[0.14] text-[#EAEAEF]"
-          : "bg-white/90 border-black/[0.08] text-[#18181B]"
+      className={`inline-flex items-center gap-1.5 text-[11.5px] sm:text-[12px] font-medium whitespace-nowrap min-w-0 ${
+        isDark ? "text-[#F1F3F5]" : "text-[#17191C]"
       }`}
     >
-      <Calendar className="w-3 h-3 sm:w-3.5 sm:h-3.5 opacity-70 shrink-0" />
-      <span className="min-[375px]:hidden truncate">{ultraShortDateStr}</span>
-      <span className="hidden min-[375px]:inline min-[420px]:hidden truncate">{shortDateStr}</span>
-      <span className="hidden min-[420px]:inline truncate">{dateStr}</span>
-      <span className="opacity-35 shrink-0">|</span>
-      <Clock className="w-3 h-3 sm:w-3.5 sm:h-3.5 opacity-70 shrink-0 hidden sm:inline" />
+      <Calendar className="w-3.5 h-3.5 opacity-65 shrink-0" />
+      <span className="min-[390px]:hidden">{ultraShortDateStr}</span>
+      <span className="hidden min-[390px]:inline min-[480px]:hidden">{shortDateStr}</span>
+      <span className="hidden min-[480px]:inline">{dateStr}</span>
+      <span className="opacity-35 shrink-0">·</span>
       <span className="tabular-nums shrink-0">{timeStr}<span className="hidden sm:inline"> IST</span></span>
     </div>
   );
@@ -228,6 +244,7 @@ const SHORTCUT_META: Record<
 export default function Overview({
   quotations,
   theme = "light",
+  currentUser,
   onOpenQuotation,
   onNewQuotation,
   onNavigateFinance,
@@ -242,6 +259,13 @@ export default function Overview({
   const [recentQuotations, setRecentQuotations] = useState<DashboardQuoteSummary[]>([]);
   const [recentActivity, setRecentActivity] = useState<DashboardActivityItem[]>([]);
   const [pendingFollowups, setPendingFollowups] = useState<DashboardFollowupItem[]>([]);
+  const [upcomingSchedule, setUpcomingSchedule] = useState<DashboardScheduleItem[]>([]);
+  const [kpis, setKpis] = useState<DashboardKpis>({
+    activeOrdersCount: 0,
+    pendingApprovalsCount: 0,
+    upcomingVisitsCount: 0,
+    openTasksCount: 0,
+  });
   const [canViewFollowups, setCanViewFollowups] = useState(false);
   const [pendingPoCount, setPendingPoCount] = useState(0);
   const [shortcuts, setShortcuts] = useState<WorkspaceShortcutKey[]>([
@@ -286,6 +310,15 @@ export default function Overview({
         if (Array.isArray(json.recentQuotations)) setRecentQuotations(json.recentQuotations);
         if (Array.isArray(json.recentActivity)) setRecentActivity(json.recentActivity);
         if (Array.isArray(json.pendingFollowups)) setPendingFollowups(json.pendingFollowups);
+        if (Array.isArray(json.upcomingSchedule)) setUpcomingSchedule(json.upcomingSchedule);
+        if (json.kpis && typeof json.kpis === "object") {
+          setKpis({
+            activeOrdersCount: Number(json.kpis.activeOrdersCount || 0),
+            pendingApprovalsCount: Number(json.kpis.pendingApprovalsCount || 0),
+            upcomingVisitsCount: Number(json.kpis.upcomingVisitsCount || 0),
+            openTasksCount: Number(json.kpis.openTasksCount || 0),
+          });
+        }
         if (typeof json.canViewFollowups === "boolean") setCanViewFollowups(json.canViewFollowups);
         if (typeof json.pendingPoCount === "number") setPendingPoCount(json.pendingPoCount);
         if (Array.isArray(json.shortcuts) && json.shortcuts.length > 0) setShortcuts(json.shortcuts);
@@ -296,6 +329,7 @@ export default function Overview({
               detail: {
                 unreadNotifications: json.unreadNotifications,
                 pendingPoCount: json.pendingPoCount,
+                kpis: json.kpis,
               },
             })
           );
@@ -464,96 +498,84 @@ export default function Overview({
   }, [recentQuotations, externalSearchTerm]);
 
   const cardCls = AVEN_SURFACES.card;
-  const mutedCls = isDark ? "text-[#A1A1AA]" : "text-[#52525B]";
+  const mutedCls = isDark ? "text-[#AAB5C1]" : "text-[#62676D]";
   const fys = useMemo(() => ["ALL", ...listAvailableFYs()], []);
+  const canExportQuotesReport = Boolean(
+    currentUser &&
+      (isCanonicalAdminSubject(currentUser) ||
+        hasPermission(currentUser, "reports.export") ||
+        hasPermission(currentUser, "quotations.export"))
+  );
+  const pad2 = (n: number) => String(Math.max(0, Number(n || 0))).padStart(2, "0");
 
   return (
-    <div data-testid="aven-home-dashboard" className="w-full max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 py-3.5 sm:py-5 space-y-4 sm:space-y-5">
-      {/* Row 1: Abstract Platinum Liquid Glass Command Ribbon (Single Horizontal Date/Time + FY Row) */}
-      <div className="aven-platinum-ribbon px-3 py-2 sm:px-5 sm:py-2.5 flex flex-col gap-2">
-        <div className="flex items-center justify-between gap-2 min-w-0">
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-            <div
-              className={`hidden sm:flex w-8 h-8 rounded-[10px] border items-center justify-center shadow-sm shrink-0 ${
-                isDark ? "bg-white/[0.08] border-white/15" : "bg-[#09090B] border-[#09090B]"
-              }`}
-              aria-hidden="true"
-            >
-              <AvenMonogram className="w-4 h-4 text-white" />
-            </div>
-            <IstClockDatePill isDark={isDark} />
+    <div data-testid="aven-home-dashboard" className="w-full max-w-[1440px] mx-auto px-2.5 sm:px-4 lg:px-5 py-2.5 sm:py-3 space-y-2.5">
+      {/* Row 1: Compact Precision Status Strip (Date/Time + Approvals + FY) */}
+      <div className={`${cardCls} px-3 py-2 flex flex-wrap items-center justify-between gap-2 min-w-0`}>
+        <div className="flex items-center gap-2 min-w-0">
+          <div
+            className={`hidden sm:flex w-6 h-6 rounded-[6px] border items-center justify-center shrink-0 ${
+              isDark ? "bg-[#232A31] border-[#373F48]" : "bg-[#080808] border-[#080808]"
+            }`}
+            aria-hidden="true"
+          >
+            <AvenMonogram className="w-3.5 h-3.5 text-white" />
           </div>
-
-          <div className="flex items-center justify-end gap-1.5 sm:gap-2 shrink-0">
-            {pendingPoCount > 0 && (
-              <button
-                type="button"
-                onClick={() => onNavigateView && onNavigateView("approvals")}
-                className={`hidden sm:inline-flex items-center gap-1 h-8 px-3 rounded-full border text-[11.5px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition ${
-                  isDark
-                    ? "bg-amber-500/15 border-amber-500/30 text-amber-200 hover:bg-amber-500/25"
-                    : "bg-amber-500/12 border-amber-600/25 text-amber-900 hover:bg-amber-500/20"
-                }`}
-              >
-                <span>{pendingPoCount} Approval{pendingPoCount > 1 ? "s" : ""} Pending</span>
-                <ChevronRight className="w-3 h-3 shrink-0" />
-              </button>
-            )}
-
-            <div className="relative inline-flex items-center shrink-0">
-              <select
-                aria-label="Select Financial Year"
-                data-testid="home-fy-select"
-                value={selectedFY}
-                onChange={(e) => setSelectedFY(e.target.value)}
-                className={`aven-compact-select appearance-none h-8 pl-2.5 sm:pl-3.5 pr-7 sm:pr-8 rounded-full border text-[11.5px] sm:text-[12.5px] font-medium leading-none shrink-0 cursor-pointer focus:outline-none shadow-sm ${
-                  isDark
-                    ? "bg-white/[0.09] border-white/[0.16] text-white"
-                    : "bg-white/95 border-black/[0.08] text-[#09090B]"
-                }`}
-              >
-                {fys.map((fy) => (
-                  <option key={fy} value={fy} className={isDark ? "bg-[#121216] text-white" : "bg-white text-black"}>
-                    {fy === "ALL" ? "All Years" : formatFYLabel(fy)}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="w-3.5 h-3.5 pointer-events-none absolute right-2.5 opacity-70" />
-            </div>
-          </div>
+          <IstClockDatePill isDark={isDark} />
         </div>
-        {pendingPoCount > 0 && (
-          <div className="sm:hidden flex items-center justify-end">
+
+        <div className="flex items-center justify-end gap-1.5 sm:gap-2 shrink-0">
+          {(kpis.pendingApprovalsCount > 0 || pendingPoCount > 0) && (
             <button
               type="button"
               onClick={() => onNavigateView && onNavigateView("approvals")}
-              className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-full border text-[11px] font-medium whitespace-nowrap cursor-pointer transition ${
+              className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-[6px] border text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition ${
                 isDark
-                  ? "bg-amber-500/15 border-amber-500/30 text-amber-200"
-                  : "bg-amber-500/12 border-amber-600/25 text-amber-900"
+                  ? "bg-amber-500/15 border-amber-500/30 text-amber-200 hover:bg-amber-500/25"
+                  : "bg-amber-50 border-amber-300/80 text-amber-900 hover:bg-amber-100/70"
               }`}
             >
-              <span>{pendingPoCount} Approval{pendingPoCount > 1 ? "s" : ""} Pending</span>
-              <ChevronRight className="w-3 h-3 shrink-0" />
+              <span>
+                {kpis.pendingApprovalsCount || pendingPoCount} approval{(kpis.pendingApprovalsCount || pendingPoCount) > 1 ? "s" : ""}
+              </span>
             </button>
+          )}
+
+          <div className="relative inline-flex items-center shrink-0">
+            <select
+              aria-label="Select Financial Year"
+              data-testid="home-fy-select"
+              value={selectedFY}
+              onChange={(e) => setSelectedFY(e.target.value)}
+              className={`appearance-none h-7 pl-2.5 pr-7 rounded-[6px] border text-[11.5px] font-medium leading-none shrink-0 cursor-pointer focus:outline-none ${
+                isDark
+                  ? "bg-[#111418] border-[#373F48] text-[#F1F3F5]"
+                  : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
+              }`}
+            >
+              {fys.map((fy) => (
+                <option key={fy} value={fy} className={isDark ? "bg-[#1B2026] text-[#F1F3F5]" : "bg-[#FFFFFF] text-[#17191C]"}>
+                  {fy === "ALL" ? "All Years" : formatFYLabel(fy)}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="w-3.5 h-3.5 pointer-events-none absolute right-2 opacity-65" />
           </div>
-        )}
+        </div>
       </div>
 
-      {/* Row 2: Workspace Quick Shortcuts Card (Platinum Liquid Glass) */}
-      <section className={`${cardCls} p-4 sm:p-5 space-y-3.5`} aria-label="Workspace">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <div className={`w-7 h-7 rounded-[9px] border flex items-center justify-center ${isDark ? "bg-white/[0.07] border-white/15" : "bg-white/90 border-black/[0.07] shadow-sm"}`}>
-              <LayoutGrid className="w-4 h-4 opacity-85" />
-            </div>
-            <h2 className="text-[15px] sm:text-[16px] font-semibold tracking-tight">Workspace</h2>
-          </div>
-          <ActionOverflowMenu
-            testId="dashboard-workspace-overflow"
+      {/* Row 2: Business Overview Title + Contextual Report Actions */}
+      <div className="flex items-center justify-between gap-2 px-0.5">
+        <h1 className="text-[16px] sm:text-[18px] font-semibold tracking-tight">Business Overview</h1>
+        <div className="flex items-center gap-1.5">
+          <ContextualReportMenu
+            reportType="quotation_register"
+            filters={{ fy: selectedFY, search: externalSearchTerm || undefined }}
             isDark={isDark}
-            label="Workspace actions"
-            items={[
+            canExport={canExportQuotesReport}
+            testId="dashboard-workspace-overflow"
+            label="Business Overview actions"
+            extraItems={[
               {
                 id: "customize",
                 label: "Customize Shortcuts",
@@ -584,160 +606,198 @@ export default function Overview({
             ]}
           />
         </div>
+      </div>
 
-        <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5 sm:gap-3.5">
-          {shortcuts.map((key) => {
-            const meta = SHORTCUT_META[key];
-            if (!meta) return null;
-            const Icon = meta.icon;
-            return (
-              <button
-                key={key}
-                type="button"
-                data-testid={`workspace-shortcut-${key}`}
-                onClick={() => handleShortcutClick(key)}
-                className="aven-workspace-tile py-3.5 px-2.5 flex flex-col items-center justify-center gap-2 text-center cursor-pointer group"
-              >
-                <span className={`w-9 h-9 rounded-[11px] border flex items-center justify-center transition-transform duration-150 group-hover:scale-105 ${isDark ? "bg-white/[0.07] border-white/[0.12]" : "bg-white border-black/[0.06] shadow-[0_2px_6px_rgba(15,23,42,0.05)]"}`}>
-                  <Icon className="w-[18px] h-[18px] stroke-[1.75]" />
-                </span>
-                <span className="text-[12px] sm:text-[13px] font-medium leading-tight truncate max-w-full">
-                  {meta.label}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* Row 3: Business Content Grid (Quotations Register + Contextual Follow-ups + Recent Activity) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 items-start">
-        {/* Quotations List (Strictly Zero Amounts on Home Dashboard) */}
-        <section className={`${cardCls} lg:col-span-7 p-4 sm:p-5 space-y-3`} aria-label="Quotations">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <div className={`w-7 h-7 rounded-[9px] border flex items-center justify-center ${isDark ? "bg-white/[0.07] border-white/15" : "bg-white/90 border-black/[0.07] shadow-sm"}`}>
-                <FileCheck2 className="w-4 h-4 opacity-85" />
-              </div>
-              <h2 className="text-[15px] sm:text-[16px] font-semibold tracking-tight">Quotations</h2>
-            </div>
-            <button
-              type="button"
-              data-testid="home-quotations-view-all"
-              onClick={() => {
-                setRegFy(selectedFY || currentFY);
-                setRegPage(1);
-                setRegisterOpen(true);
-              }}
-              className="inline-flex items-center gap-1 text-[12.5px] font-medium opacity-80 hover:opacity-100 cursor-pointer"
-            >
-              <span>View All</span>
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
+      {/* Row 3: 4 Non-Confidential Operational KPI Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2" data-testid="home-kpi-grid">
+        <button
+          type="button"
+          onClick={() => onNavigateView && onNavigateView("finance", "orders")}
+          className={`${cardCls} p-2.5 sm:p-3 flex items-center justify-between gap-2 text-left hover:border-[#8C949E] dark:hover:border-[#4A5460] transition-colors cursor-pointer`}
+        >
+          <div className="min-w-0">
+            <div className={`text-[11px] font-medium truncate ${mutedCls}`}>Active Orders</div>
+            <div className="text-[19px] leading-[24px] font-semibold tabular-nums mt-0.5">{pad2(kpis.activeOrdersCount)}</div>
           </div>
+          <span className={`w-8 h-8 rounded-[6px] border flex items-center justify-center shrink-0 ${isDark ? "bg-[#232A31] border-[#373F48]" : "bg-[#F4F6F8] border-[#AAB1BA]"}`}>
+            <FileCheck2 className="w-4 h-4 opacity-80" />
+          </span>
+        </button>
 
-          {loading ? (
-            <div className="space-y-2 py-2">
-              {[1, 2, 3, 4].map((n) => (
-                <div key={n} className="h-12 rounded-[11px] bg-black/[0.05] dark:bg-white/[0.06] animate-pulse" />
-              ))}
-            </div>
-          ) : visibleQuotations.length === 0 ? (
-            <div className={`py-8 text-center text-[12.5px] ${mutedCls}`}>
-              No quotations found for the selected filter.
-            </div>
-          ) : (
-            <div className="divide-y divide-black/[0.06] dark:divide-white/[0.08]">
-              {visibleQuotations.map((q) => (
-                <button
-                  key={q.id}
-                  type="button"
-                  data-testid={`home-quote-row-${q.id}`}
-                  onClick={() => void openQuotationSummary(q)}
-                  className="w-full py-2.5 px-2 -mx-2 rounded-[11px] hover:bg-white/60 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2.5 text-left transition cursor-pointer"
-                >
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
-                    <span
-                      className={`w-9 h-9 rounded-[10px] border flex items-center justify-center shrink-0 ${
-                        isDark ? "bg-white/[0.07] border-white/15" : "bg-white border-black/[0.08] shadow-sm"
-                      }`}
-                    >
-                      <FileCheck2 className="w-4 h-4 opacity-80" />
-                    </span>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-[13.5px] font-semibold tracking-tight truncate">
-                          {q.quotation_no}
-                        </span>
-                        {q.revision && (
-                          <span className="px-1.5 py-0.5 rounded text-[10.5px] font-semibold border border-current/20 opacity-80">
-                            {q.revision}
-                          </span>
-                        )}
-                      </div>
-                      <div className={`text-[12px] truncate ${mutedCls}`}>{q.client_name}</div>
-                    </div>
-                  </div>
+        <button
+          type="button"
+          onClick={() => onNavigateView && onNavigateView("approvals")}
+          className={`${cardCls} p-2.5 sm:p-3 flex items-center justify-between gap-2 text-left hover:border-[#8C949E] dark:hover:border-[#4A5460] transition-colors cursor-pointer`}
+        >
+          <div className="min-w-0">
+            <div className={`text-[11px] font-medium truncate ${mutedCls}`}>Pending Approvals</div>
+            <div className="text-[19px] leading-[24px] font-semibold tabular-nums mt-0.5">{pad2(kpis.pendingApprovalsCount)}</div>
+          </div>
+          <span className={`w-8 h-8 rounded-[6px] border flex items-center justify-center shrink-0 ${isDark ? "bg-[#232A31] border-[#373F48]" : "bg-[#F4F6F8] border-[#AAB1BA]"}`}>
+            <Receipt className="w-4 h-4 opacity-80" />
+          </span>
+        </button>
 
-                  <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
-                    <span className={`hidden sm:inline-flex items-center gap-1 text-[11.5px] tabular-nums ${mutedCls}`}>
-                      <Calendar className="w-3.5 h-3.5 opacity-70" />
-                      {q.date ? formatIsoToDdMmYyyy(q.date).slice(0, 5) : "-"}
-                    </span>
-                    {q.status === "Order Confirmed" && (
-                      <span className={`px-2.5 py-0.5 rounded-full border text-[11.5px] font-medium whitespace-nowrap ${statusPillClass("Order Confirmed", isDark)}`}>
-                        Order Confirmed
-                      </span>
-                    )}
-                    <ChevronRight className="w-4 h-4 opacity-45" />
-                  </div>
-                </button>
-              ))}
-            </div>
-          )}
-        </section>
+        <button
+          type="button"
+          onClick={() => onNavigateView && onNavigateView("crm")}
+          className={`${cardCls} p-2.5 sm:p-3 flex items-center justify-between gap-2 text-left hover:border-[#8C949E] dark:hover:border-[#4A5460] transition-colors cursor-pointer`}
+        >
+          <div className="min-w-0">
+            <div className={`text-[11px] font-medium truncate ${mutedCls}`}>Upcoming Visits</div>
+            <div className="text-[19px] leading-[24px] font-semibold tabular-nums mt-0.5">{pad2(kpis.upcomingVisitsCount)}</div>
+          </div>
+          <span className={`w-8 h-8 rounded-[6px] border flex items-center justify-center shrink-0 ${isDark ? "bg-[#232A31] border-[#373F48]" : "bg-[#F4F6F8] border-[#AAB1BA]"}`}>
+            <Calendar className="w-4 h-4 opacity-80" />
+          </span>
+        </button>
 
-        {/* Right Column: Contextual Pending Payment Follow-ups + Recent Activity (Zero Amounts on Home) */}
-        <div className="lg:col-span-5 space-y-4 sm:space-y-5">
+        <button
+          type="button"
+          onClick={() => onNavigateView && onNavigateView("people")}
+          className={`${cardCls} p-2.5 sm:p-3 flex items-center justify-between gap-2 text-left hover:border-[#8C949E] dark:hover:border-[#4A5460] transition-colors cursor-pointer`}
+        >
+          <div className="min-w-0">
+            <div className={`text-[11px] font-medium truncate ${mutedCls}`}>Open Tasks</div>
+            <div className="text-[19px] leading-[24px] font-semibold tabular-nums mt-0.5">{pad2(kpis.openTasksCount)}</div>
+          </div>
+          <span className={`w-8 h-8 rounded-[6px] border flex items-center justify-center shrink-0 ${isDark ? "bg-[#232A31] border-[#373F48]" : "bg-[#F4F6F8] border-[#AAB1BA]"}`}>
+            <LayoutGrid className="w-4 h-4 opacity-80" />
+          </span>
+        </button>
+      </div>
+
+      {/* Compact Authorized Quick Actions Strip */}
+      <div className="grid grid-cols-3 sm:grid-cols-6 gap-2" aria-label="Workspace Shortcuts">
+        {shortcuts.map((key) => {
+          const meta = SHORTCUT_META[key];
+          if (!meta) return null;
+          const Icon = meta.icon;
+          return (
+            <button
+              key={key}
+              type="button"
+              data-testid={`workspace-shortcut-${key}`}
+              onClick={() => handleShortcutClick(key)}
+              className="aven-workspace-tile py-2 px-2.5 flex items-center justify-center gap-2 text-left cursor-pointer"
+            >
+              <Icon className="w-3.5 h-3.5 shrink-0 opacity-85" />
+              <span className="text-[12px] font-medium truncate">{meta.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Row 4: Two-Column Operational Grid (Quotations + Payment Follow-ups | Upcoming Schedule + Recent Activity) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-start">
+        {/* Left Column */}
+        <div className="lg:col-span-7 space-y-2.5">
+          {/* Quotations Table (Strictly Zero Status Badge & Zero Rupee Amounts) */}
+          <section className={`${cardCls} overflow-hidden`} aria-label="Quotations">
+            <div className="px-3 py-2 border-b border-[#AAB1BA] dark:border-[#373F48] flex items-center justify-between gap-2">
+              <h2 className="text-[13.5px] font-semibold tracking-tight">Quotations</h2>
+              <button
+                type="button"
+                data-testid="home-quotations-view-all"
+                onClick={() => {
+                  setRegFy(selectedFY || currentFY);
+                  setRegPage(1);
+                  setRegisterOpen(true);
+                }}
+                className="inline-flex items-center gap-0.5 text-[12px] font-medium opacity-80 hover:opacity-100 cursor-pointer"
+              >
+                <span>View all</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {loading ? (
+              <div className="p-2.5 space-y-1.5">
+                {[1, 2, 3, 4].map((n) => (
+                  <div key={n} className="h-9 rounded-[6px] bg-black/[0.05] dark:bg-white/[0.06] animate-pulse" />
+                ))}
+              </div>
+            ) : visibleQuotations.length === 0 ? (
+              <div className={`py-6 text-center text-[12px] ${mutedCls}`}>
+                No quotations found for the selected filter.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-[12.5px]">
+                  <thead>
+                    <tr className={isDark ? "bg-[#232A31] border-b border-[#373F48]" : "bg-[#F4F6F8] border-b border-[#AAB1BA]"}>
+                      <th className={`px-3 py-1.5 text-left font-medium text-[11.5px] ${mutedCls}`}>Quotation</th>
+                      <th className={`px-3 py-1.5 text-left font-medium text-[11.5px] ${mutedCls}`}>Customer</th>
+                      <th className={`px-3 py-1.5 text-right font-medium text-[11.5px] ${mutedCls}`}>Date</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#AAB1BA] dark:divide-[#373F48]">
+                    {visibleQuotations.map((q) => (
+                      <tr
+                        key={q.id}
+                        data-testid={`home-quote-row-${q.id}`}
+                        onClick={() => void openQuotationSummary(q)}
+                        className="h-[38px] hover:bg-[#F4F6F8]/80 dark:hover:bg-[#232A31]/80 cursor-pointer transition-colors"
+                      >
+                        <td className="px-3 py-1.5 font-medium whitespace-nowrap">
+                          <span>{q.quotation_no}</span>
+                          {q.revision && (
+                            <span className={`ml-1.5 px-1.5 py-0.5 rounded-[4px] border text-[10px] font-medium ${isDark ? "border-[#373F48] text-[#AAB5C1]" : "border-[#AAB1BA] text-[#62676D]"}`}>
+                              {q.revision}
+                            </span>
+                          )}
+                        </td>
+                        <td className={`px-3 py-1.5 truncate max-w-[200px] ${mutedCls}`}>{q.client_name}</td>
+                        <td className={`px-3 py-1.5 text-right whitespace-nowrap tabular-nums text-[12px] ${mutedCls}`}>
+                          {q.date ? formatIsoToDdMmYyyy(q.date) : "-"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
           {canViewFollowups && (
-            <section className={`${cardCls} p-4 sm:p-5 space-y-3`} aria-label="Pending Payment Follow-ups" data-testid="home-followups-card">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5">
-                  <div className={`w-7 h-7 rounded-[9px] border flex items-center justify-center ${isDark ? "bg-white/[0.07] border-white/15" : "bg-white/90 border-black/[0.07] shadow-sm"}`}>
-                    <Wallet className="w-4 h-4 opacity-85" />
-                  </div>
-                  <h2 className="text-[15px] sm:text-[16px] font-semibold tracking-tight">Payment Follow-ups</h2>
-                </div>
+            <section className={`${cardCls} overflow-hidden`} aria-label="Pending Payment Follow-ups" data-testid="home-followups-card">
+              <div className="px-3 py-2 border-b border-[#AAB1BA] dark:border-[#373F48] flex items-center justify-between gap-2">
+                <h2 className="text-[13.5px] font-semibold tracking-tight">Payment Follow-ups</h2>
                 <button
                   type="button"
                   onClick={() => onNavigateView && onNavigateView("finance", "followups")}
-                  className="inline-flex items-center gap-1 text-[12.5px] font-medium opacity-80 hover:opacity-100 cursor-pointer"
+                  className="inline-flex items-center gap-0.5 text-[12px] font-medium opacity-80 hover:opacity-100 cursor-pointer"
                 >
-                  <span>Open</span>
+                  <span>View all</span>
                   <ChevronRight className="w-3.5 h-3.5" />
                 </button>
               </div>
 
               {pendingFollowups.length === 0 ? (
-                <div className={`py-3 text-[12.5px] ${mutedCls}`}>
+                <div className={`px-3 py-4 text-[12px] ${mutedCls}`}>
                   All scheduled customer follow-ups are up to date.
                 </div>
               ) : (
-                <div className="divide-y divide-black/[0.06] dark:divide-white/[0.08]">
+                <div className="divide-y divide-[#AAB1BA] dark:divide-[#373F48]">
                   {pendingFollowups.map((f) => (
                     <button
                       key={f.id}
                       type="button"
                       onClick={() => onNavigateView && onNavigateView("finance", "followups")}
-                      className="w-full py-2.5 px-2 -mx-2 rounded-[11px] hover:bg-white/60 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2.5 text-left transition cursor-pointer"
+                      className="w-full px-3 py-2 hover:bg-[#F4F6F8]/80 dark:hover:bg-[#232A31]/80 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
                     >
-                      <div className="min-w-0">
-                        <div className="text-[13px] font-medium truncate">{f.client_name}</div>
-                        <div className={`text-[11.5px] truncate ${mutedCls}`}>
-                          {f.order_no} · Due {f.next_followup_date}
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className={`w-7 h-7 rounded-[6px] border flex items-center justify-center shrink-0 ${isDark ? "bg-[#232A31] border-[#373F48]" : "bg-[#F4F6F8] border-[#AAB1BA]"}`}>
+                          <Wallet className="w-3.5 h-3.5 opacity-80" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-[12.5px] font-medium truncate">{f.client_name}</div>
+                          <div className={`text-[11px] truncate ${mutedCls}`}>
+                            {f.order_no} · Due {f.next_followup_date}
+                          </div>
                         </div>
                       </div>
-                      <span className={`px-2.5 py-0.5 rounded-full border text-[11px] font-medium whitespace-nowrap shrink-0 ${statusPillClass(f.effective_status, isDark)}`}>
+                      <span className={`px-2 py-0.5 rounded-[5px] border text-[10.5px] font-medium whitespace-nowrap shrink-0 ${statusPillClass(f.effective_status, isDark)}`}>
                         {f.days_overdue > 0 ? `Overdue ${f.days_overdue}d` : f.effective_status}
                       </span>
                     </button>
@@ -746,40 +806,98 @@ export default function Overview({
               )}
             </section>
           )}
+        </div>
+
+        {/* Right Column: Upcoming Schedule + Recent Activity */}
+        <div className="lg:col-span-5 space-y-2.5">
+          {/* Upcoming Schedule */}
+          <section className={`${cardCls} overflow-hidden`} aria-label="Upcoming Schedule" data-testid="home-upcoming-schedule-card">
+            <div className="px-3 py-2 border-b border-[#AAB1BA] dark:border-[#373F48] flex items-center justify-between gap-2">
+              <h2 className="text-[13.5px] font-semibold tracking-tight">Upcoming Schedule</h2>
+              <button
+                type="button"
+                onClick={() => onNavigateView && onNavigateView("connect", "calendar")}
+                className="inline-flex items-center gap-0.5 text-[12px] font-medium opacity-80 hover:opacity-100 cursor-pointer"
+              >
+                <span>Calendar</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {upcomingSchedule.length === 0 ? (
+              <div className={`px-3 py-4 text-[12px] ${mutedCls}`}>
+                No upcoming scheduled events or site visits.
+              </div>
+            ) : (
+              <div className="divide-y divide-[#AAB1BA] dark:divide-[#373F48]">
+                {upcomingSchedule.map((item) => {
+                  const Icon =
+                    item.kind === "visit"
+                      ? Calendar
+                      : item.kind === "meeting"
+                      ? Clock
+                      : Truck;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() =>
+                        onNavigateView &&
+                        (item.targetView === "calendar"
+                          ? onNavigateView("connect", "calendar")
+                          : onNavigateView(item.targetView))
+                      }
+                      className="w-full px-3 py-2 hover:bg-[#F4F6F8]/80 dark:hover:bg-[#232A31]/80 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className={`w-7 h-7 rounded-[6px] border flex items-center justify-center shrink-0 ${isDark ? "bg-[#232A31] border-[#373F48]" : "bg-[#F4F6F8] border-[#AAB1BA]"}`}>
+                          <Icon className="w-3.5 h-3.5 opacity-80" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-[12.5px] font-medium truncate">{item.title}</div>
+                          <div className={`text-[11px] truncate ${mutedCls}`}>
+                            {formatIsoToDdMmYyyy(item.dateIso)} · {item.meta}
+                          </div>
+                        </div>
+                      </div>
+                      <span className={`px-2 py-0.5 rounded-[5px] border text-[10.5px] font-medium whitespace-nowrap shrink-0 ${statusPillClass(item.statusLabel, isDark)}`}>
+                        {item.statusLabel}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
 
           {/* Recent Activity Feed (Privacy-Safe, No Amounts) */}
-          <section className={`${cardCls} p-4 sm:p-5 space-y-3`} aria-label="Recent Activity">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <div className={`w-7 h-7 rounded-[9px] border flex items-center justify-center ${isDark ? "bg-white/[0.07] border-white/15" : "bg-white/90 border-black/[0.07] shadow-sm"}`}>
-                  <Clock className="w-4 h-4 opacity-85" />
-                </div>
-                <h2 className="text-[15px] sm:text-[16px] font-semibold tracking-tight">Recent Activity</h2>
-              </div>
+          <section className={`${cardCls} overflow-hidden`} aria-label="Recent Activity">
+            <div className="px-3 py-2 border-b border-[#AAB1BA] dark:border-[#373F48] flex items-center justify-between gap-2">
+              <h2 className="text-[13.5px] font-semibold tracking-tight">Recent Activity</h2>
               {recentActivity.length > 3 && (
                 <button
                   type="button"
                   onClick={() => setShowAllActivity((v) => !v)}
-                  className="inline-flex items-center gap-1 text-[12.5px] font-medium opacity-80 hover:opacity-100 cursor-pointer"
+                  className="inline-flex items-center gap-0.5 text-[12px] font-medium opacity-80 hover:opacity-100 cursor-pointer"
                 >
-                  <span>{showAllActivity ? "Show Less" : "View All"}</span>
+                  <span>{showAllActivity ? "Show less" : "View all"}</span>
                   <ChevronRight className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
 
             {loading ? (
-              <div className="space-y-2 py-2">
+              <div className="p-2.5 space-y-1.5">
                 {[1, 2, 3].map((n) => (
-                  <div key={n} className="h-10 rounded-[11px] bg-black/[0.05] dark:bg-white/[0.06] animate-pulse" />
+                  <div key={n} className="h-9 rounded-[6px] bg-black/[0.05] dark:bg-white/[0.06] animate-pulse" />
                 ))}
               </div>
             ) : recentActivity.length === 0 ? (
-              <div className={`py-6 text-center text-[12.5px] ${mutedCls}`}>
+              <div className={`py-5 text-center text-[12px] ${mutedCls}`}>
                 No recent business activity recorded yet.
               </div>
             ) : (
-              <div className="divide-y divide-black/[0.06] dark:divide-white/[0.08]">
+              <div className="divide-y divide-[#AAB1BA] dark:divide-[#373F48]">
                 {(showAllActivity ? recentActivity : recentActivity.slice(0, 4)).map((act) => {
                   const Icon =
                     act.kind === "purchase"
@@ -794,16 +912,18 @@ export default function Overview({
                       key={act.id}
                       type="button"
                       onClick={() => onNavigateView && onNavigateView(act.targetView)}
-                      className="w-full py-2.5 px-2 -mx-2 rounded-[11px] hover:bg-white/60 dark:hover:bg-white/[0.06] flex items-center justify-between gap-2 text-left transition cursor-pointer"
+                      className="w-full px-3 py-2 hover:bg-[#F4F6F8]/80 dark:hover:bg-[#232A31]/80 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
                     >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <Icon className="w-4 h-4 opacity-75 shrink-0" />
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className={`w-7 h-7 rounded-[6px] border flex items-center justify-center shrink-0 ${isDark ? "bg-[#232A31] border-[#373F48]" : "bg-[#F4F6F8] border-[#AAB1BA]"}`}>
+                          <Icon className="w-3.5 h-3.5 opacity-80" />
+                        </span>
                         <div className="min-w-0">
-                          <div className="text-[13px] font-medium truncate">{act.title}</div>
-                          <div className={`text-[11.5px] truncate ${mutedCls}`}>{act.subtitle}</div>
+                          <div className="text-[12.5px] font-medium truncate">{act.title}</div>
+                          <div className={`text-[11px] truncate ${mutedCls}`}>{act.subtitle}</div>
                         </div>
                       </div>
-                      <span className={`text-[11.5px] whitespace-nowrap shrink-0 tabular-nums ${mutedCls}`}>
+                      <span className={`text-[11px] whitespace-nowrap shrink-0 tabular-nums ${mutedCls}`}>
                         {formatActivityTime(act.timestamp)}
                       </span>
                     </button>
@@ -817,11 +937,11 @@ export default function Overview({
 
       {/* Customize Workspace Shortcuts Modal */}
       {customizeOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-sm p-4" role="dialog" aria-modal="true" aria-label="Customize Workspace Shortcuts">
-          <div className={`w-full max-w-md rounded-[16px] border p-4 space-y-3 shadow-2xl ${isDark ? "bg-[#121216] border-white/15 text-white" : "bg-white border-black/15 text-[#080808]"}`}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-label="Customize Workspace Shortcuts">
+          <div className={`w-full max-w-md rounded-[10px] border p-4 space-y-3 shadow-xl ${isDark ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"}`}>
             <div className="flex items-center justify-between">
               <h3 className="text-[14px] font-semibold">Customize Workspace Shortcuts</h3>
-              <button type="button" onClick={() => setCustomizeOpen(false)} className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer">
+              <button type="button" onClick={() => setCustomizeOpen(false)} className="p-1 rounded-[6px] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -840,12 +960,14 @@ export default function Overview({
                         checked ? prev.filter((k) => k !== key) : prev.length < 6 ? [...prev, key] : prev
                       )
                     }
-                    className={`p-2.5 rounded-[10px] border flex items-center gap-2 text-left text-[12px] font-medium cursor-pointer ${
+                    className={`p-2 rounded-[6px] border flex items-center gap-2 text-left text-[12px] font-medium cursor-pointer ${
                       checked
                         ? isDark
-                          ? "bg-white text-[#080808] border-white"
-                          : "bg-[#080808] text-white border-[#080808]"
-                        : "border-current/15 opacity-80"
+                          ? "bg-[#E7EDF2] text-[#111418] border-[#E7EDF2]"
+                          : "bg-[#080808] text-[#FFFFFF] border-[#080808]"
+                        : isDark
+                        ? "border-[#373F48] text-[#AAB5C1]"
+                        : "border-[#AAB1BA] text-[#62676D]"
                     }`}
                   >
                     <Icon className="w-4 h-4 shrink-0" />
@@ -868,19 +990,33 @@ export default function Overview({
 
       {/* Server-Side Paginated Full Quotation Register Modal */}
       {registerOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-2 sm:p-4" role="dialog" aria-modal="true" aria-label="Complete Quotation Register">
-          <div className={`w-full max-w-4xl max-h-[88dvh] rounded-[16px] border flex flex-col overflow-hidden shadow-2xl ${isDark ? "bg-[#121216] border-white/15 text-white" : "bg-white border-black/15 text-[#080808]"}`}>
-            <div className="px-4 py-3 border-b border-current/10 flex items-center justify-between gap-2">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-2 sm:p-4" role="dialog" aria-modal="true" aria-label="Complete Quotation Register">
+          <div className={`w-full max-w-4xl max-h-[88dvh] rounded-[10px] border flex flex-col overflow-hidden shadow-xl ${isDark ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"}`}>
+            <div className="px-4 py-2.5 border-b border-[#AAB1BA] dark:border-[#373F48] flex items-center justify-between gap-2">
               <div>
-                <h3 className="text-[15px] font-semibold">Quotation Register ({regTotal})</h3>
-                <p className={`text-[11px] ${mutedCls}`}>Server-paginated quotation index with FY, Month &amp; Status filters</p>
+                <h3 className="text-[14.5px] font-semibold">Quotation Register ({regTotal})</h3>
+                <p className={`text-[11px] ${mutedCls}`}>Server-paginated quotation index with FY &amp; Month filters</p>
               </div>
-              <button type="button" onClick={() => setRegisterOpen(false)} className="p-1.5 rounded hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5">
+                <ContextualReportMenu
+                  reportType="quotation_register"
+                  filters={{
+                    fy: regFy,
+                    month: regMonth !== "all" ? regMonth : undefined,
+                    search: regSearch.trim() || undefined,
+                  }}
+                  isDark={isDark}
+                  canExport={canExportQuotesReport}
+                  testId="home-register-export-menu"
+                  label="Export Quotation Register"
+                />
+                <button type="button" onClick={() => setRegisterOpen(false)} className="p-1.5 rounded-[6px] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
-            <div className="p-3 border-b border-current/10 grid grid-cols-1 sm:grid-cols-4 gap-2">
+            <div className="p-2.5 border-b border-[#AAB1BA] dark:border-[#373F48] grid grid-cols-1 sm:grid-cols-4 gap-2">
               <div className="relative sm:col-span-2">
                 <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 opacity-50" />
                 <input
@@ -904,45 +1040,24 @@ export default function Overview({
                 aria-label="Filter register financial year"
               >
                 {fys.map((fy) => (
-                  <option key={fy} value={fy} className={isDark ? "bg-[#121216]" : "bg-white"}>
+                  <option key={fy} value={fy} className={isDark ? "bg-[#1B2026]" : "bg-[#FFFFFF]"}>
                     {fy === "ALL" ? "All Years" : formatFYLabel(fy)}
                   </option>
                 ))}
               </select>
-              <div className="flex gap-1.5">
-                <input
-                  type="month"
-                  value={regMonth === "all" ? "" : regMonth}
-                  onChange={(e) => {
-                    setRegMonth(e.target.value || "all");
-                    setRegPage(1);
-                  }}
-                  aria-label="Filter month"
-                  className={AVEN_SURFACES.input}
-                />
-                <select
-                  value={regStatus}
-                  onChange={(e) => {
-                    setRegStatus(e.target.value);
-                    setRegPage(1);
-                  }}
-                  aria-label="Filter status"
-                  className={AVEN_SURFACES.select}
-                >
-                  <option value="all">All Status</option>
-                  <option value="Draft">Draft</option>
-                  <option value="Sent">Sent</option>
-                  <option value="Under Review">Under Review</option>
-                  <option value="Revised">Revised</option>
-                  <option value="Approved">Approved</option>
-                  <option value="Order Confirmed">Order Confirmed</option>
-                  <option value="Rejected">Rejected</option>
-                  <option value="Expired">Expired</option>
-                </select>
-              </div>
+              <input
+                type="month"
+                value={regMonth === "all" ? "" : regMonth}
+                onChange={(e) => {
+                  setRegMonth(e.target.value || "all");
+                  setRegPage(1);
+                }}
+                aria-label="Filter month"
+                className={AVEN_SURFACES.input}
+              />
             </div>
 
-            <div className="flex-1 overflow-y-auto p-3 space-y-1.5">
+            <div className="flex-1 overflow-y-auto p-2.5 space-y-1">
               {regLoading ? (
                 <div className="py-8 text-center text-xs opacity-65">Loading quotations...</div>
               ) : regItems.length === 0 ? (
@@ -956,24 +1071,17 @@ export default function Overview({
                       setRegisterOpen(false);
                       onOpenQuotation(q);
                     }}
-                    className="w-full p-2.5 rounded-[10px] border border-current/10 hover:bg-black/[0.03] dark:hover:bg-white/[0.05] flex items-center justify-between gap-2 text-left cursor-pointer"
+                    className="w-full px-3 py-2 rounded-[6px] border border-[#AAB1BA] dark:border-[#373F48] hover:bg-[#F4F6F8] dark:hover:bg-[#232A31] flex items-center justify-between gap-2 text-left cursor-pointer transition-colors"
                   >
                     <div className="min-w-0">
-                      <div className="text-[13px] font-semibold truncate">
+                      <div className="text-[12.5px] font-semibold truncate">
                         {q.quotation_no} — {q.client_name}
                       </div>
                       <div className={`text-[11px] truncate ${mutedCls}`}>
                         {q.subject || q.product_type || "Industrial Proposal"} · {q.date ? formatIsoToDdMmYyyy(q.date) : "-"}
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      {q.status === "Order Confirmed" && (
-                        <span className={`px-2 py-0.5 rounded-full border text-[11px] font-medium ${statusPillClass("Order Confirmed", isDark)}`}>
-                          Order Confirmed
-                        </span>
-                      )}
-                      <ChevronRight className="w-4 h-4 opacity-50" />
-                    </div>
+                    <ChevronRight className="w-4 h-4 opacity-50 shrink-0" />
                   </button>
                 ))
               )}

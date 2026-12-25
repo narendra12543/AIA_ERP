@@ -6,7 +6,9 @@ import { query, isProduction } from "./db";
 import { getValidatedCloudinaryCredentials } from "./credentials";
 import { sanitizeUploadFilename } from "./private-files";
 
-export const MAIL_MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MB per attachment
+// Cloudinary Free Plan enforces a 10 MB (10,485,760 B including multipart boundaries) raw asset ceiling;
+// 10,000,000 bytes (10 MB decimal) provides guaranteed envelope headroom while enforcing exact 10 MB pre-flight validation.
+export const MAIL_MAX_FILE_BYTES = 10 * 1000 * 1000; // 10 MB per attachment
 export const MAIL_MAX_TOTAL_BYTES =
   Math.max(10, Math.min(25, Number(process.env.MAIL_MAX_TOTAL_ATTACHMENT_MB || 15) || 15)) * 1024 * 1024; // 15 MB default
 export const MAIL_USER_QUOTA_BYTES =
@@ -84,7 +86,7 @@ export function validateMailAttachmentMeta(params: {
   if (params.sizeBytes > MAIL_MAX_FILE_BYTES) {
     return {
       ok: false,
-      error: `${originalName} (${(params.sizeBytes / 1024 / 1024).toFixed(2)} MB) exceeds the ${(MAIL_MAX_FILE_BYTES / 1024 / 1024).toFixed(0)} MB per-file attachment limit.`,
+      error: `${originalName} (${(params.sizeBytes / 1_000_000).toFixed(2)} MB) exceeds the ${(MAIL_MAX_FILE_BYTES / 1_000_000).toFixed(0)} MB per-file attachment limit.`,
     };
   }
   return { ok: true, originalName, safeName, ext, mime: mime || ALLOWED_MAIL_EXT_MIME[ext][0] };
@@ -93,7 +95,7 @@ export function validateMailAttachmentMeta(params: {
 export function validateMailAttachmentBufferSignature(ext: string, buf: Buffer): { ok: true } | { ok: false; error: string } {
   if (buf.length === 0) return { ok: false, error: "Attachment file is empty." };
   if (buf.length > MAIL_MAX_FILE_BYTES) {
-    return { ok: false, error: `Verified file size exceeds ${(MAIL_MAX_FILE_BYTES / 1024 / 1024).toFixed(0)} MB limit.` };
+    return { ok: false, error: `Verified file size exceeds ${(MAIL_MAX_FILE_BYTES / 1_000_000).toFixed(0)} MB limit.` };
   }
   if (ext === ".pdf" && buf.subarray(0, 5).toString("ascii") !== "%PDF-") {
     return { ok: false, error: "Invalid PDF signature." };
@@ -222,7 +224,7 @@ export async function verifyCloudinaryMailTempObject(rec: MailTempAttachmentRow)
   }
   if (actualBytes > MAIL_MAX_FILE_BYTES) {
     await cloudinary.uploader.destroy(publicId, { resource_type: resourceType, type: "authenticated" }).catch(() => {});
-    return { ok: false, error: `Uploaded attachment (${(actualBytes / 1024 / 1024).toFixed(2)} MB) exceeded server 10 MB limit.` };
+    return { ok: false, error: `Uploaded attachment (${(actualBytes / 1_000_000).toFixed(2)} MB) exceeded server 10 MB limit.` };
   }
   return { ok: true, bytes: actualBytes };
 }

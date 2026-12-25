@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import type { User } from "../lib/types";
+import ContextualReportMenu from "./ContextualReportMenu";
 
 interface ManufactureWorkspaceProps {
   theme: "dark" | "light";
@@ -69,16 +70,16 @@ export default function ManufactureWorkspace({ theme }: ManufactureWorkspaceProp
     loadAll();
   }, [loadAll]);
 
-  const surfaceCls = `aven-liquid-glass rounded-[14px] border ${
-    isDark ? "border-white/12 text-[#F5F5F5]" : "border-black/10 text-[#0A0A0A]"
+  const surfaceCls = `rounded-[8px] border ${
+    isDark ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
   }`;
-  const inputCls = `h-8 px-2.5 rounded-[8px] text-[12px] border outline-none ${
-    isDark ? "bg-[#16161A] border-white/15 text-white" : "bg-white border-black/15 text-[#080808]"
+  const inputCls = `h-8 px-2.5 rounded-[6px] text-[12px] border outline-none ${
+    isDark ? "bg-[#111418] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
   }`;
 
   return (
-    <div className="p-3 sm:p-4 md:p-6 max-w-7xl mx-auto space-y-4">
-      <div className={`${surfaceCls} p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3`}>
+    <div className="p-2.5 sm:p-4 max-w-7xl mx-auto space-y-2.5">
+      <div className={`rounded-[8px] border p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${isDark ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"}`}>
         <div>
           <div className="flex items-center gap-2">
             <Factory className="w-5 h-5" />
@@ -90,16 +91,24 @@ export default function ManufactureWorkspace({ theme }: ManufactureWorkspaceProp
             Run BOM material checks, issue store stock to work orders, record shop-floor QC, and generate dispatch & installation handovers.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={loadAll}
-          className={`h-8 px-3 rounded-[8px] border text-[12px] font-medium self-start sm:self-auto ${
-            isDark ? "border-white/15 hover:bg-white/10" : "border-black/15 hover:bg-black/5"
-          }`}
-        >
-          <RefreshCw className={`w-3.5 h-3.5 inline mr-1.5 ${loading ? "animate-spin" : ""}`} />
-          Refresh
-        </button>
+        <div className="flex items-center gap-1.5 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={loadAll}
+            className={`h-8 px-3 rounded-[6px] border text-[12px] font-medium cursor-pointer ${
+              isDark ? "border-[#373F48] hover:bg-[#232A31]" : "border-[#AAB1BA] hover:bg-[#F4F6F8]"
+            }`}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 inline mr-1.5 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+          <ContextualReportMenu
+            reportType={tab === "dispatch" || tab === "install" ? "dispatch_installation_register" : "production_qc_summary"}
+            isDark={isDark}
+            testId="amanufacture-report-menu"
+            label="Production & QC report actions"
+          />
+        </div>
       </div>
 
       <div className="flex items-center gap-1.5 overflow-x-auto">

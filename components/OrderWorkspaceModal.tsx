@@ -19,6 +19,7 @@ import {
 import { notify } from "../lib/notify";
 import { AVEN_SURFACES } from "../lib/design-system";
 import { formatINR } from "../lib/format";
+import ContextualReportMenu from "./ContextualReportMenu";
 
 interface OrderWorkspaceModalProps {
   orderId: string | null;
@@ -315,42 +316,53 @@ export default function OrderWorkspaceModal({
   return (
     <div
       data-testid="unified-order-workspace-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-sm p-2 sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Unified Order Workspace"
     >
-      <div className={`w-full max-w-5xl max-h-[90dvh] rounded-[18px] border flex flex-col overflow-hidden shadow-2xl ${isDark ? "bg-[#101014] border-white/15 text-white" : "bg-white border-black/15 text-[#080808]"}`}>
+      <div className={`w-full max-w-5xl max-h-[90dvh] rounded-[10px] border flex flex-col overflow-hidden shadow-2xl ${isDark ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"}`}>
         {/* Header */}
-        <div className="px-4 sm:px-5 py-3.5 border-b border-current/10 flex items-start justify-between gap-3">
+        <div className="px-4 py-3 border-b border-[#AAB1BA] dark:border-[#373F48] flex items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-[15px] sm:text-[16px] font-semibold">
+              <h2 className="text-[15px] sm:text-[16px] font-semibold tracking-tight">
                 {ord ? `Order ${ord.order_no}` : "Unified Order Workspace"}
               </h2>
               {ord && (
                 <>
-                  <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold border border-current/20">
+                  <span className="px-2 py-0.5 rounded-[5px] text-[10.5px] font-medium border border-[#AAB1BA] dark:border-[#373F48] bg-[#F4F6F8] dark:bg-[#232A31]">
+                    {ord.execution_status || "Confirmed"}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-[5px] text-[10.5px] font-medium border border-[#AAB1BA] dark:border-[#373F48]">
                     Billing: {ord.billing_status || "Not Invoiced"}
                   </span>
-                  <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold border border-current/20">
+                  <span className="px-2 py-0.5 rounded-[5px] text-[10.5px] font-medium border border-[#AAB1BA] dark:border-[#373F48]">
                     Payment: {ord.payment_status || "Unpaid"}
-                  </span>
-                  <span className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold border border-current/20">
-                    Execution: {ord.execution_status || "Confirmed"}
                   </span>
                 </>
               )}
             </div>
             {ord && (
               <p className={`text-[11.5px] mt-0.5 truncate ${mutedCls}`}>
-                {ord.client_name} · {ord.project_name} · Quote {ord.quotation_no || "-"} · PO {ord.customer_po_no || "-"}
+                {ord.project_name || ord.subject || "Industrial System"} · {ord.client_name} · Quotation {ord.quotation_no || "-"}
               </p>
             )}
           </div>
-          <button type="button" onClick={onClose} className="p-1.5 rounded hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0">
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {ord && (
+              <ContextualReportMenu
+                reportType="order_execution_report"
+                filters={{ orderNo: ord.order_no }}
+                isDark={isDark}
+                testId="order-workspace-overflow"
+                label="Order report actions"
+              />
+            )}
+            <button type="button" onClick={onClose} className="p-1.5 rounded-[6px] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Navigation Strip */}
@@ -782,28 +794,35 @@ export default function OrderWorkspaceModal({
                     ))}
                   </div>
 
-                  <div className={`p-3 rounded-xl border space-y-2.5 ${cardCls}`}>
+                  <div className={`p-3 rounded-[8px] border space-y-2.5 ${cardCls}`}>
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h4 className="font-semibold text-[12.5px] flex items-center gap-2">
-                          Order Schedule &amp; Execution Plan
-                          <span className="px-2 py-0.5 rounded-full text-[10.5px] border border-current/20">
-                            Priority: {schedForm.priority}
-                          </span>
-                        </h4>
-                        <div className={`text-[11px] ${mutedCls}`}>
-                          {schedForm.confirmedDate ? `Confirmed: ${schedForm.confirmedDate} · ` : ""}
-                          {schedForm.committedDeliveryDate ? `Delivery Target: ${schedForm.committedDeliveryDate}` : "No delivery date planned"}
-                          {schedForm.plannedInstallStartDate ? ` · Install: ${schedForm.plannedInstallStartDate}${schedForm.plannedInstallEndDate ? `→${schedForm.plannedInstallEndDate}` : ""}` : ""}
+                      <div className="flex items-center gap-3 min-w-0">
+                        <h4 className="font-semibold text-[13px]">Execution Schedule</h4>
+                        <div className="hidden sm:flex items-center gap-2">
+                          <div className={`w-24 h-1.5 rounded-full overflow-hidden ${isDark ? "bg-[#232A31]" : "bg-[#AAB1BA]"}`}>
+                            <div className={`h-full ${isDark ? "bg-[#E7EDF2]" : "bg-[#080808]"}`} style={{ width: `${Math.min(100, Math.max(0, Number(tracking?.progressPercent ?? 0)))}%` }} />
+                          </div>
+                          <span className={`text-[11px] tabular-nums ${mutedCls}`}>{tracking?.progressPercent ?? 0}%</span>
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => setPlanEditorOpen((v) => !v)}
-                          className="h-7 px-3 rounded-[8px] text-[11.5px] font-medium border border-current/20 hover:bg-current/5 cursor-pointer"
+                          data-testid="order-track-pdf-report-btn"
+                          onClick={() => {
+                            const url = `/api/reports/hub/export?reportType=order_execution_report&format=pdf&orderNo=${encodeURIComponent(ord.order_no)}`;
+                            window.open(url, "_blank", "noopener,noreferrer");
+                          }}
+                          className={AVEN_SURFACES.neutralBtn + " !h-7 !px-2.5 !text-[11.5px]"}
                         >
-                          {planEditorOpen ? "Hide Planner" : "Plan Order / Edit Schedule"}
+                          <FileText className="w-3.5 h-3.5" /> PDF Report
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPlanEditorOpen((v) => !v)}
+                          className={AVEN_SURFACES.primaryBtn + " !h-7 !px-2.5 !text-[11.5px]"}
+                        >
+                          <Calendar className="w-3.5 h-3.5" /> {planEditorOpen ? "Hide Planner" : "Edit Schedule"}
                         </button>
                         {planEditorOpen && (
                           <button
@@ -842,11 +861,30 @@ export default function OrderWorkspaceModal({
                                 setSavingTrack(false);
                               }
                             }}
-                            className="h-7 px-3 rounded-[8px] text-[11.5px] font-medium bg-[#080808] dark:bg-white text-white dark:text-[#080808] cursor-pointer disabled:opacity-50"
+                            className={AVEN_SURFACES.primaryBtn + " !h-7 !px-2.5 !text-[11.5px]"}
                           >
                             Save Order Plan
                           </button>
                         )}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <div className={`px-2.5 py-2 rounded-[6px] border ${isDark ? "border-[#373F48] bg-[#232A31]" : "border-[#AAB1BA] bg-[#F4F6F8]"}`}>
+                        <div className={`text-[10.5px] ${mutedCls}`}>Committed delivery</div>
+                        <div className="text-[12px] font-medium mt-0.5 tabular-nums">{schedForm.committedDeliveryDate || "Not set"}</div>
+                      </div>
+                      <div className={`px-2.5 py-2 rounded-[6px] border ${isDark ? "border-[#373F48] bg-[#232A31]" : "border-[#AAB1BA] bg-[#F4F6F8]"}`}>
+                        <div className={`text-[10.5px] ${mutedCls}`}>Installation start</div>
+                        <div className="text-[12px] font-medium mt-0.5 tabular-nums">{schedForm.plannedInstallStartDate || "Not set"}</div>
+                      </div>
+                      <div className={`px-2.5 py-2 rounded-[6px] border ${isDark ? "border-[#373F48] bg-[#232A31]" : "border-[#AAB1BA] bg-[#F4F6F8]"}`}>
+                        <div className={`text-[10.5px] ${mutedCls}`}>Installation end</div>
+                        <div className="text-[12px] font-medium mt-0.5 tabular-nums">{schedForm.plannedInstallEndDate || "Not set"}</div>
+                      </div>
+                      <div className={`px-2.5 py-2 rounded-[6px] border ${isDark ? "border-[#373F48] bg-[#232A31]" : "border-[#AAB1BA] bg-[#F4F6F8]"}`}>
+                        <div className={`text-[10.5px] ${mutedCls}`}>Responsible team</div>
+                        <div className="text-[12px] font-medium mt-0.5 truncate">{ord.assigned_department || "Operations"}</div>
                       </div>
                     </div>
 
