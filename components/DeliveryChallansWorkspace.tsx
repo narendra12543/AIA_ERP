@@ -493,17 +493,15 @@ export default function DeliveryChallansWorkspace({
   }, [previewChallan]);
 
   return (
-    <div data-testid="delivery-challans-workspace" className="w-full max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 py-3.5 space-y-3 text-xs">
-      <div className={`${cardCls} p-3 sm:p-4 flex flex-wrap items-center justify-between gap-2.5`}>
-        <div>
-          <h2 className="text-[15px] font-semibold flex items-center gap-2">
-            <Truck className="w-4 h-4" /> Delivery Challans
+    <div data-testid="delivery-challans-workspace" className="w-full max-w-[1440px] mx-auto px-[10px] py-2 sm:px-3.5 sm:py-2.5 md:px-4 space-y-2 text-[12.5px]">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+        <div className="flex items-center gap-2 min-w-0">
+          <Truck className="w-4 h-4 shrink-0" />
+          <h2 className="text-[15px] sm:text-[16px] font-semibold tracking-tight truncate">
+            Delivery Challans
           </h2>
-          <p className={`text-[11px] mt-0.5 ${mutedCls}`}>
-            Non-invoice dispatch tracking &amp; Rule 55 A4 PDF export
-          </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             data-testid="create-challan-btn"
@@ -516,7 +514,7 @@ export default function DeliveryChallansWorkspace({
                 setShowCreate(true);
               }
             }}
-            className={AVEN_SURFACES.primaryBtn + " h-8"}
+            className={AVEN_SURFACES.primaryBtn + " h-[32px]"}
           >
             <Plus className="w-3.5 h-3.5" /> New Challan
           </button>

@@ -24,6 +24,7 @@ import {
   Truck,
   Users,
   UsersRound,
+  Video,
   Wallet,
   Warehouse,
   Wrench,
@@ -109,6 +110,8 @@ export function renderNavIcon(iconKey: NavRegistryItem["iconKey"], className = "
       return <MessagesSquare className={className} />;
     case "mail":
       return <Mail className={className} />;
+    case "meetings":
+      return <Video className={className} />;
     case "calendar":
       return <Calendar className={className} />;
     case "tasks":
@@ -331,6 +334,7 @@ export default function SidebarGroupedNav({
             <button
               type="button"
               data-testid={`sidebar-group-${group.id}`}
+              aria-expanded={isOpen}
               onClick={() =>
                 setExpandedGroups((prev) => ({ ...prev, [group.id]: !isOpen }))
               }

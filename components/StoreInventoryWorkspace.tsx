@@ -185,26 +185,21 @@ export default function StoreInventoryWorkspace({
   }`;
 
   return (
-    <div className="p-2.5 sm:p-4 max-w-7xl mx-auto space-y-2.5">
-      <div className={`${surfaceCls} p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5`}>
-        <div>
-          <div className="flex items-center gap-2">
-            <Boxes className="w-5 h-5" />
-            <h2 className="text-[16px] sm:text-[18px] font-semibold tracking-tight">
-              aStore — Multi-Warehouse Inventory & Stock Ledger
-            </h2>
-          </div>
-          <p className="text-[12px] opacity-65 mt-0.5">
-            Track SKUs, multi-warehouse stock balances, atomic transfers, and reorder alerts.
-          </p>
+    <div className="px-[10px] py-2 sm:px-3.5 sm:py-2.5 md:px-4 max-w-7xl mx-auto space-y-2">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-1">
+        <div className="flex items-center gap-2 min-w-0">
+          <Boxes className="w-4 h-4 shrink-0" />
+          <h2 className="text-[15px] sm:text-[16px] font-semibold tracking-tight truncate">
+            aStore — Inventory &amp; Stock
+          </h2>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <input
             type="text"
             value={searchQ}
             onChange={(e) => setSearchQ(e.target.value)}
             placeholder="Search SKU or item..."
-            className={`${inputCls} w-44`}
+            className={`${inputCls} w-36 sm:w-44 h-[32px]`}
           />
           <ContextualReportMenu
             reportType={tab === "reservations" ? "inventory_reservations_serials" : "stock_valuation"}
@@ -218,32 +213,33 @@ export default function StoreInventoryWorkspace({
               <button
                 type="button"
                 onClick={() => setShowItemForm((p) => !p)}
-                className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-[6px] text-[12px] font-medium border cursor-pointer ${
-                  isDark ? "border-[#373F48] hover:bg-[#232A31]" : "border-[#AAB1BA] hover:bg-[#F4F6F8]"
+                className={`inline-flex items-center gap-1.5 h-[32px] px-2.5 rounded-[6px] text-[12px] font-medium border cursor-pointer ${
+                  isDark ? "bg-[#232A31] border-[#373F48] hover:bg-[#2B333B]" : "bg-[#FFFFFF] border-[#AAB1BA] hover:bg-[#F4F6F8]"
                 }`}
               >
                 <PackagePlus className="w-3.5 h-3.5" />
-                Add Item
+                <span>Add Item</span>
               </button>
               <button
                 type="button"
                 onClick={() => setShowMoveForm((p) => !p)}
-                className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-[8px] text-[12px] font-medium ${
-                  isDark ? "bg-white text-[#080808]" : "bg-[#080808] text-white"
+                className={`inline-flex items-center gap-1.5 h-[32px] px-2.5 rounded-[6px] text-[12px] font-medium cursor-pointer ${
+                  isDark ? "bg-[#E7EDF2] text-[#111418]" : "bg-[#080808] text-white"
                 }`}
               >
                 <ArrowLeftRight className="w-3.5 h-3.5" />
-                Stock Entry / Transfer
+                <span>Stock Entry</span>
               </button>
             </>
           )}
           <button
             type="button"
             onClick={loadData}
-            className={`h-8 px-2.5 rounded-[8px] border ${
-              isDark ? "border-white/15 hover:bg-white/10" : "border-black/15 hover:bg-black/5"
+            className={`h-[32px] w-[32px] inline-flex items-center justify-center rounded-[6px] border cursor-pointer ${
+              isDark ? "bg-[#232A31] border-[#373F48] hover:bg-[#2B333B]" : "bg-[#FFFFFF] border-[#AAB1BA] hover:bg-[#F4F6F8]"
             }`}
-            title="Refresh"
+            title="Refresh Inventory"
+            aria-label="Refresh Inventory"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
           </button>

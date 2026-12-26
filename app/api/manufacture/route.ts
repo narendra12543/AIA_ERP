@@ -33,21 +33,34 @@ export async function GET(req: NextRequest) {
   const permittedCompanies = await getPermittedCompanyIdsForUser(auth.user);
   const compArgs = permittedCompanies ? [permittedCompanies] : [];
 
-  const [bomsRes, bomItemsRes, wosRes, jcRes] = await Promise.all([
+  const [bomsRes, wosRes] = await Promise.all([
     query(
       permittedCompanies
         ? `SELECT * FROM erp_boms WHERE company_id = ANY($1::text[]) ORDER BY created_at DESC LIMIT 150`
         : `SELECT * FROM erp_boms ORDER BY created_at DESC LIMIT 150`,
       compArgs
     ).catch(() => null),
-    query(`SELECT * FROM erp_bom_items`, []).catch(() => null),
     query(
       permittedCompanies
         ? `SELECT * FROM production_work_orders WHERE company_id = ANY($1::text[]) ORDER BY created_at DESC LIMIT 150`
         : `SELECT * FROM production_work_orders ORDER BY created_at DESC LIMIT 150`,
       compArgs
     ).catch(() => null),
-    query(`SELECT * FROM production_job_cards ORDER BY created_at DESC LIMIT 200`, []).catch(() => null),
+  ]);
+
+  const bomIds = (bomsRes?.rows || []).map((b: any) => String(b.id)).filter(Boolean);
+  const woIds = (wosRes?.rows || []).map((w: any) => String(w.id)).filter(Boolean);
+  const [bomItemsRes, jcRes] = await Promise.all([
+    permittedCompanies
+      ? bomIds.length > 0
+        ? query(`SELECT * FROM erp_bom_items WHERE bom_id = ANY($1::text[])`, [bomIds]).catch(() => null)
+        : Promise.resolve({ rows: [] })
+      : query(`SELECT * FROM erp_bom_items`, []).catch(() => null),
+    permittedCompanies
+      ? woIds.length > 0
+        ? query(`SELECT * FROM production_job_cards WHERE work_order_id = ANY($1::text[]) ORDER BY created_at DESC LIMIT 200`, [woIds]).catch(() => null)
+        : Promise.resolve({ rows: [] })
+      : query(`SELECT * FROM production_job_cards ORDER BY created_at DESC LIMIT 200`, []).catch(() => null),
   ]);
 
   const hideCost = !isAdmin && Boolean(auth.user.confidentialFields?.hide_manufacturing_cost);

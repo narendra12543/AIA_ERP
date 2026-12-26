@@ -60,7 +60,12 @@ export async function GET(req: NextRequest) {
         : `SELECT * FROM purchase_rfqs ORDER BY created_at DESC LIMIT 100`,
       compArgs
     ).catch(() => null),
-    query(`SELECT * FROM purchase_rfq_quotes ORDER BY created_at DESC LIMIT 200`, []).catch(() => null),
+    query(
+      permittedCompanies
+        ? `SELECT * FROM purchase_rfq_quotes WHERE rfq_id IN (SELECT id FROM purchase_rfqs WHERE company_id = ANY($1::text[])) ORDER BY created_at DESC LIMIT 200`
+        : `SELECT * FROM purchase_rfq_quotes ORDER BY created_at DESC LIMIT 200`,
+      compArgs
+    ).catch(() => null),
     query(
       permittedCompanies
         ? `SELECT * FROM purchase_grns WHERE company_id = ANY($1::text[]) ORDER BY created_at DESC LIMIT 100`

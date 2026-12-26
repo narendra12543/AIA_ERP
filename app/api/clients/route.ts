@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Client } from "../../../lib/types";
 import { query, initDb, isDbConfigured } from "../../../lib/db";
-import { authenticateRequest } from "../../../lib/auth";
+import { authenticateRequest, checkOriginCsrf } from "../../../lib/auth";
 import { ConcurrencyConflictError, withTransaction } from "../../../lib/db-integrity";
 
 export const dynamic = "force-dynamic";
@@ -71,6 +71,9 @@ export async function GET(req: NextRequest) {
 
 // POST /api/clients
 export async function POST(req: NextRequest) {
+  if (!checkOriginCsrf(req)) {
+    return NextResponse.json({ error: "Invalid origin (CSRF)." }, { status: 403 });
+  }
   const auth = await authenticateRequest(req, { requiredPermission: "clients.add" });
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });

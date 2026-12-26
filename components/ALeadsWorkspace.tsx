@@ -520,19 +520,12 @@ export default function ALeadsWorkspace({
 
   return (
     <div data-testid="aleads-workspace" className={`${AVEN_LAYOUT.workspacePadding} ${AVEN_LAYOUT.sectionGap} max-w-[1440px] mx-auto w-full overflow-x-hidden`}>
-      {/* Top Toolbar: Title, Brand Scope & Contextual Navigation */}
-      <div className={`${AVEN_SURFACES.card} ${AVEN_LAYOUT.cardPadding} space-y-3`}>
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-[11px] bg-[#09090B] dark:bg-white text-white dark:text-[#09090B] flex items-center justify-center shrink-0 shadow-sm">
-              <Compass className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <h1 className={AVEN_TYPOGRAPHY.pageTitle}>aLeads</h1>
-              <p className={AVEN_TYPOGRAPHY.secondary}>
-                Industrial Business Discovery, Contact Verification &amp; Branded Marketing
-              </p>
-            </div>
+      {/* Compact Header Directly on Titanium Background + Navigation Tabs */}
+      <div className="space-y-2 pb-1">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Compass className="w-4 h-4 shrink-0" />
+            <h1 className={AVEN_TYPOGRAPHY.pageTitle}>aLeads</h1>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">

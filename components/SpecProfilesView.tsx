@@ -247,20 +247,17 @@ export default function SpecProfilesView({
   }
 
   return (
-    <div className={`border rounded-xl p-4 sm:p-6 transition-colors shadow-sm ${cardBg} space-y-4`}>
-      {/* Top Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 border-b pb-4">
-        <div>
-          <h2 className={`text-base sm:text-lg font-semibold flex flex-wrap items-center gap-2 ${textHeader}`}>
-            <FileCode2 className="w-5 h-5 text-[#52525B] dark:text-[#A1A1AA] shrink-0" />
-            <span>Technical Specification Profiles</span>
-            <span className={`text-xs px-2.5 py-0.5 rounded-full font-medium whitespace-nowrap shrink-0 ${isDark ? "bg-zinc-800 text-zinc-300" : "bg-zinc-200 text-zinc-700"}`}>
-              {profiles.length} Standards
-            </span>
+    <div className="px-[10px] py-2 sm:px-3.5 sm:py-2.5 md:px-4 space-y-2 max-w-[1440px] mx-auto w-full">
+      {/* Compact Header Directly on Titanium Background */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#AAB1BA]/70 dark:border-[#373F48] pb-2">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <FileCode2 className="w-4 h-4 text-[#62676D] dark:text-[#AAB5C1] shrink-0" />
+          <h2 className={`text-[15px] sm:text-[16px] font-semibold tracking-tight truncate ${textHeader}`}>
+            Technical Specification Profiles
           </h2>
-          <p className={`text-xs mt-0.5 ${textMuted}`}>
-            Engineering spec parameters used in Page 1 Technical Proposals & Documents
-          </p>
+          <span className={`text-[11px] px-2 py-0.5 rounded-[5px] border font-medium whitespace-nowrap shrink-0 ${isDark ? "bg-[#232A31] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"}`}>
+            {profiles.length} Standards
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

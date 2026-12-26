@@ -63,8 +63,7 @@ export async function GET(req: NextRequest) {
   const canViewAll =
     canonRole === "Admin" ||
     hasPermission(auth.user, "purchase_order.view_all") ||
-    hasPermission(auth.user, "purchase_order.approve") ||
-    hasPermission(auth.user, "quotations.view_all");
+    hasPermission(auth.user, "purchase_order.approve");
   const canViewOwn =
     hasPermission(auth.user, "purchase_order.view_own") ||
     hasPermission(auth.user, "purchase_order.create");

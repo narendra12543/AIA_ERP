@@ -113,8 +113,8 @@ export async function GET(req: NextRequest) {
   const canView =
     isCanonicalAdminSubject(auth.user) ||
     hasPermission(auth.user, "finance.orders") ||
-    hasPermission(auth.user, "tax_invoice.create") ||
-    hasPermission(auth.user, "quotations.view_all");
+    hasPermission(auth.user, "finance.reports") ||
+    hasPermission(auth.user, "tax_invoice.create");
   if (!canView) {
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }

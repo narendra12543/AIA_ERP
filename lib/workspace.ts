@@ -20,10 +20,14 @@ export async function resolveAuthorizedWorkspace(
   const targetId = String(requestedWorkspaceId || DEFAULT_WORKSPACE_ID).trim() || DEFAULT_WORKSPACE_ID;
 
   try {
-    // Check workspace exists & is active
+    // Verify workspace active status & user membership in a single SQL round-trip
     const wsRes = await query(
-      `SELECT id, name, is_default, is_active FROM workspaces WHERE id = $1 LIMIT 1`,
-      [targetId]
+      `SELECT w.id, w.name, w.is_default, w.is_active, wm.member_status
+       FROM workspaces w
+       LEFT JOIN workspace_members wm ON wm.workspace_id = w.id AND wm.user_id = $2
+       WHERE w.id = $1
+       LIMIT 1`,
+      [targetId, session.userId]
     ).catch(() => null);
 
     if (!wsRes || wsRes.rows.length === 0) {
@@ -40,14 +44,8 @@ export async function resolveAuthorizedWorkspace(
     const ws = wsRes.rows[0];
     if (!ws.is_active) return null;
 
-    // Verify explicit workspace membership
-    const memRes = await query(
-      `SELECT member_status FROM workspace_members WHERE workspace_id = $1 AND user_id = $2 LIMIT 1`,
-      [ws.id, session.userId]
-    ).catch(() => null);
-
-    if (memRes && memRes.rows.length > 0) {
-      if (memRes.rows[0].member_status !== "active") {
+    if (ws.member_status) {
+      if (ws.member_status !== "active") {
         return null;
       }
       return {
@@ -59,7 +57,7 @@ export async function resolveAuthorizedWorkspace(
 
     // Auto-enroll active ERP users into ONLY the default single operational workspace if membership row was not yet materialized
     if (ws.is_default) {
-      await query(
+      void query(
         `INSERT INTO workspace_members (workspace_id, user_id, member_status)
          VALUES ($1, $2, 'active')
          ON CONFLICT (workspace_id, user_id) DO NOTHING`,

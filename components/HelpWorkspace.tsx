@@ -373,20 +373,15 @@ export default function HelpWorkspace({
   };
 
   return (
-    <div className={`w-full min-w-0 max-w-full flex-1 flex flex-col gap-3 p-3 sm:p-5 overflow-y-auto ${isDark ? "bg-[#080808] text-[#FFFFFF]" : "bg-[#F8F8F8] text-[#080808]"}`}>
-      {/* Header */}
-      <div className={`border rounded-[6px] p-3.5 flex flex-wrap items-center justify-between gap-3 ${cardCls}`}>
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <HelpCircle className="w-4 h-4 shrink-0" />
-            <h2 className="text-[15px] font-semibold tracking-tight">aHelp — Workspace Guides & Onboarding</h2>
-          </div>
-          <p className={`text-[12px] mt-0.5 ${mutedCls}`}>
-            Step-by-step instructions in plain language for daily communication, email workflows, and safe campaigns.
-          </p>
+    <div className="w-full min-w-0 max-w-7xl mx-auto flex-1 flex flex-col gap-2 px-[10px] py-2 sm:px-3.5 sm:py-2.5 md:px-4 overflow-y-auto text-[#17191C] dark:text-[#F1F3F5]">
+      {/* Compact Header Directly on Titanium Background */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-[#AAB1BA]/70 dark:border-[#373F48]">
+        <div className="flex items-center gap-2 min-w-0">
+          <HelpCircle className="w-4 h-4 shrink-0" />
+          <h2 className="text-[15px] sm:text-[16px] font-semibold tracking-tight truncate">aHelp — Workspace Guides</h2>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <div className="relative">
             <Search className={`w-3.5 h-3.5 absolute left-2.5 top-2 ${mutedCls}`} />
             <input
@@ -394,7 +389,7 @@ export default function HelpWorkspace({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search help topics..."
-              className={`h-[30px] pl-8 pr-7 rounded-[5px] border text-[12px] w-52 sm:w-64 ${inputCls}`}
+              className={`h-[32px] pl-8 pr-7 rounded-[6px] border text-[12px] w-44 sm:w-56 ${inputCls}`}
             />
             {searchQuery && (
               <button
@@ -410,10 +405,10 @@ export default function HelpWorkspace({
           <button
             type="button"
             onClick={reopenWalkthroughs}
-            className={`h-[30px] px-2.5 rounded-[5px] border text-[12px] inline-flex items-center gap-1.5 ${cardCls} hover:opacity-80`}
+            className={`h-[32px] px-2.5 rounded-[6px] border text-[12px] inline-flex items-center gap-1.5 cursor-pointer ${cardCls} hover:opacity-80`}
             title="Restore first-use helpful tips inside modules"
           >
-            <RotateCcw className="w-3.5 h-3.5" /> Reset Walkthroughs
+            <RotateCcw className="w-3.5 h-3.5" /> <span>Reset Tips</span>
           </button>
         </div>
       </div>

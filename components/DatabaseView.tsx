@@ -138,20 +138,17 @@ export default function DatabaseView({
   }
 
   return (
-    <div className={`border rounded-xl p-4 sm:p-6 transition-colors shadow-xs ${cardBg} space-y-4`}>
-      {/* Top Header */}
-      <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b pb-3 ${isDark ? "border-[#373F48]" : "border-[#AAB1BA]"}`}>
-        <div>
-          <h2 className={`text-[15px] sm:text-[16px] font-semibold flex items-center gap-2 ${textHeader}`}>
-            <FileText className="w-4 h-4 text-[#62676D] dark:text-[#AAB5C1]" />
-            <span>AIA ERP Quotation Master Database</span>
-            <span className={`text-[11px] px-2 py-0.5 rounded-[6px] font-medium border ${isDark ? "bg-[#232A31] border-[#373F48] text-[#F1F3F5]" : "bg-[#F4F6F8] border-[#AAB1BA] text-[#17191C]"}`}>
-              {filtered.length} Records
-            </span>
+    <div className="px-[10px] py-2 sm:px-3.5 sm:py-2.5 md:px-4 space-y-2 max-w-[1440px] mx-auto w-full">
+      {/* Compact Top Toolbar Directly on Titanium Background */}
+      <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b pb-2 ${isDark ? "border-[#373F48]" : "border-[#AAB1BA]"}`}>
+        <div className="flex items-center gap-2 min-w-0">
+          <FileText className="w-4 h-4 shrink-0 text-[#62676D] dark:text-[#AAB5C1]" />
+          <h2 className={`text-[15px] sm:text-[16px] font-semibold truncate ${textHeader}`}>
+            Quotation Master Database
           </h2>
-          <p className={`text-xs mt-0.5 ${textMuted}`}>
-            Live synchronized database records from Cloud Storage &bull; Status column hidden per design guidelines
-          </p>
+          <span className={`text-[11px] px-2 py-0.5 rounded-[5px] font-medium border shrink-0 ${isDark ? "bg-[#232A31] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"}`}>
+            {filtered.length}
+          </span>
         </div>
 
         <div className="flex items-center gap-2 sm:gap-3 flex-wrap">

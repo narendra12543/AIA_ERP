@@ -52,7 +52,7 @@ export type AppView = NavigableAppView;
 
 interface SidebarProps {
   currentView: AppView;
-  onSelectView: (view: AppView) => void;
+  onSelectView: (view: AppView, opts?: { subTarget?: string }) => void;
   activeSubTarget?: string;
   onSelectSubTarget?: (subTarget?: string) => void;
   pendingApprovalCount?: number;
@@ -124,11 +124,12 @@ export default function Sidebar({
   };
 
   const handleSelectRegistryItem = (item: NavRegistryItem) => {
-    if (onSelectSubTarget) onSelectSubTarget(item.subTarget);
+    const resolvedSubTarget = item.subTarget ?? (item.view === "connect" ? "messages" : undefined);
+    if (onSelectSubTarget) onSelectSubTarget(resolvedSubTarget);
     if (item.view === "staff_portal" && onSelectStaffTab) {
       onSelectStaffTab("dashboard");
     }
-    onSelectView(item.view);
+    onSelectView(item.view, resolvedSubTarget !== undefined ? { subTarget: resolvedSubTarget } : undefined);
     if (onClose) onClose();
   };
 

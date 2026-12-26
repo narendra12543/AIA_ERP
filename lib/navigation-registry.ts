@@ -44,6 +44,7 @@ export interface NavRegistryItem {
     | "people"
     | "connect"
     | "mail"
+    | "meetings"
     | "calendar"
     | "tasks"
     | "admin"
@@ -293,13 +294,24 @@ export function resolveAuthorizedNavItems(
 
   if (enableConnect && enableCalendar && hasPermission(user, "calendar.view")) {
     items.push({
+      id: "ameetings",
+      view: "connect",
+      subTarget: "meetings",
+      label: "Meetings",
+      subtitle: "Google Meet, instant calls & invites",
+      group: "communication",
+      iconKey: "meetings",
+      testId: "sidebar-ameetings-btn",
+    });
+    items.push({
       id: "acalendar",
       view: "connect",
       subTarget: "calendar",
-      label: "Calendar & Meetings",
-      subtitle: "Scheduled site visits & team meetings",
+      label: "Calendar",
+      subtitle: "Unified business & order planning calendar",
       group: "communication",
       iconKey: "calendar",
+      testId: "sidebar-acalendar-btn",
     });
   }
 

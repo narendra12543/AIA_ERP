@@ -403,31 +403,30 @@ export default function PersonalSettingsWorkspace({
   return (
     <div
       data-testid="asettings-workspace"
-      className="p-3 sm:p-4 md:p-6 pb-20 sm:pb-8 space-y-5 max-w-[1360px] mx-auto w-full min-w-0 overflow-x-hidden"
+      className="px-[10px] py-2 sm:px-3.5 sm:py-2.5 md:px-4 pb-20 sm:pb-8 space-y-2 max-w-[1360px] mx-auto w-full min-w-0 overflow-x-hidden"
     >
-      {/* Header */}
-      <div className={`${AVEN_SURFACES.card} p-3 sm:p-4`}>
-        <PageHeader
-          title="aSettings — Personal Account & Security"
-          description={`Self-scoped settings for ${currentUser.email} · Strict user isolation active`}
-          icon={<Settings className="w-4 h-4" />}
-          actions={
-            <button
-              type="button"
-              onClick={() => void loadPersonalSettings()}
-              disabled={loadingPersonal}
-              className={`h-[38px] md:h-[34px] px-3 rounded-[6px] border text-[12px] font-medium flex items-center gap-1.5 cursor-pointer ${
-                isDark
-                  ? "border-[#363636] bg-[#181818] hover:bg-[#222222] text-[#FFFFFF]"
-                  : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
-              }`}
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loadingPersonal ? "animate-spin" : ""}`} />
-              <span>Refresh</span>
-            </button>
-          }
-        />
-      </div>
+      {/* Compact Header Directly on Titanium Background */}
+      <PageHeader
+        title="aSettings — Personal Account & Security"
+        description={`Self-scoped settings for ${currentUser.email} · Strict user isolation active`}
+        className="pb-1 border-b border-[#AAB1BA]/70 dark:border-[#373F48]"
+        actions={
+          <button
+            type="button"
+            onClick={() => void loadPersonalSettings()}
+            disabled={loadingPersonal}
+            title="Refresh Personal Settings"
+            aria-label="Refresh Personal Settings"
+            className={`h-[32px] w-[32px] rounded-[6px] border flex items-center justify-center cursor-pointer ${
+              isDark
+                ? "border-[#373F48] bg-[#232A31] hover:bg-[#2B333B] text-[#F1F3F5]"
+                : "border-[#AAB1BA] bg-[#FFFFFF] hover:bg-[#F4F6F8] text-[#17191C]"
+            }`}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingPersonal ? "animate-spin" : ""}`} />
+          </button>
+        }
+      />
 
       {personalError && (
         <div className="p-3 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-500 dark:text-rose-300 text-xs flex items-center justify-between gap-2">

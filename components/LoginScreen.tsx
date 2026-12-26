@@ -42,8 +42,6 @@ interface LoginScreenProps {
     }
   ) => void;
   availableUsers: User[];
-  theme?: "dark" | "light";
-  onToggleTheme?: () => void;
   sessionMessage?: string;
 }
 
@@ -51,11 +49,8 @@ type AuthViewMode = "primary" | "password" | "device_totp" | "mfa_totp" | "recov
 
 export default function LoginScreen({
   onLogin,
-  theme = "light",
-  onToggleTheme,
   sessionMessage,
 }: LoginScreenProps) {
-  const isDark = theme === "dark";
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -662,76 +657,48 @@ export default function LoginScreen({
     }
   }
 
-  // Dual-mode AVEN360 Enterprise Tokens: Glossy Titanium Silver Light vs Obsidian Graphite Dark
-  const cardSurfaceCls = isDark
-    ? "relative rounded-[8px] border border-[#373F48] text-[#F1F3F5] bg-[#1B2026] shadow-[0_20px_50px_rgba(0,0,0,0.75)]"
-    : "relative rounded-[8px] border border-[#AAB1BA] text-[#17191C] bg-[#FFFFFF] shadow-[0_12px_32px_rgba(15,17,20,0.10),inset_0_1px_0_#FFFFFF]";
-  const mutedCls = isDark ? "text-[#A8A8A8]" : "text-[#62676D]";
-  const labelCls = isDark ? "text-[#E5E5E5]" : "text-[#17191C]";
-  const inputCls = isDark
-    ? "bg-[#181818]/90 border-[#525252]/75 text-[#FFFFFF] placeholder-[#8C8C8C] focus:border-[#FFFFFF] focus:ring-2 focus:ring-[#FFFFFF]/20"
-    : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C] placeholder-[#62676D] focus:border-[#080808] focus:ring-1 focus:ring-[#080808]";
-  const primaryBtnCls = isDark
-    ? "bg-gradient-to-b from-[#FFFFFF] via-[#E5E5E5] to-[#B8B8B8] text-[#080808] font-semibold border border-[#FFFFFF]/80 shadow-[0_6px_22px_rgba(255,255,255,0.12),inset_0_1px_0_#FFFFFF] hover:from-[#FFFFFF] hover:via-[#F2F2F2] hover:to-[#CCCCCC] active:scale-[0.995]"
-    : "bg-gradient-to-b from-[#1E2126] to-[#080808] text-[#FFFFFF] font-semibold border border-[#080808] shadow-[0_4px_14px_rgba(8,8,8,0.22),inset_0_1px_0_rgba(255,255,255,0.16)] hover:from-[#262A30] hover:to-[#111317] active:scale-[0.995]";
-  const secondaryBtnCls = isDark
-    ? "bg-[#181818]/90 border-[#383838] text-[#E5E5E5] hover:bg-[#242424] hover:border-[#A8A8A8]/60 hover:text-[#FFFFFF]"
-    : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C] hover:bg-[#F4F6F8]";
-  const noticeBoxCls = isDark ? "bg-[#141414]/95 border-[#3A3A3A] text-[#E5E5E5]" : "bg-[#F4F6F8] border-[#AAB1BA] text-[#17191C]";
-  const alertBoxCls = isDark ? "bg-[#191919] border-[#A8A8A8]/60 text-[#FFFFFF]" : "bg-rose-50 border-rose-300 text-rose-900";
+  // Fixed AVEN360 Signature Platinum Monochrome tokens (strictly isolated to Login Screen, independent of ERP theme)
+  const cardSurfaceCls =
+    "relative rounded-2xl border border-[#A8A8A8]/35 text-[#FFFFFF] bg-[linear-gradient(155deg,rgba(26,26,26,0.92)_0%,rgba(14,14,14,0.96)_58%,rgba(8,8,8,0.98)_100%)] shadow-[0_24px_60px_rgba(0,0,0,0.88),inset_0_1px_0_rgba(255,255,255,0.2)]";
+  const mutedCls = "text-[#A8A8A8]";
+  const inputCls =
+    "bg-[#181818]/90 border-[#525252]/75 text-[#FFFFFF] placeholder-[#8C8C8C] focus:border-[#FFFFFF] focus:ring-2 focus:ring-[#FFFFFF]/20";
+  const primaryBtnCls =
+    "bg-gradient-to-b from-[#FFFFFF] via-[#E5E5E5] to-[#B8B8B8] text-[#080808] font-semibold border border-[#FFFFFF]/80 shadow-[0_6px_22px_rgba(255,255,255,0.12),inset_0_1px_0_#FFFFFF] hover:from-[#FFFFFF] hover:via-[#F2F2F2] hover:to-[#CCCCCC] active:scale-[0.995]";
+  const secondaryBtnCls =
+    "bg-[#181818]/90 border-[#383838] text-[#E5E5E5] hover:bg-[#242424] hover:border-[#A8A8A8]/60 hover:text-[#FFFFFF]";
+  const noticeBoxCls = "bg-[#141414]/95 border-[#3A3A3A] text-[#E5E5E5]";
+  const alertBoxCls = "bg-[#191919] border-[#A8A8A8]/60 text-[#FFFFFF]";
 
   return (
-    <div
-      style={
-        isDark
-          ? undefined
-          : {
-              background:
-                "radial-gradient(1100px 520px at 12% -8%, rgba(255,255,255,0.72), transparent 60%), linear-gradient(155deg, #E1E5EA 0%, #D2D6DC 50%, #C2C6CC 100%)",
-            }
-      }
-      className={`min-h-[100dvh] w-full flex flex-col justify-between font-sans relative overflow-x-hidden pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:pt-3 lg:pb-2 ${
-        isDark ? "bg-[#050505] text-[#FFFFFF]" : "bg-[#D2D6DC] text-[#17191C]"
-      }`}
-    >
-      {/* Monochrome wave backdrop */}
-      {isDark && <PlatinumWavesBackdrop />}
-      {onToggleTheme && (
-        <div className="relative z-20 w-full max-w-[1260px] mx-auto px-4 sm:px-8 lg:px-12 pt-2 flex justify-end">
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            className={`px-2.5 py-1 rounded-[6px] border text-[11px] font-medium cursor-pointer transition-colors ${secondaryBtnCls}`}
-          >
-            {isDark ? "Titanium Light" : "Obsidian Dark"}
-          </button>
-        </div>
-      )}
+    <div className="min-h-[100dvh] w-full flex flex-col justify-between bg-[#050505] text-[#FFFFFF] font-sans relative overflow-x-hidden pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:pt-3 lg:pb-2">
+      {/* Monochrome obsidian base glow + flowing silver wave backdrop */}
+      <PlatinumWavesBackdrop />
 
-      {/* Main Responsive Stage: Left Hero + Right Card on Desktop, Stacked Single Column on Mobile */}
+      {/* Main Responsive Stage: Left Hero + Right Graphite Card on Desktop, Stacked Single Column on Mobile */}
       <main className="relative z-10 flex-1 w-full max-w-[1260px] mx-auto px-4 sm:px-8 lg:px-12 py-3 sm:py-5 lg:py-3 flex flex-col lg:grid lg:grid-cols-12 lg:items-center lg:gap-8 xl:gap-10 justify-center">
         {/* LEFT BRAND & SHIELD HERO (Desktop Left / Mobile Top) */}
         <section className="lg:col-span-6 xl:col-span-7 flex flex-col items-start lg:pr-4 w-full max-w-[440px] lg:max-w-[580px] mx-auto lg:mx-0">
           {/* Brand Row */}
           <div className="flex items-center gap-2.5 sm:gap-3">
-            <AvenMonogram metallic={isDark} className={`w-7 h-7 sm:w-8 sm:h-8 lg:w-9 lg:h-9 shrink-0 ${isDark ? "" : "text-[#080808]"}`} />
+            <AvenMonogram className="w-7 h-7 sm:w-8 sm:h-8 lg:w-9 lg:h-9 shrink-0" />
             <div className="flex items-baseline tracking-tight leading-none select-none">
-              <span className={`text-[22px] sm:text-[26px] lg:text-[30px] font-bold ${isDark ? "text-[#FFFFFF]" : "text-[#080808]"}`}>
+              <span className="text-[22px] sm:text-[26px] lg:text-[30px] font-bold text-[#FFFFFF]">
                 AVEN360
               </span>
-              <span className={`text-[22px] sm:text-[26px] lg:text-[30px] font-light ml-1.5 ${isDark ? "text-[#E5E5E5]" : "text-[#62676D]"}`}>
+              <span className="text-[22px] sm:text-[26px] lg:text-[30px] font-light text-[#E5E5E5] ml-1.5">
                 ERP
               </span>
             </div>
           </div>
 
           {/* Enterprise Title */}
-          <h1 className={`mt-2 sm:mt-3.5 lg:mt-4 text-[22px] sm:text-[30px] lg:text-[clamp(1.75rem,3vw,2.5rem)] leading-[1.1] font-semibold tracking-tight ${isDark ? "text-[#FFFFFF]" : "text-[#17191C]"}`}>
+          <h1 className="mt-2 sm:mt-3.5 lg:mt-4 text-[22px] sm:text-[30px] lg:text-[clamp(1.75rem,3vw,2.5rem)] leading-[1.1] font-semibold tracking-tight text-[#FFFFFF]">
             Enterprise
             <br />
             Management System
           </h1>
-          <div className={`mt-2 sm:mt-3 w-10 sm:w-14 h-[2.5px] sm:h-[3px] rounded-full ${isDark ? "bg-gradient-to-r from-[#FFFFFF] via-[#E5E5E5] to-[#A8A8A8]" : "bg-[#080808]"}`} />
+          <div className="mt-2 sm:mt-3 w-10 sm:w-14 h-[2.5px] sm:h-[3px] rounded-full bg-gradient-to-r from-[#FFFFFF] via-[#E5E5E5] to-[#A8A8A8]" />
           {/* <p className="mt-2 sm:mt-2.5 text-[11.5px] sm:text-[12.5px] leading-relaxed text-[#B8B8B8] max-w-[430px]">
             Authorized internal ERP workspace for{" "}
             <span className="text-[#E5E5E5]">Aven Industrial Automation</span> managing
@@ -759,40 +726,45 @@ export default function LoginScreen({
 
         {/* RIGHT GRAPHITE GLASS LOGIN CARD */}
         <section className="lg:col-span-6 xl:col-span-5 w-full flex justify-center lg:justify-end z-10">
-          <div className={`w-full max-w-[390px] sm:max-w-[410px] p-4 sm:p-5 ${cardSurfaceCls}`}>
+          <div className={`w-full max-w-[390px] sm:max-w-[420px] p-5 sm:p-6 xl:p-7 ${cardSurfaceCls}`}>
+            {/* Top metallic edge highlight shimmer */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-px left-1/2 -translate-x-1/2 w-[56%] h-[2px] bg-gradient-to-r from-transparent via-[#FFFFFF] to-transparent opacity-90"
+            />
             {/* Card Brand Wordmark */}
-            <div className="relative flex flex-col items-center text-center mb-4">
-              <AvenMonogram metallic={isDark} className={`w-7 h-7 sm:w-8 sm:h-8 mb-1.5 ${isDark ? "" : "text-[#080808]"}`} />
-              <span className={`text-[19px] sm:text-[21px] font-bold tracking-[0.03em] leading-none select-none ${isDark ? "text-[#FFFFFF]" : "text-[#080808]"}`}>
+            <div className="relative flex flex-col items-center text-center mb-4 sm:mb-5">
+              <AvenMonogram className="w-7 h-7 sm:w-8 sm:h-8 mb-1.5" />
+              <span className="text-[20px] sm:text-[23px] font-bold tracking-[0.03em] text-[#FFFFFF] leading-none select-none">
                 AVEN360
               </span>
 
-              {/* Secure Access Subtitle & Short Bar */}
-              <div className={`mt-2 flex items-center justify-center gap-1.5 ${labelCls}`}>
-                <Lock className={`w-3.5 h-3.5 shrink-0 ${mutedCls}`} aria-hidden="true" />
-                <span className="text-[12.5px] font-medium tracking-tight">Secure Access</span>
+              {/* Secure Access Subtitle & Short Platinum Bar */}
+              <div className="mt-2.5 flex items-center justify-center gap-1.5 text-[#E5E5E5]">
+                <Lock className="w-3.5 h-3.5 text-[#A8A8A8] shrink-0" aria-hidden="true" />
+                <span className="text-[13px] font-medium tracking-tight">Secure Access</span>
               </div>
-              <div className={`mt-2 w-8 h-[2px] rounded-full ${isDark ? "bg-gradient-to-r from-[#A8A8A8] via-[#FFFFFF] to-[#A8A8A8]" : "bg-[#080808]"}`} />
+              <div className="mt-2.5 w-9 h-[2.5px] rounded-full bg-gradient-to-r from-[#A8A8A8] via-[#FFFFFF] to-[#A8A8A8]" />
             </div>
 
             {/* Session Timeout / Expiry Notification */}
             {sessionMessage && !error && !infoNotice && (
               <div
                 role="status"
-                className={`mb-3.5 p-2.5 rounded-[6px] border text-xs flex items-start gap-2 ${noticeBoxCls}`}
+                className={`mb-4 p-3 rounded-[10px] border text-xs flex items-start gap-2.5 ${noticeBoxCls}`}
               >
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#E5E5E5]" />
                 <span>{sessionMessage}</span>
               </div>
             )}
 
-            {/* Error Notification */}
+            {/* Error Notification (Strictly Monochrome High Contrast) */}
             {error && (
               <div
                 role="alert"
-                className={`mb-3.5 p-2.5 rounded-[6px] border text-xs flex items-start gap-2 ${alertBoxCls}`}
+                className={`mb-4 p-3 rounded-[10px] border text-xs flex items-start gap-2.5 ${alertBoxCls}`}
               >
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#FFFFFF]" />
                 <span>{error}</span>
               </div>
             )}
@@ -801,23 +773,23 @@ export default function LoginScreen({
             {infoNotice && (
               <div
                 role="status"
-                className={`mb-3.5 p-2.5 rounded-[6px] border text-xs flex items-start gap-2 ${noticeBoxCls}`}
+                className={`mb-4 p-3 rounded-[10px] border text-xs flex items-start gap-2.5 ${noticeBoxCls}`}
               >
-                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[#FFFFFF]" />
                 <span>{infoNotice}</span>
               </div>
             )}
 
             {/* VIEW 1: PRIMARY SIGN IN */}
             {mode === "primary" && (
-              <form noValidate onSubmit={(e) => handlePrimarySignIn(e)} className="space-y-3.5">
+              <form noValidate onSubmit={(e) => handlePrimarySignIn(e)} className="space-y-4">
                 <div>
-                  <label htmlFor="aven-work-email" className={`block text-xs font-medium mb-1.5 ${labelCls}`}>
+                  <label htmlFor="aven-work-email" className="block text-xs font-medium text-[#E5E5E5] mb-1.5">
                     Work Email
                   </label>
                   <div className="relative">
                     <Mail
-                      className={`w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none ${mutedCls}`}
+                      className="w-4 h-4 text-[#A8A8A8] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
                       aria-hidden="true"
                     />
                     <input
@@ -831,7 +803,7 @@ export default function LoginScreen({
                       placeholder="name@avenautomation.in"
                       disabled={loading}
                       required
-                      className={`w-full rounded-[6px] pl-9 pr-3 py-2 text-[15px] sm:text-sm border outline-none transition-colors min-h-[42px] ${inputCls}`}
+                      className={`w-full rounded-[10px] pl-10 pr-3.5 py-2.5 text-[16px] sm:text-sm border outline-none transition-colors min-h-[46px] ${inputCls}`}
                     />
                   </div>
                 </div>
@@ -1118,7 +1090,7 @@ export default function LoginScreen({
               </div>
 
               <div>
-                <label className={`block text-xs font-medium mb-1 ${labelCls}`}>Password</label>
+                <label className="block text-xs font-medium text-[#E5E5E5] mb-1">Password</label>
                 <input
                   type="password"
                   value={recoveryPassword}
@@ -1131,7 +1103,7 @@ export default function LoginScreen({
               </div>
 
               <div>
-                <label className={`block text-xs font-medium mb-1 ${labelCls}`}>Authenticator or Recovery Code</label>
+                <label className="block text-xs font-medium text-[#E5E5E5] mb-1">Authenticator or Recovery Code</label>
                 <input
                   type="text"
                   value={recoveryCodeInput}
@@ -1196,7 +1168,7 @@ export default function LoginScreen({
               </div>
 
               <div>
-                <label className={`block text-xs font-medium mb-1 ${labelCls}`}>Reason (Optional)</label>
+                <label className="block text-xs font-medium text-[#E5E5E5] mb-1">Reason (Optional)</label>
                 <input
                   type="text"
                   value={adminRecoveryReason}
@@ -1333,20 +1305,20 @@ export default function LoginScreen({
           aria-hidden="true"
           className="hidden sm:block h-px flex-1 max-w-[140px] lg:max-w-[200px] bg-gradient-to-r from-transparent via-[#A8A8A8]/70 to-[#FFFFFF]/85"
         />
-        <div className={`flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[11px] sm:text-xs font-normal tracking-wide text-center ${labelCls}`}>
+        <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[11px] sm:text-xs font-normal tracking-wide text-[#E5E5E5] text-center">
           <span className="whitespace-nowrap">AVEN360 – Aven Industrial Automation</span>
-          <span aria-hidden="true" className={mutedCls}>•</span>
+          <span aria-hidden="true" className="text-[#737373]">•</span>
           <nav aria-label="Legal policies" className="inline-flex items-center gap-x-2.5">
             <Link
               href="/privacy-policy"
-              className={`${mutedCls} hover:underline underline-offset-4 transition-colors whitespace-nowrap`}
+              className="text-[#B8B8B8] hover:text-[#FFFFFF] underline-offset-4 hover:underline transition-colors whitespace-nowrap"
             >
               Privacy Policy
             </Link>
-            <span aria-hidden="true" className={mutedCls}>•</span>
+            <span aria-hidden="true" className="text-[#737373]">•</span>
             <Link
               href="/terms-of-service"
-              className={`${mutedCls} hover:underline underline-offset-4 transition-colors whitespace-nowrap`}
+              className="text-[#B8B8B8] hover:text-[#FFFFFF] underline-offset-4 hover:underline transition-colors whitespace-nowrap"
             >
               Terms of Service
             </Link>

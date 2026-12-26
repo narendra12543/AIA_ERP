@@ -48,7 +48,7 @@ function getQuotationRevisionIndex(quotationNo: string): number {
   return m ? parseInt(m[1], 10) || 0 : 0;
 }
 
-const Overview = dynamic(() => import("../components/Overview"), { loading: WorkspaceFallback });
+import Overview from "../components/Overview";
 const QuotationSystem = dynamic(() => import("../components/QuotationSystem"), { loading: WorkspaceFallback });
 import {
   WorkspaceRecoveryScheduler,
@@ -88,7 +88,7 @@ const DocShareToConnectModal = dynamic(() => import("../components/DocShareToCon
 const WhatsAppQuickShareModal = dynamic(() => import("../components/WhatsAppQuickShareModal"), { ssr: false });
 const CallOverlayManager = dynamic(() => import("../components/CallOverlayManager"), { ssr: false });
 const MobileSwipeBackHandler = dynamic(() => import("../components/MobileSwipeBackHandler"), { ssr: false });
-const MobileBiometricLock = dynamic(() => import("../components/MobileBiometricLock"), { ssr: false });
+import MobileBiometricLock from "../components/MobileBiometricLock";
 import {
   bindNativeDeviceAfterLogin,
   clearSensitiveMobileState,
@@ -931,6 +931,7 @@ export default function Home() {
   // This ensures new tabs strictly require authentication before exposing confidential ERP data.
   useEffect(() => {
     if (typeof window !== "undefined") {
+      try { performance.mark("aven_react_hydrated"); } catch {}
       const savedTheme = localStorage.getItem("aven_theme");
       if (savedTheme === "light" || savedTheme === "dark") {
         setTheme(savedTheme);
@@ -989,11 +990,17 @@ export default function Home() {
           const expiresMs = new Date(tabSession.expiresAt).getTime();
           const now = Date.now();
           if (expiresMs > now && tabSession.user) {
-            // Verify tab session with server
-            fetch("/api/auth/session", {
-              headers: { "x-tab-session": tabSession.token || "" },
-            })
-              .then((res) => res.json())
+            // Verify tab session with server (reuse parallel <head> preflight if matching token)
+            const boot = (window as any).__avenSessionBoot;
+            if (boot) delete (window as any).__avenSessionBoot;
+            const sessionPromise =
+              boot && boot.token === (tabSession.token || "") && boot.promise
+                ? boot.promise
+                : fetch("/api/auth/session", {
+                    cache: "no-store",
+                    headers: { "x-tab-session": tabSession.token || "" },
+                  }).then((res) => res.json());
+            sessionPromise
               .then((data) => {
                 if (data && data.authenticated && data.user) {
                   setCurrentUser(data.user);
@@ -2901,8 +2908,6 @@ export default function Home() {
           handleLogin(u, s);
         }}
         availableUsers={users}
-        theme={theme}
-        onToggleTheme={() => handleToggleTheme(theme === "dark" ? "light" : "dark")}
         sessionMessage={sessionExpiredMsg}
       />
     );
@@ -2995,9 +3000,6 @@ export default function Home() {
 
   function getActiveScrollTop(): number {
     if (typeof document === "undefined") return 0;
-    if (document.documentElement.classList.contains("aven-ios-standalone") && window.innerWidth < 768) {
-      return window.scrollY || document.documentElement.scrollTop || 0;
-    }
     const el = document.querySelector('[data-testid="workspace-scroll-container"]');
     return el instanceof HTMLElement ? el.scrollTop : 0;
   }
@@ -3006,10 +3008,6 @@ export default function Home() {
     if (typeof document === "undefined" || typeof top !== "number") return;
     window.requestAnimationFrame(() => {
       const targetTop = Math.max(0, top);
-      if (document.documentElement.classList.contains("aven-ios-standalone") && window.innerWidth < 768) {
-        window.scrollTo({ top: targetTop, behavior: "auto" });
-        return;
-      }
       const el = document.querySelector('[data-testid="workspace-scroll-container"]');
       if (el instanceof HTMLElement) el.scrollTop = targetTop;
     });
@@ -3063,7 +3061,11 @@ export default function Home() {
     }
     if (opts?.financeTab !== undefined) setFinanceInitialTab(opts.financeTab);
     if (opts?.purchaseTab !== undefined) setPurchaseInitialTab(opts.purchaseTab);
-    if (opts?.subTarget !== undefined) setActiveSubTarget(opts.subTarget);
+    if (opts?.subTarget !== undefined) {
+      setActiveSubTarget(opts.subTarget);
+    } else if (targetView === "connect") {
+      setActiveSubTarget("messages");
+    }
     setQuoteViewOnly(Boolean(opts?.quoteViewOnly));
     setCurrentView(targetView);
     setMobileMenuOpen(false);
@@ -3833,7 +3835,7 @@ export default function Home() {
                   setHelpSection(mapped);
                   navigateWithUnsavedGuard("help");
                 }}
-                onNavigateModule={(v, _ctx) => {
+                onNavigateModule={(v, ctx) => {
                   const allowedViews = [
                     "overview",
                     "quotation",
@@ -3856,7 +3858,11 @@ export default function Home() {
                     "approvals",
                   ];
                   if (allowedViews.includes(v)) {
-                    navigateWithUnsavedGuard(v as AppView);
+                    navigateWithUnsavedGuard(v as AppView, {
+                      financeTab: v === "finance" ? (String(ctx?.linkRef || "").includes("followup") ? "followups" : "orders") : undefined,
+                      purchaseTab: v === "purchase_orders" ? "orders" : undefined,
+                      subTarget: ctx?.tab || ctx?.linkRef,
+                    });
                   }
                 }}
               />
@@ -4443,68 +4449,78 @@ export default function Home() {
           </div>
 
           {/* User Management Modal */}
-          <UserManagementModal
-            isOpen={isUserModalOpen}
-            onClose={() => setIsUserModalOpen(false)}
-            users={users}
-            onRefreshUsers={() => refreshUsers()}
-            currentUserId={currentUser?.id || "usr_1"}
-          />
+          {isUserModalOpen && (
+            <UserManagementModal
+              isOpen={true}
+              onClose={() => setIsUserModalOpen(false)}
+              users={users}
+              onRefreshUsers={() => refreshUsers()}
+              currentUserId={currentUser?.id || "usr_1"}
+            />
+          )}
 
           {/* Audit Logs Modal (Admin) */}
-          <AuditLogsModal
-            isOpen={isAuditLogsOpen}
-            onClose={() => setIsAuditLogsOpen(false)}
-            theme={theme}
-          />
+          {isAuditLogsOpen && (
+            <AuditLogsModal
+              isOpen={true}
+              onClose={() => setIsAuditLogsOpen(false)}
+              theme={theme}
+            />
+          )}
 
           {/* Voluntary Change Password Modal */}
-          <PasswordChangeModal
-            isOpen={isChangePasswordOpen}
-            forced={false}
-            userEmail={currentUser.email}
-            passwordExpiresAt={passwordExpiresAt}
-            theme={theme}
-            onClose={() => setIsChangePasswordOpen(false)}
-            onLogout={() => handleLogout()}
-            onSuccess={({ token, expiresAt, passwordExpiresAt: nextExp }) => {
-              setIsChangePasswordOpen(false);
-              setPasswordExpiresAt(nextExp || null);
-              const updatedUser = { ...currentUser, must_change_password: false, password_expires_at: nextExp || null };
-              setCurrentUser(updatedUser);
-              const expMs = new Date(expiresAt).getTime();
-              setSessionExpiresAt(expMs);
-              if (typeof window !== "undefined") {
-                sessionStorage.setItem(
-                  "aven_tab_session",
-                  JSON.stringify({ user: updatedUser, expiresAt, token })
-                );
-              }
-            }}
-          />
+          {isChangePasswordOpen && (
+            <PasswordChangeModal
+              isOpen={true}
+              forced={false}
+              userEmail={currentUser.email}
+              passwordExpiresAt={passwordExpiresAt}
+              theme={theme}
+              onClose={() => setIsChangePasswordOpen(false)}
+              onLogout={() => handleLogout()}
+              onSuccess={({ token, expiresAt, passwordExpiresAt: nextExp }) => {
+                setIsChangePasswordOpen(false);
+                setPasswordExpiresAt(nextExp || null);
+                const updatedUser = { ...currentUser, must_change_password: false, password_expires_at: nextExp || null };
+                setCurrentUser(updatedUser);
+                const expMs = new Date(expiresAt).getTime();
+                setSessionExpiresAt(expMs);
+                if (typeof window !== "undefined") {
+                  sessionStorage.setItem(
+                    "aven_tab_session",
+                    JSON.stringify({ user: updatedUser, expiresAt, token })
+                  );
+                }
+              }}
+            />
+          )}
 
           {/* Dedicated Vendor / Supplier Management Modal */}
-          <VendorManagementModal
-            isOpen={isVendorModalOpen}
-            onClose={() => setIsVendorModalOpen(false)}
-            vendors={vendors}
-            onAddVendor={handleAddVendor}
-            onUpdateVendor={handleUpdateVendor}
-            onDeleteVendor={handleDeleteVendor}
-            canApprove={hasPermission(currentUser, "vendors.approve")}
-            canViewBank={hasPermission(currentUser, "vendors.bank_view")}
-            theme={theme}
-          />
-          <GlobalSearchModal
-            isOpen={isGlobalSearchOpen}
-            onClose={() => setIsGlobalSearchOpen(false)}
-            isDark={theme === "dark"}
-            authorizedNavItems={resolveAuthorizedNavItems(currentUser, featureFlags)}
-            onNavigateView={(v) => navigateWithUnsavedGuard(v)}
-            currentViewLabel={effectiveView}
-            workspaceFilterTerm={searchTerm}
-            onWorkspaceFilterChange={(val) => setSearchTerm(val)}
-          />
+          {isVendorModalOpen && (
+            <VendorManagementModal
+              isOpen={true}
+              onClose={() => setIsVendorModalOpen(false)}
+              vendors={vendors}
+              onAddVendor={handleAddVendor}
+              onUpdateVendor={handleUpdateVendor}
+              onDeleteVendor={handleDeleteVendor}
+              canApprove={hasPermission(currentUser, "vendors.approve")}
+              canViewBank={hasPermission(currentUser, "vendors.bank_view")}
+              theme={theme}
+            />
+          )}
+          {isGlobalSearchOpen && (
+            <GlobalSearchModal
+              isOpen={true}
+              onClose={() => setIsGlobalSearchOpen(false)}
+              isDark={theme === "dark"}
+              authorizedNavItems={resolveAuthorizedNavItems(currentUser, featureFlags)}
+              onNavigateView={(v) => navigateWithUnsavedGuard(v)}
+              currentViewLabel={effectiveView}
+              workspaceFilterTerm={searchTerm}
+              onWorkspaceFilterChange={(val) => setSearchTerm(val)}
+            />
+          )}
         </main>
         <MobileSwipeBackHandler
           enabled={Boolean(currentUser && !biometricLocked)}
@@ -4526,14 +4542,16 @@ export default function Home() {
             handleUnifiedBack();
           }}
         />
-        <MobileBiometricLock
-          isOpen={biometricLocked && Boolean(currentUser)}
-          theme={theme}
-          userName={currentUser?.name}
-          userEmail={currentUser?.email}
-          onUnlocked={() => setBiometricLocked(false)}
-          onSignOut={() => void handleLogout("Locked session signed out.")}
-        />
+        {biometricLocked && Boolean(currentUser) && (
+          <MobileBiometricLock
+            isOpen={true}
+            theme={theme}
+            userName={currentUser?.name}
+            userEmail={currentUser?.email}
+            onUnlocked={() => setBiometricLocked(false)}
+            onSignOut={() => void handleLogout("Locked session signed out.")}
+          />
+        )}
         <CallOverlayManager
           currentUserId={currentUser?.id}
           theme={theme}

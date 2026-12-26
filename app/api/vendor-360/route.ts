@@ -6,6 +6,51 @@ import { hasPermission, isCanonicalAdminSubject } from "@/lib/permissions";
 
 export const dynamic = "force-dynamic";
 
+function sanitizeVendor360Row(raw: any, canViewBank: boolean) {
+  if (!raw || typeof raw !== "object") return raw;
+  const cleanedData =
+    raw.data && typeof raw.data === "object"
+      ? (() => {
+          const d = { ...raw.data };
+          delete d.bank_account_no;
+          delete d.bank_account_no_enc;
+          if (!canViewBank) {
+            delete d.documents;
+            d.bank_name = d.bank_name ? "Restricted" : "";
+            d.bank_account_no_masked = d.bank_account_no_masked ? "••••" : "";
+            d.bank_account_holder = d.bank_account_holder ? "Restricted" : "";
+            d.bank_branch = d.bank_branch ? "Restricted" : "";
+            d.bank_ifsc = d.bank_ifsc ? "••••" : "";
+            d.pan = d.pan ? "••••" : "";
+            d.swift_bic = d.swift_bic ? "••••" : "";
+            d.iban = d.iban ? "••••" : "";
+            d.intermediary_bank = d.intermediary_bank ? "Restricted" : "";
+          }
+          return d;
+        })()
+      : raw.data;
+
+  const base = { ...raw, data: cleanedData };
+  delete base.bank_account_no_enc;
+  delete base.bank_account_no;
+  if (canViewBank) return base;
+
+  return {
+    ...base,
+    bank_name: base.bank_name ? "Restricted" : "",
+    bank_account_no_masked: base.bank_account_no_masked ? "••••" : "",
+    bank_account_holder: base.bank_account_holder ? "Restricted" : "",
+    bank_branch: base.bank_branch ? "Restricted" : "",
+    bank_ifsc: base.bank_ifsc ? "••••" : "",
+    ifsc_code: base.ifsc_code ? "••••" : "",
+    pan: base.pan ? "••••" : "",
+    swift_bic: base.swift_bic ? "••••" : "",
+    iban: base.iban ? "••••" : "",
+    intermediary_bank: base.intermediary_bank ? "Restricted" : "",
+    documents: undefined,
+  };
+}
+
 export async function GET(req: NextRequest) {
   const auth = await authenticateRequest(req);
   if ("error" in auth) {
@@ -17,21 +62,13 @@ export async function GET(req: NextRequest) {
   }
 
   const vendorId = String(req.nextUrl.searchParams.get("vendorId") || "").trim();
-  const canViewBank = isAdmin || hasPermission(auth.user, "vendors.bank_view");
+  const canViewBank =
+    (isAdmin || hasPermission(auth.user, "vendors.bank_view")) &&
+    !auth.user.confidentialFields?.hide_vendor_bank;
 
   if (!vendorId) {
     const listRes = await query(`SELECT * FROM vendors ORDER BY name ASC LIMIT 300`, []).catch(() => null);
-    const vendors = (listRes?.rows || []).map((v: any) =>
-      canViewBank
-        ? v
-        : {
-            ...v,
-            bank_name: v.bank_name ? "Restricted" : "",
-            bank_account_no: v.bank_account_no ? "••••" : "",
-            ifsc_code: v.ifsc_code ? "••••" : "",
-            pan: v.pan ? "••••" : "",
-          }
-    );
+    const vendors = (listRes?.rows || []).map((v: any) => sanitizeVendor360Row(v, canViewBank));
     return NextResponse.json({ vendors, canViewBank });
   }
 
@@ -46,15 +83,7 @@ export async function GET(req: NextRequest) {
   const vendorRaw = vRes?.rows[0];
   if (!vendorRaw) return NextResponse.json({ error: "Vendor not found." }, { status: 404 });
 
-  const vendor = canViewBank
-    ? vendorRaw
-    : {
-        ...vendorRaw,
-        bank_name: vendorRaw.bank_name ? "Restricted" : "",
-        bank_account_no: vendorRaw.bank_account_no ? "••••" : "",
-        ifsc_code: vendorRaw.ifsc_code ? "••••" : "",
-        pan: vendorRaw.pan ? "••••" : "",
-      };
+  const vendor = sanitizeVendor360Row(vendorRaw, canViewBank);
 
   const priceHistory: Array<{ po_number: string; po_date: string; description: string; qty: number; unit_price: number }> = [];
   for (const po of poRes?.rows || []) {
@@ -136,8 +165,11 @@ export async function POST(req: NextRequest) {
         vendorId,
       ]
     );
+    const canViewBankPost =
+      (isAdmin || hasPermission(auth.user, "vendors.bank_view")) &&
+      !auth.user.confidentialFields?.hide_vendor_bank;
     await logAudit(auth.user.userId, "VENDOR_360_UPDATED", { vendorId }, { actorName: auth.user.name, module: "vendor_360", recordRef: vendorId, outcome: "SUCCESS" });
-    return NextResponse.json({ success: true, vendor: res?.rows[0] });
+    return NextResponse.json({ success: true, vendor: sanitizeVendor360Row(res?.rows[0], canViewBankPost) });
   }
 
   return NextResponse.json({ error: "Unsupported vendor-360 action." }, { status: 400 });

@@ -42,6 +42,8 @@ export interface UnifiedCalendarEvent {
   department?: string | null;
   assigneeUserId?: string | null;
   assigneeName?: string | null;
+  teamNames?: string[];
+  clientName?: string | null;
   projectId?: string | null;
   projectNo?: string | null;
   financeOrderId?: string | null;
@@ -81,24 +83,33 @@ export function toIsoDate(val: any): string {
   return new Date(d.getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
 }
 
+const holidaySeedPromises = new Map<string, Promise<void>>();
+
 export async function ensureDefaultHolidaysAndRules(companyId = "primary") {
-  await ensureV32EnterpriseSchema();
-  await ensureUnifiedPlanningCalendarSchema();
-  const cntRes = await query(
-    `SELECT COUNT(*)::int AS cnt FROM company_holidays WHERE company_id = $1`,
-    [companyId]
-  ).catch(() => ({ rows: [{ cnt: 1 }] }));
-  if (Number(cntRes?.rows?.[0]?.cnt || 0) === 0) {
-    for (const h of SEED_HOLIDAYS) {
-      const id = `hol_${h.holiday_date}_${crypto.randomBytes(2).toString("hex")}`;
-      await query(
-        `INSERT INTO company_holidays (id, company_id, holiday_date, name, holiday_type, is_optional, is_working_exception, created_by)
-         VALUES ($1,$2,$3::date,$4,$5,false,false,'system')
-         ON CONFLICT (company_id, holiday_date, name) DO NOTHING`,
-        [id, companyId, h.holiday_date, h.name, h.holiday_type]
-      ).catch(() => {});
+  const existing = holidaySeedPromises.get(companyId);
+  if (existing) return existing;
+  const p = (async () => {
+    await Promise.all([ensureV32EnterpriseSchema(), ensureUnifiedPlanningCalendarSchema()]);
+    const cntRes = await query(
+      `SELECT COUNT(*)::int AS cnt FROM company_holidays WHERE company_id = $1`,
+      [companyId]
+    ).catch(() => ({ rows: [{ cnt: 1 }] }));
+    if (Number(cntRes?.rows?.[0]?.cnt || 0) === 0) {
+      for (const h of SEED_HOLIDAYS) {
+        const id = `hol_${h.holiday_date}_${crypto.randomBytes(2).toString("hex")}`;
+        await query(
+          `INSERT INTO company_holidays (id, company_id, holiday_date, name, holiday_type, is_optional, is_working_exception, created_by)
+           VALUES ($1,$2,$3::date,$4,$5,false,false,'system')
+           ON CONFLICT (company_id, holiday_date, name) DO NOTHING`,
+          [id, companyId, h.holiday_date, h.name, h.holiday_type]
+        ).catch(() => {});
+      }
     }
-  }
+  })().catch(() => {
+    holidaySeedPromises.delete(companyId);
+  });
+  holidaySeedPromises.set(companyId, p);
+  return p;
 }
 
 export async function getHolidaysAndWeeklyOffs(companyId = "primary"): Promise<{
@@ -200,8 +211,11 @@ export async function getUnifiedCalendarFeed(
   weeklyOffs: number[];
   summary: { total: number; overdue: number; upcoming7d: number; today: number };
 }> {
-  await ensureEnterpriseConnectivitySchema();
-  await ensureUnifiedPlanningCalendarSchema();
+  await Promise.all([
+    ensureEnterpriseConnectivitySchema(),
+    ensureUnifiedPlanningCalendarSchema(),
+    ensureDefaultHolidaysAndRules("primary"),
+  ]);
 
   const isAdmin = isCanonicalAdminSubject(user);
   const isManager =
@@ -228,162 +242,237 @@ export async function getUnifiedCalendarFeed(
   const startBound = toIsoDate(opts.startDate) || toIsoDate(new Date(Date.now() - 90 * 86400000));
   const endBound = toIsoDate(opts.endDate) || toIsoDate(new Date(Date.now() + 365 * 86400000));
 
-  const holidayData = await getHolidaysAndWeeklyOffs("primary");
-
   const [
-    visitsRes,
-    drawingsRes,
-    poRes,
-    impRes,
-    woRes,
-    qcRes,
-    challanRes,
-    handoverRes,
-    stagesRes,
-    projectsRes,
-    followupRes,
-    tasksRes,
-    leavesRes,
-    ticketsRes,
-    amcRes,
-    equipRes,
-    usersRes,
+    configBatch,
+    opsBatchA,
+    opsBatchB,
+    opsBatchC,
   ] = await Promise.all([
-    canCrm
-      ? query(
-          `SELECT sv.*, u.id AS assignee_uid, u.name AS assignee_name
-           FROM crm_site_visits sv
-           LEFT JOIN users u ON LOWER(u.email) = LOWER(sv.engineer_email)
-           WHERE sv.visit_date <> ''`,
-          []
-        ).catch(() => ({ rows: [] }))
-      : query(
-          `SELECT sv.*, u.id AS assignee_uid, u.name AS assignee_name
-           FROM crm_site_visits sv
-           LEFT JOIN users u ON LOWER(u.email) = LOWER(sv.engineer_email)
-           WHERE sv.visit_date <> '' AND (sv.assigned_user_id = $1 OR LOWER(sv.engineer_email) = LOWER($2))`,
-          [user.userId, String(user.email || "")]
-        ).catch(() => ({ rows: [] })),
-    canDrawings
-      ? query(
-          `SELECT pd.*, p.project_no, p.finance_order_id, p.department
-           FROM project_drawings pd
-           LEFT JOIN erp_projects p ON p.id = pd.project_id
-           WHERE pd.target_approval_date IS NOT NULL OR pd.approval_status IN ('Draft','Pending Approval','Revision Required')`,
-          []
-        ).catch(() => ({ rows: [] }))
-      : Promise.resolve({ rows: [] }),
-    canPo
-      ? query(
-          `SELECT id, po_number, vendor_name, po_date, expected_delivery_date, status, approval_status, created_by
-           FROM purchase_orders
-           WHERE status NOT IN ('Cancelled') AND (expected_delivery_date IS NOT NULL OR po_date IS NOT NULL)`,
-          []
-        ).catch(() => ({ rows: [] }))
-      : Promise.resolve({ rows: [] }),
-    canPo
-      ? query(
-          `SELECT id, shipment_no, vendor_name, expected_arrival_date, actual_arrival_date, status
-           FROM import_shipments
-           WHERE expected_arrival_date IS NOT NULL`,
-          []
-        ).catch(() => ({ rows: [] }))
-      : Promise.resolve({ rows: [] }),
-    canProd
-      ? query(
-          `SELECT pwo.*, p.project_no, p.department
-           FROM production_work_orders pwo
-           LEFT JOIN erp_projects p ON p.id = pwo.project_id
-           WHERE COALESCE(pwo.target_date, '') <> ''`,
-          []
-        ).catch(() => ({ rows: [] }))
-      : Promise.resolve({ rows: [] }),
-    canProd
-      ? query(
-          `SELECT qi.*, pwo.project_id
-           FROM quality_inspections qi
-           LEFT JOIN production_work_orders pwo ON pwo.id = qi.entity_id AND qi.entity_type = 'WorkOrder'
-           ORDER BY qi.inspected_at DESC LIMIT 120`,
-          []
-        ).catch(() => ({ rows: [] }))
-      : Promise.resolve({ rows: [] }),
-    canDispatch
-      ? query(
-          `SELECT id, challan_no, finance_order_id, project_id, client_name, challan_date::text AS challan_date, dispatch_date::text AS dispatch_date, status, created_by
-           FROM dispatch_challans
-           WHERE status <> 'Cancelled'`,
-          []
-        ).catch(() => ({ rows: [] }))
-      : Promise.resolve({ rows: [] }),
-    canDispatch || canService || canOrders
-      ? query(
-          `SELECT ih.*, o.order_no
-           FROM installation_handovers ih
-           LEFT JOIN finance_orders o ON o.id = ih.finance_order_id`,
-          []
-        ).catch(() => ({ rows: [] }))
-      : Promise.resolve({ rows: [] }),
     query(
-      `SELECT osl.*, o.order_no, o.client_name, o.project_name, o.is_historical, o.workflow_type, o.priority AS order_priority,
-              p.project_no, p.department AS project_department
-       FROM erp_order_stage_logs osl
-       JOIN finance_orders o ON o.id = osl.finance_order_id
-       LEFT JOIN erp_projects p ON p.id = COALESCE(osl.project_id, o.project_id)
-       WHERE COALESCE(o.is_historical, false) = false
-         AND (osl.planned_date IS NOT NULL OR osl.revised_target_date IS NOT NULL OR osl.planned_start_date IS NOT NULL OR o.committed_delivery_date IS NOT NULL OR o.planned_install_start_date IS NOT NULL)`,
+      `SELECT
+        (SELECT COALESCE(json_agg(row_to_json(ch) ORDER BY ch.holiday_date ASC), '[]'::json)
+         FROM (
+           SELECT id, holiday_date::text AS holiday_date, name, holiday_type, is_optional, COALESCE(is_working_exception, false) AS is_working_exception, notes
+           FROM company_holidays WHERE company_id = 'primary'
+         ) ch) AS holidays,
+        (SELECT row_to_json(cr)
+         FROM (
+           SELECT weekly_offs_json, work_day_start, work_day_end FROM company_calendar_rules WHERE company_id = 'primary' LIMIT 1
+         ) cr) AS rule,
+        (SELECT COALESCE(json_agg(row_to_json(u)), '[]'::json)
+         FROM (SELECT id, name, email, department_id FROM users) u) AS users`,
       []
-    ).catch(() => ({ rows: [] })),
-    canOrders
-      ? query(
-          `SELECT p.*, o.order_no
-           FROM erp_projects p
-           LEFT JOIN finance_orders o ON o.id = p.finance_order_id
-           WHERE COALESCE(p.target_date, '') <> '' OR p.planned_start_date IS NOT NULL`,
-          []
-        ).catch(() => ({ rows: [] }))
-      : Promise.resolve({ rows: [] }),
-    canFollowup
-      ? query(
-          `SELECT pf.*, o.order_no, u.name AS resp_name
-           FROM payment_followups pf
-           LEFT JOIN finance_orders o ON o.id = pf.order_id
-           LEFT JOIN users u ON u.id = pf.responsible_user_id
-           WHERE pf.status NOT IN ('Cancelled')`,
-          []
-        ).catch(() => ({ rows: [] }))
-      : Promise.resolve({ rows: [] }),
+    ).catch(() => null),
     query(
-      `SELECT * FROM erp_tasks WHERE status NOT IN ('Cancelled') AND due_at IS NOT NULL ORDER BY due_at ASC LIMIT 300`,
-      []
-    ).catch(() => ({ rows: [] })),
+      `SELECT
+        (SELECT COALESCE(json_agg(row_to_json(sv)), '[]'::json)
+         FROM (
+           SELECT id, visit_date, site_address, notes, follow_up_actions, assigned_user_id, engineer_email, project_id, finance_order_id
+           FROM crm_site_visits
+           WHERE visit_date <> ''
+             AND ($1::boolean = true OR assigned_user_id = $2 OR LOWER(engineer_email) = LOWER($3))
+         ) sv) AS visits,
+        (CASE WHEN $4::boolean THEN (
+           SELECT COALESCE(json_agg(row_to_json(d)), '[]'::json)
+           FROM (
+             SELECT pd.id, pd.drawing_no, pd.current_revision, pd.title, pd.approval_status, pd.locked_for_production,
+                    pd.target_approval_date, pd.created_at, pd.created_by, pd.project_id, p.project_no, p.finance_order_id, p.department
+             FROM project_drawings pd
+             LEFT JOIN erp_projects p ON p.id = pd.project_id
+             WHERE pd.target_approval_date IS NOT NULL OR pd.approval_status IN ('Draft','Pending Approval','Revision Required')
+           ) d
+         ) ELSE '[]'::json END) AS drawings,
+        (CASE WHEN $5::boolean THEN (
+           SELECT COALESCE(json_agg(row_to_json(po)), '[]'::json)
+           FROM (
+             SELECT id, po_number, vendor_name, po_date, expected_delivery_date, status, approval_status, created_by
+             FROM purchase_orders
+             WHERE status NOT IN ('Cancelled') AND (expected_delivery_date IS NOT NULL OR po_date IS NOT NULL)
+           ) po
+         ) ELSE '[]'::json END) AS pos,
+        (CASE WHEN $5::boolean THEN (
+           SELECT COALESCE(json_agg(row_to_json(imp)), '[]'::json)
+           FROM (
+             SELECT id, shipment_no, vendor_name, expected_arrival_date, actual_arrival_date,
+                    COALESCE(material_receipt_status, customs_status, 'In Transit') AS status
+             FROM import_shipments WHERE expected_arrival_date IS NOT NULL
+           ) imp
+         ) ELSE '[]'::json END) AS imports,
+        (CASE WHEN $6::boolean THEN (
+           SELECT COALESCE(json_agg(row_to_json(wo)), '[]'::json)
+           FROM (
+             SELECT pwo.id, pwo.wo_number, pwo.item_name, pwo.current_stage, pwo.status, pwo.completed_qty, pwo.planned_qty,
+                    pwo.target_date, pwo.created_by, pwo.project_id, pwo.finance_order_id, p.project_no, p.department
+             FROM production_work_orders pwo
+             LEFT JOIN erp_projects p ON p.id = pwo.project_id
+             WHERE COALESCE(pwo.target_date, '') <> ''
+           ) wo
+         ) ELSE '[]'::json END) AS wos,
+        (CASE WHEN $6::boolean THEN (
+           SELECT COALESCE(json_agg(row_to_json(qc)), '[]'::json)
+           FROM (
+             SELECT qi.id, qi.inspection_no, qi.entity_ref, qi.entity_type, qi.result, qi.inspected_at, qi.finance_order_id, pwo.project_id
+             FROM quality_inspections qi
+             LEFT JOIN production_work_orders pwo ON pwo.id = qi.entity_id AND qi.entity_type = 'WorkOrder'
+             ORDER BY qi.inspected_at DESC LIMIT 120
+           ) qc
+         ) ELSE '[]'::json END) AS qcs,
+        (CASE WHEN $7::boolean THEN (
+           SELECT COALESCE(json_agg(row_to_json(dc)), '[]'::json)
+           FROM (
+             SELECT id, challan_no, finance_order_id, project_id, client_name,
+                    challan_date::text AS challan_date,
+                    COALESCE(challan_date, dispatched_at::date)::text AS dispatch_date,
+                    status, created_by
+             FROM dispatch_challans WHERE status <> 'Cancelled'
+           ) dc
+         ) ELSE '[]'::json END) AS challans`,
+      [canCrm, user.userId, String(user.email || ""), canDrawings, canPo, canProd, canDispatch]
+    ).catch(() => null),
     query(
-      `SELECT elr.* FROM employee_leave_requests elr WHERE elr.status = 'Approved' ORDER BY elr.start_date DESC LIMIT 200`,
-      []
-    ).catch(() => ({ rows: [] })),
-    canService
-      ? query(
-          `SELECT st.*, u.id AS eng_uid, u.name AS eng_name
-           FROM service_tickets st
-           LEFT JOIN users u ON LOWER(u.email) = LOWER(st.assigned_engineer_email)
-           WHERE st.scheduled_visit_date IS NOT NULL OR st.status IN ('Open','In Progress','Scheduled')`,
-          []
-        ).catch(() => ({ rows: [] }))
-      : Promise.resolve({ rows: [] }),
-    canService
-      ? query(
-          `SELECT id, amc_no, client_name, start_date, end_date, visit_frequency, status FROM amc_contracts WHERE status = 'Active'`,
-          []
-        ).catch(() => ({ rows: [] }))
-      : Promise.resolve({ rows: [] }),
-    canService
-      ? query(
-          `SELECT id, serial_no, equipment_name, client_name, project_id, finance_order_id, installation_date, warranty_end, status
-           FROM installed_equipment WHERE COALESCE(warranty_end, '') <> ''`,
-          []
-        ).catch(() => ({ rows: [] }))
-      : Promise.resolve({ rows: [] }),
-    query(`SELECT id, name, email, department_id FROM users`, []).catch(() => ({ rows: [] })),
+      `SELECT
+        (CASE WHEN $1::boolean THEN (
+           SELECT COALESCE(json_agg(row_to_json(ih)), '[]'::json)
+           FROM (
+             SELECT ih.*, o.order_no, o.client_name AS order_client, o.planned_install_start_date, o.planned_install_end_date
+             FROM installation_handovers ih
+             LEFT JOIN finance_orders o ON o.id = ih.finance_order_id
+           ) ih
+         ) ELSE '[]'::json END) AS handovers,
+        (SELECT COALESCE(json_agg(row_to_json(st)), '[]'::json)
+         FROM (
+           SELECT osl.id, osl.finance_order_id, osl.project_id, osl.stage_key, osl.stage_label, osl.status,
+                  osl.planned_start_date, osl.planned_date, osl.revised_target_date, osl.assigned_user_id, osl.assigned_user_name,
+                  osl.assigned_department, osl.assigned_team_json, osl.evidence_notes AS notes,
+                  o.order_no, o.client_name, o.project_name, o.workflow_type, o.priority AS order_priority,
+                  o.planned_install_start_date, o.planned_install_end_date,
+                  p.project_no, p.department AS project_department
+           FROM erp_order_stage_logs osl
+           JOIN finance_orders o ON o.id = osl.finance_order_id
+           LEFT JOIN erp_projects p ON p.id = COALESCE(osl.project_id, o.project_id)
+           WHERE COALESCE(o.is_historical, false) = false
+             AND LOWER(COALESCE(o.order_status, '')) <> 'cancelled'
+             AND (osl.planned_date IS NOT NULL OR osl.revised_target_date IS NOT NULL OR osl.planned_start_date IS NOT NULL OR o.committed_delivery_date IS NOT NULL OR o.planned_install_start_date IS NOT NULL)
+         ) st) AS stages,
+        (CASE WHEN $2::boolean THEN (
+           SELECT COALESCE(json_agg(row_to_json(prj)), '[]'::json)
+           FROM (
+             SELECT p.id, p.project_no, p.title, p.client_name, p.status, p.department, p.progress_percent,
+                    p.planned_start_date, p.target_date, p.actual_completion_date, p.finance_order_id, p.project_manager_email, p.assigned_user_ids,
+                    o.order_no, o.order_status, o.installation_status, o.delivery_status,
+                    o.planned_install_start_date, o.planned_install_end_date,
+                    COALESCE(ms.total_ms, 0)::int AS total_milestones,
+                    COALESCE(ms.done_ms, 0)::int AS done_milestones
+             FROM erp_projects p
+             LEFT JOIN finance_orders o ON o.id = p.finance_order_id
+             LEFT JOIN (
+               SELECT project_id, COUNT(*) AS total_ms, COUNT(*) FILTER (WHERE status = 'Completed') AS done_ms
+               FROM project_milestones GROUP BY project_id
+             ) ms ON ms.project_id = p.id
+             WHERE COALESCE(p.target_date, '') <> '' OR p.planned_start_date IS NOT NULL OR o.planned_install_start_date IS NOT NULL
+           ) prj
+         ) ELSE '[]'::json END) AS projects,
+        (CASE WHEN $1::boolean THEN (
+           SELECT COALESCE(json_agg(row_to_json(io)), '[]'::json)
+           FROM (
+             SELECT o.id, o.order_no, o.client_name, o.project_name, o.order_status, o.installation_status,
+                    o.planned_install_start_date, o.planned_install_end_date, o.project_id, o.created_by,
+                    p.project_no, p.project_manager_email, p.assigned_user_ids
+             FROM finance_orders o
+             LEFT JOIN erp_projects p ON p.id = o.project_id
+             WHERE COALESCE(o.is_historical, false) = false
+               AND LOWER(COALESCE(o.order_status, '')) <> 'cancelled'
+               AND o.planned_install_start_date IS NOT NULL
+           ) io
+         ) ELSE '[]'::json END) AS install_orders`,
+      [canOrders || canService || canDispatch, canOrders]
+    ).catch(() => null),
+    query(
+      `SELECT
+        (CASE WHEN $1::boolean THEN (
+           SELECT COALESCE(json_agg(row_to_json(fu)), '[]'::json)
+           FROM (
+             SELECT pf.id, pf.client_name, pf.order_id, pf.invoice_no, pf.status, pf.next_followup_date, pf.promised_date, pf.due_date,
+                    pf.responsible_user_id, pf.responsible_email, o.order_no
+             FROM payment_followups pf
+             LEFT JOIN finance_orders o ON o.id = pf.order_id
+             WHERE pf.status NOT IN ('Cancelled')
+           ) fu
+         ) ELSE '[]'::json END) AS followups,
+        (SELECT COALESCE(json_agg(row_to_json(tsk)), '[]'::json)
+         FROM (
+           SELECT id, task_no, title, dedupe_key, entity_type, entity_id, status, priority, due_at,
+                  assigned_to_user_id, assigned_to_name, created_by_user_id, department
+           FROM erp_tasks WHERE status NOT IN ('Cancelled') AND due_at IS NOT NULL ORDER BY due_at ASC LIMIT 300
+         ) tsk) AS tasks,
+        (SELECT COALESCE(json_agg(row_to_json(lv)), '[]'::json)
+         FROM (
+           SELECT id, user_id, user_name, leave_type, start_date, end_date, status, days_count, department
+           FROM employee_leave_requests WHERE status = 'Approved' ORDER BY start_date DESC LIMIT 200
+         ) lv) AS leaves,
+        (CASE WHEN $2::boolean THEN (
+           SELECT COALESCE(json_agg(row_to_json(st)), '[]'::json)
+           FROM (
+             SELECT id, ticket_no, subject, client_name, status, priority, scheduled_visit_date, created_at, assigned_engineer_email
+             FROM service_tickets
+             WHERE scheduled_visit_date IS NOT NULL OR status IN ('Open','In Progress','Scheduled')
+           ) st
+         ) ELSE '[]'::json END) AS tickets,
+        (CASE WHEN $2::boolean THEN (
+           SELECT COALESCE(json_agg(row_to_json(amc)), '[]'::json)
+           FROM (
+             SELECT id, amc_no, client_name, start_date, end_date, visit_frequency, status FROM amc_contracts WHERE status = 'Active'
+           ) amc
+         ) ELSE '[]'::json END) AS amcs,
+        (CASE WHEN $2::boolean THEN (
+           SELECT COALESCE(json_agg(row_to_json(eq)), '[]'::json)
+           FROM (
+             SELECT id, serial_no, equipment_name, client_name, project_id, finance_order_id, installation_date, warranty_end, status
+             FROM installed_equipment WHERE COALESCE(warranty_end, '') <> ''
+           ) eq
+         ) ELSE '[]'::json END) AS equipment`,
+      [canFollowup, canService]
+    ).catch(() => null),
   ]);
+
+  const cfg = configBatch?.rows?.[0] || {};
+  const batchA = opsBatchA?.rows?.[0] || {};
+  const batchB = opsBatchB?.rows?.[0] || {};
+  const batchC = opsBatchC?.rows?.[0] || {};
+
+  const holidaysRes = { rows: Array.isArray(cfg.holidays) ? cfg.holidays : [] };
+  const rulesRes = { rows: cfg.rule ? [cfg.rule] : [] };
+  const usersRes = { rows: Array.isArray(cfg.users) ? cfg.users : [] };
+  const visitsRes = { rows: Array.isArray(batchA.visits) ? batchA.visits : [] };
+  const drawingsRes = { rows: Array.isArray(batchA.drawings) ? batchA.drawings : [] };
+  const poRes = { rows: Array.isArray(batchA.pos) ? batchA.pos : [] };
+  const impRes = { rows: Array.isArray(batchA.imports) ? batchA.imports : [] };
+  const woRes = { rows: Array.isArray(batchA.wos) ? batchA.wos : [] };
+  const qcRes = { rows: Array.isArray(batchA.qcs) ? batchA.qcs : [] };
+  const challanRes = { rows: Array.isArray(batchA.challans) ? batchA.challans : [] };
+  const handoverRes = { rows: Array.isArray(batchB.handovers) ? batchB.handovers : [] };
+  const stagesRes = { rows: Array.isArray(batchB.stages) ? batchB.stages : [] };
+  const projectsRes = { rows: Array.isArray(batchB.projects) ? batchB.projects : [] };
+  const installOrdersRes = { rows: Array.isArray(batchB.install_orders) ? batchB.install_orders : [] };
+  const followupRes = { rows: Array.isArray(batchC.followups) ? batchC.followups : [] };
+  const tasksRes = { rows: Array.isArray(batchC.tasks) ? batchC.tasks : [] };
+  const leavesRes = { rows: Array.isArray(batchC.leaves) ? batchC.leaves : [] };
+  const ticketsRes = { rows: Array.isArray(batchC.tickets) ? batchC.tickets : [] };
+  const amcRes = { rows: Array.isArray(batchC.amcs) ? batchC.amcs : [] };
+  const equipRes = { rows: Array.isArray(batchC.equipment) ? batchC.equipment : [] };
+
+  const ruleRow = rulesRes?.rows?.[0];
+  const holidayData = {
+    holidays: (holidaysRes?.rows || []).map((r: any) => ({
+      ...r,
+      holiday_date: toIsoDate(r.holiday_date),
+    })),
+    weeklyOffs: Array.isArray(ruleRow?.weekly_offs_json)
+      ? ruleRow.weekly_offs_json.map((n: any) => Number(n)).filter((n: number) => n >= 0 && n <= 6)
+      : [0],
+    workDayStart: String(ruleRow?.work_day_start || "09:30"),
+    workDayEnd: String(ruleRow?.work_day_end || "18:30"),
+  };
 
   const userByEmail = new Map<string, { id: string; name: string; department_id?: string | null }>();
   const userById = new Map<string, { id: string; name: string; email: string; department_id?: string | null }>();
@@ -410,7 +499,9 @@ export async function getUnifiedCalendarFeed(
   const events: UnifiedCalendarEvent[] = [];
   const pushEv = (ev: UnifiedCalendarEvent) => {
     if (!ev.date || !/^\d{4}-\d{2}-\d{2}$/.test(ev.date)) return;
-    if (ev.date < startBound || ev.date > endBound) return;
+    const endDt = ev.endDate && /^\d{4}-\d{2}-\d{2}$/.test(ev.endDate) && ev.endDate >= ev.date ? ev.endDate : ev.date;
+    ev.endDate = endDt;
+    if (endDt < startBound || ev.date > endBound) return;
     events.push(ev);
   };
 
@@ -439,7 +530,8 @@ export async function getUnifiedCalendarFeed(
 
   // 2. CRM Site Visits
   for (const sv of visitsRes?.rows || []) {
-    const uid = sv.assigned_user_id || sv.assignee_uid || null;
+    const matchedUser = sv.engineer_email ? userByEmail.get(String(sv.engineer_email).toLowerCase()) : undefined;
+    const uid = sv.assigned_user_id || matchedUser?.id || null;
     if (!canSeeAssignedRecord(uid, sv.engineer_email, "Engineering")) continue;
     const dt = toIsoDate(sv.visit_date);
     pushEv({
@@ -457,7 +549,7 @@ export async function getUnifiedCalendarFeed(
       isCompleted: Boolean(sv.follow_up_actions),
       department: "Engineering",
       assigneeUserId: uid,
-      assigneeName: sv.assignee_name || sv.engineer_email || null,
+      assigneeName: matchedUser?.name || sv.engineer_email || null,
       projectId: sv.project_id || null,
       financeOrderId: sv.finance_order_id || null,
       linkView: "crm",
@@ -625,35 +717,86 @@ export async function getUnifiedCalendarFeed(
     });
   }
 
-  // 7. Installation Handovers
+  // 7. Installation Handovers & Order Installation Windows
+  const installCoveredOrderIds = new Set<string>();
   for (const ih of handoverRes?.rows || []) {
-    const dt = toIsoDate(ih.installation_schedule_date || ih.commissioning_date);
-    if (!dt) continue;
-    const done = ih.status === "Completed" || ih.status === "Commissioned";
+    const startDt = toIsoDate(ih.planned_install_start_date || ih.installation_schedule_date || ih.commissioning_date);
+    if (!startDt) continue;
+    const endDt = toIsoDate(ih.planned_install_end_date) || startDt;
+    const done = ih.status === "Completed" || ih.status === "Commissioned" || ih.installation_status === "Installed" || ih.installation_status === "Handed Over";
+    const clientLabel = String(ih.client_name || ih.order_client || ih.equipment_name || "").trim();
+    if (ih.finance_order_id) installCoveredOrderIds.add(String(ih.finance_order_id));
     pushEv({
       id: `inst_${ih.id}`,
       sourceTable: "installation_handovers",
       sourceId: ih.id,
       category: "installation",
       categoryLabel: "Installation",
-      title: `Installation ${ih.handover_no}: ${ih.client_name || ih.equipment_name || "Site"}`,
-      subtitle: `Status: ${ih.status}${ih.order_no ? ` · ${ih.order_no}` : ""}`,
-      date: dt,
-      endDate: dt,
-      status: ih.status,
-      isOverdue: Boolean(!done && dt < todayIso),
+      title: clientLabel ? `Installation — ${clientLabel}` : `Installation (${ih.handover_no})`,
+      subtitle: `${ih.handover_no}${ih.order_no ? ` · ${ih.order_no}` : ""} · ${done ? "Commissioned" : ih.status || "Scheduled"}`,
+      date: startDt,
+      endDate: endDt >= startDt ? endDt : startDt,
+      status: done ? "Commissioned" : ih.status || "Scheduled",
+      isOverdue: Boolean(!done && (endDt >= startDt ? endDt : startDt) < todayIso),
       isCompleted: done,
       department: "Service",
+      clientName: clientLabel || null,
+      assigneeName: ih.engineer_name || ih.supervisor_name || null,
+      teamNames: String(ih.team_names || "")
+        .split(/[,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean),
       projectId: ih.project_id || null,
       financeOrderId: ih.finance_order_id || null,
       orderNo: ih.order_no || null,
       linkView: ih.finance_order_id ? "finance" : "service",
-      linkRef: ih.finance_order_id || ih.id,
-      canReschedule: isAdmin || hasPermission(user, "service.manage"),
+      linkRef: ih.finance_order_id ? `order:${ih.finance_order_id}` : ih.id,
+      canReschedule: isAdmin || hasPermission(user, "service.manage") || hasPermission(user, "finance.orders"),
     });
   }
 
-  // 8. Order Stage Schedules & Project Milestones
+  for (const ord of installOrdersRes?.rows || []) {
+    if (installCoveredOrderIds.has(String(ord.id))) continue;
+    const startDt = toIsoDate(ord.planned_install_start_date);
+    if (!startDt) continue;
+    const endDtRaw = toIsoDate(ord.planned_install_end_date) || startDt;
+    const endDt = endDtRaw >= startDt ? endDtRaw : startDt;
+    const done = ord.installation_status === "Installed" || ord.installation_status === "Handed Over" || ord.installation_status === "Commissioned";
+    const teamIds: string[] = Array.isArray(ord.assigned_user_ids) ? ord.assigned_user_ids.map(String) : [];
+    const mgr = userByEmail.get(String(ord.project_manager_email || "").toLowerCase());
+    if (!isAdmin && !allowAllScope && mgr?.id !== user.userId && !teamIds.includes(user.userId)) continue;
+    const teamNames = teamIds.map((tid) => userById.get(tid)?.name).filter(Boolean) as string[];
+    const clientLabel = String(ord.client_name || ord.project_name || ord.order_no || "").trim();
+    installCoveredOrderIds.add(String(ord.id));
+    pushEv({
+      id: `ordinst_${ord.id}`,
+      sourceTable: "finance_orders",
+      sourceId: ord.id,
+      category: "installation",
+      categoryLabel: "Installation",
+      title: clientLabel ? `Installation — ${clientLabel}` : `Installation (${ord.order_no})`,
+      subtitle: `${ord.order_no}${ord.project_no ? ` · ${ord.project_no}` : ""} · ${ord.installation_status || "Scheduled"}`,
+      date: startDt,
+      endDate: endDt,
+      status: ord.installation_status || "Scheduled",
+      isOverdue: Boolean(!done && endDt < todayIso),
+      isCompleted: done,
+      department: "Site / Installation",
+      assigneeUserId: mgr?.id || null,
+      assigneeName: mgr?.name || ord.created_by || null,
+      teamNames,
+      clientName: ord.client_name || null,
+      projectId: ord.project_id || null,
+      projectNo: ord.project_no || null,
+      financeOrderId: ord.id,
+      orderNo: ord.order_no || null,
+      linkView: "finance",
+      linkRef: `order:${ord.id}`,
+      canReschedule: isAdmin || hasPermission(user, "finance.orders") || hasPermission(user, "service.manage"),
+    });
+  }
+
+  // 8. Order Stage Schedules & Project Milestones (with canonical progress + deduplicated installation stages)
   const ordStageTaskKeys = new Set<string>();
   for (const st of stagesRes?.rows || []) {
     ordStageTaskKeys.add(`ordstg:${st.finance_order_id}:${st.stage_key}`);
@@ -666,24 +809,33 @@ export async function getUnifiedCalendarFeed(
     if (!visibleToUser) continue;
     const targetDt = toIsoDate(st.revised_target_date || st.planned_date || st.planned_start_date);
     if (!targetDt) continue;
+    const isInstStage = st.stage_key === "installation" || String(st.stage_label || "").toLowerCase().includes("installation");
+    if (isInstStage && installCoveredOrderIds.has(String(st.finance_order_id))) continue;
+    const startDt = isInstStage && st.planned_install_start_date ? toIsoDate(st.planned_install_start_date) : toIsoDate(st.planned_start_date) || targetDt;
+    const endDt = isInstStage && st.planned_install_end_date ? toIsoDate(st.planned_install_end_date) : targetDt;
+    const sFin = startDt && startDt <= targetDt ? startDt : targetDt;
+    const eFin = endDt && endDt >= sFin ? endDt : sFin;
     const done = st.status === "Completed" || st.status === "Skipped";
+    const teamNames = teamArr.map((tid) => userById.get(tid)?.name).filter(Boolean) as string[];
     pushEv({
       id: `stage_${st.id}`,
       sourceTable: "erp_order_stage_logs",
       sourceId: st.id,
-      category: "order_stage",
-      categoryLabel: "Order Stage",
-      title: `${st.order_no} · ${st.stage_label}`,
-      subtitle: `${st.client_name}${st.assigned_user_name ? ` · ${st.assigned_user_name}` : ""} · ${st.status}`,
-      date: targetDt,
-      endDate: targetDt,
+      category: isInstStage ? "installation" : "order_stage",
+      categoryLabel: isInstStage ? "Installation" : "Order Stage",
+      title: st.client_name ? `${st.stage_label} — ${st.client_name}` : `${st.order_no} · ${st.stage_label}`,
+      subtitle: `${st.order_no}${st.assigned_user_name ? ` · ${st.assigned_user_name}` : ""} · ${st.status}`,
+      date: sFin,
+      endDate: eFin,
       status: st.status,
       priority: st.order_priority || "Normal",
-      isOverdue: Boolean(!done && targetDt < todayIso),
+      isOverdue: Boolean(!done && eFin < todayIso),
       isCompleted: done,
       department: st.assigned_department || st.project_department || "Operations",
       assigneeUserId: st.assigned_user_id || null,
       assigneeName: st.assigned_user_name || null,
+      teamNames,
+      clientName: st.client_name || null,
       projectId: st.project_id || null,
       projectNo: st.project_no || null,
       financeOrderId: st.finance_order_id,
@@ -698,25 +850,51 @@ export async function getUnifiedCalendarFeed(
     const teamIds: string[] = Array.isArray(prj.assigned_user_ids) ? prj.assigned_user_ids.map(String) : [];
     const mgr = userByEmail.get(String(prj.project_manager_email || "").toLowerCase());
     if (!isAdmin && !allowAllScope && mgr?.id !== user.userId && !teamIds.includes(user.userId)) continue;
-    const dt = toIsoDate(prj.target_date || prj.planned_start_date);
-    if (!dt) continue;
-    const done = prj.status === "Handed Over" || prj.status === "Completed" || Boolean(prj.actual_completion_date);
+    const isInstProj = Boolean(prj.planned_install_start_date) || prj.status === "Installing";
+    const startDt = toIsoDate(prj.planned_install_start_date || prj.target_date || prj.planned_start_date);
+    if (!startDt) continue;
+    const endDtRaw = toIsoDate(prj.planned_install_end_date || prj.target_date) || startDt;
+    const endDt = isInstProj && endDtRaw >= startDt ? endDtRaw : startDt;
+    // Skip duplicate installation banner if order installation is already explicitly scheduled above
+    if (isInstProj && prj.finance_order_id && installCoveredOrderIds.has(String(prj.finance_order_id))) continue;
+
+    const done =
+      prj.status === "Handed Over" ||
+      prj.status === "Completed" ||
+      prj.installation_status === "Handed Over" ||
+      prj.installation_status === "Installed" ||
+      Boolean(prj.actual_completion_date);
+    const totalMs = Number(prj.total_milestones || 0);
+    const doneMs = Number(prj.done_milestones || 0);
+    const storedPct = Number(prj.progress_percent || 0);
+    const effectivePct = done
+      ? 100
+      : totalMs > 0
+      ? Math.max(storedPct, Math.round((doneMs / totalMs) * 100))
+      : storedPct;
+    const effectiveStatus = done && (prj.status === "Planning" || !prj.status) ? "Handed Over" : prj.status || "In Progress";
+    const teamNames = teamIds.map((tid) => userById.get(tid)?.name).filter(Boolean) as string[];
+    const phaseLabel = isInstProj ? "Installation" : effectiveStatus === "Manufacturing" ? "Production" : effectiveStatus;
+    const displaySubject = prj.client_name ? `${phaseLabel} — ${prj.client_name}` : `${prj.title || prj.project_no}`;
+
     pushEv({
       id: `prj_${prj.id}`,
       sourceTable: "erp_projects",
       sourceId: prj.id,
-      category: "order_stage",
-      categoryLabel: "Project Deadline",
-      title: `${prj.project_no}: ${prj.title}`,
-      subtitle: `${prj.client_name || "Internal"} · ${prj.status} (${prj.progress_percent || 0}%)`,
-      date: dt,
-      endDate: dt,
-      status: prj.status,
-      isOverdue: Boolean(!done && dt < todayIso),
+      category: isInstProj ? "installation" : "order_stage",
+      categoryLabel: isInstProj ? "Installation" : "Project",
+      title: displaySubject,
+      subtitle: `${prj.project_no}${prj.order_no ? ` · ${prj.order_no}` : ""} · ${effectiveStatus} (${effectivePct}%)`,
+      date: startDt,
+      endDate: endDt,
+      status: `${effectiveStatus} (${effectivePct}%)`,
+      isOverdue: Boolean(!done && endDt < todayIso),
       isCompleted: done,
       department: prj.department || "Projects",
       assigneeUserId: mgr?.id || null,
       assigneeName: mgr?.name || prj.project_manager_email || null,
+      teamNames,
+      clientName: prj.client_name || null,
       projectId: prj.id,
       projectNo: prj.project_no,
       financeOrderId: prj.finance_order_id || null,
@@ -750,7 +928,7 @@ export async function getUnifiedCalendarFeed(
       isCompleted: done,
       department: "Accounts",
       assigneeUserId: pf.responsible_user_id || null,
-      assigneeName: pf.resp_name || pf.responsible_email || null,
+      assigneeName: (pf.responsible_user_id ? userById.get(String(pf.responsible_user_id))?.name : null) || pf.responsible_email || null,
       financeOrderId: pf.order_id,
       orderNo: pf.order_no || null,
       linkView: "finance",
@@ -824,7 +1002,8 @@ export async function getUnifiedCalendarFeed(
 
   // 12. Service Tickets, Warranty & AMC Schedules
   for (const st of ticketsRes?.rows || []) {
-    if (!canSeeAssignedRecord(st.eng_uid, st.assigned_engineer_email, "Service")) continue;
+    const engUser = st.assigned_engineer_email ? userByEmail.get(String(st.assigned_engineer_email).toLowerCase()) : undefined;
+    if (!canSeeAssignedRecord(engUser?.id || null, st.assigned_engineer_email, "Service")) continue;
     const dt = toIsoDate(st.scheduled_visit_date || st.created_at);
     const done = st.status === "Resolved" || st.status === "Closed";
     pushEv({
@@ -842,8 +1021,8 @@ export async function getUnifiedCalendarFeed(
       isOverdue: Boolean(!done && st.scheduled_visit_date && dt < todayIso),
       isCompleted: done,
       department: "Service",
-      assigneeUserId: st.eng_uid || null,
-      assigneeName: st.eng_name || st.assigned_engineer_email || null,
+      assigneeUserId: engUser?.id || null,
+      assigneeName: engUser?.name || st.assigned_engineer_email || null,
       linkView: "service",
       linkRef: st.id,
       canReschedule: isAdmin || hasPermission(user, "service.manage"),
@@ -915,8 +1094,8 @@ export async function getUnifiedCalendarFeed(
     summary: {
       total: filtered.length,
       overdue: filtered.filter((e) => e.isOverdue).length,
-      today: filtered.filter((e) => e.date === todayIso && !e.isHoliday).length,
-      upcoming7d: filtered.filter((e) => !e.isHoliday && e.date >= todayIso && e.date <= next7Iso).length,
+      today: filtered.filter((e) => e.date <= todayIso && (e.endDate || e.date) >= todayIso && !e.isHoliday).length,
+      upcoming7d: filtered.filter((e) => !e.isHoliday && (e.endDate || e.date) >= todayIso && e.date <= next7Iso).length,
     },
   };
 }

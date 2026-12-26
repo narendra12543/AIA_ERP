@@ -54,6 +54,13 @@ export interface EffectiveDelegationContext {
   tempAccessGrants: ActiveTempAccessGrant[];
 }
 
+const ALLOWED_HIERARCHY_TABLES = new Set(["departments", "users", "employee_profiles"]);
+const ALLOWED_PARENT_COLUMNS = new Set([
+  "parent_department_id",
+  "reporting_manager_id",
+  "reporting_manager_employee_id",
+]);
+
 /**
  * Full-graph cycle detection on organizational parent hierarchies (departments / reporting managers).
  * Rejects self-links (A -> A) and multi-hop loops (A -> B -> C -> A).
@@ -64,6 +71,9 @@ export async function detectHierarchyCycle(opts: {
   nodeId: string;
   proposedParentId: string | null;
 }): Promise<{ hasCycle: boolean; reason?: string }> {
+  if (!ALLOWED_HIERARCHY_TABLES.has(opts.table) || !ALLOWED_PARENT_COLUMNS.has(opts.parentColumn)) {
+    throw new Error("Invalid hierarchy table or column identifier.");
+  }
   const nodeId = String(opts.nodeId || "").trim();
   const parentId = String(opts.proposedParentId || "").trim();
   if (!parentId) return { hasCycle: false };

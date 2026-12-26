@@ -315,43 +315,38 @@ export default function MarketingWorkspace({
   }`;
 
   return (
-    <div className="p-3 sm:p-4 md:p-6 max-w-7xl mx-auto w-full min-w-0 overflow-x-hidden space-y-4">
-      <div className={`${surfaceCls} p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3`}>
-        <div>
-          <div className="flex items-center gap-2">
-            <Megaphone className="w-5 h-5" />
-            <h2 className="text-[16px] sm:text-[18px] font-semibold tracking-tight">
-              aMarketing — Unified Email & WhatsApp Campaigns
-            </h2>
-          </div>
-          <p className="text-[12px] opacity-65 mt-0.5">
-            Consented Brevo Email Campaigns plus cost-free Manual WhatsApp outreach and strictly gated Meta Cloud API controls.
-          </p>
+    <div className="px-[10px] py-2 sm:px-3.5 sm:py-2.5 md:px-4 max-w-7xl mx-auto w-full min-w-0 overflow-x-hidden space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+        <div className="flex items-center gap-2 min-w-0">
+          <Megaphone className="w-4 h-4 shrink-0" />
+          <h2 className="text-[15px] sm:text-[16px] font-semibold tracking-tight truncate">
+            aMarketing — Email &amp; WhatsApp Campaigns
+          </h2>
         </div>
         <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => setChannel("email")}
-            className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-[8px] text-[12px] font-medium border cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-[6px] text-[12px] font-medium border cursor-pointer ${
               channel === "email"
-                ? isDark ? "bg-white text-[#080808] border-white" : "bg-[#080808] text-white border-[#080808]"
-                : isDark ? "border-white/15 hover:bg-white/10" : "border-black/15 hover:bg-black/5"
+                ? isDark ? "bg-[#E7EDF2] text-[#111418] border-[#E7EDF2]" : "bg-[#080808] text-white border-[#080808]"
+                : isDark ? "bg-[#1B2026] border-[#373F48] hover:bg-[#232A31]" : "bg-[#FFFFFF] border-[#AAB1BA] hover:bg-[#F4F6F8]"
             }`}
           >
             <Mail className="w-3.5 h-3.5" />
-            Email Campaigns
+            <span>Email</span>
           </button>
           <button
             type="button"
             onClick={() => setChannel("whatsapp")}
-            className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-[8px] text-[12px] font-medium border cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 h-[30px] px-2.5 rounded-[6px] text-[12px] font-medium border cursor-pointer ${
               channel === "whatsapp"
-                ? isDark ? "bg-white text-[#080808] border-white" : "bg-[#080808] text-white border-[#080808]"
-                : isDark ? "border-white/15 hover:bg-white/10" : "border-black/15 hover:bg-black/5"
+                ? isDark ? "bg-[#E7EDF2] text-[#111418] border-[#E7EDF2]" : "bg-[#080808] text-white border-[#080808]"
+                : isDark ? "bg-[#1B2026] border-[#373F48] hover:bg-[#232A31]" : "bg-[#FFFFFF] border-[#AAB1BA] hover:bg-[#F4F6F8]"
             }`}
           >
             <MessageSquare className="w-3.5 h-3.5" />
-            WhatsApp Outreach
+            <span>WhatsApp</span>
           </button>
         </div>
       </div>

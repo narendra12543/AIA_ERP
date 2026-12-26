@@ -40,6 +40,7 @@ import {
   normalizeSender,
   parseEmailParticipants,
 } from "../lib/email-metadata";
+import { sanitizeEmailHtml } from "../lib/email-sanitizer";
 
 function getTabHeaders(): Record<string, string> {
   const headers: Record<string, string> = {};
@@ -85,7 +86,7 @@ interface ZohoMailboxWorkspaceProps {
 
 const MemoizedEmailBody = React.memo(
   React.forwardRef<HTMLDivElement, { html: string }>(function MemoizedEmailBody({ html }, ref) {
-    const markup = React.useMemo(() => ({ __html: html }), [html]);
+    const markup = React.useMemo(() => ({ __html: sanitizeEmailHtml(html) }), [html]);
     return (
       <div
         ref={ref}

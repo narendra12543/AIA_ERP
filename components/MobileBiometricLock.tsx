@@ -50,7 +50,7 @@ export default function MobileBiometricLock({
     <div
       data-testid="mobile-biometric-lock"
       className={`fixed inset-0 z-[200] flex items-center justify-center p-5 ${
-        isDark ? "bg-[#080808]/95 text-white" : "bg-[#F4F5F8]/95 text-[#080808]"
+        isDark ? "bg-[#080808] text-white" : "bg-[#E1E5EA] text-[#080808]"
       }`}
     >
       <div

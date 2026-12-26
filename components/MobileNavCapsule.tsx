@@ -17,6 +17,7 @@ import {
   Shield,
   ShoppingCart,
   Truck,
+  Video,
   Wallet,
   X,
 } from "lucide-react";
@@ -52,6 +53,7 @@ interface MobileNavCapsuleProps {
 
 interface LauncherAppItem {
   id: AppView;
+  subTarget?: string;
   label: string;
   subtitle: string;
   group: "Business" | "Communication" | "Account & Help";
@@ -156,6 +158,8 @@ export default function MobileNavCapsule({
         ? MessageSquare
         : k === "mail"
         ? Mail
+        : k === "meetings"
+        ? Video
         : k === "calendar"
         ? Calendar
         : k === "aleads"
@@ -164,9 +168,10 @@ export default function MobileNavCapsule({
         ? Shield
         : FileText;
     const baseItems: LauncherAppItem[] = resolveAuthorizedNavItems(currentUser, { aconnect: enableConnect, aleads: enableALeads })
-      .filter((item) => !item.subTarget)
+      .filter((item) => !item.subTarget || item.subTarget === "meetings" || item.subTarget === "calendar")
       .map((item) => ({
         id: item.view,
+        subTarget: item.subTarget,
         label: item.label,
         subtitle: item.subtitle,
         icon: iconForKey(item.iconKey),
@@ -440,13 +445,13 @@ export default function MobileNavCapsule({
                         const active = currentView === item.id;
                         return (
                           <button
-                            key={item.id}
+                            key={`${item.id}-${item.subTarget || "main"}`}
                             type="button"
-                            data-testid={`mobile-app-${item.id}`}
+                            data-testid={`mobile-app-${item.subTarget || item.id}`}
                             onClick={() => {
                               setAppsOpen(false);
                               setAppSearch("");
-                              onSelectView(item.id);
+                              onSelectView(item.id, item.subTarget);
                             }}
                             className={`text-left p-2.5 rounded-[8px] border flex items-start gap-2.5 transition-all cursor-pointer ${
                               active
@@ -490,11 +495,11 @@ export default function MobileNavCapsule({
       {!shouldHideCapsule && (
         <div
           data-testid="global-mobile-nav-capsule"
-          className="md:hidden fixed inset-x-0 bottom-0 z-30 flex justify-center px-3 pb-[max(0.35rem,env(safe-area-inset-bottom,0px))] pointer-events-none no-print"
+          className="md:hidden fixed inset-x-0 bottom-0 z-30 flex justify-center px-2.5 pb-[max(0.45rem,env(safe-area-inset-bottom,0px))] pointer-events-none no-print"
         >
           <nav
             aria-label="Mobile primary navigation"
-            className={`pointer-events-auto w-full max-w-[412px] rounded-full px-1.5 py-1.5 flex items-center justify-around gap-0.5 ${
+            className={`pointer-events-auto w-full max-w-[404px] h-[50px] rounded-full px-1.5 py-0.5 flex items-center justify-around gap-0.5 ${
               isDark ? "aven-glass-capsule-dark text-[#FFFFFF]" : "aven-glass-capsule-light text-[#080808]"
             }`}
           >
@@ -508,11 +513,11 @@ export default function MobileNavCapsule({
                 setPurchaseHubOpen(false);
                 onSelectView(homeTarget);
               }}
-              className={`flex-1 min-w-0 py-1.5 px-1 rounded-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-all cursor-pointer ${
+              className={`flex-1 min-w-0 h-[42px] px-1 rounded-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-all cursor-pointer ${
                 currentView === homeTarget && !appsOpen && !salesHubOpen && !purchaseHubOpen ? pillActiveCls : pillIdleCls
               }`}
             >
-              <Home className="w-4 h-4 shrink-0" />
+              <Home className="w-[17px] h-[17px] shrink-0" />
               <span className="truncate max-w-full leading-none">{homeLabel}</span>
             </button>
 
@@ -530,11 +535,11 @@ export default function MobileNavCapsule({
                     setSalesHubOpen((v) => !v);
                   }
                 }}
-                className={`flex-1 min-w-0 py-1.5 px-1 rounded-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-all cursor-pointer ${
+                className={`flex-1 min-w-0 h-[42px] px-1 rounded-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-all cursor-pointer ${
                   (currentView === "quotation" || currentView === "crm" || salesHubOpen) && !appsOpen ? pillActiveCls : pillIdleCls
                 }`}
               >
-                <FileText className="w-4 h-4 shrink-0" />
+                <FileText className="w-[17px] h-[17px] shrink-0" />
                 <span className="truncate max-w-full leading-none">Sales</span>
               </button>
             )}
@@ -553,11 +558,11 @@ export default function MobileNavCapsule({
                     setPurchaseHubOpen((v) => !v);
                   }
                 }}
-                className={`flex-1 min-w-0 py-1.5 px-1 rounded-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-all cursor-pointer ${
+                className={`flex-1 min-w-0 h-[42px] px-1 rounded-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-all cursor-pointer ${
                   (currentView === "purchase_orders" || purchaseHubOpen) && !appsOpen ? pillActiveCls : pillIdleCls
                 }`}
               >
-                <ShoppingCart className="w-4 h-4 shrink-0" />
+                <ShoppingCart className="w-[17px] h-[17px] shrink-0" />
                 <span className="truncate max-w-full leading-none">Purchase</span>
               </button>
             )}
@@ -573,9 +578,9 @@ export default function MobileNavCapsule({
                   setPurchaseHubOpen(false);
                   onSelectView("connect");
                 }}
-                className={`flex-1 min-w-0 py-1.5 px-1 rounded-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-all cursor-pointer ${pillIdleCls}`}
+                className={`flex-1 min-w-0 h-[42px] px-1 rounded-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-all cursor-pointer ${pillIdleCls}`}
               >
-                <MessageSquare className="w-4 h-4 shrink-0" />
+                <MessageSquare className="w-[17px] h-[17px] shrink-0" />
                 <span className="truncate max-w-full leading-none">aConnect</span>
               </button>
             )}
@@ -589,11 +594,11 @@ export default function MobileNavCapsule({
                 setPurchaseHubOpen(false);
                 setAppsOpen((v) => !v);
               }}
-              className={`flex-1 min-w-0 py-1.5 px-1 rounded-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-all cursor-pointer ${
+              className={`flex-1 min-w-0 h-[42px] px-1 rounded-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-all cursor-pointer ${
                 appsOpen ? pillActiveCls : pillIdleCls
               }`}
             >
-              <LayoutGrid className="w-4 h-4 shrink-0" />
+              <LayoutGrid className="w-[17px] h-[17px] shrink-0" />
               <span className="truncate max-w-full leading-none">Apps</span>
             </button>
           </nav>

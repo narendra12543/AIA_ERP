@@ -28,7 +28,7 @@ export async function GET(req: NextRequest) {
   const targetUserId = requestedUserId || auth.user.userId;
   const isSelf = targetUserId === auth.user.userId;
 
-  const [, userRes] = await Promise.all([
+  const [, userRes, rawMailboxes] = await Promise.all([
     ensureEnterpriseConnectivitySchema(),
     query(
       `SELECT u.id, u.name, u.email, u.role, u.status, u.created_at,
@@ -45,6 +45,7 @@ export async function GET(req: NextRequest) {
        WHERE u.id = $1 LIMIT 1`,
       [targetUserId]
     ).catch(() => null),
+    isSelf ? getAuthorizedMailboxes(auth.user).catch(() => []) : Promise.resolve([]),
   ]);
   const profile = userRes?.rows?.[0];
   if (!profile) {
@@ -61,7 +62,7 @@ export async function GET(req: NextRequest) {
   const canApproveExp = isAdmin || hasPermission(auth.user, "expenses.approve");
   const canApproveCen = isAdmin || hasPermission(auth.user, "people.leave_approve") || hasPermission(auth.user, "drawings.approve");
 
-  const [heavyRes, lightRes, rawMailboxes] = await Promise.all([
+  const [qARes, qBRes, qCRes, qDRes] = await Promise.all([
     query(
       `SELECT
         COALESCE((
@@ -83,7 +84,7 @@ export async function GET(req: NextRequest) {
         ), '[]'::json) AS projects,
         COALESCE((
           SELECT json_agg(c) FROM (
-            SELECT id, claim_no, expense_date, title, amount, COALESCE(approved_amount, amount) AS approved_amount, status, reimbursement_status
+            SELECT id, claim_no, expense_date, COALESCE(NULLIF(description, ''), category_name, paid_to, claim_no) AS title, category_name, paid_to, description, amount, COALESCE(approved_amount, amount) AS approved_amount, status, reimbursement_status
             FROM expense_claims
             WHERE user_id = $1
             ORDER BY expense_date DESC, created_at DESC LIMIT 30
@@ -131,12 +132,16 @@ export async function GET(req: NextRequest) {
             WHERE assignee_id = $1
             ORDER BY created_at DESC LIMIT 25
           ) rr
-        ), '[]'::json) AS report_requests,
+        ), '[]'::json) AS report_requests`,
+      [targetUserId, targetEmail]
+    ).catch(() => ({ rows: [{}] })),
+    query(
+      `SELECT
         COALESCE((
           SELECT json_agg(a) FROM (
             SELECT id, advance_no, advance_date, amount, adjusted_amount, returned_amount, balance_amount, status
             FROM employee_advances
-            WHERE user_id = $1 OR ($3 <> '' AND employee_profile_id = $3)
+            WHERE user_id = $1 OR ($2 <> '' AND employee_profile_id = $2)
             ORDER BY advance_date DESC LIMIT 20
           ) a
         ), '[]'::json) AS advances,
@@ -145,7 +150,7 @@ export async function GET(req: NextRequest) {
             SELECT er.id, er.voucher_no, er.payment_date, er.amount, er.payment_mode, er.reference_no, er.status, er.acknowledged_by_employee
             FROM expense_reimbursements er
             LEFT JOIN expense_claims ec ON ec.id = er.claim_id
-            WHERE ec.user_id = $1 OR ($3 <> '' AND er.employee_profile_id = $3)
+            WHERE ec.user_id = $1 OR ($2 <> '' AND er.employee_profile_id = $2)
             ORDER BY er.payment_date DESC LIMIT 20
           ) rb
         ), '[]'::json) AS reimbursements,
@@ -153,7 +158,11 @@ export async function GET(req: NextRequest) {
           SELECT json_agg(ea) FROM (
             SELECT * FROM employee_assets WHERE assigned_to_user_id = $1 ORDER BY assigned_date DESC
           ) ea
-        ), '[]'::json) AS assets,
+        ), '[]'::json) AS assets`,
+      [targetUserId, empProfileId]
+    ).catch(() => ({ rows: [{}] })),
+    query(
+      `SELECT
         COALESCE((
           SELECT json_agg(tl) FROM (
             SELECT entity_type, entity_id, entity_ref, event_type, summary, created_at
@@ -170,16 +179,19 @@ export async function GET(req: NextRequest) {
             ORDER BY last_activity_at DESC NULLS LAST LIMIT 10
           ) td
         ), '[]'::json) AS devices,
-        CASE WHEN $4::boolean AND $5::boolean THEN (SELECT COUNT(*)::int FROM purchase_orders WHERE approval_status IN ('Pending Approval','Submitted')) ELSE 0 END AS po_cnt,
-        CASE WHEN $4::boolean AND $6::boolean THEN (SELECT COUNT(*)::int FROM expense_claims WHERE status IN ('Submitted','Under Review','Pending Approval','Pending')) ELSE 0 END AS exp_cnt,
-        CASE WHEN $4::boolean AND $7::boolean THEN (SELECT COUNT(*)::int FROM central_approval_requests WHERE status = 'Pending') ELSE 0 END AS cen_cnt`,
-      [targetUserId, targetEmail, empProfileId, isSelf, isAdmin, canApproveExp, canApproveCen]
+        CASE WHEN $2::boolean AND $3::boolean THEN (SELECT COUNT(*)::int FROM purchase_orders WHERE approval_status IN ('Pending Approval','Submitted')) ELSE 0 END AS po_cnt,
+        CASE WHEN $2::boolean AND $4::boolean THEN (SELECT COUNT(*)::int FROM expense_claims WHERE status IN ('Submitted','Under Review','Pending Approval','Pending')) ELSE 0 END AS exp_cnt,
+        CASE WHEN $2::boolean AND $5::boolean THEN (SELECT COUNT(*)::int FROM central_approval_requests WHERE status = 'Pending') ELSE 0 END AS cen_cnt`,
+      [targetUserId, isSelf, isAdmin, canApproveExp, canApproveCen]
     ).catch(() => ({ rows: [{}] })),
-    isSelf ? getAuthorizedMailboxes(auth.user).catch(() => []) : Promise.resolve([]),
   ]);
 
-  const heavyRow = heavyRes?.rows?.[0] || {};
-  const lightRow = lightRes?.rows?.[0] || {};
+  const heavyRow = qARes?.rows?.[0] || {};
+  const lightRow = {
+    ...(qBRes?.rows?.[0] || {}),
+    ...(qCRes?.rows?.[0] || {}),
+    ...(qDRes?.rows?.[0] || {}),
+  };
   const allTasks = Array.isArray(heavyRow.tasks) ? heavyRow.tasks : [];
   const todayIso = new Date().toISOString().slice(0, 10);
   const assignedToTarget = allTasks.filter((t: any) => t.assigned_to_user_id === targetUserId);

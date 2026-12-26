@@ -216,16 +216,19 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  let scopeSql = `(
-    m.organizer_user_id = $2
-    OR EXISTS (SELECT 1 FROM calendar_participants p WHERE p.meeting_id = m.id AND p.user_id = $2)
-  )`;
-  const params: any[] = [ws.workspaceId, auth.user.userId];
-  if (scope === "department" && auth.user.departmentId) {
-    params.push(auth.user.departmentId);
-    scopeSql = `(m.department_id = $${params.length} OR ${scopeSql})`;
-  } else if (scope === "company" && canSeeCompany) {
-    scopeSql = `1=1`;
+  const params: any[] = [ws.workspaceId];
+  let scopeSql = `1=1`;
+  if (!(scope === "company" && canSeeCompany)) {
+    params.push(auth.user.userId);
+    const uidParam = `$${params.length}`;
+    scopeSql = `(
+      m.organizer_user_id = ${uidParam}
+      OR EXISTS (SELECT 1 FROM calendar_participants p WHERE p.meeting_id = m.id AND p.user_id = ${uidParam})
+    )`;
+    if (scope === "department" && auth.user.departmentId) {
+      params.push(auth.user.departmentId);
+      scopeSql = `(m.department_id = $${params.length} OR ${scopeSql})`;
+    }
   }
 
   const startRange = req.nextUrl.searchParams.get("start");
@@ -241,44 +244,53 @@ export async function GET(req: NextRequest) {
   const rowLimit = mode === "upcoming" ? Math.min(10, Math.max(1, Number(req.nextUrl.searchParams.get("limit") || 5))) : 150;
   params.push(rowLimit);
 
-  const res = await query(
-    `SELECT m.*,
-            u.name AS organizer_name,
-            u.email AS organizer_email,
-            (
-              SELECT COALESCE(jsonb_agg(jsonb_build_object(
-                'userId', cp.user_id,
-                'name', pu.name,
-                'email', pu.email,
-                'rsvpStatus', cp.rsvp_status,
-                'responseNote', cp.response_note
-              )), '[]'::jsonb)
-              FROM calendar_participants cp
-              JOIN users pu ON pu.id = cp.user_id
-              WHERE cp.meeting_id = m.id
-            ) AS participants
-     FROM calendar_meetings m
-     JOIN users u ON u.id = m.organizer_user_id
-     WHERE m.workspace_id = $1 AND ${scopeSql} ${dateCond}
-     ORDER BY m.start_at ASC
-     LIMIT $${params.length}`,
-    params
-  );
-
   const includeOperations = req.nextUrl.searchParams.get("includeOperations") === "1" || mode === "unified";
-  let unifiedData: Awaited<ReturnType<typeof getUnifiedCalendarFeed>> | null = null;
-  if (includeOperations) {
-    unifiedData = await getUnifiedCalendarFeed(auth.user, {
-      scope,
-      startDate: req.nextUrl.searchParams.get("start") || undefined,
-      endDate: req.nextUrl.searchParams.get("end") || undefined,
-      employeeUserId: req.nextUrl.searchParams.get("employeeUserId") || undefined,
-      department: req.nextUrl.searchParams.get("department") || undefined,
-      projectId: req.nextUrl.searchParams.get("projectId") || undefined,
-      category: req.nextUrl.searchParams.get("category") || undefined,
-      overdueOnly: req.nextUrl.searchParams.get("overdueOnly") === "1",
-    }).catch(() => null);
-  }
+  const [res, unifiedData] = await Promise.all([
+    query(
+      `WITH mtg AS (
+         SELECT m.*
+         FROM calendar_meetings m
+         WHERE m.workspace_id = $1 AND ${scopeSql} ${dateCond}
+         ORDER BY m.start_at ASC
+         LIMIT $${params.length}
+       ),
+       parts AS (
+         SELECT cp.meeting_id,
+                COALESCE(jsonb_agg(jsonb_build_object(
+                  'userId', cp.user_id,
+                  'name', pu.name,
+                  'email', pu.email,
+                  'rsvpStatus', cp.rsvp_status,
+                  'responseNote', cp.response_note
+                )), '[]'::jsonb) AS participants
+         FROM calendar_participants cp
+         JOIN mtg ON mtg.id = cp.meeting_id
+         JOIN users pu ON pu.id = cp.user_id
+         GROUP BY cp.meeting_id
+       )
+       SELECT m.*,
+              u.name AS organizer_name,
+              u.email AS organizer_email,
+              COALESCE(p.participants, '[]'::jsonb) AS participants
+       FROM mtg m
+       JOIN users u ON u.id = m.organizer_user_id
+       LEFT JOIN parts p ON p.meeting_id = m.id
+       ORDER BY m.start_at ASC`,
+      params
+    ),
+    includeOperations
+      ? getUnifiedCalendarFeed(auth.user, {
+          scope,
+          startDate: req.nextUrl.searchParams.get("start") || undefined,
+          endDate: req.nextUrl.searchParams.get("end") || undefined,
+          employeeUserId: req.nextUrl.searchParams.get("employeeUserId") || undefined,
+          department: req.nextUrl.searchParams.get("department") || undefined,
+          projectId: req.nextUrl.searchParams.get("projectId") || undefined,
+          category: req.nextUrl.searchParams.get("category") || undefined,
+          overdueOnly: req.nextUrl.searchParams.get("overdueOnly") === "1",
+        }).catch(() => null)
+      : Promise.resolve(null),
+  ]);
 
   return NextResponse.json({
     meetings: res?.rows || [],
@@ -449,6 +461,9 @@ export async function PATCH(req: NextRequest) {
     }
 
     const canManage = hasPermission(auth.user, "calendar.manage") || hasPermission(auth.user, "projects.manage") || hasPermission(auth.user, "tasks.manage");
+    const rawNewEnd = body.newEndDate ? toIsoDate(body.newEndDate) : "";
+    const reasonStr = String(body.reason || "Rescheduled via aCalendar").slice(0, 300);
+
     if (sourceTable === "erp_tasks") {
       const tRes = await query(`SELECT id, task_no, title, assigned_to_user_id, created_by_user_id, dedupe_key FROM erp_tasks WHERE id = $1 LIMIT 1`, [sourceId]);
       const t = tRes?.rows?.[0];
@@ -461,6 +476,7 @@ export async function PATCH(req: NextRequest) {
         const [, ordId, stgKey] = String(t.dedupe_key).split(":");
         await query(`UPDATE erp_order_stage_logs SET revised_target_date = $1::date, updated_by = $2, updated_at = CURRENT_TIMESTAMP WHERE finance_order_id = $3 AND stage_key = $4`, [newDate, auth.user.name, ordId, stgKey]).catch(() => {});
       }
+      await logAudit(auth.user.userId, "CALENDAR_ITEM_RESCHEDULED", { sourceTable, sourceId, newDate, reason: reasonStr }, { actorName: auth.user.name, module: "calendar", outcome: "SUCCESS" });
       return NextResponse.json({ success: true, newDate, holidayWarnings });
     }
     if (sourceTable === "erp_order_stage_logs") {
@@ -473,7 +489,7 @@ export async function PATCH(req: NextRequest) {
       const prev = toIsoDate(s.revised_target_date || s.planned_date);
       const revHist = Array.isArray(s.revision_history_json) ? [...s.revision_history_json] : [];
       if (prev && prev !== newDate) {
-        revHist.push({ previousDate: prev, revisedDate: newDate, reason: String(body.reason || "Rescheduled via aCalendar"), changedBy: auth.user.name, changedAt: new Date().toISOString() });
+        revHist.push({ previousDate: prev, revisedDate: newDate, reason: reasonStr, changedBy: auth.user.name, changedAt: new Date().toISOString() });
       }
       await query(
         `UPDATE erp_order_stage_logs SET revised_target_date = $1::date, revision_history_json = $2::jsonb, updated_by = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $4`,
@@ -483,21 +499,109 @@ export async function PATCH(req: NextRequest) {
         `UPDATE erp_tasks SET due_at = $1::timestamptz, updated_at = CURRENT_TIMESTAMP WHERE dedupe_key = $2 AND status NOT IN ('Cancelled')`,
         [`${newDate}T18:00:00+05:30`, `ordstg:${s.finance_order_id}:${s.stage_key}`]
       ).catch(() => {});
+      if (s.stage_key === "installation") {
+        await query(
+          `UPDATE finance_orders SET planned_install_start_date = $1::date, planned_install_end_date = COALESCE(NULLIF($2,'')::date, $1::date), updated_at = CURRENT_TIMESTAMP WHERE id = $3`,
+          [newDate, rawNewEnd, s.finance_order_id]
+        ).catch(() => {});
+        await query(
+          `UPDATE installation_handovers SET installation_schedule_date = $1 WHERE finance_order_id = $2`,
+          [newDate, s.finance_order_id]
+        ).catch(() => {});
+      }
+      await logAudit(auth.user.userId, "CALENDAR_STAGE_RESCHEDULED", { sourceTable, sourceId, orderId: s.finance_order_id, stageKey: s.stage_key, prevDate: prev, newDate, reason: reasonStr }, { actorName: auth.user.name, module: "calendar", outcome: "SUCCESS" });
+      return NextResponse.json({ success: true, newDate, holidayWarnings });
+    }
+    if (sourceTable === "finance_orders" || sourceTable === "installation_handovers") {
+      if (!canManage && !hasPermission(auth.user, "finance.orders") && !hasPermission(auth.user, "service.manage")) {
+        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
+      let targetOrderId = sourceTable === "finance_orders" ? sourceId : null;
+      if (sourceTable === "installation_handovers") {
+        const ihRes = await query(`SELECT finance_order_id, installation_schedule_date FROM installation_handovers WHERE id = $1 LIMIT 1`, [sourceId]);
+        if (!ihRes?.rows?.[0]) return NextResponse.json({ error: "Handover not found." }, { status: 404 });
+        targetOrderId = ihRes.rows[0].finance_order_id || null;
+        await query(`UPDATE installation_handovers SET installation_schedule_date = $1 WHERE id = $2`, [newDate, sourceId]);
+      }
+      if (targetOrderId) {
+        const oRes = await query(`SELECT planned_install_start_date, planned_install_end_date FROM finance_orders WHERE id = $1 LIMIT 1`, [targetOrderId]);
+        if (oRes?.rows?.[0]) {
+          const o = oRes.rows[0];
+          const oldStart = toIsoDate(o.planned_install_start_date);
+          const oldEnd = toIsoDate(o.planned_install_end_date);
+          let effEnd = rawNewEnd && rawNewEnd >= newDate ? rawNewEnd : newDate;
+          if (!rawNewEnd && oldStart && oldEnd && oldEnd > oldStart) {
+            const diffDays = Math.round((new Date(`${oldEnd}T00:00:00Z`).getTime() - new Date(`${oldStart}T00:00:00Z`).getTime()) / 86400000);
+            const nd = new Date(`${newDate}T00:00:00Z`);
+            nd.setUTCDate(nd.getUTCDate() + Math.max(0, Math.min(90, diffDays)));
+            effEnd = nd.toISOString().slice(0, 10);
+          }
+          await query(
+            `UPDATE finance_orders SET planned_install_start_date = $1::date, planned_install_end_date = $2::date, updated_at = CURRENT_TIMESTAMP WHERE id = $3`,
+            [newDate, effEnd, targetOrderId]
+          );
+          await query(
+            `UPDATE installation_handovers SET installation_schedule_date = $1 WHERE finance_order_id = $2`,
+            [newDate, targetOrderId]
+          ).catch(() => {});
+          await query(
+            `UPDATE erp_order_stage_logs SET revised_target_date = $1::date, planned_start_date = COALESCE(planned_start_date, $2::date), updated_by = $3, updated_at = CURRENT_TIMESTAMP
+             WHERE finance_order_id = $4 AND stage_key = 'installation'`,
+            [effEnd, newDate, auth.user.name, targetOrderId]
+          ).catch(() => {});
+          await query(
+            `UPDATE erp_tasks SET due_at = $1::timestamptz, updated_at = CURRENT_TIMESTAMP WHERE dedupe_key = $2 AND status NOT IN ('Cancelled')`,
+            [`${effEnd}T18:00:00+05:30`, `ordstg:${targetOrderId}:installation`]
+          ).catch(() => {});
+        }
+      }
+      await logAudit(auth.user.userId, "CALENDAR_INSTALLATION_RESCHEDULED", { sourceTable, sourceId, orderId: targetOrderId, newDate, newEndDate: rawNewEnd || newDate, reason: reasonStr }, { actorName: auth.user.name, module: "calendar", outcome: "SUCCESS" });
       return NextResponse.json({ success: true, newDate, holidayWarnings });
     }
     if (sourceTable === "erp_projects") {
       if (!canManage) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
-      await query(`UPDATE erp_projects SET target_date = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`, [newDate, sourceId]);
-      return NextResponse.json({ success: true, newDate, holidayWarnings });
+      await query(`UPDATE erp_projects SET target_date = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`, [rawNewEnd || newDate, sourceId]);
+      await query(
+        `UPDATE erp_tasks SET due_at = $1::timestamptz, updated_at = CURRENT_TIMESTAMP WHERE entity_type = 'project' AND entity_id = $2 AND status NOT IN ('Cancelled')`,
+        [`${rawNewEnd || newDate}T18:00:00+05:30`, sourceId]
+      ).catch(() => {});
+      await logAudit(auth.user.userId, "CALENDAR_PROJECT_RESCHEDULED", { sourceTable, sourceId, newDate: rawNewEnd || newDate, reason: reasonStr }, { actorName: auth.user.name, module: "calendar", outcome: "SUCCESS" });
+      return NextResponse.json({ success: true, newDate: rawNewEnd || newDate, holidayWarnings });
     }
     if (sourceTable === "purchase_orders") {
       if (!canManage && !hasPermission(auth.user, "purchase_order.create")) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
       await query(`UPDATE purchase_orders SET expected_delivery_date = $1::date, updated_at = CURRENT_TIMESTAMP WHERE id = $2`, [newDate, sourceId]);
+      await logAudit(auth.user.userId, "CALENDAR_PO_RESCHEDULED", { sourceTable, sourceId, newDate, reason: reasonStr }, { actorName: auth.user.name, module: "calendar", outcome: "SUCCESS" });
       return NextResponse.json({ success: true, newDate, holidayWarnings });
     }
     if (sourceTable === "service_tickets") {
       if (!canManage && !hasPermission(auth.user, "service.manage")) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
       await query(`UPDATE service_tickets SET scheduled_visit_date = $1::date WHERE id = $2`, [newDate, sourceId]);
+      await logAudit(auth.user.userId, "CALENDAR_SERVICE_RESCHEDULED", { sourceTable, sourceId, newDate, reason: reasonStr }, { actorName: auth.user.name, module: "calendar", outcome: "SUCCESS" });
+      return NextResponse.json({ success: true, newDate, holidayWarnings });
+    }
+    if (sourceTable === "crm_site_visits") {
+      if (!canManage && !hasPermission(auth.user, "crm.manage") && !hasPermission(auth.user, "crm.view")) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      await query(`UPDATE crm_site_visits SET visit_date = $1 WHERE id = $2`, [newDate, sourceId]);
+      await logAudit(auth.user.userId, "CALENDAR_VISIT_RESCHEDULED", { sourceTable, sourceId, newDate, reason: reasonStr }, { actorName: auth.user.name, module: "calendar", outcome: "SUCCESS" });
+      return NextResponse.json({ success: true, newDate, holidayWarnings });
+    }
+    if (sourceTable === "project_drawings") {
+      if (!canManage && !hasPermission(auth.user, "drawings.approve")) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      await query(`UPDATE project_drawings SET target_approval_date = $1 WHERE id = $2`, [newDate, sourceId]);
+      await logAudit(auth.user.userId, "CALENDAR_DRAWING_RESCHEDULED", { sourceTable, sourceId, newDate, reason: reasonStr }, { actorName: auth.user.name, module: "calendar", outcome: "SUCCESS" });
+      return NextResponse.json({ success: true, newDate, holidayWarnings });
+    }
+    if (sourceTable === "production_work_orders") {
+      if (!canManage && !hasPermission(auth.user, "manufacture.manage")) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      await query(`UPDATE production_work_orders SET target_date = $1 WHERE id = $2`, [newDate, sourceId]);
+      await logAudit(auth.user.userId, "CALENDAR_WO_RESCHEDULED", { sourceTable, sourceId, newDate, reason: reasonStr }, { actorName: auth.user.name, module: "calendar", outcome: "SUCCESS" });
+      return NextResponse.json({ success: true, newDate, holidayWarnings });
+    }
+    if (sourceTable === "dispatch_challans") {
+      if (!canManage && !hasPermission(auth.user, "dispatch.manage")) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      await query(`UPDATE dispatch_challans SET challan_date = $1::date, updated_at = CURRENT_TIMESTAMP WHERE id = $2`, [newDate, sourceId]);
+      await logAudit(auth.user.userId, "CALENDAR_CHALLAN_RESCHEDULED", { sourceTable, sourceId, newDate, reason: reasonStr }, { actorName: auth.user.name, module: "calendar", outcome: "SUCCESS" });
       return NextResponse.json({ success: true, newDate, holidayWarnings });
     }
     return NextResponse.json({ error: "Rescheduling not supported for this record type." }, { status: 400 });

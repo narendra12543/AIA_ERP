@@ -51,6 +51,7 @@ interface FollowUpItem {
 
 interface CalendarWorkspaceProps {
   theme: "dark" | "light";
+  workspaceMode?: "calendar" | "meetings" | "all";
   currentUser: User;
   directoryUsers: Array<{ id: string; name: string; email: string; role: string }>;
   onOpenConnectConv?: (convId: string) => void;
@@ -79,6 +80,8 @@ interface UnifiedOperationalEvent {
   department?: string | null;
   assigneeUserId?: string | null;
   assigneeName?: string | null;
+  teamNames?: string[];
+  clientName?: string | null;
   projectId?: string | null;
   projectNo?: string | null;
   financeOrderId?: string | null;
@@ -127,6 +130,25 @@ function shiftIsoDate(iso: string, deltaDays: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+function eventOccursOnDay(ev: Pick<UnifiedOperationalEvent, "date" | "endDate">, dayIso: string): boolean {
+  const start = ev.date;
+  const end = ev.endDate && ev.endDate >= start ? ev.endDate : start;
+  return start <= dayIso && dayIso <= end;
+}
+
+function getMultiDaySpanLabel(ev: Pick<UnifiedOperationalEvent, "date" | "endDate">, dayIso?: string): string {
+  const start = ev.date;
+  const end = ev.endDate && ev.endDate >= start ? ev.endDate : start;
+  if (end === start) return "";
+  const sTime = new Date(`${start}T00:00:00Z`).getTime();
+  const eTime = new Date(`${end}T00:00:00Z`).getTime();
+  const totalDays = Math.max(1, Math.round((eTime - sTime) / 86400000) + 1);
+  if (!dayIso) return `${start.slice(5)}..${end.slice(5)} (${totalDays}d)`;
+  const curTime = new Date(`${dayIso}T00:00:00Z`).getTime();
+  const curDay = Math.max(1, Math.min(totalDays, Math.round((curTime - sTime) / 86400000) + 1));
+  return `D${curDay}/${totalDays}`;
+}
+
 function getCalendarTabHeaders(): Record<string, string> {
   if (typeof window === "undefined") return {};
   try {
@@ -141,11 +163,14 @@ function getCalendarTabHeaders(): Record<string, string> {
 
 export default function CalendarWorkspace({
   theme,
+  workspaceMode = "all",
   currentUser,
   directoryUsers,
   onEmailReport,
   onNavigateModule,
 }: CalendarWorkspaceProps) {
+  const isMeetingsMode = workspaceMode === "meetings";
+  const isCalendarOnlyMode = workspaceMode === "calendar";
   const isDark = theme === "dark";
   const cardCls = isDark ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]";
   const subCls = isDark ? "bg-[#232A31] border-[#373F48]" : "bg-[#F4F6F8] border-[#AAB1BA]";
@@ -155,7 +180,11 @@ export default function CalendarWorkspace({
   const canCreate = hasPermission(currentUser, "calendar.create");
   const canManageAll = hasPermission(currentUser, "calendar.manage");
 
-  const [viewMode, setViewMode] = useState<"agenda" | "day" | "week" | "month">("month");
+  const [viewMode, setViewMode] = useState<"agenda" | "day" | "week" | "month">(() => {
+    if (workspaceMode === "meetings") return "agenda";
+    if (typeof window !== "undefined" && window.innerWidth < 640) return "agenda";
+    return "month";
+  });
   const [scope, setScope] = useState<"personal" | "department" | "company">("personal");
   const [anchorDate, setAnchorDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [meetings, setMeetings] = useState<any[]>([]);
@@ -182,6 +211,7 @@ export default function CalendarWorkspace({
   const [searchText, setSearchText] = useState<string>("");
   const [selectedOpEvent, setSelectedOpEvent] = useState<UnifiedOperationalEvent | null>(null);
   const [reschedOpDate, setReschedOpDate] = useState<string>("");
+  const [reschedOpEndDate, setReschedOpEndDate] = useState<string>("");
   const [reschedOpReason, setReschedOpReason] = useState<string>("");
   const [holidayConfirmErr, setHolidayConfirmErr] = useState<string>("");
 
@@ -418,6 +448,7 @@ export default function CalendarWorkspace({
   }, [operationalEvents]);
 
   const filteredOperationalEvents = useMemo(() => {
+    if (isMeetingsMode) return [];
     const q = searchText.trim().toLowerCase();
     return operationalEvents.filter((ev) => {
       if (categoryFilter === "meeting") return false;
@@ -426,21 +457,26 @@ export default function CalendarWorkspace({
       if (departmentFilter !== "all" && String(ev.department || "") !== departmentFilter) return false;
       if (overdueOnly && !ev.isOverdue) return false;
       if (q) {
-        const hay = `${ev.title} ${ev.subtitle} ${ev.assigneeName || ""} ${ev.orderNo || ""} ${ev.projectNo || ""}`.toLowerCase();
+        const hay = `${ev.title} ${ev.subtitle} ${ev.clientName || ""} ${ev.assigneeName || ""} ${(ev.teamNames || []).join(" ")} ${ev.orderNo || ""} ${ev.projectNo || ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
-      if (viewMode === "day") return ev.date === anchorDate;
-      if (viewMode === "month") return ev.date.slice(0, 7) === anchorDate.slice(0, 7);
+      const evEnd = ev.endDate && ev.endDate >= ev.date ? ev.endDate : ev.date;
+      if (viewMode === "day") return ev.date <= anchorDate && anchorDate <= evEnd;
+      if (viewMode === "month") {
+        const mStart = `${anchorDate.slice(0, 7)}-01`;
+        const mEnd = `${anchorDate.slice(0, 7)}-31`;
+        return evEnd >= mStart && ev.date <= mEnd;
+      }
       if (viewMode === "week") {
         const d = new Date(`${anchorDate}T00:00:00Z`);
         const dow = d.getUTCDay();
         const start = shiftIsoDate(anchorDate, -dow);
         const end = shiftIsoDate(start, 6);
-        return ev.date >= start && ev.date <= end;
+        return evEnd >= start && ev.date <= end;
       }
       return true;
     });
-  }, [operationalEvents, categoryFilter, employeeFilter, departmentFilter, overdueOnly, searchText, viewMode, anchorDate]);
+  }, [isMeetingsMode, operationalEvents, categoryFilter, employeeFilter, departmentFilter, overdueOnly, searchText, viewMode, anchorDate]);
 
   const weekGridDays = useMemo(() => {
     const d = new Date(`${anchorDate}T00:00:00Z`);
@@ -472,6 +508,7 @@ export default function CalendarWorkspace({
           sourceTable: ev.sourceTable,
           sourceId: ev.sourceId,
           newDate: reschedOpDate,
+          newEndDate: reschedOpEndDate && reschedOpEndDate >= reschedOpDate ? reschedOpEndDate : reschedOpDate,
           reason: reschedOpReason.trim(),
           confirmHolidayException,
         }),
@@ -487,7 +524,8 @@ export default function CalendarWorkspace({
       }
       setHolidayConfirmErr("");
       setBanner({ type: "ok", text: `Rescheduled "${ev.title}" to ${reschedOpDate}.` });
-      setSelectedOpEvent((prev) => (prev ? { ...prev, date: reschedOpDate, endDate: reschedOpDate } : prev));
+      const effEnd = reschedOpEndDate && reschedOpEndDate >= reschedOpDate ? reschedOpEndDate : reschedOpDate;
+      setSelectedOpEvent((prev) => (prev ? { ...prev, date: reschedOpDate, endDate: effEnd } : prev));
       await loadMeetings();
     } finally {
       setBusy(false);
@@ -854,13 +892,14 @@ export default function CalendarWorkspace({
       });
     }
     for (const ev of filteredOperationalEvents) {
-      if (ev.date < todayIso || ev.date > endIso) continue;
+      const evEnd = ev.endDate && ev.endDate >= ev.date ? ev.endDate : ev.date;
+      if (evEnd < todayIso || ev.date > endIso) continue;
       items.push({
         id: `op_${ev.id}`,
         kind: "op",
-        dateIso: ev.date,
+        dateIso: ev.date < todayIso ? todayIso : ev.date,
         title: ev.title,
-        subtitle: ev.department || ev.categoryLabel || "Operations",
+        subtitle: ev.clientName ? `${ev.clientName}${ev.department ? ` · ${ev.department}` : ""}` : ev.department || ev.categoryLabel || "Operations",
         badge: ev.isHoliday ? "Holiday" : ev.isOverdue ? "Overdue" : ev.status || "Scheduled",
         category: ev.category,
         isOverdue: ev.isOverdue,
@@ -871,20 +910,43 @@ export default function CalendarWorkspace({
     return items.slice(0, 8);
   }, [displayedMeetings, filteredOperationalEvents]);
 
+  const workspaceHeading = isMeetingsMode
+    ? "Meetings"
+    : isCalendarOnlyMode
+    ? "Calendar"
+    : "Calendar & Meetings";
+
   return (
-    <div className="space-y-2.5 min-w-0">
-      {/* Row 1: Title + Primary Actions */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-        <h1 className="text-[16px] sm:text-[18px] font-semibold tracking-tight">Calendar &amp; Meetings</h1>
-        <div className="flex items-center gap-1.5">
+    <div className="space-y-2 min-w-0">
+      {/* Row 1: Compact Title + Primary Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-1.5 px-0.5">
+        <div className="flex items-center gap-2 min-w-0">
+          <h1 className="text-[15px] sm:text-[16px] font-semibold tracking-tight truncate">{workspaceHeading}</h1>
+          {isMeetingsMode && (
+            <span className={`hidden sm:inline text-[11px] ${mutedCls}`}>
+              Google Meet &amp; Official Invites
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {canCreate && isMeetingsMode && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleMeetNow()}
+              className={`h-[30px] px-2.5 rounded-[6px] border text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer ${subCls}`}
+            >
+              <Video className="w-3.5 h-3.5" /> Meet Now
+            </button>
+          )}
           {canCreate && (
             <button
               type="button"
               data-testid="calendar-new-meeting-btn"
               onClick={() => setCreateOpen((v) => !v)}
-              className="h-[32px] px-3 rounded-[6px] bg-[#080808] dark:bg-[#E7EDF2] text-[#FFFFFF] dark:text-[#111418] hover:opacity-92 text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              className="h-[30px] px-2.5 sm:px-3 rounded-[6px] bg-[#080808] dark:bg-[#E7EDF2] text-[#FFFFFF] dark:text-[#111418] hover:opacity-92 text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
             >
-              <Plus className="w-3.5 h-3.5" /> New Event
+              <Plus className="w-3.5 h-3.5" /> {isMeetingsMode ? "New Meeting" : "New Event"}
             </button>
           )}
           <ContextualReportMenu
@@ -900,7 +962,7 @@ export default function CalendarWorkspace({
             extraItems={[
               {
                 id: "cal_refresh",
-                label: "Refresh Calendar",
+                label: isMeetingsMode ? "Refresh Meetings" : "Refresh Calendar",
                 icon: RefreshCw,
                 onClick: () => void loadMeetings(false),
               },
@@ -936,20 +998,20 @@ export default function CalendarWorkspace({
         </div>
       </div>
 
-      {/* Row 2: Compact Precision Toolbar */}
-      <div className={`border rounded-[8px] px-2.5 py-2 flex flex-wrap items-center justify-between gap-2 ${cardCls}`}>
-        <div className="flex items-center gap-1.5">
+      {/* Row 2: Ultra-Compact Responsive Toolbar (Zero Clipping on 320px/390px) */}
+      <div className={`border rounded-[8px] px-2 py-1.5 flex flex-wrap items-center justify-between gap-1.5 ${cardCls}`}>
+        <div className="flex items-center gap-1 min-w-0">
           <button
             type="button"
             aria-label="Previous Period"
             onClick={() =>
               setAnchorDate((d) => shiftIsoDate(d, viewMode === "month" ? -30 : viewMode === "week" ? -7 : -1))
             }
-            className={`h-[30px] w-[30px] rounded-[6px] border inline-flex items-center justify-center cursor-pointer ${subCls}`}
+            className={`h-[28px] w-[28px] rounded-[6px] border inline-flex items-center justify-center shrink-0 cursor-pointer ${subCls}`}
           >
             <ChevronLeft className="w-3.5 h-3.5" />
           </button>
-          <span className="text-[13px] sm:text-[14px] font-semibold px-1 min-w-[115px] text-center">
+          <span className="text-[12.5px] sm:text-[13px] font-semibold px-1 truncate min-w-0 text-center">
             {monthLabel}
           </span>
           <button
@@ -958,26 +1020,26 @@ export default function CalendarWorkspace({
             onClick={() =>
               setAnchorDate((d) => shiftIsoDate(d, viewMode === "month" ? 30 : viewMode === "week" ? 7 : 1))
             }
-            className={`h-[30px] w-[30px] rounded-[6px] border inline-flex items-center justify-center cursor-pointer ${subCls}`}
+            className={`h-[28px] w-[28px] rounded-[6px] border inline-flex items-center justify-center shrink-0 cursor-pointer ${subCls}`}
           >
             <ChevronRight className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
             onClick={() => setAnchorDate(new Date().toISOString().slice(0, 10))}
-            className={`h-[30px] px-2.5 rounded-[6px] border text-[11.5px] font-medium cursor-pointer ${subCls}`}
+            className={`h-[28px] px-2 rounded-[6px] border text-[11px] font-medium shrink-0 cursor-pointer ${subCls}`}
           >
             Today
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1 min-w-0">
           {(["day", "week", "month", "agenda"] as const).map((m) => (
             <button
               key={m}
               type="button"
               onClick={() => setViewMode(m)}
-              className={`h-[30px] px-2.5 rounded-[6px] border text-[11.5px] font-medium capitalize cursor-pointer ${
+              className={`h-[28px] px-2 rounded-[6px] border text-[11px] font-medium capitalize cursor-pointer ${
                 viewMode === m
                   ? "bg-[#080808] dark:bg-[#E7EDF2] text-[#FFFFFF] dark:text-[#111418] border-[#080808] dark:border-[#E7EDF2]"
                   : `${subCls} ${mutedCls}`
@@ -1447,10 +1509,10 @@ export default function CalendarWorkspace({
 
       {/* Unified Calendar Grid + List + Detail Panel */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5">
-        <div className="lg:col-span-8 space-y-2">
+        <div className="lg:col-span-8 space-y-2 min-w-0">
           {viewMode === "month" ? (
             <div className={`border rounded-[8px] overflow-hidden ${cardCls}`} data-testid="calendar-month-grid">
-              <div className={`grid grid-cols-7 border-b text-[11px] text-center font-medium py-1.5 ${isDark ? "bg-[#232A31] border-[#373F48]" : "bg-[#F4F6F8] border-[#AAB1BA]"}`}>
+              <div className={`grid grid-cols-7 border-b text-[10.5px] text-center font-medium py-1 ${isDark ? "bg-[#232A31] border-[#373F48]" : "bg-[#F4F6F8] border-[#AAB1BA]"}`}>
                 {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d, idx) => (
                   <div key={d} className={weeklyOffs.includes(idx) ? "text-rose-600 dark:text-rose-400" : mutedCls}>{d}</div>
                 ))}
@@ -1465,12 +1527,12 @@ export default function CalendarWorkspace({
                   const dayMtgs = displayedMeetings.filter(
                     (m) => new Date(new Date(m.start_at).getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10) === dayIso
                   );
-                  const dayOps = filteredOperationalEvents.filter((ev) => ev.date === dayIso && ev.category !== "holiday");
+                  const dayOps = filteredOperationalEvents.filter((ev) => ev.category !== "holiday" && eventOccursOnDay(ev, dayIso));
                   return (
                     <div
                       key={dayIso}
                       onClick={() => setAnchorDate(dayIso)}
-                      className={`min-h-[64px] p-1 text-[10px] space-y-0.5 cursor-pointer transition-colors ${
+                      className={`min-h-[54px] sm:min-h-[58px] p-1 text-[9.5px] space-y-0.5 cursor-pointer transition-colors overflow-hidden ${
                         dayIso === anchorDate
                           ? "ring-1 ring-inset ring-[#080808] dark:ring-[#E7EDF2]"
                           : isOffDay
@@ -1478,18 +1540,18 @@ export default function CalendarWorkspace({
                           : ""
                       } ${!inMonth ? "opacity-45" : ""}`}
                     >
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-0.5">
                         <span className={`font-mono font-semibold ${hols.length > 0 || isOffDay ? "text-rose-600 dark:text-rose-400" : ""}`}>
                           {Number(dayIso.slice(8, 10))}
                         </span>
                         {hols.length > 0 && (
-                          <span className="px-1 rounded bg-rose-500/20 text-rose-700 dark:text-rose-300 text-[9px] truncate max-w-[64px]" title={hols[0].name}>
+                          <span className="px-1 rounded bg-rose-500/20 text-rose-700 dark:text-rose-300 text-[8.5px] truncate max-w-[54px]" title={hols[0].name}>
                             {hols[0].name}
                           </span>
                         )}
                       </div>
                       {hols.length === 0 && isOffDay && (
-                        <div className="text-[9px] text-rose-600/90 dark:text-rose-400/90 leading-tight truncate">
+                        <div className="text-[8.5px] text-rose-600/90 dark:text-rose-400/90 leading-tight truncate">
                           Weekly off
                         </div>
                       )}
@@ -1512,24 +1574,29 @@ export default function CalendarWorkspace({
                           {m.title}
                         </button>
                       ))}
-                      {dayOps.slice(0, 3).map((ev) => (
-                        <button
-                          key={ev.id}
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedMeeting(null);
-                            setSelectedOpEvent(ev);
-                            setReschedOpDate(ev.date);
-                            setHolidayConfirmErr("");
-                          }}
-                          className={`w-full text-left px-1 py-0.5 rounded border truncate block cursor-pointer ${getCatBadgeCls(ev.category, ev.isOverdue)}`}
-                        >
-                          {ev.title}
-                        </button>
-                      ))}
+                      {dayOps.slice(0, 3).map((ev) => {
+                        const spanTag = getMultiDaySpanLabel(ev, dayIso);
+                        return (
+                          <button
+                            key={ev.id}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedMeeting(null);
+                              setSelectedOpEvent(ev);
+                              setReschedOpDate(ev.date);
+                              setReschedOpEndDate(ev.endDate || ev.date);
+                              setHolidayConfirmErr("");
+                            }}
+                            title={`${ev.title}${ev.status ? ` · ${ev.status}` : ""}`}
+                            className={`w-full text-left px-1 py-0.5 rounded border truncate block cursor-pointer ${getCatBadgeCls(ev.category, ev.isOverdue)}`}
+                          >
+                            {spanTag ? `[${spanTag}] ` : ""}{ev.title}
+                          </button>
+                        );
+                      })}
                       {dayMtgs.length + dayOps.length > 5 && (
-                        <div className="text-[9px] opacity-60">+{dayMtgs.length + dayOps.length - 5} more</div>
+                        <div className="text-[8.5px] opacity-60">+{dayMtgs.length + dayOps.length - 5} more</div>
                       )}
                     </div>
                   );
@@ -1549,9 +1616,9 @@ export default function CalendarWorkspace({
                 const dayMtgs = displayedMeetings.filter(
                   (m) => new Date(new Date(m.start_at).getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10) === dayIso
                 );
-                const dayOps = filteredOperationalEvents.filter((ev) => ev.date === dayIso && ev.category !== "holiday");
+                const dayOps = filteredOperationalEvents.filter((ev) => ev.category !== "holiday" && eventOccursOnDay(ev, dayIso));
                 return (
-                  <div key={dayIso} className={`border rounded-[6px] p-2 space-y-1.5 min-h-[140px] ${isOff ? "border-rose-500/35 bg-rose-500/[0.04]" : cardCls}`}>
+                  <div key={dayIso} className={`border rounded-[6px] p-2 space-y-1.5 min-h-[120px] min-w-0 ${isOff ? "border-rose-500/35 bg-rose-500/[0.04]" : cardCls}`}>
                     <div className="text-[11px] font-semibold flex items-center justify-between border-b border-black/10 dark:border-white/10 pb-1">
                       <span className={isOff ? "text-rose-600 dark:text-rose-400" : ""}>{dayIso.slice(5)}</span>
                       {hols.length > 0 && <span className="text-[9px] text-rose-600 dark:text-rose-400 truncate max-w-[72px]">{hols[0].name}</span>}
@@ -1569,22 +1636,26 @@ export default function CalendarWorkspace({
                         <div className="font-semibold truncate">{m.title}</div>
                       </button>
                     ))}
-                    {dayOps.map((ev) => (
-                      <button
-                        key={ev.id}
-                        type="button"
-                        onClick={() => {
-                          setSelectedMeeting(null);
-                          setSelectedOpEvent(ev);
-                          setReschedOpDate(ev.date);
-                          setHolidayConfirmErr("");
-                        }}
-                        className={`w-full text-left p-1 rounded border text-[10px] cursor-pointer ${getCatBadgeCls(ev.category, ev.isOverdue)}`}
-                      >
-                        <div className="font-semibold truncate">{ev.title}</div>
-                        <div className="opacity-75 truncate">{ev.categoryLabel}</div>
-                      </button>
-                    ))}
+                    {dayOps.map((ev) => {
+                      const spanTag = getMultiDaySpanLabel(ev, dayIso);
+                      return (
+                        <button
+                          key={ev.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedMeeting(null);
+                            setSelectedOpEvent(ev);
+                            setReschedOpDate(ev.date);
+                            setReschedOpEndDate(ev.endDate || ev.date);
+                            setHolidayConfirmErr("");
+                          }}
+                          className={`w-full text-left p-1 rounded border text-[10px] cursor-pointer ${getCatBadgeCls(ev.category, ev.isOverdue)}`}
+                        >
+                          <div className="font-semibold truncate">{ev.title}</div>
+                          <div className="opacity-75 truncate">{spanTag ? `${spanTag} · ` : ""}{ev.categoryLabel}</div>
+                        </button>
+                      );
+                    })}
                     {dayMtgs.length === 0 && dayOps.length === 0 && (
                       <div className="text-[10px] opacity-40">No events</div>
                     )}
@@ -1615,33 +1686,35 @@ export default function CalendarWorkspace({
                         setSelectedMeeting(null);
                         setSelectedOpEvent(ev);
                         setReschedOpDate(ev.date);
+                        setReschedOpEndDate(ev.endDate || ev.date);
                         setReschedOpReason("");
                         setHolidayConfirmErr("");
                       }}
-                      className={`border rounded-[6px] p-2.5 cursor-pointer transition-colors ${
+                      className={`border rounded-[6px] p-2 cursor-pointer transition-colors ${
                         selectedOpEvent?.id === ev.id ? "border-[#080808] dark:border-white" : ""
                       } ${ev.isHoliday ? "border-rose-500/35 bg-rose-500/[0.05]" : cardCls}`}
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="min-w-0 flex items-center gap-2">
-                          <span className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${getCatBadgeCls(ev.category, ev.isOverdue)}`}>
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="min-w-0 flex items-center gap-1.5">
+                          <span className={`text-[10px] px-1.5 py-0.5 rounded border font-medium shrink-0 ${getCatBadgeCls(ev.category, ev.isOverdue)}`}>
                             {ev.categoryLabel}
                           </span>
                           <span className={`text-[12.5px] font-semibold truncate ${ev.isHoliday ? "text-rose-700 dark:text-rose-300" : ""}`}>
                             {ev.title}
                           </span>
                         </div>
-                        <div className="flex items-center gap-1.5 text-[11px]">
+                        <div className="flex items-center gap-1.5 text-[10.5px] shrink-0">
                           {ev.isOverdue && (
                             <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-semibold">Overdue</span>
                           )}
                           <span className={`px-1.5 py-0.5 rounded border text-[10px] ${subCls}`}>{ev.status}</span>
-                          <span className="font-mono">{ev.date}</span>
+                          <span className="font-mono">{ev.endDate && ev.endDate > ev.date ? `${ev.date} → ${ev.endDate}` : ev.date}</span>
                         </div>
                       </div>
-                      <div className={`text-[11px] mt-1 flex flex-wrap gap-3 ${mutedCls}`}>
-                        {ev.subtitle && <span>{ev.subtitle}</span>}
-                        {ev.assigneeName && <span>Assignee: <strong>{ev.assigneeName}</strong></span>}
+                      <div className={`text-[11px] mt-1 flex flex-wrap gap-x-3 gap-y-0.5 ${mutedCls}`}>
+                        {ev.clientName && <span>Customer: <strong>{ev.clientName}</strong></span>}
+                        {ev.assigneeName && <span>Assigned: <strong>{ev.assigneeName}</strong></span>}
+                        {ev.teamNames && ev.teamNames.length > 0 && <span>Team: {ev.teamNames.slice(0, 3).join(", ")}</span>}
                         {ev.orderNo && <span>Order: {ev.orderNo}</span>}
                         {ev.projectNo && <span>Project: {ev.projectNo}</span>}
                       </div>
@@ -1774,26 +1847,37 @@ export default function CalendarWorkspace({
           )}
           <div className="p-3 space-y-3">
           {selectedOpEvent ? (
-            <div className="space-y-3" data-testid="calendar-op-detail-panel">
+            <div className="space-y-2.5" data-testid="calendar-op-detail-panel">
               <div className="flex items-start justify-between gap-2">
-                <div>
+                <div className="min-w-0">
                   <span className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${getCatBadgeCls(selectedOpEvent.category, selectedOpEvent.isOverdue)}`}>
                     {selectedOpEvent.categoryLabel}
                   </span>
-                  <h4 className="text-[13.5px] font-semibold mt-1">{selectedOpEvent.title}</h4>
+                  <h4 className="text-[13px] font-semibold mt-1 break-words">{selectedOpEvent.title}</h4>
                   {selectedOpEvent.subtitle && (
                     <p className={`text-[11px] mt-0.5 ${mutedCls}`}>{selectedOpEvent.subtitle}</p>
                   )}
                 </div>
-                <span className={`text-[10px] px-1.5 py-0.5 rounded border ${subCls}`}>{selectedOpEvent.status}</span>
+                <span className={`text-[10px] px-1.5 py-0.5 rounded border shrink-0 ${subCls}`}>{selectedOpEvent.status}</span>
               </div>
 
               <div className={`p-2 rounded border space-y-1 text-[11px] ${subCls}`}>
-                <div><strong>Scheduled Date:</strong> <span className="font-mono">{selectedOpEvent.date}</span></div>
-                {selectedOpEvent.assigneeName && <div><strong>Assignee:</strong> {selectedOpEvent.assigneeName}</div>}
+                <div>
+                  <strong>{selectedOpEvent.endDate && selectedOpEvent.endDate > selectedOpEvent.date ? "Schedule Span:" : "Scheduled Date:"}</strong>{" "}
+                  <span className="font-mono">
+                    {selectedOpEvent.endDate && selectedOpEvent.endDate > selectedOpEvent.date
+                      ? `${selectedOpEvent.date} → ${selectedOpEvent.endDate}`
+                      : selectedOpEvent.date}
+                  </span>
+                </div>
+                {selectedOpEvent.clientName && <div><strong>Customer:</strong> {selectedOpEvent.clientName}</div>}
+                {selectedOpEvent.assigneeName && <div><strong>Assigned Employee:</strong> {selectedOpEvent.assigneeName}</div>}
+                {selectedOpEvent.teamNames && selectedOpEvent.teamNames.length > 0 && (
+                  <div><strong>Team:</strong> {selectedOpEvent.teamNames.join(", ")}</div>
+                )}
                 {selectedOpEvent.department && <div><strong>Department:</strong> {selectedOpEvent.department}</div>}
-                {selectedOpEvent.orderNo && <div><strong>Order:</strong> {selectedOpEvent.orderNo}</div>}
-                {selectedOpEvent.projectNo && <div><strong>Project:</strong> {selectedOpEvent.projectNo}</div>}
+                {selectedOpEvent.orderNo && <div><strong>Linked Order:</strong> {selectedOpEvent.orderNo}</div>}
+                {selectedOpEvent.projectNo && <div><strong>Linked Project:</strong> {selectedOpEvent.projectNo}</div>}
                 {selectedOpEvent.priority && <div><strong>Priority:</strong> {selectedOpEvent.priority}</div>}
               </div>
 
@@ -1807,25 +1891,41 @@ export default function CalendarWorkspace({
                       projectId: selectedOpEvent.projectId,
                     })
                   }
-                  className="w-full h-8 px-3 rounded-[6px] bg-[#080808] dark:bg-white text-white dark:text-[#080808] text-[12px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  className="w-full h-8 px-3 rounded-[6px] bg-[#080808] dark:bg-white text-white dark:text-[#080808] text-[11.5px] font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <FolderKanban className="w-3.5 h-3.5" /> Open in {selectedOpEvent.linkView}
                 </button>
               )}
 
               {selectedOpEvent.canReschedule && (
-                <div className={`p-2.5 rounded border space-y-2 ${subCls}`}>
-                  <div className="text-[11px] font-semibold">Reschedule Target Date (Synced to Module &amp; Tasks)</div>
-                  <input
-                    type="date"
-                    aria-label="New Target Date"
-                    value={reschedOpDate}
-                    onChange={(e) => {
-                      setReschedOpDate(e.target.value);
-                      setHolidayConfirmErr("");
-                    }}
-                    className={`w-full h-7 px-2 rounded border text-[11.5px] ${inputCls}`}
-                  />
+                <div className={`p-2 rounded border space-y-1.5 ${subCls}`}>
+                  <div className="text-[11px] font-semibold">Reschedule Date (Synced to Module &amp; Tasks)</div>
+                  <div className={`grid ${selectedOpEvent.category === "installation" || selectedOpEvent.endDate > selectedOpEvent.date ? "grid-cols-2" : "grid-cols-1"} gap-1.5`}>
+                    <input
+                      type="date"
+                      aria-label="New Target Date"
+                      value={reschedOpDate}
+                      onChange={(e) => {
+                        setReschedOpDate(e.target.value);
+                        if (!reschedOpEndDate || reschedOpEndDate < e.target.value) setReschedOpEndDate(e.target.value);
+                        setHolidayConfirmErr("");
+                      }}
+                      className={`w-full h-7 px-2 rounded border text-[11px] ${inputCls}`}
+                    />
+                    {(selectedOpEvent.category === "installation" || selectedOpEvent.endDate > selectedOpEvent.date) && (
+                      <input
+                        type="date"
+                        aria-label="New End Date"
+                        min={reschedOpDate}
+                        value={reschedOpEndDate || reschedOpDate}
+                        onChange={(e) => {
+                          setReschedOpEndDate(e.target.value);
+                          setHolidayConfirmErr("");
+                        }}
+                        className={`w-full h-7 px-2 rounded border text-[11px] ${inputCls}`}
+                      />
+                    )}
+                  </div>
                   <input
                     type="text"
                     placeholder="Reason for date change (saved in audit log)..."
@@ -2112,6 +2212,7 @@ export default function CalendarWorkspace({
                           setSelectedMeeting(null);
                           setSelectedOpEvent(item.raw);
                           setReschedOpDate(item.raw.date);
+                          setReschedOpEndDate(item.raw.endDate || item.raw.date);
                           setHolidayConfirmErr("");
                         }
                       }}

@@ -891,34 +891,29 @@ export default function MailCampaignsView({
     : 0;
 
   return (
-    <div className={`w-full min-w-0 max-w-full flex-1 flex flex-col gap-3 p-3 sm:p-4 overflow-y-auto ${isDark ? "bg-[#080808] text-[#FFFFFF]" : "bg-[#F8F8F8] text-[#080808]"}`}>
-      {/* Header Bar */}
-      <div className={`border rounded-[6px] p-3 flex flex-wrap items-center justify-between gap-2.5 ${cardCls}`}>
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <Mail className="w-4 h-4 shrink-0" />
-            <h2 className="text-[14px] font-semibold tracking-tight">aMail Campaigns</h2>
-            <span
-              className={`px-2 py-0.5 rounded-[4px] border text-[11px] font-medium ${
-                liveCheck?.state === "Ready to send" || providerStatus?.liveSendingAllowed
-                  ? isDark ? "border-emerald-700 bg-emerald-950/50 text-emerald-300" : "border-emerald-300 bg-emerald-50 text-emerald-800"
-                  : isDark ? "border-amber-700 bg-amber-950/50 text-amber-300" : "border-amber-300 bg-amber-50 text-amber-800"
-              }`}
-            >
-              {liveCheck?.state ||
-                (providerStatus?.mockModeActive
-                  ? "Local Simulation Mode"
-                  : providerStatus?.liveSendingAllowed
-                  ? "Brevo Key Configured"
-                  : "Provider Setup Required")}
-            </span>
-            <span className={`text-[11px] ${mutedCls}`}>
-              Sent today: <strong className={isDark ? "text-white" : "text-black"}>{sentToday}</strong> / {providerStatus?.dailyLimit || 300}
-            </span>
-          </div>
-          <p className={`text-[11px] mt-0.5 ${mutedCls}`}>
-            Consented B2B email marketing with visual blocks, dynamic company branding, peer approval & delivery webhooks.
-          </p>
+    <div className="w-full min-w-0 max-w-full flex-1 flex flex-col gap-2 py-1 overflow-y-auto text-[#17191C] dark:text-[#F1F3F5]">
+      {/* Compact Header Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <Mail className="w-4 h-4 shrink-0" />
+          <h2 className="text-[15px] font-semibold tracking-tight">aMail Campaigns</h2>
+          <span
+            className={`px-2 py-0.5 rounded-[5px] border text-[11px] font-medium ${
+              liveCheck?.state === "Ready to send" || providerStatus?.liveSendingAllowed
+                ? isDark ? "border-emerald-700 bg-emerald-950/50 text-emerald-300" : "border-emerald-300 bg-emerald-50 text-emerald-800"
+                : isDark ? "border-amber-700 bg-amber-950/50 text-amber-300" : "border-amber-300 bg-amber-50 text-amber-800"
+            }`}
+          >
+            {liveCheck?.state ||
+              (providerStatus?.mockModeActive
+                ? "Local Simulation Mode"
+                : providerStatus?.liveSendingAllowed
+                ? "Brevo Key Configured"
+                : "Provider Setup Required")}
+          </span>
+          <span className={`text-[11px] ${mutedCls}`}>
+            Sent today: <strong className={isDark ? "text-white" : "text-black"}>{sentToday}</strong> / {providerStatus?.dailyLimit || 300}
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -926,14 +921,14 @@ export default function MailCampaignsView({
             type="button"
             onClick={resetNewDraft}
             disabled={!canManage || busy}
-            className={`h-[30px] px-2.5 rounded-[5px] text-[12px] font-medium inline-flex items-center gap-1.5 disabled:opacity-50 ${primaryBtnCls}`}
+            className={`h-[30px] px-2.5 rounded-[6px] text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${primaryBtnCls}`}
           >
             <Plus className="w-3.5 h-3.5" /> New Campaign
           </button>
           <button
             type="button"
             onClick={() => setReportDialogOpen(true)}
-            className={`h-[30px] px-2.5 rounded-[5px] border text-[12px] inline-flex items-center gap-1.5 ${cardCls} hover:opacity-80`}
+            className={`h-[30px] px-2.5 rounded-[6px] border text-[12px] inline-flex items-center gap-1.5 cursor-pointer ${cardCls} hover:opacity-80`}
             title="Export Campaign Summary PDF"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" /> PDF Summary

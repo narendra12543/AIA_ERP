@@ -881,105 +881,77 @@ html.dark .aven-liquid-glass {
     backdrop-filter: none !important;
     -webkit-filter: none !important;
     filter: none !important;
+    opacity: 1 !important;
   }
 
-  html.aven-ios-standalone.light header[data-testid="erp-global-header"],
-  html.aven-ios-standalone.light .aven-ios-standalone-plate {
-    background-color: #FDFEFF !important;
+  html.aven-ios-standalone.light header[data-testid="erp-global-header"] {
+    background-color: #FFFFFF !important;
     background-image: none !important;
   }
 
-  html.aven-ios-standalone.dark header[data-testid="erp-global-header"],
-  html.aven-ios-standalone.dark .aven-ios-standalone-plate {
+  html.aven-ios-standalone.dark header[data-testid="erp-global-header"] {
     background-color: #1B2026 !important;
     background-image: none !important;
   }
 
   html.aven-ios-standalone.light,
   html.aven-ios-standalone.light body {
-    background-color: #D2D6DC !important;
+    background-color: #FFFFFF !important;
   }
 
   html.aven-ios-standalone.dark,
   html.aven-ios-standalone.dark body {
-    background-color: #111418 !important;
+    background-color: #1B2026 !important;
   }
 }
 
 @media screen and (max-width: 767px) {
-  /* iOS Standalone PWA (iOS 26+ WebApp scroll-edge blur suppression):
-     Use natural document-level scrolling + strictly opaque position:fixed top header & status-bar backing plate.
-     Strictly scoped to html.aven-ios-standalone — Safari browser, Desktop Web, and Android remain untouched. */
-  html.aven-ios-standalone,
-  html.aven-ios-standalone body {
-    height: auto !important;
-    min-height: 100dvh;
+  html,
+  body {
+    max-width: 100vw;
     overflow-x: clip !important;
-    overflow-y: auto !important;
-    -webkit-overflow-scrolling: touch;
   }
 
-  html.aven-ios-standalone #screen_app_root {
-    height: auto !important;
-    min-height: 100dvh !important;
-    overflow: visible !important;
-  }
-
+  /* Physical iPhone Standalone PWA Fix:
+     Keep the exact same crisp non-fixed, in-flow flex architecture used in Safari browser:
+     lock document scrolling on body/root so WebKit never scrolls the page behind a fixed top:0 header
+     (which triggers iOS system UIScrollEdgeEffect frosted blur over top fixed chrome in standalone mode).
+     The workspace container strictly below <header> handles all scrolling cleanly. */
+  html.aven-ios-standalone,
+  html.aven-ios-standalone body,
+  html.aven-ios-standalone #screen_app_root,
   html.aven-ios-standalone #screen_app_root > main {
-    height: auto !important;
-    min-height: 100dvh !important;
-    overflow: visible !important;
-  }
-
-  html.aven-ios-standalone .aven-ios-standalone-plate {
-    display: block;
-    position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    height: env(safe-area-inset-top, 0px);
-    z-index: 41;
-    -webkit-backdrop-filter: none !important;
-    backdrop-filter: none !important;
-    -webkit-filter: none !important;
-    filter: none !important;
-    transform: none !important;
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+    overflow: hidden !important;
+    overscroll-behavior: none !important;
   }
 
   html.aven-ios-standalone header[data-testid="erp-global-header"] {
-    position: fixed !important;
-    top: 0 !important;
-    left: 0 !important;
-    right: 0 !important;
+    position: relative !important;
+    top: auto !important;
+    left: auto !important;
+    right: auto !important;
+    flex-shrink: 0 !important;
     width: 100% !important;
     z-index: 40 !important;
-    isolation: isolate !important;
-    -webkit-backdrop-filter: none !important;
-    backdrop-filter: none !important;
-    -webkit-filter: none !important;
-    filter: none !important;
     transform: none !important;
     will-change: auto !important;
+    isolation: auto !important;
   }
 
   html.aven-ios-standalone #screen_app_root [data-testid="workspace-scroll-container"] {
-    height: auto !important;
-    overflow-y: visible !important;
+    flex: 1 1 0% !important;
+    min-height: 0 !important;
+    overflow-y: auto !important;
     overflow-x: clip !important;
-    padding-top: var(--aven-standalone-header-h, calc(60px + env(safe-area-inset-top, 0px))) !important;
-  }
-
-  html.aven-ios-standalone #screen_app_root [data-testid="workspace-scroll-container"][data-view="connect"] > div {
-    height: calc(100dvh - var(--aven-standalone-header-h, calc(60px + env(safe-area-inset-top, 0px)))) !important;
-  }
-
-  html.aven-ios-standalone #screen_app_root [data-testid="workspace-scroll-container"][data-view="mail"] .sticky.top-0,
-  html.aven-ios-standalone #screen_app_root .aquote-workspace-shell > div > div.sticky {
-    top: var(--aven-standalone-header-h, calc(60px + env(safe-area-inset-top, 0px))) !important;
+    -webkit-overflow-scrolling: touch !important;
+    overscroll-behavior-y: contain !important;
+    padding-top: 0 !important;
   }
 
   #screen_app_root [data-testid="workspace-scroll-container"]:not([data-view="connect"]):not([data-view="mail"]) {
-    padding-bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+    padding-bottom: calc(82px + env(safe-area-inset-bottom, 0px));
     padding-left: env(safe-area-inset-left, 0px);
     padding-right: env(safe-area-inset-right, 0px);
     -webkit-overflow-scrolling: touch;
@@ -989,7 +961,7 @@ html.dark .aven-liquid-glass {
   #screen_app_root [data-testid="workspace-scroll-container"] select:not(.a4-sheet *):not(.aven-mail-rte-toolbar select):not(.aven-compact-select),
   #screen_app_root [data-testid="workspace-scroll-container"] textarea:not(.a4-sheet *) {
     font-size: 16px;
-    min-height: 44px;
+    min-height: 34px;
   }
 
   [role="dialog"] {

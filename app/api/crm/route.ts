@@ -2,7 +2,7 @@ import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { authenticateRequest, checkOriginCsrf, logAudit } from "@/lib/auth";
-import { hasPermission, isCanonicalAdminSubject } from "@/lib/permissions";
+import { getRecordScopeForModule, hasPermission, isCanonicalAdminSubject } from "@/lib/permissions";
 import {
   allocateEntityNumber,
   assertUserPermittedForCompany,
@@ -31,7 +31,7 @@ function canViewCrm(user: any) {
     hasPermission(user, "crm.view") ||
     hasPermission(user, "crm.manage") ||
     hasPermission(user, "quotations.view_all") ||
-    hasPermission(user, "quotations.view_own")
+    hasPermission(user, "clients.view")
   );
 }
 
@@ -57,16 +57,76 @@ export async function GET(req: NextRequest) {
   const leadId = String(req.nextUrl.searchParams.get("leadId") || "").trim();
   const q = String(req.nextUrl.searchParams.get("q") || "").trim();
 
+  const permittedCompanies = await getPermittedCompanyIdsForUser(auth.user);
+  const canReadClients =
+    isCanonicalAdminSubject(auth.user) ||
+    hasPermission(auth.user, "clients.view") ||
+    hasPermission(auth.user, "crm.view") ||
+    hasPermission(auth.user, "crm.manage");
+  const quoteScope = getRecordScopeForModule(auth.user, "quotations", "own");
+  let quoteScopeSql = "";
+  const quoteScopeParams: any[] = [];
+  if (!isCanonicalAdminSubject(auth.user) && quoteScope !== "company") {
+    if (quoteScope === "own") {
+      quoteScopeParams.push(auth.user.userId);
+      quoteScopeSql = ` AND created_by_user_id = $%IDX%`;
+    } else if (quoteScope === "assigned") {
+      quoteScopeParams.push(auth.user.userId);
+      quoteScopeSql = ` AND (assigned_user_id = $%IDX% OR created_by_user_id = $%IDX%)`;
+    } else if (quoteScope === "department") {
+      if (auth.user.departmentId) {
+        quoteScopeParams.push(auth.user.departmentId);
+        quoteScopeSql = ` AND department_id = $%IDX%`;
+      } else {
+        quoteScopeSql = ` AND 1 = 0`;
+      }
+    }
+  }
+
   if (clientId) {
+    const clientQuoteBaseParams: any[] = [clientId];
+    if (permittedCompanies) clientQuoteBaseParams.push(permittedCompanies);
+    const resolvedQuoteScopeSql = quoteScopeSql.replace(/\$%IDX%/g, () => `$${clientQuoteBaseParams.length + 1}`);
+    const clientQuoteParams = [...clientQuoteBaseParams, ...quoteScopeParams];
+
     const [clientRes, contactsRes, leadsRes, quotesRes, visitsRes, projectsRes, ticketsRes] =
       await Promise.all([
-        query(`SELECT * FROM clients WHERE id = $1 LIMIT 1`, [clientId]).catch(() => null),
-        query(`SELECT * FROM client_contacts WHERE client_id = $1 ORDER BY is_primary DESC, name ASC`, [clientId]).catch(() => null),
-        query(`SELECT * FROM crm_leads WHERE client_id = $1 ORDER BY updated_at DESC`, [clientId]).catch(() => null),
-        query(`SELECT id, quotation_no, date, total, pi_number, tax_invoice_number, issuing_company_id, COALESCE(data->>'status', 'Draft') AS status FROM quotes WHERE LOWER(client_name) = (SELECT LOWER(name) FROM clients WHERE id = $1 LIMIT 1) ORDER BY updated_at DESC LIMIT 50`, [clientId]).catch(() => null),
-        query(`SELECT * FROM crm_site_visits WHERE client_id = $1 ORDER BY created_at DESC`, [clientId]).catch(() => null),
-        query(`SELECT id, project_no, title, status, progress_percent FROM erp_projects WHERE client_id = $1 ORDER BY created_at DESC LIMIT 25`, [clientId]).catch(() => null),
-        query(`SELECT id, ticket_no, subject, status, priority FROM service_tickets WHERE client_id = $1 ORDER BY created_at DESC LIMIT 25`, [clientId]).catch(() => null),
+        canReadClients
+          ? query(`SELECT * FROM clients WHERE id = $1 LIMIT 1`, [clientId]).catch(() => null)
+          : Promise.resolve({ rows: [] }),
+        canReadClients
+          ? query(`SELECT * FROM client_contacts WHERE client_id = $1 ORDER BY is_primary DESC, name ASC`, [clientId]).catch(() => null)
+          : Promise.resolve({ rows: [] }),
+        query(
+          permittedCompanies
+            ? `SELECT * FROM crm_leads WHERE client_id = $1 AND company_id = ANY($2::text[]) ORDER BY updated_at DESC`
+            : `SELECT * FROM crm_leads WHERE client_id = $1 ORDER BY updated_at DESC`,
+          permittedCompanies ? [clientId, permittedCompanies] : [clientId]
+        ).catch(() => null),
+        query(
+          permittedCompanies
+            ? `SELECT id, quotation_no, date, total, pi_number, tax_invoice_number, issuing_company_id, COALESCE(data->>'status', 'Draft') AS status FROM quotes WHERE LOWER(client_name) = (SELECT LOWER(name) FROM clients WHERE id = $1 LIMIT 1) AND COALESCE(issuing_company_id, 'primary') = ANY($2::text[])${resolvedQuoteScopeSql} ORDER BY updated_at DESC LIMIT 50`
+            : `SELECT id, quotation_no, date, total, pi_number, tax_invoice_number, issuing_company_id, COALESCE(data->>'status', 'Draft') AS status FROM quotes WHERE LOWER(client_name) = (SELECT LOWER(name) FROM clients WHERE id = $1 LIMIT 1)${resolvedQuoteScopeSql} ORDER BY updated_at DESC LIMIT 50`,
+          clientQuoteParams
+        ).catch(() => null),
+        query(
+          permittedCompanies
+            ? `SELECT * FROM crm_site_visits WHERE client_id = $1 AND company_id = ANY($2::text[]) ORDER BY created_at DESC`
+            : `SELECT * FROM crm_site_visits WHERE client_id = $1 ORDER BY created_at DESC`,
+          permittedCompanies ? [clientId, permittedCompanies] : [clientId]
+        ).catch(() => null),
+        query(
+          permittedCompanies
+            ? `SELECT id, project_no, title, status, progress_percent FROM erp_projects WHERE client_id = $1 AND company_id = ANY($2::text[]) ORDER BY created_at DESC LIMIT 25`
+            : `SELECT id, project_no, title, status, progress_percent FROM erp_projects WHERE client_id = $1 ORDER BY created_at DESC LIMIT 25`,
+          permittedCompanies ? [clientId, permittedCompanies] : [clientId]
+        ).catch(() => null),
+        query(
+          permittedCompanies
+            ? `SELECT id, ticket_no, subject, status, priority FROM service_tickets WHERE client_id = $1 AND company_id = ANY($2::text[]) ORDER BY created_at DESC LIMIT 25`
+            : `SELECT id, ticket_no, subject, status, priority FROM service_tickets WHERE client_id = $1 ORDER BY created_at DESC LIMIT 25`,
+          permittedCompanies ? [clientId, permittedCompanies] : [clientId]
+        ).catch(() => null),
       ]);
     return NextResponse.json({
       customer: clientRes?.rows[0] || null,
@@ -81,18 +141,29 @@ export async function GET(req: NextRequest) {
 
   if (leadId) {
     const [leadRes, actRes, visitRes] = await Promise.all([
-      query(`SELECT * FROM crm_leads WHERE id = $1 LIMIT 1`, [leadId]).catch(() => null),
+      query(
+        permittedCompanies
+          ? `SELECT * FROM crm_leads WHERE id = $1 AND company_id = ANY($2::text[]) LIMIT 1`
+          : `SELECT * FROM crm_leads WHERE id = $1 LIMIT 1`,
+        permittedCompanies ? [leadId, permittedCompanies] : [leadId]
+      ).catch(() => null),
       query(`SELECT * FROM crm_activities WHERE lead_id = $1 ORDER BY created_at DESC`, [leadId]).catch(() => null),
-      query(`SELECT * FROM crm_site_visits WHERE lead_id = $1 ORDER BY created_at DESC`, [leadId]).catch(() => null),
+      query(
+        permittedCompanies
+          ? `SELECT * FROM crm_site_visits WHERE lead_id = $1 AND company_id = ANY($2::text[]) ORDER BY created_at DESC`
+          : `SELECT * FROM crm_site_visits WHERE lead_id = $1 ORDER BY created_at DESC`,
+        permittedCompanies ? [leadId, permittedCompanies] : [leadId]
+      ).catch(() => null),
     ]);
+    if (!leadRes?.rows[0]) {
+      return NextResponse.json({ error: "Lead not found or outside authorized company scope." }, { status: 404 });
+    }
     return NextResponse.json({
       lead: leadRes?.rows[0] || null,
       activities: actRes?.rows || [],
       siteVisits: visitRes?.rows || [],
     });
   }
-
-  const permittedCompanies = await getPermittedCompanyIdsForUser(auth.user);
   const companyFilterSql = permittedCompanies ? `AND company_id = ANY($1::text[])` : "";
 
   const [leadsRes, clientsRes, visitsRes] = await Promise.all([
@@ -106,7 +177,9 @@ export async function GET(req: NextRequest) {
           : `SELECT * FROM crm_leads ORDER BY updated_at DESC LIMIT 200`,
       q ? (permittedCompanies ? [`%${q}%`, permittedCompanies] : [`%${q}%`]) : (permittedCompanies ? [permittedCompanies] : [])
     ).catch(() => null),
-    query(`SELECT * FROM clients ORDER BY name ASC LIMIT 300`, []).catch(() => null),
+    canReadClients
+      ? query(`SELECT * FROM clients ORDER BY name ASC LIMIT 300`, []).catch(() => null)
+      : Promise.resolve({ rows: [] }),
     query(
       permittedCompanies
         ? `SELECT * FROM crm_site_visits WHERE company_id = ANY($1::text[]) ORDER BY created_at DESC LIMIT 100`
@@ -147,6 +220,7 @@ export async function POST(req: NextRequest) {
   if (!compCheck.ok) {
     return NextResponse.json({ error: compCheck.error }, { status: 403 });
   }
+  const permittedCompanies = await getPermittedCompanyIdsForUser(auth.user);
 
   if (action === "create_lead") {
     const companyName = String(body.companyName || "").trim();
@@ -251,10 +325,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Loss reason is mandatory when closing a lead as Lost." }, { status: 400 });
     }
     const res = await query(
-      `UPDATE crm_leads
-       SET stage = $1, loss_reason = COALESCE(NULLIF($2, ''), loss_reason), updated_at = CURRENT_TIMESTAMP
-       WHERE id = $3 RETURNING *`,
-      [stage, lossReason, id]
+      permittedCompanies
+        ? `UPDATE crm_leads
+           SET stage = $1, loss_reason = COALESCE(NULLIF($2, ''), loss_reason), updated_at = CURRENT_TIMESTAMP
+           WHERE id = $3 AND company_id = ANY($4::text[]) RETURNING *`
+        : `UPDATE crm_leads
+           SET stage = $1, loss_reason = COALESCE(NULLIF($2, ''), loss_reason), updated_at = CURRENT_TIMESTAMP
+           WHERE id = $3 RETURNING *`,
+      permittedCompanies ? [stage, lossReason, id, permittedCompanies] : [stage, lossReason, id]
     );
     if (!res?.rows[0]) return NextResponse.json({ error: "Lead not found." }, { status: 404 });
 
@@ -287,6 +365,10 @@ export async function POST(req: NextRequest) {
     const summary = String(body.summary || "").trim();
     if (!leadId || !summary) {
       return NextResponse.json({ error: "leadId and summary required." }, { status: 400 });
+    }
+    if (permittedCompanies) {
+      const ownLead = await query(`SELECT 1 FROM crm_leads WHERE id = $1 AND company_id = ANY($2::text[]) LIMIT 1`, [leadId, permittedCompanies]);
+      if (!ownLead?.rows?.length) return NextResponse.json({ error: "Lead not found or outside authorized company scope." }, { status: 404 });
     }
     const id = `act_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
     const res = await query(
@@ -365,15 +447,25 @@ export async function POST(req: NextRequest) {
     const visitId = String(body.id || "").trim();
     if (!visitId) return NextResponse.json({ error: "Site visit id required." }, { status: 400 });
     const upd = await query(
-      `UPDATE crm_site_visits
-       SET quotation_id = COALESCE($1, quotation_id),
-           finance_order_id = COALESCE($2, finance_order_id),
-           project_id = COALESCE($3, project_id),
-           civil_requirements = COALESCE($4, civil_requirements),
-           installation_constraints = COALESCE($5, installation_constraints),
-           follow_up_actions = COALESCE($6, follow_up_actions),
-           notes = COALESCE($7, notes)
-       WHERE id = $8 RETURNING *`,
+      permittedCompanies
+        ? `UPDATE crm_site_visits
+           SET quotation_id = COALESCE($1, quotation_id),
+               finance_order_id = COALESCE($2, finance_order_id),
+               project_id = COALESCE($3, project_id),
+               civil_requirements = COALESCE($4, civil_requirements),
+               installation_constraints = COALESCE($5, installation_constraints),
+               follow_up_actions = COALESCE($6, follow_up_actions),
+               notes = COALESCE($7, notes)
+           WHERE id = $8 AND company_id = ANY($9::text[]) RETURNING *`
+        : `UPDATE crm_site_visits
+           SET quotation_id = COALESCE($1, quotation_id),
+               finance_order_id = COALESCE($2, finance_order_id),
+               project_id = COALESCE($3, project_id),
+               civil_requirements = COALESCE($4, civil_requirements),
+               installation_constraints = COALESCE($5, installation_constraints),
+               follow_up_actions = COALESCE($6, follow_up_actions),
+               notes = COALESCE($7, notes)
+           WHERE id = $8 RETURNING *`,
       [
         body.quotationId || null,
         body.financeOrderId || null,
@@ -383,8 +475,10 @@ export async function POST(req: NextRequest) {
         body.followUpActions !== undefined ? String(body.followUpActions) : null,
         body.notes !== undefined ? String(body.notes) : null,
         visitId,
+        ...(permittedCompanies ? [permittedCompanies] : []),
       ]
     );
+    if (!upd?.rows?.[0]) return NextResponse.json({ error: "Site visit not found or outside authorized company scope." }, { status: 404 });
     return NextResponse.json({ success: true, siteVisit: upd?.rows?.[0] });
   }
 
@@ -394,6 +488,10 @@ export async function POST(req: NextRequest) {
     const quotationNo = String(body.quotationNo || "").trim();
     if (!leadId || !quotationId) {
       return NextResponse.json({ error: "leadId and quotationId required." }, { status: 400 });
+    }
+    if (permittedCompanies) {
+      const ownLead = await query(`SELECT 1 FROM crm_leads WHERE id = $1 AND company_id = ANY($2::text[]) LIMIT 1`, [leadId, permittedCompanies]);
+      if (!ownLead?.rows?.length) return NextResponse.json({ error: "Lead not found or outside authorized company scope." }, { status: 404 });
     }
     await query(
       `UPDATE crm_leads SET quotation_id = $1, stage = CASE WHEN stage IN ('New Enquiry','Qualified','Requirement Confirmed') THEN 'Quotation Sent' ELSE stage END, updated_at = CURRENT_TIMESTAMP WHERE id = $2`,

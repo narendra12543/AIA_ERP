@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { ArrowLeft, Search, Moon, Sun, Menu, Clock, KeyRound, RefreshCw, X, MoreVertical, Shield, LogOut } from "lucide-react";
 import { User } from "../lib/types";
 import { normalizeRole } from "../lib/permissions";
@@ -164,39 +164,10 @@ export default function Header({
   sessionPolicy = null,
 }: HeaderProps) {
   const isDark = theme === "dark";
-  const headerRef = useRef<HTMLElement | null>(null);
   const sysRefresh = useSystemRefresh();
   const effectiveOnRefresh = onRefreshSystem ?? sysRefresh?.triggerSystemRefresh;
   const effectiveIsRefreshing = isRefreshing || Boolean(sysRefresh?.isRefreshing);
   const initials = getUserInitials(currentUser?.name);
-
-  // Measure fixed header height exclusively in iOS standalone PWA mode so document content starts cleanly below it
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const root = document.documentElement;
-    if (!root.classList.contains("aven-ios-standalone")) return;
-    const el = headerRef.current;
-    if (!el) return;
-    const updateHeight = () => {
-      const h = Math.ceil(el.getBoundingClientRect().height);
-      if (h > 0) root.style.setProperty("--aven-standalone-header-h", `${h}px`);
-    };
-    updateHeight();
-    let ro: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== "undefined") {
-      ro = new ResizeObserver(updateHeight);
-      ro.observe(el);
-    }
-    window.addEventListener("resize", updateHeight, { passive: true });
-    window.addEventListener("orientationchange", updateHeight, { passive: true });
-    window.addEventListener("pageshow", updateHeight, { passive: true });
-    return () => {
-      ro?.disconnect();
-      window.removeEventListener("resize", updateHeight);
-      window.removeEventListener("orientationchange", updateHeight);
-      window.removeEventListener("pageshow", updateHeight);
-    };
-  }, [isHomeView, theme]);
 
   // Defense-in-depth: Admin and Sales rolling inactivity sessions never show a fixed countdown pill
   const uAny = currentUser as any;
@@ -215,21 +186,13 @@ export default function Header({
 
   return (
     <TooltipProvider delayDuration={150}>
-      <div
-        data-testid="ios-standalone-statusbar-plate"
-        aria-hidden="true"
-        className={`aven-ios-standalone-plate pointer-events-none no-print ${
-          isDark ? "bg-[#1B2026]" : "bg-[#FFFFFF]"
-        }`}
-      />
       <header
-        ref={headerRef}
         data-testid="erp-global-header"
-        className={`relative isolate shrink-0 aven-safe-header sm:px-5 md:h-[50px] md:py-0 pb-1.5 border-b ${
+        className={`relative shrink-0 aven-safe-header px-2.5 sm:px-4 h-[45px] min-h-[45px] md:h-[45px] py-0 border-b ${
           isDark
             ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]"
             : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
-        } flex items-center justify-between gap-2 sm:gap-3 z-40 no-print select-none`}
+        } flex items-center justify-between gap-2 sm:gap-2.5 z-40 no-print select-none`}
       >
         {/* LEFT SECTION */}
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
@@ -293,9 +256,6 @@ export default function Header({
                 <div className="text-[14px] leading-[17px] font-semibold tracking-[-0.015em] truncate">
                   AVEN360 ERP
                 </div>
-                <div className="text-[10.5px] leading-[13px] text-[#525252] dark:text-[#B5B5B5] truncate">
-                  Enterprise Management System
-                </div>
               </div>
             </div>
           ) : (
@@ -305,7 +265,7 @@ export default function Header({
                 data-testid="mobile-internal-back-btn"
                 onClick={canGoBack && onBack ? onBack : onToggleMobileMenu}
                 aria-label={canGoBack ? "Back" : "Open menu"}
-                className={`inline-flex items-center justify-center w-9 h-9 rounded-[8px] border shrink-0 cursor-pointer ${
+                className={`inline-flex items-center justify-center w-8 h-8 rounded-[6px] border shrink-0 cursor-pointer ${
                   isDark
                     ? "bg-[#232A31] border-[#373F48] text-[#F1F3F5]"
                     : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
@@ -314,25 +274,17 @@ export default function Header({
                 {canGoBack && onBack ? <ArrowLeft className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
               </button>
               <div className="min-w-0">
-                <div data-testid="mobile-header-title" className="text-[15px] leading-[19px] font-semibold tracking-[-0.01em] whitespace-nowrap overflow-hidden text-ellipsis">
+                <div data-testid="mobile-header-title" className="text-[15px] leading-[18px] font-semibold tracking-[-0.01em] whitespace-nowrap overflow-hidden text-ellipsis">
                   {title}
                 </div>
-                {subtitle && (
-                  <div className="text-[10.5px] leading-[13px] text-[#525252] dark:text-[#B5B5B5] truncate max-w-[52vw]">
-                    {subtitle}
-                  </div>
-                )}
               </div>
             </div>
           )}
 
           {/* Desktop Brand Block */}
-          <div className="min-w-0 hidden md:flex flex-col justify-center shrink-0">
-            <span className={`block text-[15px] lg:text-[16px] leading-[22px] font-semibold tracking-[-0.015em] whitespace-nowrap ${isDark ? "text-[#FFFFFF]" : "text-[#080808]"}`}>
+          <div className="min-w-0 hidden md:flex items-center gap-2 shrink-0">
+            <span className={`block text-[14px] lg:text-[15px] leading-[18px] font-semibold tracking-[-0.015em] whitespace-nowrap ${isDark ? "text-[#FFFFFF]" : "text-[#080808]"}`}>
               Aven360 ERP
-            </span>
-            <span className={`hidden lg:block text-[11px] leading-[15px] font-normal truncate ${isDark ? "text-[#B5B5B5]" : "text-[#525252]"}`}>
-              Enterprise Management System
             </span>
           </div>
         </div>
@@ -348,7 +300,7 @@ export default function Header({
                 data-testid="header-global-search-btn"
                 title="Global Search (Ctrl+K)"
                 aria-label="Global Search"
-                className={`inline-flex items-center gap-2 h-8 w-8 lg:w-auto px-0 lg:px-2.5 justify-center lg:justify-start rounded-[6px] border text-[12px] cursor-pointer shadow-[0_1px_2px_rgba(15,17,20,0.04)] ${
+                className={`inline-flex items-center gap-2 h-[30px] w-8 lg:w-auto px-0 lg:px-2.5 justify-center lg:justify-start rounded-[6px] border text-[12px] cursor-pointer shadow-[0_1px_2px_rgba(15,17,20,0.04)] ${
                   isDark
                     ? "bg-[#111418] border-[#373F48] text-[#F1F3F5] hover:bg-[#232A31]"
                     : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C] hover:bg-[#F4F6F8]"
@@ -417,7 +369,7 @@ export default function Header({
                   type="button"
                   data-testid="header-personal-security-btn"
                   onClick={onOpenPersonalSecurity || onOpenChangePassword}
-                  className={`hidden md:inline-flex items-center justify-center p-2 rounded-[6px] border transition-colors duration-150 cursor-pointer shrink-0 ${
+                  className={`hidden md:inline-flex items-center justify-center h-[30px] w-[30px] rounded-[6px] border transition-colors duration-150 cursor-pointer shrink-0 ${
                     isDark
                       ? "bg-[#101010] border-[#363636] text-[#B5B5B5] hover:text-[#FFFFFF] hover:bg-[#181818]"
                       : "bg-[#FFFFFF] border-[#DADADA] text-[#525252] hover:text-[#080808] hover:bg-[#F5F5F5]"
@@ -480,7 +432,7 @@ export default function Header({
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={() => onToggleTheme(theme === "dark" ? "light" : "dark")}>
                   {theme === "dark" ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-                  <span>Switch to {theme === "dark" ? "Platinum Light" : "Obsidian Dark"}</span>
+                  <span>Switch to {theme === "dark" ? "Titanium Light" : "Obsidian Dark"}</span>
                 </DropdownMenuItem>
                 {(onOpenPersonalSecurity || onOpenChangePassword) && (
                   <DropdownMenuItem

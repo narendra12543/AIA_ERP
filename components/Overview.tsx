@@ -342,6 +342,7 @@ export default function Overview({
   );
 
   useEffect(() => {
+    try { performance.mark("aven_overview_mounted"); } catch {}
     const c = new AbortController();
     void loadHomeDashboard(c.signal);
     return () => c.abort();
@@ -566,7 +567,7 @@ export default function Overview({
 
       {/* Row 2: Business Overview Title + Contextual Report Actions */}
       <div className="flex items-center justify-between gap-2 px-0.5">
-        <h1 className="text-[16px] sm:text-[18px] font-semibold tracking-tight">Business Overview</h1>
+        <h1 className="text-[15px] sm:text-[16px] font-semibold tracking-tight">Business Overview</h1>
         <div className="flex items-center gap-1.5">
           <ContextualReportMenu
             reportType="quotation_register"
@@ -608,67 +609,8 @@ export default function Overview({
         </div>
       </div>
 
-      {/* Row 3: 4 Non-Confidential Operational KPI Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2" data-testid="home-kpi-grid">
-        <button
-          type="button"
-          onClick={() => onNavigateView && onNavigateView("finance", "orders")}
-          className={`${cardCls} p-2.5 sm:p-3 flex items-center justify-between gap-2 text-left hover:border-[#8C949E] dark:hover:border-[#4A5460] transition-colors cursor-pointer`}
-        >
-          <div className="min-w-0">
-            <div className={`text-[11px] font-medium truncate ${mutedCls}`}>Active Orders</div>
-            <div className="text-[19px] leading-[24px] font-semibold tabular-nums mt-0.5">{pad2(kpis.activeOrdersCount)}</div>
-          </div>
-          <span className={`w-8 h-8 rounded-[6px] border flex items-center justify-center shrink-0 ${isDark ? "bg-[#232A31] border-[#373F48]" : "bg-[#F4F6F8] border-[#AAB1BA]"}`}>
-            <FileCheck2 className="w-4 h-4 opacity-80" />
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onNavigateView && onNavigateView("approvals")}
-          className={`${cardCls} p-2.5 sm:p-3 flex items-center justify-between gap-2 text-left hover:border-[#8C949E] dark:hover:border-[#4A5460] transition-colors cursor-pointer`}
-        >
-          <div className="min-w-0">
-            <div className={`text-[11px] font-medium truncate ${mutedCls}`}>Pending Approvals</div>
-            <div className="text-[19px] leading-[24px] font-semibold tabular-nums mt-0.5">{pad2(kpis.pendingApprovalsCount)}</div>
-          </div>
-          <span className={`w-8 h-8 rounded-[6px] border flex items-center justify-center shrink-0 ${isDark ? "bg-[#232A31] border-[#373F48]" : "bg-[#F4F6F8] border-[#AAB1BA]"}`}>
-            <Receipt className="w-4 h-4 opacity-80" />
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onNavigateView && onNavigateView("crm")}
-          className={`${cardCls} p-2.5 sm:p-3 flex items-center justify-between gap-2 text-left hover:border-[#8C949E] dark:hover:border-[#4A5460] transition-colors cursor-pointer`}
-        >
-          <div className="min-w-0">
-            <div className={`text-[11px] font-medium truncate ${mutedCls}`}>Upcoming Visits</div>
-            <div className="text-[19px] leading-[24px] font-semibold tabular-nums mt-0.5">{pad2(kpis.upcomingVisitsCount)}</div>
-          </div>
-          <span className={`w-8 h-8 rounded-[6px] border flex items-center justify-center shrink-0 ${isDark ? "bg-[#232A31] border-[#373F48]" : "bg-[#F4F6F8] border-[#AAB1BA]"}`}>
-            <Calendar className="w-4 h-4 opacity-80" />
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onNavigateView && onNavigateView("people")}
-          className={`${cardCls} p-2.5 sm:p-3 flex items-center justify-between gap-2 text-left hover:border-[#8C949E] dark:hover:border-[#4A5460] transition-colors cursor-pointer`}
-        >
-          <div className="min-w-0">
-            <div className={`text-[11px] font-medium truncate ${mutedCls}`}>Open Tasks</div>
-            <div className="text-[19px] leading-[24px] font-semibold tabular-nums mt-0.5">{pad2(kpis.openTasksCount)}</div>
-          </div>
-          <span className={`w-8 h-8 rounded-[6px] border flex items-center justify-center shrink-0 ${isDark ? "bg-[#232A31] border-[#373F48]" : "bg-[#F4F6F8] border-[#AAB1BA]"}`}>
-            <LayoutGrid className="w-4 h-4 opacity-80" />
-          </span>
-        </button>
-      </div>
-
-      {/* Compact Authorized Quick Actions Strip */}
-      <div className="grid grid-cols-3 sm:grid-cols-6 gap-2" aria-label="Workspace Shortcuts">
+      {/* Compact Authorized Quick Actions Strip (freed KPI space reclaimed cleanly) */}
+      <div className="grid grid-cols-2 min-[380px]:grid-cols-3 sm:grid-cols-6 gap-2" aria-label="Workspace Shortcuts">
         {shortcuts.map((key) => {
           const meta = SHORTCUT_META[key];
           if (!meta) return null;
@@ -679,7 +621,7 @@ export default function Overview({
               type="button"
               data-testid={`workspace-shortcut-${key}`}
               onClick={() => handleShortcutClick(key)}
-              className="aven-workspace-tile py-2 px-2.5 flex items-center justify-center gap-2 text-left cursor-pointer"
+              className="aven-workspace-tile py-1.5 px-2 min-h-[34px] flex items-center justify-center gap-1.5 text-left cursor-pointer"
             >
               <Icon className="w-3.5 h-3.5 shrink-0 opacity-85" />
               <span className="text-[12px] font-medium truncate">{meta.label}</span>
@@ -722,40 +664,71 @@ export default function Overview({
                 No quotations found for the selected filter.
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-[12.5px]">
-                  <thead>
-                    <tr className={isDark ? "bg-[#232A31] border-b border-[#373F48]" : "bg-[#F4F6F8] border-b border-[#AAB1BA]"}>
-                      <th className={`px-3 py-1.5 text-left font-medium text-[11.5px] ${mutedCls}`}>Quotation</th>
-                      <th className={`px-3 py-1.5 text-left font-medium text-[11.5px] ${mutedCls}`}>Customer</th>
-                      <th className={`px-3 py-1.5 text-right font-medium text-[11.5px] ${mutedCls}`}>Date</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#AAB1BA] dark:divide-[#373F48]">
-                    {visibleQuotations.map((q) => (
-                      <tr
-                        key={q.id}
-                        data-testid={`home-quote-row-${q.id}`}
-                        onClick={() => void openQuotationSummary(q)}
-                        className="h-[38px] hover:bg-[#F4F6F8]/80 dark:hover:bg-[#232A31]/80 cursor-pointer transition-colors"
-                      >
-                        <td className="px-3 py-1.5 font-medium whitespace-nowrap">
-                          <span>{q.quotation_no}</span>
+              <>
+                {/* Mobile Compact Quotation Cards (Quotation No, Customer & Date readable with zero clipping) */}
+                <div className="sm:hidden divide-y divide-[#AAB1BA] dark:divide-[#373F48]">
+                  {visibleQuotations.map((q) => (
+                    <button
+                      key={q.id}
+                      type="button"
+                      data-testid={`home-quote-card-${q.id}`}
+                      onClick={() => void openQuotationSummary(q)}
+                      className="w-full px-3 py-2 text-left hover:bg-[#F4F6F8]/80 dark:hover:bg-[#232A31]/80 cursor-pointer transition-colors space-y-0.5"
+                    >
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-semibold text-[12.5px] truncate">{q.quotation_no}</span>
                           {q.revision && (
-                            <span className={`ml-1.5 px-1.5 py-0.5 rounded-[4px] border text-[10px] font-medium ${isDark ? "border-[#373F48] text-[#AAB5C1]" : "border-[#AAB1BA] text-[#62676D]"}`}>
+                            <span className={`px-1.5 py-0.5 rounded-[4px] border text-[10px] font-medium shrink-0 ${isDark ? "border-[#373F48] text-[#AAB5C1]" : "border-[#AAB1BA] text-[#62676D]"}`}>
                               {q.revision}
                             </span>
                           )}
-                        </td>
-                        <td className={`px-3 py-1.5 truncate max-w-[200px] ${mutedCls}`}>{q.client_name}</td>
-                        <td className={`px-3 py-1.5 text-right whitespace-nowrap tabular-nums text-[12px] ${mutedCls}`}>
+                        </div>
+                        <span className={`text-[11px] tabular-nums whitespace-nowrap shrink-0 ${mutedCls}`}>
                           {q.date ? formatIsoToDdMmYyyy(q.date) : "-"}
-                        </td>
+                        </span>
+                      </div>
+                      <div className={`text-[11.5px] truncate ${mutedCls}`}>{q.client_name}</div>
+                    </button>
+                  ))}
+                </div>
+
+                {/* Desktop / Tablet Table */}
+                <div className="hidden sm:block overflow-x-auto">
+                  <table className="w-full border-collapse text-[12.5px]">
+                    <thead>
+                      <tr className={isDark ? "bg-[#232A31] border-b border-[#373F48]" : "bg-[#F4F6F8] border-b border-[#AAB1BA]"}>
+                        <th className={`px-3 py-1.5 text-left font-medium text-[11.5px] ${mutedCls}`}>Quotation</th>
+                        <th className={`px-3 py-1.5 text-left font-medium text-[11.5px] ${mutedCls}`}>Customer</th>
+                        <th className={`px-3 py-1.5 text-right font-medium text-[11.5px] ${mutedCls}`}>Date</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="divide-y divide-[#AAB1BA] dark:divide-[#373F48]">
+                      {visibleQuotations.map((q) => (
+                        <tr
+                          key={q.id}
+                          data-testid={`home-quote-row-${q.id}`}
+                          onClick={() => void openQuotationSummary(q)}
+                          className="h-[38px] hover:bg-[#F4F6F8]/80 dark:hover:bg-[#232A31]/80 cursor-pointer transition-colors"
+                        >
+                          <td className="px-3 py-1.5 font-medium whitespace-nowrap">
+                            <span>{q.quotation_no}</span>
+                            {q.revision && (
+                              <span className={`ml-1.5 px-1.5 py-0.5 rounded-[4px] border text-[10px] font-medium ${isDark ? "border-[#373F48] text-[#AAB5C1]" : "border-[#AAB1BA] text-[#62676D]"}`}>
+                                {q.revision}
+                              </span>
+                            )}
+                          </td>
+                          <td className={`px-3 py-1.5 truncate max-w-[200px] ${mutedCls}`}>{q.client_name}</td>
+                          <td className={`px-3 py-1.5 text-right whitespace-nowrap tabular-nums text-[12px] ${mutedCls}`}>
+                            {q.date ? formatIsoToDdMmYyyy(q.date) : "-"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </section>
 

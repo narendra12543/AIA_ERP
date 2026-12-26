@@ -119,6 +119,7 @@ export default function FinanceOperationsView({
   const [waReminderOrder, setWaReminderOrder] = useState<any | null>(null);
   const [workspaceOrderId, setWorkspaceOrderId] = useState<string | null>(null);
   const [expandedPayOrders, setExpandedPayOrders] = useState<Record<string, boolean>>({});
+  const canViewFinanceDashboard = hasPermission(currentUser, "finance.dashboard");
   const canOpenFinanceReports =
     Boolean(enableReporting) &&
     (hasPermission(currentUser, "reports.view") ||
@@ -126,17 +127,32 @@ export default function FinanceOperationsView({
       hasPermission(currentUser, "finance.reports"));
   const { selectedFY, setSelectedFY, currentFY, resetToCurrentFY } = useFinancialYear();
 
-  const [activeTab, setActiveTab] = useState<FinanceTab>(() =>
-    initialTab && ["dashboard", "orders", "payments", "followups", "expenses", "reimbursements", "accounts", "accounting", "employees", "reports"].includes(initialTab)
-      ? (initialTab as FinanceTab)
-      : "dashboard"
-  );
+  const [activeTab, setActiveTab] = useState<FinanceTab>(() => {
+    if (
+      initialTab &&
+      ["dashboard", "orders", "payments", "followups", "expenses", "reimbursements", "accounts", "accounting", "employees", "reports"].includes(initialTab)
+    ) {
+      if (initialTab !== "dashboard" || hasPermission(currentUser, "finance.dashboard")) {
+        return initialTab as FinanceTab;
+      }
+    }
+    if (hasPermission(currentUser, "finance.dashboard")) return "dashboard";
+    if (hasPermission(currentUser, "finance.orders")) return "orders";
+    if (hasPermission(currentUser, "finance.payments")) return "payments";
+    if (hasPermission(currentUser, "expenses.view")) return "expenses";
+    return "reports";
+  });
 
   useEffect(() => {
-    if (initialTab && ["dashboard", "orders", "payments", "followups", "expenses", "reimbursements", "accounts", "accounting", "employees", "reports"].includes(initialTab)) {
-      setActiveTab(initialTab as FinanceTab);
+    if (
+      initialTab &&
+      ["dashboard", "orders", "payments", "followups", "expenses", "reimbursements", "accounts", "accounting", "employees", "reports"].includes(initialTab)
+    ) {
+      if (initialTab !== "dashboard" || hasPermission(currentUser, "finance.dashboard")) {
+        setActiveTab(initialTab as FinanceTab);
+      }
     }
-  }, [initialTab]);
+  }, [initialTab, currentUser]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const setNotice = useCallback((n: { type: "ok" | "err"; text: string } | null) => {
@@ -460,62 +476,84 @@ export default function FinanceOperationsView({
     setLoadError(null);
     try {
       const fyQ = encodeURIComponent(selectedFY);
-      const dRes = await fetch(`/api/finance/dashboard?fy=${fyQ}`, { cache: "no-store" });
+      const [
+        dRes,
+        oRes,
+        pRes,
+        eRes,
+        cRes,
+        rRes,
+        aRes,
+        empRes,
+        cliRes,
+        advRes,
+        cvRes,
+      ] = await Promise.all([
+        canViewFinanceDashboard
+          ? fetch(`/api/finance/dashboard?fy=${fyQ}`, { cache: "no-store" })
+          : Promise.resolve(new Response(null, { status: 403 })),
+        fetch(`/api/finance/orders?fy=${fyQ}`, { cache: "no-store" }),
+        fetch(`/api/finance/payments?fy=${fyQ}`, { cache: "no-store" }),
+        fetch(`/api/expenses?fy=${fyQ}&scope=all`, { cache: "no-store" }),
+        fetch(`/api/expenses/categories`, { cache: "no-store" }),
+        fetch(`/api/expenses/reimbursements?fy=${fyQ}`, { cache: "no-store" }),
+        fetch(`/api/finance/accounts?fy=${fyQ}`, { cache: "no-store" }),
+        fetch(`/api/employees`, { cache: "no-store" }),
+        fetch(`/api/clients`, { cache: "no-store" }),
+        fetch(`/api/expenses/advances?fy=${fyQ}`, { cache: "no-store" }),
+        fetch(`/api/finance/cash-verification`, { cache: "no-store" }),
+      ]);
       if (seq !== reqSeqRef.current) return;
-      if (!dRes.ok && dRes.status !== 403) {
-        const err = await dRes.json().catch(() => ({}));
-        setLoadError(err.error || `Dashboard request failed (${dRes.status})`);
-      }
-      if (dRes.ok) setDash(await dRes.json());
 
-      const oRes = await fetch(`/api/finance/orders?fy=${fyQ}`, { cache: "no-store" });
+      const [
+        dashJson,
+        ordersJson,
+        payJson,
+        expJson,
+        catJson,
+        reimbJson,
+        accJson,
+        empJson,
+        cliJson,
+        advJson,
+        cvJson,
+      ] = await Promise.all([
+        dRes.json().catch(() => ({})),
+        oRes.ok ? oRes.json().catch(() => ({})) : null,
+        pRes.ok ? pRes.json().catch(() => ({})) : null,
+        eRes.ok ? eRes.json().catch(() => ({})) : null,
+        cRes.ok ? cRes.json().catch(() => ({})) : null,
+        rRes.ok ? rRes.json().catch(() => ({})) : null,
+        aRes.ok ? aRes.json().catch(() => ({})) : null,
+        empRes.ok ? empRes.json().catch(() => ({})) : null,
+        cliRes.ok ? cliRes.json().catch(() => null) : null,
+        advRes.ok ? advRes.json().catch(() => ({})) : null,
+        cvRes.ok ? cvRes.json().catch(() => ({})) : null,
+      ]);
       if (seq !== reqSeqRef.current) return;
-      if (oRes.ok) {
-        const od = await oRes.json();
-        setOrders(od.items || od.orders || []);
-      } else if (oRes.status !== 403) {
+
+      if (dRes.ok) {
+        setDash(dashJson);
+      } else if (dRes.status !== 403) {
+        setLoadError(dashJson?.error || `Dashboard request failed (${dRes.status})`);
+      }
+      if (oRes.ok && ordersJson) {
+        setOrders(ordersJson.items || ordersJson.orders || []);
+      } else if (!oRes.ok && oRes.status !== 403) {
         setLoadError(`Orders request failed (${oRes.status})`);
       }
-
-      const pRes = await fetch(`/api/finance/payments?fy=${fyQ}`, { cache: "no-store" });
-      if (seq !== reqSeqRef.current) return;
-      if (pRes.ok) {
-        const pd = await pRes.json();
-        setPayments(pd.items || pd.payments || []);
-      }
-
-      const eRes = await fetch(`/api/expenses?fy=${fyQ}&scope=all`, { cache: "no-store" });
-      if (seq !== reqSeqRef.current) return;
-      if (eRes.ok) {
-        const ed = await eRes.json();
-        setClaims(ed.items || ed.claims || []);
-      }
-
-      const cRes = await fetch(`/api/expenses/categories`, { cache: "no-store" });
-      if (seq !== reqSeqRef.current) return;
-      if (cRes.ok) {
-        const cd = await cRes.json();
-        const cats = cd.items || cd.categories || [];
+      if (payJson) setPayments(payJson.items || payJson.payments || []);
+      if (expJson) setClaims(expJson.items || expJson.claims || []);
+      if (catJson) {
+        const cats = catJson.items || catJson.categories || [];
         setCategories(cats);
-        if (cats.length > 0) {
-          setDirectExpCatName((prev) => prev || cats[0].name);
-        }
+        if (cats.length > 0) setDirectExpCatName((prev) => prev || cats[0].name);
       }
-
-      const rRes = await fetch(`/api/expenses/reimbursements?fy=${fyQ}`, { cache: "no-store" });
-      if (seq !== reqSeqRef.current) return;
-      if (rRes.ok) {
-        const rd = await rRes.json();
-        setReimbursements(rd.items || rd.reimbursements || []);
-      }
-
-      const aRes = await fetch(`/api/finance/accounts?fy=${fyQ}`, { cache: "no-store" });
-      if (seq !== reqSeqRef.current) return;
-      if (aRes.ok) {
-        const ad = await aRes.json();
-        const accs = ad.accounts || [];
+      if (reimbJson) setReimbursements(reimbJson.items || reimbJson.reimbursements || []);
+      if (accJson) {
+        const accs = accJson.accounts || [];
         setAccounts(accs);
-        setTransactions(ad.items || ad.transactions || []);
+        setTransactions(accJson.items || accJson.transactions || []);
         if (accs.length > 0) {
           const firstAcc = String(accs[0].id);
           setPayAccountId((prev) => prev || firstAcc);
@@ -523,30 +561,10 @@ export default function FinanceOperationsView({
           setTxAccountId((prev) => prev || firstAcc);
         }
       }
-
-      const [empRes, cliRes, advRes, cvRes] = await Promise.all([
-        fetch(`/api/employees`, { cache: "no-store" }),
-        fetch(`/api/clients`, { cache: "no-store" }),
-        fetch(`/api/expenses/advances?fy=${fyQ}`, { cache: "no-store" }),
-        fetch(`/api/finance/cash-verification`, { cache: "no-store" }),
-      ]);
-      if (seq !== reqSeqRef.current) return;
-      if (empRes.ok) {
-        const empd = await empRes.json();
-        setEmployees(empd.items || empd.employees || []);
-      }
-      if (cliRes.ok) {
-        const clid = await cliRes.json();
-        setClients(Array.isArray(clid) ? clid : clid.items || []);
-      }
-      if (advRes.ok) {
-        const advd = await advRes.json();
-        setAdvances(advd.items || []);
-      }
-      if (cvRes.ok) {
-        const cvd = await cvRes.json();
-        setCashVerifications(cvd.items || []);
-      }
+      if (empJson) setEmployees(empJson.items || empJson.employees || []);
+      if (cliJson) setClients(Array.isArray(cliJson) ? cliJson : cliJson.items || []);
+      if (advJson) setAdvances(advJson.items || []);
+      if (cvJson) setCashVerifications(cvJson.items || []);
     } catch {
       if (seq === reqSeqRef.current) {
         setLoadError("Unable to reach Finance APIs. Please retry.");
@@ -556,7 +574,7 @@ export default function FinanceOperationsView({
         setLoading(false);
       }
     }
-  }, [selectedFY]);
+  }, [selectedFY, canViewFinanceDashboard]);
 
   useEffect(() => {
     loadFinanceData();
@@ -1274,7 +1292,7 @@ export default function FinanceOperationsView({
   );
 
   const tabs: Array<{ id: FinanceTab; label: string; icon: React.ReactNode }> = [
-    { id: "dashboard", label: "Dashboard", icon: <TrendingUp className="w-3.5 h-3.5" /> },
+    ...(canViewFinanceDashboard ? [{ id: "dashboard" as FinanceTab, label: "Dashboard", icon: <TrendingUp className="w-3.5 h-3.5" /> }] : []),
     { id: "orders", label: "Orders", icon: <Briefcase className="w-3.5 h-3.5" /> },
     { id: "payments", label: "Payments", icon: <IndianRupee className="w-3.5 h-3.5" /> },
     { id: "followups", label: "Follow-ups", icon: <AlertCircle className="w-3.5 h-3.5" /> },
@@ -1292,16 +1310,16 @@ export default function FinanceOperationsView({
   const maxMonthVal = Math.max(1, ...monthlySeries.map((x: any) => Math.max(Number(x.turnover || 0), Number(x.expenses || 0))));
 
   return (
-    <div className="p-3 sm:p-4 md:p-6 max-w-7xl mx-auto space-y-5">
-      {/* Standardized Page Heading + Global FY Selector */}
+    <div className="px-[10px] py-2 sm:px-3.5 sm:py-2.5 md:px-4 md:py-2.5 max-w-7xl mx-auto space-y-2">
+      {/* Standardized Compact Page Heading + Global FY Selector */}
       <PageHeader
         title="aFinance"
         description={`Confirmed orders, receivables, project costing & expenses • ${formatFYLabel(selectedFY)}`}
-        className={`border-b pb-4 ${borderCol}`}
+        className={`border-b pb-2 ${borderCol}`}
         actions={
           <>
-            <div className={`flex items-center gap-1.5 border rounded-[6px] px-2.5 h-[44px] md:h-[36px] text-[13px] ${subCardBg} ${textHeader}`}>
-              <Calendar className={`w-4 h-4 ${textMuted}`} />
+            <div className={`flex items-center gap-1.5 border rounded-[6px] px-2 h-[32px] text-[12px] ${subCardBg} ${textHeader}`}>
+              <Calendar className={`w-3.5 h-3.5 ${textMuted}`} />
               <select
                 aria-label="Finance Financial Year"
                 value={selectedFY}
@@ -1309,7 +1327,7 @@ export default function FinanceOperationsView({
                   setSelectedFY(e.target.value);
                   setOrderPage(1);
                 }}
-                className="bg-transparent text-[13px] focus:outline-none cursor-pointer"
+                className="aven-compact-select bg-transparent text-[12px] focus:outline-none cursor-pointer"
               >
                 {availableFYs.map((fy) => (
                   <option key={fy} value={fy} className={isDark ? "bg-[#101010] text-[#FFFFFF]" : "bg-[#FFFFFF] text-[#080808]"}>
@@ -1324,7 +1342,7 @@ export default function FinanceOperationsView({
             {selectedFY !== currentFY && (
               <button
                 onClick={resetToCurrentFY}
-                className={`h-[44px] md:h-[36px] px-3 rounded-[6px] border text-[12px] font-medium cursor-pointer ${subCardBg} ${textHeader}`}
+                className={`h-[32px] px-2.5 rounded-[6px] border text-[12px] font-medium cursor-pointer ${subCardBg} ${textHeader}`}
               >
                 Reset FY
               </button>
@@ -1334,18 +1352,20 @@ export default function FinanceOperationsView({
                 type="button"
                 data-testid="finance-report-export-btn"
                 onClick={() => setReportDialogOpen(true)}
-                className={`h-[44px] md:h-[36px] px-3 rounded-[6px] border text-[12px] font-medium flex items-center gap-1.5 cursor-pointer ${subCardBg} ${textHeader}`}
+                className={`h-[32px] px-2.5 rounded-[6px] border text-[12px] font-medium flex items-center gap-1.5 cursor-pointer ${subCardBg} ${textHeader}`}
+                title="Export & Share Finance Reports"
               >
                 <Share2 className="w-3.5 h-3.5" />
-                <span>Export &amp; Share</span>
+                <span className="hidden sm:inline">Export &amp; Share</span>
               </button>
             )}
             <button
               onClick={loadFinanceData}
-              className={`h-[44px] w-[44px] md:h-[36px] md:w-[36px] flex items-center justify-center rounded-[6px] border cursor-pointer ${subCardBg} ${textMuted}`}
+              className={`h-[32px] w-[32px] flex items-center justify-center rounded-[6px] border cursor-pointer ${subCardBg} ${textMuted}`}
               title="Refresh Finance Data"
+              aria-label="Refresh Finance Data"
             >
-              <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
             </button>
             <ContextualReportMenu
               reportType={
@@ -1397,8 +1417,8 @@ export default function FinanceOperationsView({
       )}
 
       {/* 1. FINANCIAL DASHBOARD */}
-      {activeTab === "dashboard" && (
-        <div className="space-y-4">
+      {activeTab === "dashboard" && canViewFinanceDashboard && (
+        <div className="space-y-2.5">
           <MetricGroup>
             <MetricCard
               grouped

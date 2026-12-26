@@ -370,9 +370,9 @@ export default function ReportsHubWorkspace({ theme, currentUser, initialReportT
     (paymentStatus !== "all" ? 1 : 0);
 
   return (
-    <div data-testid="areports-hub-workspace" className="w-full max-w-[1440px] mx-auto px-2.5 sm:px-4 lg:px-5 py-2.5 space-y-2 text-xs">
-      {/* Compact Header & Essential Controls */}
-      <div className={`${cardCls} p-2.5 sm:p-3 space-y-2`}>
+    <div data-testid="areports-hub-workspace" className="w-full max-w-[1440px] mx-auto px-[10px] py-2 sm:px-3.5 sm:py-2.5 md:px-4 space-y-2 text-[12.5px]">
+      {/* Compact Header Directly on Titanium Background + Filter Strip */}
+      <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-[15px] sm:text-[16px] font-semibold flex items-center gap-2 tracking-tight">
             <BarChart3 className="w-4 h-4 shrink-0" />

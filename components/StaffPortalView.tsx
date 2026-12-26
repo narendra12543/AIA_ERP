@@ -592,8 +592,8 @@ export default function StaffPortalView({
   };
 
   return (
-    <div className="w-full min-w-0 max-w-6xl mx-auto px-3 py-3 sm:px-4 sm:py-4 md:px-6 md:py-5 space-y-3 md:space-y-4">
-      {/* Standardized Enterprise Page Header */}
+    <div className="w-full min-w-0 max-w-6xl mx-auto px-[10px] py-2 sm:px-3.5 sm:py-2.5 md:px-4 space-y-2">
+      {/* Standardized Compact Page Header */}
       <PageHeader
         title="Staff Expense Portal"
         description={`${currentUser?.name || "Employee"} • ${formatFYLabel(selectedFY)}`}
@@ -604,7 +604,7 @@ export default function StaffPortalView({
             </span>
           ) : undefined
         }
-        className="border-b pb-3 border-[#DADADA] dark:border-[#363636]"
+        className="border-b pb-2 border-[#DADADA] dark:border-[#363636]"
         actions={
           <>
             <div className={`flex items-center gap-1.5 border rounded-[6px] h-[32px] px-2.5 text-[12px] ${subCardBg}`}>

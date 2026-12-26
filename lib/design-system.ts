@@ -11,7 +11,7 @@
 export const AVEN_TYPOGRAPHY = {
   brandTitle: "text-[15px] md:text-[16px] leading-[22px] font-semibold tracking-[-0.01em]",
   brandSubtitle: "text-[11px] leading-[15px] font-normal text-[#525252] dark:text-[#B5B5B5]",
-  pageTitle: "text-[16px] leading-[22px] md:text-[18px] md:leading-[24px] font-semibold tracking-[-0.015em]",
+  pageTitle: "text-[15px] leading-[20px] md:text-[16px] md:leading-[22px] font-semibold tracking-[-0.015em]",
   sectionHeading: "text-[13px] leading-[18px] md:text-[14px] md:leading-[20px] font-medium tracking-[-0.01em]",
   subsectionHeading: "text-[13px] leading-[18px] font-medium",
   cardHeading: "text-[12px] md:text-[13px] leading-[18px] font-medium",
@@ -46,14 +46,14 @@ export const AVEN_SURFACES = {
   primaryBtn:
     "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] border border-[#080808] dark:border-[#E7EDF2] bg-[#080808] dark:bg-[#E7EDF2] hover:bg-[#1C1F24] dark:hover:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#111418] h-[30px] px-3 text-[12px] leading-[16px] font-semibold shadow-[0_1px_3px_rgba(8,8,8,0.22),inset_0_1px_0_rgba(255,255,255,0.16)] transition-colors duration-150 cursor-pointer select-none disabled:pointer-events-none disabled:opacity-50",
   input:
-    "h-[36px] md:h-[32px] w-full rounded-[6px] border border-[#AAB1BA] dark:border-[#373F48] bg-[#FFFFFF] dark:bg-[#111418] px-2.5 text-[15px] leading-[20px] md:text-[12.5px] md:leading-[18px] font-normal text-[#17191C] dark:text-[#F1F3F5] placeholder:text-[#62676D] dark:placeholder:text-[#AAB5C1] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#080808] focus-visible:border-[#080808] dark:focus-visible:ring-[#E7EDF2] dark:focus-visible:border-[#E7EDF2] disabled:cursor-not-allowed disabled:opacity-50",
+    "h-[34px] md:h-[32px] w-full rounded-[6px] border border-[#AAB1BA] dark:border-[#373F48] bg-[#FFFFFF] dark:bg-[#111418] px-2.5 text-[16px] leading-[20px] md:text-[12.5px] md:leading-[18px] font-normal text-[#17191C] dark:text-[#F1F3F5] placeholder:text-[#62676D] dark:placeholder:text-[#AAB5C1] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#080808] focus-visible:border-[#080808] dark:focus-visible:ring-[#E7EDF2] dark:focus-visible:border-[#E7EDF2] disabled:cursor-not-allowed disabled:opacity-50",
   select:
-    "h-[36px] md:h-[32px] w-full rounded-[6px] border border-[#AAB1BA] dark:border-[#373F48] bg-[#FFFFFF] dark:bg-[#111418] px-2.5 text-[15px] leading-[20px] md:text-[12.5px] md:leading-[18px] font-normal text-[#17191C] dark:text-[#F1F3F5] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#080808] focus-visible:border-[#080808] dark:focus-visible:ring-[#E7EDF2] dark:focus-visible:border-[#E7EDF2] disabled:cursor-not-allowed disabled:opacity-50",
+    "h-[34px] md:h-[32px] w-full rounded-[6px] border border-[#AAB1BA] dark:border-[#373F48] bg-[#FFFFFF] dark:bg-[#111418] px-2.5 text-[16px] leading-[20px] md:text-[12.5px] md:leading-[18px] font-normal text-[#17191C] dark:text-[#F1F3F5] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#080808] focus-visible:border-[#080808] dark:focus-visible:ring-[#E7EDF2] dark:focus-visible:border-[#E7EDF2] disabled:cursor-not-allowed disabled:opacity-50",
 } as const;
 
 export const AVEN_LAYOUT = {
-  workspacePadding: "px-2.5 py-2.5 sm:px-4 sm:py-3 md:px-5 md:py-3.5",
-  sectionGap: "space-y-2 md:space-y-2.5",
-  cardPadding: "p-2.5 sm:p-3",
-  cardGap: "gap-2",
+  workspacePadding: "px-[10px] py-2 sm:px-3.5 sm:py-2.5 md:px-4 md:py-2.5",
+  sectionGap: "space-y-1.5 sm:space-y-2",
+  cardPadding: "p-2 sm:p-2.5",
+  cardGap: "gap-1.5 sm:gap-2",
 } as const;

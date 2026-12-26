@@ -58,29 +58,25 @@ export default function ServiceWorkspace({ theme }: ServiceWorkspaceProps) {
   }`;
 
   return (
-    <div className="p-2.5 sm:p-4 max-w-7xl mx-auto w-full min-w-0 overflow-x-hidden space-y-2.5">
-      <div className={`${surfaceCls} flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 space-y-0`}>
-        <div>
-          <div className="flex items-center gap-2">
-            <Wrench className="w-5 h-5" />
-            <h2 className="text-[16px] sm:text-[18px] font-semibold tracking-tight">
-              aService — Installed Equipment, Warranty, Tickets & AMC
-            </h2>
-          </div>
-          <p className="text-[12px] opacity-65 mt-0.5">
-            Track serialized machines, automatic warranty coverage checks, field service visits, and recurring AMC contracts.
-          </p>
+    <div className="px-[10px] py-2 sm:px-3.5 sm:py-2.5 md:px-4 max-w-7xl mx-auto w-full min-w-0 overflow-x-hidden space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+        <div className="flex items-center gap-2 min-w-0">
+          <Wrench className="w-4 h-4 shrink-0" />
+          <h2 className="text-[15px] sm:text-[16px] font-semibold tracking-tight truncate">
+            aService — Warranty, Tickets &amp; AMC
+          </h2>
         </div>
-        <div className="flex items-center gap-1.5 self-start sm:self-auto">
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={loadData}
-            className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 h-8 px-3 rounded-[6px] border text-[12px] font-medium cursor-pointer ${
-              isDark ? "border-[#373F48] hover:bg-[#232A31]" : "border-[#AAB1BA] hover:bg-[#F4F6F8]"
+            title="Refresh Service Data"
+            aria-label="Refresh Service Data"
+            className={`inline-flex items-center justify-center shrink-0 h-[32px] w-[32px] rounded-[6px] border cursor-pointer ${
+              isDark ? "bg-[#232A31] border-[#373F48] hover:bg-[#2B333B]" : "bg-[#FFFFFF] border-[#AAB1BA] hover:bg-[#F4F6F8]"
             }`}
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-            <span>Refresh</span>
           </button>
           <ContextualReportMenu
             reportType="service_amc_register"
@@ -103,10 +99,10 @@ export default function ServiceWorkspace({ theme }: ServiceWorkspaceProps) {
             key={t.id}
             type="button"
             onClick={() => setTab(t.id)}
-            className={`h-8 px-3 rounded-[8px] text-[12px] font-medium border whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`h-[30px] px-2.5 rounded-[6px] text-[12px] font-medium border whitespace-nowrap shrink-0 cursor-pointer ${
               tab === t.id
-                ? isDark ? "bg-white text-[#080808] border-white" : "bg-[#080808] text-white border-[#080808]"
-                : isDark ? "border-white/12 hover:bg-white/10" : "border-black/10 hover:bg-black/5"
+                ? isDark ? "bg-[#E7EDF2] text-[#111418] border-[#E7EDF2]" : "bg-[#080808] text-white border-[#080808]"
+                : isDark ? "bg-[#1B2026] border-[#373F48] hover:bg-[#232A31]" : "bg-[#FFFFFF] border-[#AAB1BA] hover:bg-[#F4F6F8]"
             }`}
           >
             {t.label}

@@ -236,20 +236,15 @@ export default function PeopleWorkspace({ theme, currentUser }: PeopleWorkspaceP
   const acc = workspaceData?.accountability || { assignedCount: 0, openCount: 0, completedCount: 0, onTimeCompletedCount: 0, overdueCount: 0, hoursLoggedLast30d: 0 };
 
   return (
-    <div className="p-2.5 sm:p-4 max-w-7xl mx-auto space-y-2.5">
-      <div className={`${surfaceCls} flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 space-y-0`}>
-        <div>
-          <div className="flex items-center gap-2">
-            <Users className="w-5 h-5" />
-            <h2 className="text-[16px] sm:text-[18px] font-semibold tracking-tight">
-              aPeople — My Workspace, Employee 360, Leave &amp; Assets
-            </h2>
-          </div>
-          <p className="text-[12px] opacity-65 mt-0.5">
-            Daily work updates, assigned tasks &amp; projects, approvals, expenses, company assets, leave requests, and safe handovers.
-          </p>
+    <div className="px-[10px] py-2 sm:px-3.5 sm:py-2.5 md:px-4 max-w-7xl mx-auto space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+        <div className="flex items-center gap-2 min-w-0">
+          <Users className="w-4 h-4 shrink-0" />
+          <h2 className="text-[15px] sm:text-[16px] font-semibold tracking-tight truncate">
+            aPeople — Workspace, HR, Leave &amp; Assets
+          </h2>
         </div>
-        <div className="flex items-center gap-2 self-start sm:self-auto">
+        <div className="flex flex-wrap items-center gap-1.5">
           <ContextualReportMenu
             reportType={tab === "payroll" ? "payroll_register" : tab === "attendance" ? "attendance_register" : "employee_register"}
             isDark={isDark}
@@ -264,7 +259,7 @@ export default function PeopleWorkspace({ theme, currentUser }: PeopleWorkspaceP
                 setSelectedEmpUserId(e.target.value);
                 void loadWorkspace(e.target.value);
               }}
-              className={inputCls}
+              className={`${inputCls} w-auto max-w-[200px] sm:max-w-[240px] h-[32px]`}
             >
               <option value={currentUser.id}>My Workspace ({currentUser.name})</option>
               {employees
@@ -282,12 +277,13 @@ export default function PeopleWorkspace({ theme, currentUser }: PeopleWorkspaceP
               void loadData();
               void loadWorkspace();
             }}
-            className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 h-8 px-3 rounded-[8px] border text-[12px] font-medium cursor-pointer ${
-              isDark ? "border-white/15 hover:bg-white/10" : "border-black/15 hover:bg-black/5"
+            title="Refresh People Data"
+            aria-label="Refresh People Data"
+            className={`inline-flex items-center justify-center shrink-0 h-[32px] w-[32px] rounded-[6px] border cursor-pointer ${
+              isDark ? "bg-[#232A31] border-[#373F48] hover:bg-[#2B333B]" : "bg-[#FFFFFF] border-[#AAB1BA] hover:bg-[#F4F6F8]"
             }`}
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading || wsLoading ? "animate-spin" : ""}`} />
-            <span>Refresh</span>
           </button>
         </div>
       </div>

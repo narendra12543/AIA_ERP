@@ -215,7 +215,10 @@ export async function POST(req: NextRequest) {
     const res = await query(
       `UPDATE erp_projects
        SET status = COALESCE($1, status),
-           progress_percent = COALESCE($2, progress_percent),
+           progress_percent = CASE
+             WHEN COALESCE($1, status) IN ('Handed Over', 'Completed') THEN 100
+             ELSE COALESCE($2, progress_percent)
+           END,
            actual_cost = COALESCE($3, actual_cost),
            workflow_type = COALESCE($4, workflow_type),
            next_action = COALESCE($5, next_action),

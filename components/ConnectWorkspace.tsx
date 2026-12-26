@@ -103,8 +103,9 @@ interface ConnectWorkspaceProps {
 type ConnectSection =
   | "messages"
   | "channels"
-  | "announcements"
+  | "meetings"
   | "calendar"
+  | "announcements"
   | "files"
   | "saved"
   | "activity"
@@ -172,13 +173,13 @@ export default function ConnectWorkspace({
   const canRequestReports = hasPermission(currentUser, "reports.request");
 
   const [section, setSection] = useState<ConnectSection>(() =>
-    initialSection && ["messages", "channels", "announcements", "calendar", "files", "saved", "activity", "requests"].includes(initialSection)
+    initialSection && ["messages", "channels", "meetings", "calendar", "announcements", "files", "saved", "activity", "requests"].includes(initialSection)
       ? (initialSection as ConnectSection)
       : "messages"
   );
 
   useEffect(() => {
-    if (initialSection && ["messages", "channels", "announcements", "calendar", "files", "saved", "activity", "requests"].includes(initialSection)) {
+    if (initialSection && ["messages", "channels", "meetings", "calendar", "announcements", "files", "saved", "activity", "requests"].includes(initialSection)) {
       setSection(initialSection as ConnectSection);
     }
   }, [initialSection]);
@@ -590,7 +591,7 @@ export default function ConnectWorkspace({
     const restored = peekPendingMeetAction(currentUser.id);
     if (!restored) return;
     if (restored.returnView === "calendar") {
-      setSection("calendar");
+      setSection(restored.kind === "schedule" || restored.kind === "meet_now" ? "meetings" : "calendar");
       return;
     }
     if (restored.returnView !== "connect" || conversations.length === 0) return;
@@ -1085,14 +1086,20 @@ export default function ConnectWorkspace({
   const navItems: Array<{ id: ConnectSection; label: string; shortLabel: string; icon: any; badge?: number }> = [
     { id: "messages", label: "Chats", shortLabel: "Chats", icon: MessageSquare, badge: totalUnread },
     { id: "channels", label: "Channels & Groups", shortLabel: "Teams", icon: Users },
-    ...(canViewCalendar ? [{ id: "calendar" as ConnectSection, label: "aCalendar & Meet", shortLabel: "Meet", icon: Calendar }] : []),
+    ...(canViewCalendar
+      ? [
+          { id: "meetings" as ConnectSection, label: "Meetings", shortLabel: "Meetings", icon: Video },
+          { id: "calendar" as ConnectSection, label: "Calendar", shortLabel: "Calendar", icon: Calendar },
+        ]
+      : []),
     { id: "activity", label: "Activity & Mentions", shortLabel: "Activity", icon: Bell },
   ];
 
   const sectionHeadingMap: Record<ConnectSection, string> = {
     messages: "Chats",
     channels: "Teams",
-    calendar: "Meet",
+    meetings: "Meetings",
+    calendar: "Calendar",
     activity: "Activity",
     files: "Files Vault",
     saved: "Saved Messages",
@@ -1251,19 +1258,19 @@ export default function ConnectWorkspace({
   };
 
   return (
-    <div className="h-[calc(100dvh-56px)] flex flex-col w-full min-w-0 overflow-hidden relative">
+    <div className="flex-1 h-full min-h-0 flex flex-col w-full min-w-0 overflow-hidden relative">
       {/* Compact Desktop Utility Strip + Clean Mobile Native Header */}
-      <div className={`relative z-30 px-3 sm:px-4 py-2 border-b items-center justify-between gap-2 shrink-0 ${cardCls} ${mobileShowThread && isChatWorkspace ? "hidden md:flex" : "flex"}`}>
+      <div className={`relative z-30 px-2.5 sm:px-4 py-1.5 min-h-[38px] border-b items-center justify-between gap-2 shrink-0 ${cardCls} ${mobileShowThread && isChatWorkspace ? "hidden md:flex" : "flex"}`}>
         {/* Desktop Brand / Mobile Dynamic Section Heading */}
-        <div className="flex items-center gap-2.5 min-w-0 shrink-0">
-          <div className="hidden md:flex w-7 h-7 rounded-[9px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] items-center justify-center text-[11px] font-bold tracking-tight shadow-sm shrink-0">
+        <div className="flex items-center gap-2 min-w-0 shrink-0">
+          <div className="hidden md:flex w-6 h-6 rounded-[6px] bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] items-center justify-center text-[11px] font-bold tracking-tight shrink-0">
             A
           </div>
-          <span className="hidden md:inline text-[13.5px] font-semibold tracking-tight whitespace-nowrap">aConnect</span>
-          <span className={`hidden md:inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] font-medium border ${subCls}`}>
+          <span className="hidden md:inline text-[13px] font-semibold tracking-tight whitespace-nowrap">aConnect</span>
+          <span className={`hidden md:inline-flex items-center px-2 py-0.5 rounded-[5px] text-[10.5px] font-medium border ${subCls}`}>
             {sectionHeadingMap[section]}
           </span>
-          <span className="md:hidden text-[18px] font-semibold tracking-tight whitespace-nowrap">
+          <span className="md:hidden text-[15px] font-semibold tracking-tight whitespace-nowrap">
             {sectionHeadingMap[section]}
           </span>
         </div>
@@ -1424,11 +1431,12 @@ export default function ConnectWorkspace({
           })}
         </nav>
 
-        {/* Calendar Workspace */}
-        {section === "calendar" && canViewCalendar && (
-          <div className="flex-1 overflow-y-auto p-3 sm:p-4 min-w-0">
+        {/* Meetings & Calendar Workspaces */}
+        {(section === "calendar" || section === "meetings") && canViewCalendar && (
+          <div className="flex-1 overflow-y-auto px-2.5 py-2.5 sm:p-3.5 pb-[calc(76px+env(safe-area-inset-bottom,0px))] md:pb-4 min-w-0">
             <LazyCalendarWorkspace
               theme={theme}
+              workspaceMode={section === "meetings" ? "meetings" : "calendar"}
               currentUser={currentUser}
               directoryUsers={directoryUsers}
               onEmailReport={onEmailReport}
@@ -1743,8 +1751,8 @@ export default function ConnectWorkspace({
             {/* Zone 3: Conversation List Pane */}
             {!listCollapsed && (
               <div
-                style={{ width: typeof window !== "undefined" && window.innerWidth >= 768 ? `${listWidth}px` : undefined }}
-                className={`${mobileShowThread ? "hidden md:flex" : "flex w-full"} md:shrink-0 flex-col border-r border-[#DADADA] dark:border-[#363636] min-h-0 ${cardCls}`}
+                style={{ ["--aven-list-w" as any]: `${listWidth}px` }}
+                className={`${mobileShowThread ? "hidden md:flex" : "flex w-full"} md:w-[var(--aven-list-w)] md:shrink-0 flex-col md:border-r border-[#DADADA] dark:border-[#363636] min-h-0 ${cardCls}`}
               >
                 {/* Desktop List Toolbar + Shared Collapsible Search */}
                 <div className={`relative z-20 border-b border-black/8 dark:border-white/10 shrink-0 ${listSearchOpen ? "p-2.5 space-y-2" : "hidden md:block p-2.5"}`}>
@@ -3360,11 +3368,11 @@ export default function ConnectWorkspace({
         )}
       </div>
 
-      {/* Floating 4-Tab Translucent Liquid Glass Capsule (hidden inside active full-screen thread) */}
+      {/* Floating Mobile Capsule (hidden inside active full-screen thread) */}
       {!(mobileShowThread && isChatWorkspace) && (
         <nav
           aria-label="aConnect mobile navigation"
-          className={`md:hidden fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-30 w-[calc(100%-2rem)] max-w-[336px] rounded-full px-2 py-1.5 flex items-center justify-around ${
+          className={`md:hidden fixed bottom-[max(0.5rem,env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-30 w-[calc(100%-1.25rem)] max-w-[392px] rounded-full px-1.5 py-1 flex items-center justify-around gap-0.5 ${
             isDark ? "aven-glass-capsule-dark" : "aven-glass-capsule-light"
           }`}
         >
@@ -3375,11 +3383,12 @@ export default function ConnectWorkspace({
               <button
                 key={item.id}
                 type="button"
+                data-testid={`mobile-aconnect-tab-${item.id}`}
                 onClick={() => {
                   setSection(item.id);
                   setMobileShowThread(false);
                 }}
-                className={`relative min-w-[64px] py-1.5 px-2.5 rounded-full flex flex-col items-center gap-0.5 text-[10px] transition-all cursor-pointer ${
+                className={`relative flex-1 min-w-0 py-1.5 px-1 rounded-full flex flex-col items-center gap-0.5 text-[9.5px] transition-all cursor-pointer ${
                   active
                     ? isDark
                       ? "bg-[#FFFFFF]/16 text-[#FFFFFF] font-semibold"
@@ -3387,11 +3396,11 @@ export default function ConnectWorkspace({
                     : mutedCls
                 }`}
               >
-                <Icon className="w-4 h-4" />
-                <span>{item.shortLabel}</span>
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate max-w-full leading-none">{item.shortLabel}</span>
                 {Number(item.badge || 0) > 0 && (
                   <span
-                    className={`absolute top-1 right-2.5 min-w-[14px] h-[14px] px-1 rounded-full text-[9px] font-bold flex items-center justify-center tabular-nums ${
+                    className={`absolute top-0.5 right-2 min-w-[14px] h-[14px] px-1 rounded-full text-[8.5px] font-bold flex items-center justify-center tabular-nums ${
                       active
                         ? "bg-[#FFFFFF] text-[#080808]"
                         : "bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808]"

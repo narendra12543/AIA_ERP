@@ -78,29 +78,25 @@ export default function ManufactureWorkspace({ theme }: ManufactureWorkspaceProp
   }`;
 
   return (
-    <div className="p-2.5 sm:p-4 max-w-7xl mx-auto space-y-2.5">
-      <div className={`rounded-[8px] border p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${isDark ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"}`}>
-        <div>
-          <div className="flex items-center gap-2">
-            <Factory className="w-5 h-5" />
-            <h2 className="text-[16px] sm:text-[18px] font-semibold tracking-tight">
-              aManufacture — BOM, MRP, Work Orders, QC, Dispatch & Installation
-            </h2>
-          </div>
-          <p className="text-[12px] opacity-65 mt-0.5">
-            Run BOM material checks, issue store stock to work orders, record shop-floor QC, and generate dispatch & installation handovers.
-          </p>
+    <div className="px-[10px] py-2 sm:px-3.5 sm:py-2.5 md:px-4 max-w-7xl mx-auto space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+        <div className="flex items-center gap-2 min-w-0">
+          <Factory className="w-4 h-4 shrink-0" />
+          <h2 className="text-[15px] sm:text-[16px] font-semibold tracking-tight truncate">
+            aManufacture — BOM, Work Orders &amp; QC
+          </h2>
         </div>
-        <div className="flex items-center gap-1.5 self-start sm:self-auto">
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={loadAll}
-            className={`h-8 px-3 rounded-[6px] border text-[12px] font-medium cursor-pointer ${
-              isDark ? "border-[#373F48] hover:bg-[#232A31]" : "border-[#AAB1BA] hover:bg-[#F4F6F8]"
+            title="Refresh Manufacturing Data"
+            aria-label="Refresh Manufacturing Data"
+            className={`h-[32px] w-[32px] inline-flex items-center justify-center rounded-[6px] border cursor-pointer ${
+              isDark ? "bg-[#232A31] border-[#373F48] hover:bg-[#2B333B]" : "bg-[#FFFFFF] border-[#AAB1BA] hover:bg-[#F4F6F8]"
             }`}
           >
-            <RefreshCw className={`w-3.5 h-3.5 inline mr-1.5 ${loading ? "animate-spin" : ""}`} />
-            Refresh
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
           </button>
           <ContextualReportMenu
             reportType={tab === "dispatch" || tab === "install" ? "dispatch_installation_register" : "production_qc_summary"}
@@ -111,7 +107,7 @@ export default function ManufactureWorkspace({ theme }: ManufactureWorkspaceProp
         </div>
       </div>
 
-      <div className="flex items-center gap-1.5 overflow-x-auto">
+      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
         {(
           [
             { id: "wo", label: `Work Orders (${workOrders.length})` },
@@ -125,10 +121,10 @@ export default function ManufactureWorkspace({ theme }: ManufactureWorkspaceProp
             key={t.id}
             type="button"
             onClick={() => setTab(t.id)}
-            className={`h-8 px-3 rounded-[8px] text-[12px] font-medium whitespace-nowrap border ${
+            className={`h-[30px] px-2.5 rounded-[6px] text-[12px] font-medium whitespace-nowrap border cursor-pointer ${
               tab === t.id
-                ? isDark ? "bg-white text-[#080808] border-white" : "bg-[#080808] text-white border-[#080808]"
-                : isDark ? "border-white/12 hover:bg-white/10" : "border-black/10 hover:bg-black/5"
+                ? isDark ? "bg-[#E7EDF2] text-[#111418] border-[#E7EDF2]" : "bg-[#080808] text-white border-[#080808]"
+                : isDark ? "bg-[#1B2026] border-[#373F48] hover:bg-[#232A31]" : "bg-[#FFFFFF] border-[#AAB1BA] hover:bg-[#F4F6F8]"
             }`}
           >
             {t.label}

@@ -1116,8 +1116,15 @@ export async function logFinancialAudit(
     await client.query(
       `INSERT INTO audit_logs (
          id, user_id, actor_name, action, module, record_ref, outcome, request_id,
-         details, before_data, after_data, changed_fields, prev_hash, row_hash
-       ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+         details, before_data, after_data, changed_fields, prev_hash, row_hash, created_at
+       ) VALUES (
+         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,
+         COALESCE(
+           (SELECT GREATEST(clock_timestamp(), prev.created_at + interval '1 microsecond')
+            FROM (SELECT created_at FROM audit_logs WHERE row_hash IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1) prev),
+           clock_timestamp()
+         )
+       )`,
       [
         id,
         uid,
@@ -1207,8 +1214,15 @@ export async function logAudit(
           await client.query(
             `INSERT INTO audit_logs (
                id, user_id, actor_name, action, module, record_ref, outcome, request_id,
-               details, before_data, after_data, changed_fields, prev_hash, row_hash
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+               details, before_data, after_data, changed_fields, prev_hash, row_hash, created_at
+             ) VALUES (
+               $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+               COALESCE(
+                 (SELECT GREATEST(clock_timestamp(), prev.created_at + interval '1 microsecond')
+                  FROM (SELECT created_at FROM audit_logs WHERE row_hash IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1) prev),
+                 clock_timestamp()
+               )
+             )`,
             [
               id,
               uid,

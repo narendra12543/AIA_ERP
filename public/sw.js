@@ -1,5 +1,5 @@
 /* AVEN360 ERP Service Worker — Static Icons Only (Never caches /api/*, chunks, or HTML) */
-const STATIC_CACHE = "aven360-static-v4";
+const STATIC_CACHE = "aven360-static-v5";
 const STATIC_URLS = [
   "/icons/aven-icon-192.png",
   "/icons/aven-icon-512.png",

@@ -22,36 +22,44 @@ export async function GET(req: NextRequest) {
       return res;
     }
 
-    return NextResponse.json({
-      authenticated: true,
-      mustChangePassword: session.mustChangePassword,
-      onboardingRequired: Boolean(session.onboardingRequired),
-      onboardingStatus: session.onboardingStatus || "Legacy_Exempt",
-      passwordExpiresAt: session.passwordExpiresAt || null,
-      authMethod: session.authMethod || "password",
-      passkeyExpiryExempt: Boolean(session.passkeyExpiryExempt),
-      stepUpVerifiedAt: session.stepUpVerifiedAt || null,
-      sessionPolicy: session.sessionPolicy || "fixed",
-      user: {
-        id: session.userId,
-        email: session.email,
-        name: session.name,
-        role: session.role,
-        roleId: session.roleId || null,
-        roleSlug: session.roleSlug || session.role,
-        workspaceLabel: session.workspaceLabel || null,
-        departmentId: session.departmentId || null,
-        permissions: session.permissions,
-        recordScopes: session.recordScopes || {},
-        confidentialFields: session.confidentialFields || {},
-        must_change_password: session.mustChangePassword,
-        onboarding_required: Boolean(session.onboardingRequired),
-        onboarding_status: session.onboardingStatus || "Legacy_Exempt",
-        password_expires_at: session.passwordExpiresAt || null,
+    return NextResponse.json(
+      {
+        authenticated: true,
+        mustChangePassword: session.mustChangePassword,
+        onboardingRequired: Boolean(session.onboardingRequired),
+        onboardingStatus: session.onboardingStatus || "Legacy_Exempt",
+        passwordExpiresAt: session.passwordExpiresAt || null,
+        authMethod: session.authMethod || "password",
+        passkeyExpiryExempt: Boolean(session.passkeyExpiryExempt),
+        stepUpVerifiedAt: session.stepUpVerifiedAt || null,
+        sessionPolicy: session.sessionPolicy || "fixed",
+        user: {
+          id: session.userId,
+          email: session.email,
+          name: session.name,
+          role: session.role,
+          roleId: session.roleId || null,
+          roleSlug: session.roleSlug || session.role,
+          workspaceLabel: session.workspaceLabel || null,
+          departmentId: session.departmentId || null,
+          permissions: session.permissions,
+          recordScopes: session.recordScopes || {},
+          confidentialFields: session.confidentialFields || {},
+          must_change_password: session.mustChangePassword,
+          onboarding_required: Boolean(session.onboardingRequired),
+          onboarding_status: session.onboardingStatus || "Legacy_Exempt",
+          password_expires_at: session.passwordExpiresAt || null,
+        },
+        featureFlags: getFeatureFlags(),
+        expiresAt: session.expiresAt.toISOString(),
       },
-      featureFlags: getFeatureFlags(),
-      expiresAt: session.expiresAt.toISOString(),
-    });
+      {
+        headers: {
+          "Cache-Control": "no-store, no-cache, must-revalidate, private",
+          Pragma: "no-cache",
+        },
+      }
+    );
   } catch {
     return NextResponse.json({ error: "Session validation error" }, { status: 500 });
   }

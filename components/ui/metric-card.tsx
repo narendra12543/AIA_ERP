@@ -59,10 +59,10 @@ export function MetricCard({
       onClick={onClick}
       className={cn(
         grouped
-          ? "p-2.5 sm:p-3 md:p-3.5 text-left transition-colors min-w-0 bg-transparent"
+          ? "p-2 sm:p-2.5 md:p-3 text-left transition-colors min-w-0 bg-transparent"
           : cn(
               AVEN_SURFACES.card,
-              "p-2.5 sm:p-3 md:p-3.5 text-left transition-colors min-w-0",
+              "p-2 sm:p-2.5 md:p-3 text-left transition-colors min-w-0",
               onClick ? "hover:border-[#525252] dark:hover:border-[#B5B5B5]" : ""
             ),
         onClick ? "cursor-pointer w-full hover:bg-[#F5F5F5]/80 dark:hover:bg-[#181818]" : "",

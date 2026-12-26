@@ -13,9 +13,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }
 
-  const canFinance =
-    hasPermission(auth.user, "finance.dashboard") ||
-    hasPermission(auth.user, "overview.view");
+  const canFinance = hasPermission(auth.user, "finance.dashboard");
   if (!canFinance) {
     return NextResponse.json({ error: "Forbidden", code: "FORBIDDEN" }, { status: 403 });
   }

@@ -133,41 +133,33 @@ export default function ApprovalCentreView({
     filterKind === "ALL" ? items : items.filter((i) => i.approvalKind === filterKind);
 
   return (
-    <div className="space-y-2.5">
-      <div
-        className={`rounded-[8px] border p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 ${
-          isDark ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]" : "bg-[#FFFFFF] border-[#AAB1BA] text-[#17191C]"
-        }`}
-      >
-        <div>
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="w-5 h-5" />
-            <h2 className="text-[16px] sm:text-[18px] font-semibold tracking-tight">
-              Central Approval Centre
-            </h2>
-          </div>
-          <p className="text-[12px] opacity-65 mt-0.5">
-            Purchase Orders enforce explicit Admin-only version-bound approval prior to supplier dispatch.
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
+    <div className="px-[10px] py-2 sm:px-3.5 sm:py-2.5 md:px-4 max-w-7xl mx-auto space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+        <div className="flex items-center gap-2 min-w-0">
+          <ShieldCheck className="w-4 h-4 shrink-0" />
+          <h2 className="text-[15px] sm:text-[16px] font-semibold tracking-tight truncate">
+            Central Approval Centre
+          </h2>
           <span
-            className={`text-[11.5px] font-medium px-2.5 py-1 rounded-[6px] border ${
-              isDark ? "bg-[#232A31] border-[#373F48]" : "bg-[#F4F6F8] border-[#AAB1BA]"
+            className={`text-[11px] font-medium px-2 py-0.5 rounded-[5px] border shrink-0 ${
+              isDark ? "bg-[#232A31] border-[#373F48]" : "bg-[#FFFFFF] border-[#AAB1BA]"
             }`}
           >
-            Pending: {items.length}
+            {items.length} pending
           </span>
+        </div>
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={fetchApprovals}
             disabled={loading}
-            className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-[6px] text-[12px] font-medium border transition-colors cursor-pointer ${
-              isDark ? "border-[#373F48] hover:bg-[#232A31]" : "border-[#AAB1BA] hover:bg-[#F4F6F8]"
+            title="Refresh Approvals"
+            aria-label="Refresh Approvals"
+            className={`inline-flex items-center justify-center h-[32px] w-[32px] rounded-[6px] border transition-colors cursor-pointer ${
+              isDark ? "bg-[#232A31] border-[#373F48] hover:bg-[#2B333B]" : "bg-[#FFFFFF] border-[#AAB1BA] hover:bg-[#F4F6F8]"
             }`}
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-            Refresh
           </button>
           <ContextualReportMenu
             reportType="needs_attention"

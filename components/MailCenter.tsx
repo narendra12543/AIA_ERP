@@ -178,6 +178,7 @@ import {
   normalizeRecipientInput,
   normalizeSignatureLogoUrlsForBrowser,
   parseEmailList,
+  sanitizeEmailHtml,
   stripHtmlToText,
 } from "../lib/email-sanitizer";
 import { RecipientChipInput, commitRecipientText } from "./RecipientChipInput";
@@ -2167,12 +2168,12 @@ export default function MailCenter({
     <div
       className={`${
         fullscreen
-          ? `fixed inset-0 z-50 overflow-y-auto p-2 sm:p-4 ${isDark ? "bg-[#080808] text-[#FFFFFF]" : "bg-[#FFFFFF] text-[#080808]"}`
-          : "p-2 pb-24 sm:p-3 sm:pb-24 lg:p-4 lg:pb-4 max-w-[1600px] mx-auto w-full min-w-0 lg:flex-1 lg:min-h-0 lg:overflow-hidden"
-      } space-y-2.5 flex flex-col`}
+          ? `fixed inset-0 z-50 overflow-y-auto px-[10px] py-2 sm:p-3 ${isDark ? "bg-[#111418] text-[#F1F3F5]" : "bg-[#D2D6DC] text-[#17191C]"}`
+          : "px-[10px] py-2 pb-24 sm:px-3 sm:py-2.5 sm:pb-24 lg:p-3 lg:pb-3 max-w-[1600px] mx-auto w-full min-w-0 lg:flex-1 lg:min-h-0 lg:overflow-hidden"
+      } space-y-2 flex flex-col`}
     >
       {/* UNIFIED COMPACT MAIL HEADER (Desktop & Mobile — zero duplicate controls) */}
-      <div className={`${cardCls} rounded-xl px-2.5 sm:px-3 py-2 space-y-2 relative z-20`}>
+      <div className={`${cardCls} rounded-[8px] px-2.5 sm:px-3 py-1.5 space-y-1.5 relative z-20`}>
         <div className="flex items-center justify-between gap-2 min-w-0">
           {/* Left: Sidebar Toggle + Title + Single Desktop Mailbox Dropdown */}
           <div className="flex items-center gap-2 min-w-0">
@@ -3906,7 +3907,7 @@ export default function MailCenter({
                       className="w-full p-2 border border-slate-300 rounded text-xs font-mono text-zinc-900 bg-slate-50"
                     />
                   ) : (
-                    <div dangerouslySetInnerHTML={{ __html: activeSignatureHtml }} />
+                    <div dangerouslySetInnerHTML={{ __html: sanitizeEmailHtml(activeSignatureHtml) }} />
                   )}
                 </div>
               )}
@@ -4443,7 +4444,7 @@ export default function MailCenter({
             <div className="p-5 overflow-y-auto flex-1 bg-white text-zinc-900">
               <div
                 className="aven-email-content"
-                dangerouslySetInnerHTML={{ __html: buildFinalEmailHtml(activeComposeTab) }}
+                dangerouslySetInnerHTML={{ __html: sanitizeEmailHtml(buildFinalEmailHtml(activeComposeTab)) }}
               />
             </div>
           </div>

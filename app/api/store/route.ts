@@ -103,27 +103,46 @@ export async function GET(req: NextRequest) {
       smParams
     ).catch(() => null),
     query(
-      `SELECT sr.*, im.sku, im.name AS item_name, im.uom, w.name AS warehouse_name
-       FROM stock_reservations sr
-       JOIN items_master im ON im.id = sr.item_id
-       LEFT JOIN warehouses w ON w.id = sr.warehouse_id
-       ${orderId ? "WHERE sr.finance_order_id = $1" : ""}
-       ORDER BY sr.created_at DESC LIMIT 150`,
-      orderId ? [orderId] : []
+      (() => {
+        const srWhere: string[] = [];
+        if (orderId) srWhere.push(`sr.finance_order_id = $1`);
+        if (permittedCompanies) srWhere.push(`im.company_id = ANY($${orderId ? 2 : 1}::text[])`);
+        return `SELECT sr.*, im.sku, im.name AS item_name, im.uom, w.name AS warehouse_name
+         FROM stock_reservations sr
+         JOIN items_master im ON im.id = sr.item_id
+         LEFT JOIN warehouses w ON w.id = sr.warehouse_id
+         ${srWhere.length ? `WHERE ${srWhere.join(" AND ")}` : ""}
+         ORDER BY sr.created_at DESC LIMIT 150`;
+      })(),
+      [...(orderId ? [orderId] : []), ...(permittedCompanies ? [permittedCompanies] : [])]
     ).catch(() => ({ rows: [] })),
   ]);
 
-  const items = itemsRes?.rows || [];
-  const balances = balancesRes?.rows || [];
+  const hideCost = !isCanonicalAdminSubject(auth.user) && Boolean(auth.user.confidentialFields?.hide_manufacturing_cost);
+  const rawItems = itemsRes?.rows || [];
+  const rawBalances = balancesRes?.rows || [];
   const totalByItem = new Map<string, number>();
   let totalInventoryValue = 0;
-  for (const b of balances) {
+  for (const b of rawBalances) {
     const onHand = Number(b.quantity_on_hand || 0);
     totalByItem.set(b.item_id, (totalByItem.get(b.item_id) || 0) + onHand);
     if (onHand > 0) {
       totalInventoryValue += onHand * Number(b.avg_unit_cost || 0);
     }
   }
+  const redactItemCost = (row: any) => {
+    if (!hideCost || !row) return row;
+    const copy = { ...row };
+    delete copy.standard_cost;
+    delete copy.purchase_price;
+    delete copy.last_purchase_price;
+    delete copy.moving_avg_cost;
+    delete copy.avg_unit_cost;
+    delete copy.unit_cost;
+    return copy;
+  };
+  const items = rawItems.map(redactItemCost);
+  const balances = rawBalances.map(redactItemCost);
   const lowStockAlerts = items
     .map((it: any) => ({
       ...it,
@@ -135,10 +154,10 @@ export async function GET(req: NextRequest) {
     warehouses: warehousesRes?.rows || [],
     items,
     balances,
-    movements: movementsRes?.rows || [],
+    movements: (movementsRes?.rows || []).map(redactItemCost),
     reservations: reservationsRes?.rows || [],
     lowStockAlerts,
-    totalInventoryValue: Number(totalInventoryValue.toFixed(2)),
+    ...(hideCost ? {} : { totalInventoryValue: Number(totalInventoryValue.toFixed(2)) }),
     valuationMethod: "Weighted Average",
   });
 }

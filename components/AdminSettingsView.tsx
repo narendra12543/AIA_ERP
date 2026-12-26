@@ -434,44 +434,45 @@ export default function AdminSettingsView({
   const isAdminTitle = isCanonicalAdminSubject(currentUser);
   const workspaceLabel = resolveRoleWorkspaceLabel(currentUser);
   return (
-    <div className="p-3 sm:p-4 md:p-6 space-y-5 max-w-[1400px] mx-auto w-full min-w-0 overflow-x-hidden">
-      {/* Header */}
-      <div className={`${AVEN_SURFACES.card} p-3 sm:p-4`}>
-        <PageHeader
-          title={`${workspaceLabel} — ${isAdminTitle ? "Integration & Security Settings" : "Authorized Management Settings"}`}
-          description={`Signed in as ${currentUser.email} · Role-scoped server-authorized controls`}
-          icon={<Settings className="w-4 h-4" />}
-          actions={
-            (canReadSettingsApi || canOpenAdminReports) ? (
-              <div className="flex items-center gap-2">
-                {canOpenAdminReports && (
-                  <button
-                    type="button"
-                    data-testid="admin-report-export-btn"
-                    onClick={() => setReportDialogOpen(true)}
-                    className={`h-[44px] md:h-[36px] px-3 rounded-[6px] border text-[12px] font-medium flex items-center gap-1.5 cursor-pointer ${
-                      isDark ? "border-[#363636] bg-[#181818] hover:bg-[#222222] text-[#FFFFFF]" : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
-                    }`}
-                  >
-                    <Share2 className="w-3.5 h-3.5" /> Export &amp; Share
-                  </button>
-                )}
-                {canReadSettingsApi && (
-                  <button
-                    onClick={loadSettings}
-                    disabled={loading}
-                    className={`h-[44px] md:h-[36px] px-3 rounded-[6px] border text-[13px] font-medium flex items-center gap-1.5 cursor-pointer ${
-                      isDark ? "border-[#363636] bg-[#181818] hover:bg-[#222222] text-[#FFFFFF]" : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
-                    }`}
-                  >
-                    <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} /> Refresh
-                  </button>
-                )}
-              </div>
-            ) : undefined
-          }
-        />
-      </div>
+    <div className="px-[10px] py-2 sm:px-3.5 sm:py-2.5 md:px-4 space-y-2 max-w-[1400px] mx-auto w-full min-w-0 overflow-x-hidden">
+      {/* Compact Header Directly on Titanium Background */}
+      <PageHeader
+        title={`${workspaceLabel} — ${isAdminTitle ? "Integration & Security Settings" : "Authorized Management Settings"}`}
+        description={`Signed in as ${currentUser.email} · Role-scoped server-authorized controls`}
+        className="pb-1 border-b border-[#AAB1BA]/70 dark:border-[#373F48]"
+        actions={
+          (canReadSettingsApi || canOpenAdminReports) ? (
+            <div className="flex items-center gap-1.5">
+              {canOpenAdminReports && (
+                <button
+                  type="button"
+                  data-testid="admin-report-export-btn"
+                  onClick={() => setReportDialogOpen(true)}
+                  className={`h-[32px] px-2.5 rounded-[6px] border text-[12px] font-medium flex items-center gap-1.5 cursor-pointer ${
+                    isDark ? "border-[#373F48] bg-[#232A31] hover:bg-[#2B333B] text-[#F1F3F5]" : "border-[#AAB1BA] bg-[#FFFFFF] hover:bg-[#F4F6F8] text-[#17191C]"
+                  }`}
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Export &amp; Share</span>
+                </button>
+              )}
+              {canReadSettingsApi && (
+                <button
+                  onClick={loadSettings}
+                  disabled={loading}
+                  title="Refresh Settings"
+                  aria-label="Refresh Settings"
+                  className={`h-[32px] w-[32px] rounded-[6px] border flex items-center justify-center cursor-pointer ${
+                    isDark ? "border-[#373F48] bg-[#232A31] hover:bg-[#2B333B] text-[#F1F3F5]" : "border-[#AAB1BA] bg-[#FFFFFF] hover:bg-[#F4F6F8] text-[#17191C]"
+                  }`}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
+                </button>
+              )}
+            </div>
+          ) : undefined
+        }
+      />
 
       {/* Navigation Tabs */}
       <div className="w-full min-w-0 max-w-full flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar sm:flex-wrap sm:overflow-visible">
