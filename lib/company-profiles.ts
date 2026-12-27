@@ -38,6 +38,63 @@ export function validateGstTaxInvoiceNumber(invoiceNo: string): { valid: boolean
 export const COMPANY_LOGO_MAX_BYTES = 2 * 1024 * 1024; // 2 MB strict company logo cap
 export const COMPANY_LOGO_ALLOWED_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
 
+export const NINE_PRESET_FIELDS = [
+  "tagline",
+  "name",
+  "gstin",
+  "pan",
+  "bank_name",
+  "account_name",
+  "account_no",
+  "ifsc",
+  "branch",
+] as const;
+
+export type NinePresetFieldKey = (typeof NINE_PRESET_FIELDS)[number];
+
+/**
+ * Extracts ONLY the 9 permitted Branding & Banking preset fields.
+ */
+export function extractNinePresetFields(
+  src: Partial<CompanyInfo> | null | undefined
+): Pick<CompanyInfo, NinePresetFieldKey> {
+  return {
+    tagline: String(src?.tagline ?? ""),
+    name: String(src?.name ?? ""),
+    gstin: String(src?.gstin ?? ""),
+    pan: String(src?.pan ?? ""),
+    bank_name: String(src?.bank_name ?? ""),
+    account_name: String(src?.account_name ?? ""),
+    account_no: String(src?.account_no ?? ""),
+    ifsc: String(src?.ifsc ?? ""),
+    branch: String(src?.branch ?? ""),
+  };
+}
+
+/**
+ * Applies ONLY the 9 permitted Branding & Banking fields onto the single-company ERP base profile.
+ * Strictly preserves logo, address, phone, email, website, legal_name, signature, stamp, prefixes, and id.
+ */
+export function applyNinePresetFields(
+  baseCompany: CompanyInfo,
+  preset: Partial<CompanyInfo> | null | undefined
+): CompanyInfo {
+  if (!preset) return baseCompany;
+  const nine = extractNinePresetFields(preset);
+  return {
+    ...baseCompany,
+    tagline: nine.tagline,
+    name: nine.name.trim() ? nine.name : baseCompany.name,
+    gstin: nine.gstin,
+    pan: nine.pan,
+    bank_name: nine.bank_name,
+    account_name: nine.account_name,
+    account_no: nine.account_no,
+    ifsc: nine.ifsc,
+    branch: nine.branch,
+  };
+}
+
 export function getFallbackDefaultCompany(): CompanyProfile {
   return {
     ...initialCompany,
@@ -99,7 +156,7 @@ export interface NormalizedCompanyValidationResult {
 
 export function validateCompanyProfileInput(
   raw: Record<string, any>,
-  options: { isCreate?: boolean } = {}
+  options: { isCreate?: boolean; presetNineFieldsOnly?: boolean } = {}
 ): NormalizedCompanyValidationResult {
   const errors: string[] = [];
   const name = String(raw.name || "").trim();
@@ -123,7 +180,7 @@ export function validateCompanyProfileInput(
   }
 
   const gstin = String(raw.gstin || "").trim().toUpperCase();
-  if (options.isCreate && !gstin) {
+  if (options.isCreate && !options.presetNineFieldsOnly && !gstin) {
     errors.push("GSTIN is required.");
   } else if (gstin && !GSTIN_REGEX.test(gstin)) {
     errors.push("GSTIN must be a valid 15-character Indian GSTIN (e.g. 27ABLCS1425N1ZX).");
@@ -379,6 +436,7 @@ export function evaluateQuotationSnapshotLock(
 export function resolveEffectiveCompany(
   doc: {
     issuing_company_id?: string | null;
+    branding_preset_id?: string | null;
     company_snapshot?: CompanySnapshot | null;
     status?: string | null;
     _raw_status?: string | null;
@@ -413,22 +471,37 @@ export function resolveEffectiveCompany(
   if (lockEval.isLocked && doc?.company_snapshot && doc.company_snapshot.name) {
     return withLogoFallback(doc.company_snapshot, doc.issuing_company_id || doc.company_snapshot.id);
   }
-  if (doc?.issuing_company_id && profiles.length > 0) {
+
+  const basePrimary =
+    (defaultCompany?.name ? defaultCompany : null) ||
+    profiles.find((p) => (p as any).is_default || p.id === "primary") ||
+    profiles[0] ||
+    getFallbackDefaultCompany();
+
+  const presetId = doc?.branding_preset_id;
+  if (presetId) {
+    const foundPreset = profiles.find((p) => p.id === presetId);
+    if (foundPreset) {
+      return withLogoFallback(applyNinePresetFields(basePrimary, foundPreset), basePrimary.id);
+    }
+    if (doc?.company_snapshot?.name) {
+      return withLogoFallback(applyNinePresetFields(basePrimary, doc.company_snapshot), basePrimary.id);
+    }
+  }
+
+  if (doc?.issuing_company_id && doc.issuing_company_id !== "primary" && profiles.length > 0) {
     const found = profiles.find((p) => p.id === doc.issuing_company_id);
-    if (found) return withLogoFallback(found, doc.issuing_company_id);
+    if (found) return withLogoFallback(applyNinePresetFields(basePrimary, found), basePrimary.id);
   }
-  if (
-    defaultCompany &&
-    defaultCompany.name &&
-    (!doc?.issuing_company_id || doc.issuing_company_id === defaultCompany.id || doc.issuing_company_id === "primary")
-  ) {
-    return withLogoFallback(defaultCompany, defaultCompany.id);
+
+  if (doc?.company_snapshot?.name && (!presetId || presetId === basePrimary.id)) {
+    // Preserve live primary non-9 fields while honoring primary / snapshot 9-field state
+    if (!doc?.issuing_company_id || doc.issuing_company_id === basePrimary.id || doc.issuing_company_id === "primary") {
+      return withLogoFallback(applyNinePresetFields(basePrimary, basePrimary), basePrimary.id);
+    }
   }
-  if (doc?.company_snapshot && doc.company_snapshot.name) {
-    return withLogoFallback(doc.company_snapshot, doc.issuing_company_id || doc.company_snapshot.id);
-  }
-  const def = profiles.find((p) => (p as any).is_default) || profiles[0];
-  return withLogoFallback(defaultCompany?.name ? defaultCompany : def || getFallbackDefaultCompany(), def?.id || defaultCompany?.id || "primary");
+
+  return withLogoFallback(basePrimary, basePrimary.id);
 }
 
 export function isProfilePermittedForUser(

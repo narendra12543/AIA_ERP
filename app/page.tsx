@@ -10,7 +10,7 @@ import Sidebar, { AppView } from "../components/Sidebar";
 import Header from "../components/Header";
 import RecordPresenceBanner from "../components/RecordPresenceBanner";
 import IssuingCompanySelector from "../components/IssuingCompanySelector";
-import { evaluateQuotationSnapshotLock, resolveEffectiveCompany, toCompanySnapshot } from "../lib/company-profiles";
+import { applyNinePresetFields, evaluateQuotationSnapshotLock, resolveEffectiveCompany, toCompanySnapshot } from "../lib/company-profiles";
 import type { MailComposeSeed } from "../components/MailCenter";
 import type { StaffPortalTab } from "../components/StaffPortalView";
 import type { PersonalSettingsSection } from "../components/PersonalSettingsWorkspace";
@@ -255,6 +255,7 @@ export default function Home() {
   const [companyProfiles, setCompanyProfiles] = useState<CompanyProfile[]>([]);
   const companyProfilesRef = useRef<CompanyProfile[]>([]);
   companyProfilesRef.current = companyProfiles;
+  const activeSelectedCompanyIdRef = useRef<string | null>(null);
   const [quotations, setQuotations] = useState<Quotation[]>([]);
   const [quotesLoading, setQuotesLoading] = useState<boolean>(true);
   const [quotesError, setQuotesError] = useState<string>("");
@@ -925,6 +926,29 @@ export default function Home() {
       void ensureFullQuote(currentQuote);
     }
   }, [currentUser, mustChangePassword, onboardingRequired, currentView, currentQuote?.id, ensureFullQuote]);
+
+  // Physical iPhone Standalone PWA: prevent WebKit virtual keyboard open/close from scrolling root window under the header
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const resetRootScroll = () => {
+      if (document.documentElement.classList.contains("aven-ios-standalone") && window.scrollY !== 0) {
+        window.scrollTo(0, 0);
+      }
+    };
+    window.addEventListener("scroll", resetRootScroll, { passive: true });
+    window.addEventListener("focusout", resetRootScroll, { passive: true });
+    window.addEventListener("pageshow", resetRootScroll, { passive: true });
+    const onVis = () => {
+      if (document.visibilityState === "visible") resetRootScroll();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.removeEventListener("scroll", resetRootScroll);
+      window.removeEventListener("focusout", resetRootScroll);
+      window.removeEventListener("pageshow", resetRootScroll);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, []);
 
   // Strict Tab-Level Authentication Check (Section 6)
   // When a new tab is opened in the browser, sessionStorage is empty by browser architecture.
@@ -1809,17 +1833,20 @@ export default function Home() {
 
   const syncEditableDraftsWithProfiles = useCallback(
     (profilesList: CompanyProfile[], defaultCo: CompanyInfo | null | undefined) => {
-      const resolveForDraft = (issuingId?: string | null): CompanyProfile | CompanyInfo | null => {
-        if (issuingId) {
-          const match = profilesList.find((p) => p.id === issuingId);
-          if (match) return match;
+      const basePrimary: CompanyProfile | CompanyInfo | null =
+        (defaultCo?.name ? defaultCo : null) ||
+        profilesList.find((p) => p.is_default && p.is_active !== false) ||
+        profilesList[0] ||
+        null;
+
+      const resolveForDraft = (doc?: { issuing_company_id?: string | null; branding_preset_id?: string | null } | null): CompanyInfo | null => {
+        if (!basePrimary) return null;
+        const pid = doc?.branding_preset_id || doc?.issuing_company_id;
+        if (pid) {
+          const match = profilesList.find((p) => p.id === pid);
+          if (match) return applyNinePresetFields(basePrimary, match);
         }
-        return (
-          profilesList.find((p) => p.is_default && p.is_active !== false) ||
-          (defaultCo?.name ? defaultCo : null) ||
-          profilesList[0] ||
-          null
-        );
+        return basePrimary;
       };
 
       const isLockedQuote = (q: Quotation | null | undefined): boolean =>
@@ -1830,15 +1857,15 @@ export default function Home() {
         const isUntouchedNewDraft =
           (cur.id === "q_new_draft" || !persistedQuoteIdsRef.current.has(cur.id)) &&
           !quoteDirtyRef.current &&
-          !(cur as any)._userSelectedCompany;
+          !(cur as any).branding_preset_id;
         const nextComp = isUntouchedNewDraft
           ? resolveForDraft(null)
-          : resolveForDraft(cur.issuing_company_id);
+          : resolveForDraft(cur);
         if (nextComp && nextComp.name) {
           const nextSnap = toCompanySnapshot(nextComp);
           const nextQuote = {
             ...cur,
-            issuing_company_id: (nextComp as any).id || cur.issuing_company_id || "primary",
+            issuing_company_id: cur.issuing_company_id || (basePrimary as any)?.id || "primary",
             company_snapshot: nextSnap,
           };
           applyCurrentQuote(nextQuote);
@@ -1847,11 +1874,11 @@ export default function Home() {
 
       hydratedQuoteCacheRef.current.forEach((cached, id) => {
         if (!isLockedQuote(cached)) {
-          const nextComp = resolveForDraft(cached.issuing_company_id);
+          const nextComp = resolveForDraft(cached);
           if (nextComp && nextComp.name) {
             hydratedQuoteCacheRef.current.set(id, {
               ...cached,
-              issuing_company_id: (nextComp as any).id || cached.issuing_company_id || "primary",
+              issuing_company_id: cached.issuing_company_id || (basePrimary as any)?.id || "primary",
               company_snapshot: toCompanySnapshot(nextComp),
             });
           }
@@ -1861,11 +1888,11 @@ export default function Home() {
       setQuotations((prev) =>
         prev.map((q) => {
           if (isLockedQuote(q)) return q;
-          const nextComp = resolveForDraft(q.issuing_company_id);
+          const nextComp = resolveForDraft(q);
           if (!nextComp || !nextComp.name) return q;
           return {
             ...q,
-            issuing_company_id: (nextComp as any).id || q.issuing_company_id || "primary",
+            issuing_company_id: q.issuing_company_id || (basePrimary as any)?.id || "primary",
             company_snapshot: toCompanySnapshot(nextComp),
           };
         })
@@ -1873,11 +1900,11 @@ export default function Home() {
 
       setWorkspacePoData((prev) => {
         if (!prev || prev.approval_status === "Approved") return prev;
-        const nextComp = resolveForDraft(prev.issuing_company_id);
+        const nextComp = resolveForDraft(prev);
         if (!nextComp || !nextComp.name) return prev;
         return {
           ...prev,
-          issuing_company_id: (nextComp as any).id || prev.issuing_company_id || "primary",
+          issuing_company_id: prev.issuing_company_id || (basePrimary as any)?.id || "primary",
           company_snapshot: toCompanySnapshot(nextComp),
         };
       });
@@ -1955,15 +1982,19 @@ export default function Home() {
     await refreshCompanyProfiles();
   }
 
-  // New Fresh Quotation (Next sequential serial number in current IST FY & Default Issuing Company)
+  // New Fresh Quotation (Next sequential serial number in current IST FY & Single-Company ERP context)
   function handleNewQuotation() {
     const activeFy = getCurrentFY();
-    const defaultCo =
+    const basePrimary =
       companyProfiles.find((p) => p.is_default && p.is_active !== false) ||
-      companyProfiles[0] ||
+      companyProfiles.find((p) => p.id === "primary") ||
       company;
-    const defaultCoId = (defaultCo as any).id || "primary";
-    const defaultSnap = toCompanySnapshot(defaultCo);
+    const preferredId = activeSelectedCompanyIdRef.current;
+    const preferredPreset =
+      (preferredId ? companyProfiles.find((p) => p.id === preferredId && p.is_active !== false) : null) ||
+      basePrimary;
+    const defaultCoId = (basePrimary as any).id || "primary";
+    const defaultSnap = toCompanySnapshot(applyNinePresetFields(basePrimary, preferredPreset));
 
     const nextNo = nextFYQuotationNo(quotations, activeFy);
     const newId = "q_" + Date.now();
@@ -2018,6 +2049,7 @@ export default function Home() {
       pi_number: "",
       tax_invoice_number: "",
       issuing_company_id: defaultCoId,
+      branding_preset_id: (preferredPreset as any).id || defaultCoId,
       company_snapshot: defaultSnap,
       design_image_path: "",
       technical_specs: {},
@@ -2869,12 +2901,47 @@ export default function Home() {
       currentView === "quotation" ||
       currentView === "purchase_orders" ||
       currentView === "finance" ||
+      currentView === "mail" ||
+      Boolean(mailSeed?.autoAttachDoc) ||
       Boolean(quoteShareDocKind) ||
       Boolean(quoteWaDocKind)
     ) {
       setPrintSheetsMounted(true);
     }
   }, [currentUser, mustChangePassword, onboardingRequired, currentView, quoteShareDocKind, quoteWaDocKind]);
+
+  const effectiveQuoteCompany = useMemo(
+    () => resolveEffectiveCompany(currentQuote, companyProfiles, company),
+    [
+      currentQuote.id,
+      currentQuote.issuing_company_id,
+      (currentQuote as any).branding_preset_id,
+      currentQuote.company_snapshot,
+      currentQuote.status,
+      (currentQuote as any)._raw_status,
+      currentQuote.tax_invoice_number,
+      (currentQuote as any).tax_invoice_date,
+      (currentQuote as any).ti_issued,
+      (currentQuote as any).company_snapshot_locked,
+      (currentQuote as any).snapshot_lock_state,
+      companyProfiles,
+      company,
+    ]
+  );
+
+  const effectivePoCompany = useMemo(
+    () => resolveEffectiveCompany(workspacePoData, companyProfiles, company),
+    [
+      workspacePoData.id,
+      workspacePoData.issuing_company_id,
+      (workspacePoData as any).branding_preset_id,
+      workspacePoData.company_snapshot,
+      workspacePoData.approval_status,
+      workspacePoData.status,
+      companyProfiles,
+      company,
+    ]
+  );
 
   // Premium Minimal Startup Screen (Zero description essay or splash footer; Platinum Light / Obsidian Dark + Safe Areas)
   if (isAuthChecking) {
@@ -3150,9 +3217,6 @@ export default function Home() {
 
   handleUnifiedBackRef.current = handleUnifiedBack;
 
-  const effectiveQuoteCompany = resolveEffectiveCompany(currentQuote, companyProfiles, company);
-  const effectivePoCompany = resolveEffectiveCompany(workspacePoData, companyProfiles, company);
-
   async function openMailForQuotation(
     q: Quotation,
     docKind: "quotation" | "pi" | "ti" | "po" = "quotation"
@@ -3260,7 +3324,7 @@ export default function Home() {
         <main
           className={`flex-1 ml-0 ${
             sidebarCollapsed ? "md:ml-[68px]" : "md:ml-64"
-          } md:transition-[margin-left] md:duration-250 md:ease-out flex flex-col min-w-0 min-h-0 h-full w-full overflow-hidden`}
+          } md:transition-[margin-left] md:duration-250 md:ease-out flex flex-col min-w-0 min-h-0 h-full overflow-hidden`}
         >
           <Header
             isHomeView={effectiveView === defaultAuthorizedView && navHistory.length === 0}
@@ -3388,7 +3452,9 @@ export default function Home() {
             data-testid="workspace-scroll-container"
             data-view={effectiveView}
             className={`flex-1 min-h-0 min-w-0 w-full ${
-              effectiveView === "mail" || effectiveView === "connect"
+              effectiveView === "connect"
+                ? "flex flex-col overflow-hidden pb-[calc(70px+env(safe-area-inset-bottom,0px))] md:pb-0"
+                : effectiveView === "mail"
                 ? "flex flex-col overflow-y-auto lg:overflow-hidden pb-[calc(70px+env(safe-area-inset-bottom,0px))] lg:pb-0"
                 : "overflow-y-auto overscroll-y-contain touch-pan-y md:pb-8"
             }`}
@@ -3802,6 +3868,16 @@ export default function Home() {
                 currentUser={currentUser}
                 enableCampaigns={featureFlags.amailCampaigns}
                 company={mailSeed?.autoAttachDoc === "po" ? effectivePoCompany : effectiveQuoteCompany}
+                companyProfiles={companyProfiles}
+                onSelectQuoteForPrint={async (q) => {
+                  if ((q as any)?._lightweight) {
+                    const full = await ensureFullQuote(q);
+                    if (full) applyCurrentQuote(full);
+                    return full || q;
+                  }
+                  applyCurrentQuote(q);
+                  return q;
+                }}
                 quotations={quotations}
                 currentQuote={currentQuote}
                 vendors={vendors}
@@ -3823,7 +3899,7 @@ export default function Home() {
               />
             </div>
           ) : effectiveView === "connect" && featureFlags.aconnect ? (
-            <div className="w-full min-w-0 max-w-full flex-1 flex flex-col">
+            <div className="w-full min-w-0 max-w-full flex-1 min-h-0 overflow-hidden flex flex-col">
               <ConnectWorkspace
                 theme={theme}
                 currentUser={currentUser}
@@ -4149,69 +4225,90 @@ export default function Home() {
                 onPrintSinglePage={handleExportSinglePage}
               />
               </div>
-              {companyProfiles.length > 0 && (
-                <IssuingCompanySelector
-                  theme={theme}
-                  profiles={companyProfiles}
-                  selectedCompanyId={currentQuote.issuing_company_id}
-                  effectiveCompany={effectiveQuoteCompany}
-                  {...(() => {
-                    const isPersisted = persistedQuoteIdsRef.current.has(currentQuote.id);
-                    const lockEval = isPersisted
-                      ? evaluateQuotationSnapshotLock(currentQuote)
-                      : { state: "editable" as const, isLocked: false, needsReview: false, reason: "" };
-                    return {
-                      isLocked: lockEval.isLocked,
-                      needsReview: lockEval.needsReview,
-                      lockReason:
-                        lockEval.reason ||
-                        "This quotation is finalized / Tax-Invoiced; company snapshot is locked.",
-                    };
-                  })()}
-                  label="Issuing Company Profile (Quotation / PI / Tax Invoice)"
-                  className="aquote-bottom-company-selector mx-3 sm:mx-5 mt-0 mb-4"
-                  onSelect={async (profile) => {
-                    const snap = toCompanySnapshot(profile);
-                    const updatedQuote: Quotation = {
-                      ...currentQuote,
-                      issuing_company_id: profile.id,
-                      company_snapshot: snap,
-                      ...(!persistedQuoteIdsRef.current.has(currentQuote.id) ? { _userSelectedCompany: true } : {}),
-                    } as Quotation;
-                    quoteDirtyRef.current = true;
-                    applyCurrentQuote(updatedQuote);
-                    setQuotations((prev) =>
-                      prev.map((q) => (q.id === currentQuote.id ? updatedQuote : q))
-                    );
+              <IssuingCompanySelector
+                theme={theme}
+                profiles={companyProfiles}
+                selectedCompanyId={(currentQuote as any).branding_preset_id || currentQuote.issuing_company_id || "primary"}
+                effectiveCompany={effectiveQuoteCompany}
+                canManage={normalizeRole(currentUser.role) === "Admin" || hasPermission(currentUser, "company.manage")}
+                {...(() => {
+                  const isPersisted = persistedQuoteIdsRef.current.has(currentQuote.id);
+                  const lockEval = isPersisted
+                    ? evaluateQuotationSnapshotLock(currentQuote)
+                    : { state: "editable" as const, isLocked: false, needsReview: false, reason: "" };
+                  return {
+                    isLocked: lockEval.isLocked,
+                    needsReview: lockEval.needsReview,
+                    lockReason:
+                      lockEval.reason ||
+                      "This quotation is finalized / Tax-Invoiced; branding & banking snapshot is locked.",
+                  };
+                })()}
+                label="Branding & Banking Preset"
+                className="aquote-bottom-company-selector mx-3 sm:mx-5 mt-1 mb-4"
+                onProfilesChanged={async (savedPreset, action, deletedId) => {
+                  const cpData = await refreshCompanyProfiles();
+                  const nextList: CompanyProfile[] = Array.isArray(cpData?.profiles) ? cpData.profiles : companyProfilesRef.current;
+                  const basePrimary =
+                    (cpData?.defaultCompany?.name ? cpData.defaultCompany : null) ||
+                    nextList.find((p) => p.is_default && p.is_active !== false) ||
+                    company;
+                  const isPersisted = persistedQuoteIdsRef.current.has(currentQuoteRef.current?.id || "");
+                  const lockEval = isPersisted ? evaluateQuotationSnapshotLock(currentQuoteRef.current) : { isLocked: false };
 
-                    // For unsaved drafts, refresh quotation number preview matching the chosen company's series
-                    if (!persistedQuoteIdsRef.current.has(currentQuote.id)) {
-                      try {
-                        let token = "";
-                        try {
-                          const raw = sessionStorage.getItem("aven_tab_session");
-                          if (raw) token = JSON.parse(raw)?.token || "";
-                        } catch {}
-                        const res = await fetch(
-                          `/api/company/next-number?companyId=${encodeURIComponent(profile.id)}&date=${encodeURIComponent(currentQuote.date || "")}`,
-                          { headers: token ? { "x-tab-session": token } : {} }
-                        );
-                        if (res.ok) {
-                          const preview = await res.json();
-                          const numberedQuote: Quotation = {
-                            ...updatedQuote,
-                            quotation_no: preview.quotation_no || updatedQuote.quotation_no,
-                          };
-                          applyCurrentQuote(numberedQuote);
-                          setQuotations((prev) =>
-                            prev.map((q) => (q.id === currentQuote.id ? numberedQuote : q))
-                          );
-                        }
-                      } catch {}
+                  if (savedPreset && !lockEval.isLocked) {
+                    const cur = currentQuoteRef.current;
+                    const curPresetId = (cur as any)?.branding_preset_id || cur?.issuing_company_id || "primary";
+                    const shouldSwitchToSaved = action === "create" || curPresetId === savedPreset.id;
+                    if (shouldSwitchToSaved) {
+                      activeSelectedCompanyIdRef.current = savedPreset.id;
+                      const merged = applyNinePresetFields(basePrimary, savedPreset);
+                      const nextQ: Quotation = {
+                        ...cur,
+                        issuing_company_id: cur?.issuing_company_id || (basePrimary as any).id || "primary",
+                        branding_preset_id: savedPreset.id,
+                        company_snapshot: toCompanySnapshot(merged),
+                      } as Quotation;
+                      applyCurrentQuote(nextQ);
+                      setQuotations((prev) => prev.map((q) => (q.id === cur.id ? nextQ : q)));
                     }
-                  }}
-                />
-              )}
+                  } else if (deletedId && !lockEval.isLocked) {
+                    const cur = currentQuoteRef.current;
+                    const curPresetId = (cur as any)?.branding_preset_id || cur?.issuing_company_id || "primary";
+                    if (curPresetId === deletedId) {
+                      const fbId = (basePrimary as any).id || "primary";
+                      activeSelectedCompanyIdRef.current = fbId;
+                      const nextQ: Quotation = {
+                        ...cur,
+                        issuing_company_id: cur?.issuing_company_id || fbId,
+                        branding_preset_id: fbId,
+                        company_snapshot: toCompanySnapshot(basePrimary),
+                      } as Quotation;
+                      applyCurrentQuote(nextQ);
+                      setQuotations((prev) => prev.map((q) => (q.id === cur.id ? nextQ : q)));
+                    }
+                  }
+                }}
+                onSelect={(preset) => {
+                  // Apply ONLY the 9 permitted Branding & Banking fields; preserve ERP company_id, logo, address, prefixes, and numbering!
+                  activeSelectedCompanyIdRef.current = preset.id;
+                  const basePrimary =
+                    companyProfiles.find((p) => p.is_default && p.is_active !== false) || company;
+                  const merged = applyNinePresetFields(basePrimary, preset);
+                  const snap = toCompanySnapshot(merged);
+                  const updatedQuote: Quotation = {
+                    ...currentQuote,
+                    issuing_company_id: currentQuote.issuing_company_id || (basePrimary as any).id || "primary",
+                    branding_preset_id: preset.id,
+                    company_snapshot: snap,
+                  } as Quotation;
+                  quoteDirtyRef.current = true;
+                  applyCurrentQuote(updatedQuote);
+                  setQuotations((prev) =>
+                    prev.map((q) => (q.id === currentQuote.id ? updatedQuote : q))
+                  );
+                }}
+              />
               {(featureFlags.managementReporting || featureFlags.aconnect) && (
                 <div className="no-print mx-3 sm:mx-5 mb-4 flex flex-wrap items-center justify-end gap-2">
                   {featureFlags.aconnect &&

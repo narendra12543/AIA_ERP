@@ -151,6 +151,7 @@ const FALLBACK_AVEN_SIGNATURE: EmailSignature = {
 };
 import {
   CompanyInfo,
+  CompanyProfile,
   EmailDraft,
   EmailHistoryEntry,
   EmailSignature,
@@ -159,6 +160,7 @@ import {
   User,
   Vendor,
 } from "../lib/types";
+import { resolveEffectiveCompany } from "../lib/company-profiles";
 import { canAccessCampaigns, hasPermission, normalizeRole } from "../lib/permissions";
 import { exportElementsToPdfBase64 } from "../lib/pdf-export";
 
@@ -244,6 +246,8 @@ interface MailCenterProps {
   onClearRecoveredMail?: () => void;
   enableCampaigns?: boolean;
   onOpenHelpGuide?: (topic?: string) => void;
+  companyProfiles?: CompanyProfile[];
+  onSelectQuoteForPrint?: (q: Quotation) => void | Quotation | null | Promise<Quotation | null | void>;
 }
 
 interface PendingAttachment {
@@ -288,6 +292,8 @@ export default function MailCenter({
   onClearRecoveredMail,
   enableCampaigns = false,
   onOpenHelpGuide,
+  companyProfiles = [],
+  onSelectQuoteForPrint,
 }: MailCenterProps) {
   const isDark = theme === "dark";
   const [mailHelpOpen, setMailHelpOpen] = useState(false);
@@ -1148,7 +1154,7 @@ export default function MailCenter({
     if (onClearSeed) onClearSeed();
   }, [composeSeed, editor]);
 
-  function handleLinkedDocumentChange(quoteNo: string, docType: string) {
+  async function handleLinkedDocumentChange(quoteNo: string, docType: string) {
     const tid = activeComposeTabIdRef.current;
     if (!tid) return;
     const patch: Partial<ComposeTabState> = {
@@ -1156,17 +1162,19 @@ export default function MailCenter({
       documentType: docType,
     };
     if (docType !== "General") {
-      const q = quotations.find((x) => x.quotation_no === quoteNo) || currentQuote;
+      const rawQ = quotations.find((x) => x.quotation_no === quoteNo) || currentQuote;
+      const hydrated = rawQ && onSelectQuoteForPrint ? (await Promise.resolve(onSelectQuoteForPrint(rawQ))) || rawQ : rawQ;
+      const docCo = hydrated ? resolveEffectiveCompany(hydrated, companyProfiles, company) : company;
       if (docType === "Purchase Order") {
         const vEmail = vendors.find((v) => v.operational_status !== "Blocked")?.email || "";
         if (vEmail) patch.toChips = parseEmailList(vEmail);
-        patch.subject = `Purchase Order PO-2026-011 - ${company.name || "AVEN Industrial Automation"}`;
-      } else if (q) {
-        patch.toChips = q.client_email && q.client_email.includes("@") ? parseEmailList(q.client_email) : [];
+        patch.subject = `Purchase Order PO-2026-011 - ${docCo.name || "AVEN Industrial Automation"}`;
+      } else if (hydrated) {
+        patch.toChips = hydrated.client_email && hydrated.client_email.includes("@") ? parseEmailList(hydrated.client_email) : [];
         const subjMap: Record<string, string> = {
-          Quotation: `Quotation ${q.quotation_no} for ${q.product_type || "Industrial Automation"} - ${company.name}`,
-          "Proforma Invoice": `Proforma Invoice ${q.pi_number || q.quotation_no} - ${company.name}`,
-          "Tax Invoice": `Tax Invoice ${q.tax_invoice_number || q.quotation_no} - ${company.name}`,
+          Quotation: `Quotation ${hydrated.quotation_no} for ${hydrated.product_type || "Industrial Automation"} - ${docCo.name}`,
+          "Proforma Invoice": `Proforma Invoice ${hydrated.pi_number || hydrated.quotation_no} - ${docCo.name}`,
+          "Tax Invoice": `Tax Invoice ${hydrated.tax_invoice_number || hydrated.quotation_no} - ${docCo.name}`,
         };
         if (subjMap[docType]) patch.subject = subjMap[docType];
       }
@@ -1180,6 +1188,7 @@ export default function MailCenter({
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     })}`;
+    const resolvedCo = resolveEffectiveCompany(q, companyProfiles, company);
     return raw
       .replace(/\{\{quotation_no\}\}/g, q.quotation_no || "")
       .replace(/\{\{pi_no\}\}/g, q.pi_number || `PI-${q.quotation_no || ""}`)
@@ -1190,7 +1199,7 @@ export default function MailCenter({
       .replace(/\{\{product_type\}\}/g, q.product_type || "Industrial Automation System")
       .replace(/\{\{date\}\}/g, q.date || "")
       .replace(/\{\{total_amount\}\}/g, totalFormatted)
-      .replace(/\{\{company_name\}\}/g, company.name || "AVEN Industrial Automation");
+      .replace(/\{\{company_name\}\}/g, resolvedCo.name || company.name || "AVEN Industrial Automation");
   }
 
   function applyTemplate(tpl: EmailTemplate) {
@@ -1215,7 +1224,14 @@ export default function MailCenter({
     explicitTabId?: string
   ) {
     const targetTabId = explicitTabId || activeComposeTabIdRef.current;
-    const q = quoteForName || activeQuoteObj;
+    const rawQ = quoteForName || activeQuoteObj;
+    const q =
+      rawQ && onSelectQuoteForPrint
+        ? (await Promise.resolve(onSelectQuoteForPrint(rawQ))) || rawQ
+        : rawQ;
+    if (q && onSelectQuoteForPrint) {
+      await new Promise((r) => setTimeout(r, 80));
+    }
     let elements: (HTMLElement | null)[] = [];
     let fileName = "Document.pdf";
 

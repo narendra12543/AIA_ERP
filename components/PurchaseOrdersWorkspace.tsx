@@ -18,7 +18,7 @@ import { CompanyInfo, CompanyProfile, PurchaseOrder as POType, Quotation, User, 
 import { useRegisterModuleRefresh } from "../contexts/SystemRefreshContext";
 import { getManagementWorkspaceNav, hasPermission, normalizeRole } from "../lib/permissions";
 import { inr } from "../lib/vba-engine";
-import { resolveEffectiveCompany, toCompanySnapshot } from "../lib/company-profiles";
+import { applyNinePresetFields, resolveEffectiveCompany, toCompanySnapshot } from "../lib/company-profiles";
 import IssuingCompanySelector from "./IssuingCompanySelector";
 import PurchaseOrderForm from "./PurchaseOrderForm";
 import { PageHeader } from "./ui/page-header";
@@ -489,43 +489,30 @@ export default function PurchaseOrdersWorkspace({
         </div>
       )}
 
-      {/* Issuing Company Profile Selector (Screen-only) */}
+      {/* Branding & Banking Preset Selector (Screen-only) */}
       {companyProfiles.length > 0 && (
         <div className="-mx-3 sm:-mx-6">
           <IssuingCompanySelector
             theme={theme}
             profiles={companyProfiles}
-            selectedCompanyId={poData.issuing_company_id}
+            selectedCompanyId={poData.branding_preset_id || poData.issuing_company_id || "primary"}
             effectiveCompany={resolveEffectiveCompany(poData, companyProfiles, company)}
             isLocked={Boolean(activeDbPo?.approval_status === "Approved")}
-            lockReason="Purchase Order is Admin-approved; issuing company snapshot is locked."
-            label="PO Issuing Company"
-            onSelect={async (profile) => {
-              const snap = toCompanySnapshot(profile);
+            lockReason="Purchase Order is Admin-approved; branding & banking snapshot is locked."
+            label="PO Branding & Banking Preset"
+            canManage={normalizeRole(currentUser?.role) === "Admin" || hasPermission(currentUser, "company.manage")}
+            onProfilesChanged={onCompanyProfilesChanged}
+            onSelect={(preset) => {
+              const basePrimary =
+                companyProfiles.find((p) => p.is_default && p.is_active !== false) || company;
+              const merged = applyNinePresetFields(basePrimary, preset);
+              const snap = toCompanySnapshot(merged);
               setPoData((prev) => ({
                 ...prev,
-                issuing_company_id: profile.id,
+                issuing_company_id: prev.issuing_company_id || (basePrimary as any).id || "primary",
+                branding_preset_id: preset.id,
                 company_snapshot: snap,
               }));
-              if (!poData.id) {
-                try {
-                  let token = "";
-                  try {
-                    const raw = sessionStorage.getItem("aven_tab_session");
-                    if (raw) token = JSON.parse(raw)?.token || "";
-                  } catch {}
-                  const res = await fetch(
-                    `/api/company/next-number?companyId=${encodeURIComponent(profile.id)}&date=${encodeURIComponent(poData.po_date || "")}`,
-                    { headers: token ? { "x-tab-session": token } : {} }
-                  );
-                  if (res.ok) {
-                    const nextNums = await res.json();
-                    if (nextNums?.po_number) {
-                      setPoData((prev) => ({ ...prev, po_number: nextNums.po_number }));
-                    }
-                  }
-                } catch {}
-              }
             }}
           />
         </div>

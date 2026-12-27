@@ -238,7 +238,7 @@ export async function getUnifiedCalendarFeed(
   const canService = isAdmin || hasPermission(user, "service.view") || hasPermission(user, "service.manage") || hasPermission(user, "amc.manage");
 
   const todayIso = toIsoDate(new Date());
-  const next7Iso = toIsoDate(new Date(Date.now() + 7 * 86400000));
+  const next6Iso = toIsoDate(new Date(Date.now() + 6 * 86400000));
   const startBound = toIsoDate(opts.startDate) || toIsoDate(new Date(Date.now() - 90 * 86400000));
   const endBound = toIsoDate(opts.endDate) || toIsoDate(new Date(Date.now() + 365 * 86400000));
 
@@ -1095,7 +1095,7 @@ export async function getUnifiedCalendarFeed(
       total: filtered.length,
       overdue: filtered.filter((e) => e.isOverdue).length,
       today: filtered.filter((e) => e.date <= todayIso && (e.endDate || e.date) >= todayIso && !e.isHoliday).length,
-      upcoming7d: filtered.filter((e) => !e.isHoliday && (e.endDate || e.date) >= todayIso && e.date <= next7Iso).length,
+      upcoming7d: filtered.filter((e) => !e.isHoliday && !e.isCompleted && (e.endDate || e.date) >= todayIso && e.date <= next6Iso).length,
     },
   };
 }

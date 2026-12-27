@@ -132,6 +132,7 @@ export interface Quotation {
   spec_profile_id?: string;
   revision_history?: Array<{ date: string; quote_no: string; note?: string }>;
   issuing_company_id?: string | null;
+  branding_preset_id?: string | null;
   company_snapshot?: CompanySnapshot | null;
   company_snapshot_locked?: boolean;
   ti_issued?: boolean;
@@ -384,6 +385,7 @@ export interface PurchaseOrder {
   instructions?: string;
   internal_remarks?: string;
   issuing_company_id?: string | null;
+  branding_preset_id?: string | null;
   company_snapshot?: CompanySnapshot | null;
   status?: "Draft" | "Issued" | "Sent" | "Completed" | "Cancelled";
   client_name?: string;

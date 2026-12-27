@@ -169,22 +169,27 @@ export async function POST(req: NextRequest) {
     const isAdmin = canonRole === "Admin";
 
     let issuingCompanyId = body.issuing_company_id ?? prevData?.issuing_company_id ?? "primary";
+    let brandingPresetId: string | null = body.branding_preset_id ?? prevData?.branding_preset_id ?? null;
     let companySnapshot = prevData?.company_snapshot ?? body.company_snapshot ?? null;
     let poNo = String(body.po_number || "").trim();
 
     if (hasCompanyProfiles) {
       const prevCompanyId = prevData?.issuing_company_id || "primary";
+      const prevPresetId = String(prevData?.branding_preset_id || prevCompanyId);
       const switchingCompany = Boolean(
         existingRecord && body.issuing_company_id && body.issuing_company_id !== prevCompanyId
       );
+      const switchingPreset = Boolean(
+        existingRecord && body.branding_preset_id && body.branding_preset_id !== prevPresetId
+      );
       if (
-        switchingCompany &&
+        (switchingCompany || switchingPreset) &&
         String(prevData?.approval_status || "") === "Approved" &&
         !body.confirm_company_switch
       ) {
         return NextResponse.json(
           {
-            error: `Cannot switch Issuing Company on Approved Purchase Order "${prevData?.po_number || id}". Create a new PO instead.`,
+            error: `Cannot switch Branding & Banking Preset on Approved Purchase Order "${prevData?.po_number || id}". Create a new PO instead.`,
             code: "APPROVED_PO_COMPANY_LOCKED",
           },
           { status: 409 }
@@ -194,13 +199,16 @@ export async function POST(req: NextRequest) {
       const resolved = await withTransaction(async (client) => {
         const snap = await resolveDocumentIssuingSnapshot({
           requestedCompanyId: body.issuing_company_id || prevCompanyId,
+          brandingPresetId: body.branding_preset_id || prevData?.branding_preset_id || undefined,
           existingDoc: {
             issuing_company_id: prevCompanyId,
+            branding_preset_id: prevPresetId,
             company_snapshot: prevData?.company_snapshot || null,
           },
           preserveExistingSnapshot:
             String(prevData?.approval_status || "") === "Approved" &&
             !switchingCompany &&
+            !switchingPreset &&
             Boolean(prevData?.company_snapshot),
           userRole: auth.user.role,
           isAdmin,
@@ -218,6 +226,7 @@ export async function POST(req: NextRequest) {
         return { snap, allocNo };
       });
       issuingCompanyId = resolved.snap.issuing_company_id;
+      brandingPresetId = resolved.snap.branding_preset_id;
       companySnapshot = resolved.snap.company_snapshot;
       poNo = resolved.allocNo;
     } else if (!poNo) {
@@ -294,6 +303,7 @@ export async function POST(req: NextRequest) {
       id,
       po_number: poNo,
       issuing_company_id: issuingCompanyId,
+      ...(brandingPresetId ? { branding_preset_id: brandingPresetId } : {}),
       company_snapshot: companySnapshot,
       created_by: existingRecord?.created_by || prevData?.created_by || auth.user.email,
       approval_status: approvalStatus,

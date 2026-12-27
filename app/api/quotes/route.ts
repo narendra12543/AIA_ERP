@@ -686,6 +686,7 @@ export async function POST(req: NextRequest) {
       let finalTiNo = body.tax_invoice_number ? String(body.tax_invoice_number).trim() : "";
 
       let issuingCompanyId = body.issuing_company_id ? String(body.issuing_company_id).trim() : "primary";
+      let brandingPresetId = body.branding_preset_id ? String(body.branding_preset_id).trim() : null;
       let companySnapshot = body.company_snapshot || null;
 
       const hasExplicitRevisionIntent =
@@ -724,8 +725,13 @@ export async function POST(req: NextRequest) {
 
         const resolved = await resolveDocumentIssuingSnapshot({
           requestedCompanyId: baseCompanyId,
+          brandingPresetId: brandingPresetId || undefined,
           existingDoc: baseCompanySnapshot
-            ? { issuing_company_id: baseCompanyId || "primary", company_snapshot: baseCompanySnapshot }
+            ? {
+                issuing_company_id: baseCompanyId || "primary",
+                branding_preset_id: brandingPresetId || undefined,
+                company_snapshot: baseCompanySnapshot,
+              }
             : undefined,
           preserveExistingSnapshot: Boolean(hasExplicitRevisionIntent && baseCompanySnapshot),
           userRole: auth.user.role,
@@ -733,6 +739,7 @@ export async function POST(req: NextRequest) {
           runner: client,
         });
         issuingCompanyId = resolved.issuing_company_id;
+        brandingPresetId = resolved.branding_preset_id;
         companySnapshot = resolved.company_snapshot;
 
         if (hasExplicitRevisionIntent) {
@@ -835,6 +842,7 @@ export async function POST(req: NextRequest) {
         pi_number: finalPiNo || body.pi_number || "",
         tax_invoice_number: finalTiNo || body.tax_invoice_number || "",
         issuing_company_id: issuingCompanyId,
+        ...(brandingPresetId ? { branding_preset_id: brandingPresetId } : {}),
         company_snapshot: companySnapshot,
         version: 1,
       };
@@ -998,6 +1006,8 @@ export async function PUT(req: NextRequest) {
         }
 
         let issuingCompanyId = body.issuing_company_id ?? row.issuing_company_id ?? row.data?.issuing_company_id ?? "primary";
+        let brandingPresetId: string | null =
+          body.branding_preset_id ?? row.data?.branding_preset_id ?? null;
         let companySnapshot = row.company_snapshot ?? row.data?.company_snapshot ?? null;
         let finalPiNo = body.pi_number !== undefined ? String(body.pi_number || "").trim() : String(row.data?.pi_number || "");
         let finalTiNo =
@@ -1025,13 +1035,17 @@ export async function PUT(req: NextRequest) {
             },
             putEvidence
           );
+          const prevPresetId = String(row.data?.branding_preset_id || prevCompanyId);
           const switchingCompany = Boolean(
             body.issuing_company_id && body.issuing_company_id !== prevCompanyId
           );
+          const switchingPreset = Boolean(
+            body.branding_preset_id && body.branding_preset_id !== prevPresetId
+          );
           const isFinalized = lockEvalBeforeSave.isLocked;
-          if (switchingCompany && isFinalized && !body.confirm_company_switch) {
+          if ((switchingCompany || switchingPreset) && isFinalized && !body.confirm_company_switch) {
             throw new ConcurrencyConflictError(
-              `Cannot switch Issuing Company on finalized or Tax-Invoiced quotation ${row.data?.quotation_no || id}. Create a duplicate or new quotation instead.`,
+              `Cannot switch Branding & Banking Preset on finalized or Tax-Invoiced quotation ${row.data?.quotation_no || id}. Create a duplicate or new quotation instead.`,
               currentVer,
               { ...(row.data || {}), version: currentVer }
             );
@@ -1039,19 +1053,23 @@ export async function PUT(req: NextRequest) {
 
           const resolved = await resolveDocumentIssuingSnapshot({
             requestedCompanyId: body.issuing_company_id || prevCompanyId,
+            brandingPresetId: body.branding_preset_id || row.data?.branding_preset_id || undefined,
             existingDoc: {
               issuing_company_id: prevCompanyId,
+              branding_preset_id: prevPresetId,
               company_snapshot: companySnapshot,
             },
             preserveExistingSnapshot:
               isFinalized &&
               !switchingCompany &&
+              !switchingPreset &&
               Boolean(companySnapshot),
             userRole: auth.user.role,
             isAdmin,
             runner: client,
           });
           issuingCompanyId = resolved.issuing_company_id;
+          brandingPresetId = resolved.branding_preset_id;
           companySnapshot = resolved.company_snapshot;
 
           if (body.auto_pi_number === true) {
@@ -1109,6 +1127,7 @@ export async function PUT(req: NextRequest) {
           pi_number: finalPiNo,
           tax_invoice_number: finalTiNo,
           issuing_company_id: issuingCompanyId,
+          ...(brandingPresetId ? { branding_preset_id: brandingPresetId } : {}),
           company_snapshot: companySnapshot,
           version: nextVer,
         };
@@ -1195,21 +1214,25 @@ export async function PUT(req: NextRequest) {
           throw new Error("Forbidden: Missing required permission (quotations.create)");
         }
         let issuingCompanyId = body.issuing_company_id || "primary";
+        let brandingPresetId: string | null = body.branding_preset_id || null;
         let companySnapshot = body.company_snapshot || null;
         if (hasCompanyProfiles) {
           const resolved = await resolveDocumentIssuingSnapshot({
             requestedCompanyId: body.issuing_company_id || null,
+            brandingPresetId: body.branding_preset_id || undefined,
             userRole: auth.user.role,
             isAdmin,
             runner: client,
           });
           issuingCompanyId = resolved.issuing_company_id;
+          brandingPresetId = resolved.branding_preset_id;
           companySnapshot = resolved.company_snapshot;
         }
         const nextQuote = {
           ...body,
           id: id || `q_${Date.now()}`,
           issuing_company_id: issuingCompanyId,
+          ...(brandingPresetId ? { branding_preset_id: brandingPresetId } : {}),
           company_snapshot: companySnapshot,
           version: 1,
         };

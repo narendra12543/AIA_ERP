@@ -285,6 +285,7 @@ export default function ConnectWorkspace({
 
   const listScrollRef = useRef<HTMLDivElement>(null);
   const feedScrollRef = useRef<HTMLDivElement>(null);
+  const composerInputRef = useRef<HTMLTextAreaElement>(null);
   const savedListScrollTopRef = useRef<number>(0);
   const msgAbortRef = useRef<AbortController | null>(null);
   const filesAbortRef = useRef<AbortController | null>(null);
@@ -471,12 +472,14 @@ export default function ConnectWorkspace({
           });
           setHasMoreHistory(Boolean(json.hasMore));
           setOldestCursor(json.oldestCursor || null);
-          // Preserve exact scroll position after older messages prepend
+          // Preserve exact scroll position after older messages prepend and React commits DOM
           requestAnimationFrame(() => {
-            if (feedScrollRef.current) {
-              const newHeight = feedScrollRef.current.scrollHeight;
-              feedScrollRef.current.scrollTop = prevScrollTop + (newHeight - prevHeight);
-            }
+            requestAnimationFrame(() => {
+              if (feedScrollRef.current) {
+                const newHeight = feedScrollRef.current.scrollHeight;
+                feedScrollRef.current.scrollTop = Math.max(0, prevScrollTop + (newHeight - prevHeight));
+              }
+            });
           });
         } else {
           setMessages(fetched);
@@ -668,6 +671,19 @@ export default function ConnectWorkspace({
     const localDraft = sessionStorage.getItem(`aven_connect_draft_${selectedConvId}`) || "";
     setComposerText(localDraft || convDraft);
   }, [selectedConvId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Auto-size multiline composer textarea capped at 112px (max-h-28); keep single compact row when empty
+  useEffect(() => {
+    const el = composerInputRef.current;
+    if (!el) return;
+    if (!composerText) {
+      el.style.height = "34px";
+      return;
+    }
+    el.style.height = "auto";
+    const nextH = Math.min(Math.max(el.scrollHeight, 34), 112);
+    el.style.height = `${nextH}px`;
+  }, [composerText, selectedConvId, threadSubTab]);
 
   // Persist composer draft to sessionStorage & debounced backend
   useEffect(() => {
@@ -1433,7 +1449,7 @@ export default function ConnectWorkspace({
 
         {/* Meetings & Calendar Workspaces */}
         {(section === "calendar" || section === "meetings") && canViewCalendar && (
-          <div className="flex-1 overflow-y-auto px-2.5 py-2.5 sm:p-3.5 pb-[calc(76px+env(safe-area-inset-bottom,0px))] md:pb-4 min-w-0">
+          <div className="flex-1 min-h-0 overflow-y-auto md:overflow-hidden md:flex md:flex-col px-2.5 py-2.5 sm:p-3.5 pb-[calc(76px+env(safe-area-inset-bottom,0px))] md:pb-3 min-w-0">
             <LazyCalendarWorkspace
               theme={theme}
               workspaceMode={section === "meetings" ? "meetings" : "calendar"}
@@ -1751,8 +1767,9 @@ export default function ConnectWorkspace({
             {/* Zone 3: Conversation List Pane */}
             {!listCollapsed && (
               <div
+                data-testid="connect-conversation-pane"
                 style={{ ["--aven-list-w" as any]: `${listWidth}px` }}
-                className={`${mobileShowThread ? "hidden md:flex" : "flex w-full"} md:w-[var(--aven-list-w)] md:shrink-0 flex-col md:border-r border-[#DADADA] dark:border-[#363636] min-h-0 ${cardCls}`}
+                className={`${mobileShowThread ? "hidden md:flex" : "flex w-full"} md:w-[var(--aven-list-w)] md:max-w-[34%] md:shrink-0 flex-col md:border-r border-[#DADADA] dark:border-[#363636] min-h-0 overflow-hidden ${cardCls}`}
               >
                 {/* Desktop List Toolbar + Shared Collapsible Search */}
                 <div className={`relative z-20 border-b border-black/8 dark:border-white/10 shrink-0 ${listSearchOpen ? "p-2.5 space-y-2" : "hidden md:block p-2.5"}`}>
@@ -1836,7 +1853,7 @@ export default function ConnectWorkspace({
                 </div>
 
                 {/* Conversation Scroll Feed */}
-                <div ref={listScrollRef} className="flex-1 overflow-y-auto p-1.5 pb-24 md:pb-2 space-y-2.5 min-h-0">
+                <div ref={listScrollRef} data-testid="connect-conversation-list" className="flex-1 overflow-y-auto overscroll-y-contain p-1.5 pb-4 md:pb-2 space-y-2.5 min-h-0">
                   {searchResults ? (
                     <div className="p-1.5 space-y-1.5">
                       <div className="flex items-center justify-between text-[11px]">
@@ -1961,7 +1978,7 @@ export default function ConnectWorkspace({
                                         </span>
                                       )}
                                     </div>
-                                    <div className="flex items-center gap-1 shrink-0">
+                                    <div className="flex items-center gap-1 shrink min-w-0 max-w-[65%] overflow-x-auto no-scrollbar">
                                       {c.muted_until && <BellOff className="w-3 h-3 opacity-60" />}
                                       {hasMention && (
                                         <span className="px-1 rounded bg-rose-500 text-white text-[9px] font-bold">@</span>
@@ -2180,13 +2197,24 @@ export default function ConnectWorkspace({
             )}
 
             {/* Zone 4: Main Conversation Workspace */}
-            <div className={`${mobileShowThread ? "flex" : "hidden md:flex"} flex-1 flex-col min-w-0 min-h-0 ${cardCls}`}>
+            <div
+              data-testid="connect-thread-panel"
+              className={`${
+                selectedConv
+                  ? `${mobileShowThread ? "grid" : "hidden md:grid"} grid-cols-[minmax(0,1fr)] ${
+                      (selectedConv.conv_type !== "announcement" || canAnnouncements) && canMessage && threadSubTab === "chat"
+                        ? "grid-rows-[auto_minmax(0,1fr)_auto]"
+                        : "grid-rows-[auto_minmax(0,1fr)]"
+                    }`
+                  : `${mobileShowThread ? "flex" : "hidden md:flex"} flex-col`
+              } flex-1 min-w-0 min-h-0 h-full overflow-hidden ${cardCls}`}
+            >
               {selectedConv ? (
                 <>
                   {/* Premium Signature Thread Header */}
-                  <div className="relative z-20 px-3 py-2 border-b border-[#DADADA] dark:border-[#363636] space-y-1.5 shrink-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="relative z-20 px-3 py-1.5 border-b border-[#DADADA] dark:border-[#363636] space-y-1 shrink-0 min-w-0">
+                    <div className="flex items-center justify-between gap-2 min-w-0">
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
                         {listCollapsed && (
                           <button
                             type="button"
@@ -2256,7 +2284,7 @@ export default function ConnectWorkspace({
                         })()}
                       </div>
 
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-1 shrink min-w-0 max-w-[65%] overflow-x-auto no-scrollbar">
                         {/* Clean Sub-View Segmented Control: Chat | Files | Photos */}
                         <div className={`hidden sm:inline-flex items-center p-0.5 rounded-[6px] border ${subCls}`}>
                           {(["chat", "files", "photos"] as const).map((tab) => (
@@ -2579,7 +2607,7 @@ export default function ConnectWorkspace({
 
                   {/* Thread Sub-Tab: Chat Feed */}
                   {threadSubTab === "chat" && (
-                    <div ref={feedScrollRef} className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-1.5 min-h-0">
+                    <div ref={feedScrollRef} data-testid="connect-message-feed" className="min-h-0 h-full overflow-y-auto overscroll-y-contain p-3 sm:p-4 space-y-1.5">
                       {hasMoreHistory && oldestCursor && (
                         <div className="text-center pb-2">
                           <button
@@ -2589,6 +2617,12 @@ export default function ConnectWorkspace({
                           >
                             Load Older Messages
                           </button>
+                        </div>
+                      )}
+
+                      {displayedMessages.length === 0 && queuedMsgs.length === 0 && (
+                        <div className={`py-10 text-center text-[12px] ${mutedCls}`} data-testid="connect-empty-thread">
+                          No messages yet. Write a message below to start the conversation.
                         </div>
                       )}
 
@@ -3034,9 +3068,10 @@ export default function ConnectWorkspace({
                     </div>
                   )}
 
-                  {/* Sticky Bottom Composer (with Drag-Drop + Clipboard Paste + Enter/Shift+Enter) */}
+                  {/* Bottom Composer (pinned grid row, Drag-Drop + Clipboard Paste + Enter/Shift+Enter) */}
                   {(selectedConv.conv_type !== "announcement" || canAnnouncements) && canMessage && threadSubTab === "chat" && (
                     <form
+                      data-testid="connect-composer"
                       onSubmit={(e) => {
                         e.preventDefault();
                         void submitComposer();
@@ -3052,8 +3087,12 @@ export default function ConnectWorkspace({
                         const f = e.dataTransfer?.files?.[0];
                         if (f) void handleUploadAttachment(f);
                       }}
-                      className={`p-2.5 border-t border-[#DADADA] dark:border-[#363636] space-y-2 shrink-0 transition-colors ${
-                        isDragOver ? "bg-[#080808]/5 dark:bg-[#FFFFFF]/10" : ""
+                      className={`relative z-20 p-2.5 border-t border-[#DADADA] dark:border-[#363636] space-y-2 shrink-0 transition-colors ${
+                        isDragOver
+                          ? "bg-[#080808]/5 dark:bg-[#FFFFFF]/10"
+                          : isDark
+                          ? "bg-[#1B2026]"
+                          : "bg-[#FFFFFF]"
                       }`}
                     >
                       {replyTo && (
@@ -3205,7 +3244,7 @@ export default function ConnectWorkspace({
                           ))}
                         </div>
                       )}
-                      <div className="flex items-end gap-1 sm:gap-1.5 pb-[env(safe-area-inset-bottom)]">
+                      <div className="flex flex-wrap items-end gap-1 sm:gap-1.5 min-w-0 pb-[env(safe-area-inset-bottom)] md:pb-0">
                         <label className={`w-8 h-8 sm:min-w-[36px] sm:min-h-[36px] md:w-8 md:h-8 rounded-[9px] border inline-flex items-center justify-center cursor-pointer shrink-0 ${subCls}`} title="Attach private file or drag & drop">
                           {uploadingFile ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Paperclip className="w-3.5 h-3.5" />}
                           <input
@@ -3291,6 +3330,8 @@ export default function ConnectWorkspace({
                           testId="connect-composer-ai-btn"
                         />
                         <textarea
+                          ref={composerInputRef}
+                          data-testid="connect-composer-input"
                           rows={1}
                           value={composerText}
                           onChange={(e) => {
@@ -3312,10 +3353,11 @@ export default function ConnectWorkspace({
                             }
                           }}
                           placeholder="Write a message..."
-                          className={`flex-1 min-w-0 min-h-[34px] max-h-28 py-1.5 px-3 rounded-[10px] border text-[13px] resize-none leading-snug ${inputCls}`}
+                          className={`flex-1 min-w-[120px] min-h-[34px] max-h-28 overflow-y-auto py-1.5 px-3 rounded-[10px] border text-[13px] resize-none leading-snug ${inputCls}`}
                         />
                         <button
                           type="submit"
+                          data-testid="connect-composer-send-btn"
                           disabled={!composerText.trim() && stagedAttachments.length === 0 && stagedErpRefs.length === 0}
                           className="min-h-[36px] px-3.5 rounded-full bg-[#080808] dark:bg-[#FFFFFF] text-[#FFFFFF] dark:text-[#080808] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 shrink-0 shadow-sm"
                         >

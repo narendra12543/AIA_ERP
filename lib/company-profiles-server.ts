@@ -3,6 +3,8 @@ import type { PoolClient } from "pg";
 import { query, initDb } from "./db";
 import { CompanyProfile, CompanySnapshot } from "./types";
 import {
+  applyNinePresetFields,
+  extractNinePresetFields,
   formatCompanyNumberPrefixes,
   getFallbackDefaultCompany,
   isProfilePermittedForUser,
@@ -224,12 +226,12 @@ export async function isCompanyProfileReferenced(
     return { referenced: true, counts: { quotes: 1, purchaseOrders: 0, financeOrders: 0 } };
   }
   const qRes = await runQuery(
-    `SELECT COUNT(*)::int AS cnt FROM quotes WHERE issuing_company_id = $1`,
+    `SELECT COUNT(*)::int AS cnt FROM quotes WHERE issuing_company_id = $1 OR data->>'branding_preset_id' = $1`,
     [companyId],
     runner
   );
   const poRes = await runQuery(
-    `SELECT COUNT(*)::int AS cnt FROM purchase_orders WHERE issuing_company_id = $1`,
+    `SELECT COUNT(*)::int AS cnt FROM purchase_orders WHERE issuing_company_id = $1 OR data->>'branding_preset_id' = $1`,
     [companyId],
     runner
   );
@@ -250,7 +252,8 @@ export async function isCompanyProfileReferenced(
 export async function resolveDocumentIssuingSnapshot(
   params: {
     requestedCompanyId?: string | null;
-    existingDoc?: { issuing_company_id?: string | null; company_snapshot?: CompanySnapshot | null } | null;
+    brandingPresetId?: string | null;
+    existingDoc?: { issuing_company_id?: string | null; branding_preset_id?: string | null; company_snapshot?: CompanySnapshot | null } | null;
     preserveExistingSnapshot?: boolean;
     userRole?: string | null;
     isAdmin?: boolean;
@@ -259,14 +262,16 @@ export async function resolveDocumentIssuingSnapshot(
 ): Promise<{
   company: CompanyProfile;
   issuing_company_id: string;
+  branding_preset_id: string;
   company_snapshot: CompanySnapshot;
 }> {
-  // If preserving immutable snapshot of an existing finalized/saved document and company didn't explicitly switch:
+  // If preserving immutable snapshot of an existing finalized/saved document and preset/company didn't explicitly switch:
   if (
     params.preserveExistingSnapshot &&
     params.existingDoc?.company_snapshot &&
     params.existingDoc.company_snapshot.name &&
-    (!params.requestedCompanyId || params.requestedCompanyId === params.existingDoc.issuing_company_id)
+    (!params.requestedCompanyId || params.requestedCompanyId === params.existingDoc.issuing_company_id) &&
+    (!params.brandingPresetId || params.brandingPresetId === (params.existingDoc.branding_preset_id || params.existingDoc.issuing_company_id))
   ) {
     const snap = params.existingDoc.company_snapshot;
     const company: CompanyProfile = {
@@ -280,48 +285,80 @@ export async function resolveDocumentIssuingSnapshot(
     return {
       company,
       issuing_company_id: company.id,
+      branding_preset_id: String(params.existingDoc.branding_preset_id || params.existingDoc.issuing_company_id || "primary"),
       company_snapshot: snap,
     };
   }
 
-  let selected: CompanyProfile | null = null;
-  if (params.requestedCompanyId) {
-    selected = await getCompanyProfileByIdServer(params.requestedCompanyId, params.runner);
-    if (!selected) {
+  const basePrimary = await getDefaultCompanyProfileServer(params.runner);
+  let issuingCompanyId = params.existingDoc?.issuing_company_id || basePrimary.id || "primary";
+
+  if (params.requestedCompanyId && params.requestedCompanyId !== issuingCompanyId) {
+    const reqComp = await getCompanyProfileByIdServer(params.requestedCompanyId, params.runner);
+    if (!reqComp) {
       throw new Error(`Issuing company profile "${params.requestedCompanyId}" was not found.`);
     }
-    if (selected.is_active === false) {
-      // Allow keeping an already-assigned historical inactive company on an existing doc, block new assignment
-      if (params.existingDoc?.issuing_company_id !== selected.id) {
-        throw new Error(`Issuing company profile "${selected.name}" is inactive and cannot be selected for new documents.`);
-      }
+    if (reqComp.is_active === false && params.existingDoc?.issuing_company_id !== reqComp.id) {
+      throw new Error(`Issuing company profile "${reqComp.name}" is inactive and cannot be selected for new documents.`);
     }
     if (
       !params.isAdmin &&
       params.userRole &&
-      Array.isArray(selected.allowed_roles) &&
-      selected.allowed_roles.length > 0 &&
-      params.existingDoc?.issuing_company_id !== selected.id
+      Array.isArray(reqComp.allowed_roles) &&
+      reqComp.allowed_roles.length > 0 &&
+      params.existingDoc?.issuing_company_id !== reqComp.id
     ) {
-      const ok = selected.allowed_roles.some(
+      const ok = reqComp.allowed_roles.some(
         (r) => String(r).toLowerCase() === String(params.userRole).toLowerCase()
       );
       if (!ok) {
-        throw new Error(`Forbidden: Your role (${params.userRole}) is not permitted to issue documents under ${selected.name}.`);
+        throw new Error(`Forbidden: Your role (${params.userRole}) is not permitted to issue documents under ${reqComp.name}.`);
       }
     }
-  } else if (params.existingDoc?.issuing_company_id) {
-    selected = await getCompanyProfileByIdServer(params.existingDoc.issuing_company_id, params.runner);
+    issuingCompanyId = reqComp.id;
   }
 
-  if (!selected) {
-    selected = await getDefaultCompanyProfileServer(params.runner);
+  const targetPresetId = params.brandingPresetId || params.requestedCompanyId || params.existingDoc?.branding_preset_id || issuingCompanyId || "primary";
+  let selectedPreset: CompanyProfile | null = null;
+  if (targetPresetId) {
+    selectedPreset = await getCompanyProfileByIdServer(targetPresetId, params.runner);
+    if (!selectedPreset && params.brandingPresetId) {
+      throw new Error(`Branding preset "${params.brandingPresetId}" was not found.`);
+    }
+    if (
+      selectedPreset &&
+      selectedPreset.is_active === false &&
+      params.existingDoc?.branding_preset_id !== selectedPreset.id &&
+      params.existingDoc?.issuing_company_id !== selectedPreset.id
+    ) {
+      throw new Error(`Preset "${selectedPreset.name}" is inactive.`);
+    }
+    if (
+      selectedPreset &&
+      !params.isAdmin &&
+      params.userRole &&
+      Array.isArray(selectedPreset.allowed_roles) &&
+      selectedPreset.allowed_roles.length > 0 &&
+      params.existingDoc?.branding_preset_id !== selectedPreset.id
+    ) {
+      const ok = selectedPreset.allowed_roles.some(
+        (r) => String(r).toLowerCase() === String(params.userRole).toLowerCase()
+      );
+      if (!ok) {
+        throw new Error(`Forbidden: Your role (${params.userRole}) is not permitted to use preset ${selectedPreset.name}.`);
+      }
+    }
   }
+
+  const effectiveProfile: CompanyProfile = selectedPreset
+    ? { ...(applyNinePresetFields(basePrimary, selectedPreset) as CompanyProfile), id: issuingCompanyId }
+    : basePrimary;
 
   return {
-    company: selected,
-    issuing_company_id: selected.id,
-    company_snapshot: toCompanySnapshot(selected),
+    company: effectiveProfile,
+    issuing_company_id: issuingCompanyId,
+    branding_preset_id: selectedPreset?.id || basePrimary.id || "primary",
+    company_snapshot: toCompanySnapshot(effectiveProfile),
   };
 }
 
@@ -330,22 +367,43 @@ export async function createCompanyProfileServer(
   actorEmail: string,
   client: PoolClient
 ): Promise<CompanyProfile> {
-  const { valid, errors, normalized } = validateCompanyProfileInput(rawBody, { isCreate: true });
+  const isPresetOnly = rawBody.preset_nine_fields_only === true || !rawBody.id;
+  const basePrimary = await getDefaultCompanyProfileServer(client);
+  const nineInput = extractNinePresetFields({ ...basePrimary, ...rawBody });
+  const mergedForValidation = isPresetOnly
+    ? {
+        ...basePrimary,
+        ...nineInput,
+        preset_label: String(rawBody.preset_label || rawBody.name || nineInput.name || "").trim(),
+        profile_code:
+          rawBody.profile_code ||
+          `PR_${crypto.randomBytes(4).toString("hex").toUpperCase()}`,
+        is_default: false,
+        is_active: rawBody.is_active !== false,
+        allowed_roles: Array.isArray(rawBody.allowed_roles) ? rawBody.allowed_roles : [],
+      }
+    : rawBody;
+
+  const { valid, errors, normalized } = validateCompanyProfileInput(mergedForValidation, {
+    isCreate: true,
+    presetNineFieldsOnly: isPresetOnly,
+  });
   if (!valid) {
     throw new Error(errors[0] || "Invalid company profile data.");
   }
 
   const id = String(rawBody.id || "").trim() || `cmp_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
-  if (normalized.is_default) {
+  if (normalized.is_default && !isPresetOnly) {
     await client.query(`UPDATE company_profiles SET is_default = false, updated_at = CURRENT_TIMESTAMP WHERE is_default = true`);
   }
 
-  const profileData: CompanyProfile = {
+  const profileData: CompanyProfile & { preset_label?: string } = {
     ...(normalized as CompanyProfile),
     id,
     profile_code: normalized.profile_code || id.toUpperCase().slice(0, 12),
-    is_default: Boolean(normalized.is_default),
+    is_default: isPresetOnly ? false : Boolean(normalized.is_default),
     is_active: normalized.is_active !== false,
+    ...(String(rawBody.preset_label || "").trim() ? { preset_label: String(rawBody.preset_label).trim() } : {}),
   };
 
   const res = await client.query(
@@ -420,8 +478,29 @@ export async function updateCompanyProfileServer(
     throw new Error("Company profile not found.");
   }
 
-  const merged = { ...existing, ...rawBody, id };
-  const { valid, errors, normalized } = validateCompanyProfileInput(merged, { isCreate: false });
+  const basePrimary = id === "primary" ? existing : await getDefaultCompanyProfileServer(client);
+  const isPresetNineOnly = rawBody.preset_nine_fields_only === true || (id !== "primary" && !existing.is_default);
+  const merged = isPresetNineOnly
+    ? {
+        ...basePrimary,
+        ...extractNinePresetFields({ ...existing, ...rawBody }),
+        id,
+        profile_code: existing.profile_code,
+        is_default: existing.is_default,
+        is_active: existing.is_active,
+        allowed_roles: existing.allowed_roles,
+        ...(rawBody.preset_label !== undefined
+          ? { preset_label: String(rawBody.preset_label || "").trim() }
+          : (existing as any).preset_label
+          ? { preset_label: (existing as any).preset_label }
+          : {}),
+      }
+    : { ...existing, ...rawBody, id };
+
+  const { valid, errors, normalized } = validateCompanyProfileInput(merged, {
+    isCreate: false,
+    presetNineFieldsOnly: isPresetNineOnly,
+  });
   if (!valid) {
     throw new Error(errors[0] || "Invalid company profile data.");
   }
@@ -431,22 +510,25 @@ export async function updateCompanyProfileServer(
     throw new Error("Cannot deactivate the default issuing company profile. Set another active company as default first.");
   }
 
-  if (normalized.is_default && !existing.is_default) {
+  if (normalized.is_default && !existing.is_default && !isPresetNineOnly) {
     await client.query(`UPDATE company_profiles SET is_default = false, updated_at = CURRENT_TIMESTAMP WHERE is_default = true AND id <> $1`, [id]);
   }
 
   const logoChanged =
-    rawBody.logo_url !== undefined && String(rawBody.logo_url || "") !== String(existing.logo_url || "");
+    !isPresetNineOnly &&
+    rawBody.logo_url !== undefined &&
+    String(rawBody.logo_url || "") !== String(existing.logo_url || "");
   const nextLogoVersion = logoChanged ? (existing.logo_version || 1) + 1 : existing.logo_version || 1;
 
-  const updatedProfile: CompanyProfile = {
+  const updatedProfile: CompanyProfile & { preset_label?: string } = {
     ...existing,
     ...(normalized as CompanyProfile),
     id,
     profile_code: normalized.profile_code || existing.profile_code || "AIA",
     logo_version: nextLogoVersion,
-    is_default: rawBody.is_default !== undefined ? Boolean(rawBody.is_default) : existing.is_default,
-    is_active: rawBody.is_active !== undefined ? Boolean(rawBody.is_active) : existing.is_active,
+    is_default: isPresetNineOnly ? existing.is_default : rawBody.is_default !== undefined ? Boolean(rawBody.is_default) : existing.is_default,
+    is_active: isPresetNineOnly ? existing.is_active : rawBody.is_active !== undefined ? Boolean(rawBody.is_active) : existing.is_active,
+    ...((merged as any).preset_label ? { preset_label: (merged as any).preset_label } : {}),
   };
 
   const res = await client.query(

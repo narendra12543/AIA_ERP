@@ -130,6 +130,38 @@ function shiftIsoDate(iso: string, deltaDays: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+function getTodayIstIso(): string {
+  return new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+function toIstDateIso(val: string | null | undefined): string {
+  if (!val) return "";
+  const s = String(val).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return "";
+  return new Date(d.getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+function getMonthBounds(iso: string): { start: string; end: string } {
+  const ym = /^\d{4}-\d{2}/.test(iso) ? iso.slice(0, 7) : getTodayIstIso().slice(0, 7);
+  const [y, m] = ym.split("-").map(Number);
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return { start: `${ym}-01`, end: `${ym}-${String(lastDay).padStart(2, "0")}` };
+}
+
+function shiftIsoMonth(iso: string, deltaMonths: number): string {
+  const safe = /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso : getTodayIstIso();
+  const [y, m, d] = safe.split("-").map(Number);
+  const targetFirst = new Date(Date.UTC(y, m - 1 + deltaMonths, 1));
+  const lastDay = new Date(Date.UTC(targetFirst.getUTCFullYear(), targetFirst.getUTCMonth() + 1, 0)).getUTCDate();
+  return new Date(
+    Date.UTC(targetFirst.getUTCFullYear(), targetFirst.getUTCMonth(), Math.min(d, lastDay))
+  )
+    .toISOString()
+    .slice(0, 10);
+}
+
 function eventOccursOnDay(ev: Pick<UnifiedOperationalEvent, "date" | "endDate">, dayIso: string): boolean {
   const start = ev.date;
   const end = ev.endDate && ev.endDate >= start ? ev.endDate : start;
@@ -186,7 +218,7 @@ export default function CalendarWorkspace({
     return "month";
   });
   const [scope, setScope] = useState<"personal" | "department" | "company">("personal");
-  const [anchorDate, setAnchorDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [anchorDate, setAnchorDate] = useState<string>(() => getTodayIstIso());
   const [meetings, setMeetings] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const setBanner = (b: { type: "ok" | "err"; text: string } | null) => {
@@ -351,9 +383,25 @@ export default function CalendarWorkspace({
     return () => ctrl.abort();
   }, [createOpen, selectedParticipantIds, dateStr, startTime, endTime]);
 
-  const filteredMeetings = useMemo(() => {
+  const weekGridDays = useMemo(() => {
+    const d = new Date(`${anchorDate}T00:00:00Z`);
+    const dow = Number.isNaN(d.getTime()) ? 0 : d.getUTCDay();
+    const start = shiftIsoDate(anchorDate, -dow);
+    return Array.from({ length: 7 }, (_, i) => shiftIsoDate(start, i));
+  }, [anchorDate]);
+
+  const monthGridDays = useMemo(() => {
+    const ym = anchorDate.slice(0, 7);
+    const first = new Date(`${ym}-01T00:00:00Z`);
+    if (Number.isNaN(first.getTime())) return [] as string[];
+    const start = shiftIsoDate(`${ym}-01`, -first.getUTCDay());
+    const nextMonth = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0));
+    const totalNeeded = first.getUTCDay() + nextMonth.getUTCDate() > 35 ? 42 : 35;
+    return Array.from({ length: totalNeeded }, (_, i) => shiftIsoDate(start, i));
+  }, [anchorDate]);
+
+  const expandedMeetings = useMemo(() => {
     const expanded: any[] = [];
-    const base = new Date(`${anchorDate}T00:00:00`);
     for (const m of meetings) {
       expanded.push(m);
       if (m.status === "scheduled" && (m.recurrence_rule === "WEEKLY" || m.recurrence_rule === "MONTHLY")) {
@@ -381,27 +429,14 @@ export default function CalendarWorkspace({
         }
       }
     }
+    return expanded;
+  }, [meetings]);
 
-    if (viewMode === "agenda") return expanded.filter((m) => !m.isRecurrenceOccurrence);
-    return expanded.filter((m) => {
-      const mDate = new Date(m.start_at);
-      const mIstDate = new Date(mDate.getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
-      if (viewMode === "day") {
-        return mIstDate === anchorDate;
-      }
-      if (viewMode === "week") {
-        const diffDays = (mDate.getTime() - base.getTime()) / 86400000;
-        return diffDays >= -7 && diffDays <= 7;
-      }
-      return mIstDate.slice(0, 7) === anchorDate.slice(0, 7);
-    });
-  }, [meetings, viewMode, anchorDate]);
-
-  const displayedMeetings = useMemo(() => {
+  const attributeMatchedMeetings = useMemo(() => {
     if (categoryFilter !== "all" && categoryFilter !== "meeting") return [];
     if (overdueOnly) return [];
     const q = searchText.trim().toLowerCase();
-    return filteredMeetings.filter((m) => {
+    return expandedMeetings.filter((m) => {
       if (employeeFilter !== "all") {
         const isOrg = m.organizer_user_id === employeeFilter;
         const isPart = Array.isArray(m.participants) && m.participants.some((p: any) => p.userId === employeeFilter);
@@ -413,7 +448,29 @@ export default function CalendarWorkspace({
       }
       return true;
     });
-  }, [filteredMeetings, categoryFilter, employeeFilter, overdueOnly, searchText]);
+  }, [expandedMeetings, categoryFilter, employeeFilter, overdueOnly, searchText]);
+
+  const displayedMeetings = useMemo(() => {
+    const { start: mStart, end: mEnd } = getMonthBounds(anchorDate);
+    const wStart = weekGridDays[0] || anchorDate;
+    const wEnd = weekGridDays[6] || anchorDate;
+    return attributeMatchedMeetings
+      .filter((m) => {
+        const mStartIst = toIstDateIso(m.start_at);
+        const mEndRaw = toIstDateIso(m.end_at || m.start_at);
+        const mEndIst = mEndRaw >= mStartIst ? mEndRaw : mStartIst;
+        if (!mStartIst) return false;
+        if (viewMode === "day") {
+          return mStartIst <= anchorDate && anchorDate <= mEndIst;
+        }
+        if (viewMode === "week") {
+          return mEndIst >= wStart && mStartIst <= wEnd;
+        }
+        // Month and Agenda both strictly scope to the displayed calendar month [mStart, mEnd]
+        return mEndIst >= mStart && mStartIst <= mEnd;
+      })
+      .sort((a, b) => new Date(a.start_at).getTime() - new Date(b.start_at).getTime());
+  }, [attributeMatchedMeetings, viewMode, anchorDate, weekGridDays]);
 
   const holidayByDate = useMemo(() => {
     const map = new Map<string, CompanyHolidayItem[]>();
@@ -447,7 +504,7 @@ export default function CalendarWorkspace({
     return Array.from(s).sort();
   }, [operationalEvents]);
 
-  const filteredOperationalEvents = useMemo(() => {
+  const attributeFilteredOpEvents = useMemo(() => {
     if (isMeetingsMode) return [];
     const q = searchText.trim().toLowerCase();
     return operationalEvents.filter((ev) => {
@@ -460,40 +517,27 @@ export default function CalendarWorkspace({
         const hay = `${ev.title} ${ev.subtitle} ${ev.clientName || ""} ${ev.assigneeName || ""} ${(ev.teamNames || []).join(" ")} ${ev.orderNo || ""} ${ev.projectNo || ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
-      const evEnd = ev.endDate && ev.endDate >= ev.date ? ev.endDate : ev.date;
-      if (viewMode === "day") return ev.date <= anchorDate && anchorDate <= evEnd;
-      if (viewMode === "month") {
-        const mStart = `${anchorDate.slice(0, 7)}-01`;
-        const mEnd = `${anchorDate.slice(0, 7)}-31`;
-        return evEnd >= mStart && ev.date <= mEnd;
-      }
-      if (viewMode === "week") {
-        const d = new Date(`${anchorDate}T00:00:00Z`);
-        const dow = d.getUTCDay();
-        const start = shiftIsoDate(anchorDate, -dow);
-        const end = shiftIsoDate(start, 6);
-        return evEnd >= start && ev.date <= end;
-      }
       return true;
     });
-  }, [isMeetingsMode, operationalEvents, categoryFilter, employeeFilter, departmentFilter, overdueOnly, searchText, viewMode, anchorDate]);
+  }, [isMeetingsMode, operationalEvents, categoryFilter, employeeFilter, departmentFilter, overdueOnly, searchText]);
 
-  const weekGridDays = useMemo(() => {
-    const d = new Date(`${anchorDate}T00:00:00Z`);
-    const dow = Number.isNaN(d.getTime()) ? 0 : d.getUTCDay();
-    const start = shiftIsoDate(anchorDate, -dow);
-    return Array.from({ length: 7 }, (_, i) => shiftIsoDate(start, i));
-  }, [anchorDate]);
-
-  const monthGridDays = useMemo(() => {
-    const ym = anchorDate.slice(0, 7);
-    const first = new Date(`${ym}-01T00:00:00Z`);
-    if (Number.isNaN(first.getTime())) return [] as string[];
-    const start = shiftIsoDate(`${ym}-01`, -first.getUTCDay());
-    const nextMonth = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0));
-    const totalNeeded = first.getUTCDay() + nextMonth.getUTCDate() > 35 ? 42 : 35;
-    return Array.from({ length: totalNeeded }, (_, i) => shiftIsoDate(start, i));
-  }, [anchorDate]);
+  const filteredOperationalEvents = useMemo(() => {
+    const { start: mStart, end: mEnd } = getMonthBounds(anchorDate);
+    const wStart = weekGridDays[0] || anchorDate;
+    const wEnd = weekGridDays[6] || anchorDate;
+    return attributeFilteredOpEvents
+      .filter((ev) => {
+        const evStart = toIstDateIso(ev.date);
+        if (!evStart) return false;
+        const evEndRaw = toIstDateIso(ev.endDate || ev.date);
+        const evEnd = evEndRaw >= evStart ? evEndRaw : evStart;
+        if (viewMode === "day") return evStart <= anchorDate && anchorDate <= evEnd;
+        if (viewMode === "week") return evEnd >= wStart && evStart <= wEnd;
+        // Month and Agenda both strictly scope to displayed month [mStart, mEnd]
+        return evEnd >= mStart && evStart <= mEnd;
+      })
+      .sort((a, b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title));
+  }, [attributeFilteredOpEvents, viewMode, anchorDate, weekGridDays]);
 
   async function handleRescheduleOperationalItem(ev: UnifiedOperationalEvent, confirmHolidayException = false) {
     if (!reschedOpDate) return;
@@ -862,9 +906,13 @@ export default function CalendarWorkspace({
     (overdueOnly ? 1 : 0) +
     (searchText.trim() ? 1 : 0);
 
+  const todayCompanyIso = getTodayIstIso();
+  const upcomingWindowEndIso = shiftIsoDate(todayCompanyIso, 6);
+
   const upcomingNext7 = useMemo(() => {
-    const todayIso = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
-    const endIso = shiftIsoDate(todayIso, 7);
+    const todayIso = getTodayIstIso();
+    const endIso = shiftIsoDate(todayIso, 6);
+    const nowMs = Date.now();
     const items: Array<{
       id: string;
       kind: "meeting" | "op";
@@ -876,14 +924,18 @@ export default function CalendarWorkspace({
       isOverdue?: boolean;
       raw: any;
     }> = [];
-    for (const m of displayedMeetings) {
-      if (m.status === "cancelled") continue;
-      const d = new Date(new Date(m.start_at).getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
-      if (d < todayIso || d > endIso) continue;
+    for (const m of attributeMatchedMeetings) {
+      if (m.status === "cancelled" || m.status === "completed") continue;
+      const endMs = new Date(m.end_at || m.start_at).getTime();
+      if (!Number.isNaN(endMs) && endMs < nowMs) continue; // Exclude expired meetings
+      const mStartIst = toIstDateIso(m.start_at);
+      const mEndRaw = toIstDateIso(m.end_at || m.start_at);
+      const mEndIst = mEndRaw >= mStartIst ? mEndRaw : mStartIst;
+      if (!mStartIst || mEndIst < todayIso || mStartIst > endIso) continue;
       items.push({
         id: `m_${m.id}`,
         kind: "meeting",
-        dateIso: d,
+        dateIso: mStartIst < todayIso ? todayIso : mStartIst,
         title: m.title,
         subtitle: m.meet_link ? "Google Meet" : m.location || "Meeting",
         badge: "Scheduled",
@@ -891,24 +943,35 @@ export default function CalendarWorkspace({
         raw: m,
       });
     }
-    for (const ev of filteredOperationalEvents) {
-      const evEnd = ev.endDate && ev.endDate >= ev.date ? ev.endDate : ev.date;
-      if (evEnd < todayIso || ev.date > endIso) continue;
+    for (const ev of attributeFilteredOpEvents) {
+      if (ev.isCompleted) continue; // Exclude completed/expired events
+      const evStart = toIstDateIso(ev.date);
+      if (!evStart) continue;
+      const evEndRaw = toIstDateIso(ev.endDate || ev.date);
+      const evEnd = evEndRaw >= evStart ? evEndRaw : evStart;
+      if (evEnd < todayIso || evStart > endIso) continue;
       items.push({
         id: `op_${ev.id}`,
         kind: "op",
-        dateIso: ev.date < todayIso ? todayIso : ev.date,
+        dateIso: evStart < todayIso ? todayIso : evStart,
         title: ev.title,
         subtitle: ev.clientName ? `${ev.clientName}${ev.department ? ` · ${ev.department}` : ""}` : ev.department || ev.categoryLabel || "Operations",
-        badge: ev.isHoliday ? "Holiday" : ev.isOverdue ? "Overdue" : ev.status || "Scheduled",
+        badge: ev.isHoliday ? "Holiday" : ev.status || "Scheduled",
         category: ev.category,
-        isOverdue: ev.isOverdue,
+        isOverdue: false,
         raw: ev,
       });
     }
-    items.sort((a, b) => a.dateIso.localeCompare(b.dateIso));
-    return items.slice(0, 8);
-  }, [displayedMeetings, filteredOperationalEvents]);
+    items.sort((a, b) => a.dateIso.localeCompare(b.dateIso) || a.title.localeCompare(b.title));
+    return items.slice(0, 200);
+  }, [attributeMatchedMeetings, attributeFilteredOpEvents]);
+
+  const periodHeadingLabel =
+    viewMode === "day"
+      ? `${anchorDate} (${monthLabel})`
+      : viewMode === "week"
+      ? `${weekGridDays[0]?.slice(5) || ""} – ${weekGridDays[6]?.slice(5) || ""} · ${monthLabel}`
+      : monthLabel;
 
   const workspaceHeading = isMeetingsMode
     ? "Meetings"
@@ -917,9 +980,9 @@ export default function CalendarWorkspace({
     : "Calendar & Meetings";
 
   return (
-    <div className="space-y-2 min-w-0">
+    <div className="flex flex-col gap-2 min-w-0 md:flex-1 md:min-h-0 md:h-full">
       {/* Row 1: Compact Title + Primary Actions */}
-      <div className="flex flex-wrap items-center justify-between gap-1.5 px-0.5">
+      <div className="flex flex-wrap items-center justify-between gap-1.5 px-0.5 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <h1 className="text-[15px] sm:text-[16px] font-semibold tracking-tight truncate">{workspaceHeading}</h1>
           {isMeetingsMode && (
@@ -999,26 +1062,34 @@ export default function CalendarWorkspace({
       </div>
 
       {/* Row 2: Ultra-Compact Responsive Toolbar (Zero Clipping on 320px/390px) */}
-      <div className={`border rounded-[8px] px-2 py-1.5 flex flex-wrap items-center justify-between gap-1.5 ${cardCls}`}>
+      <div className={`border rounded-[8px] px-2 py-1.5 flex flex-wrap items-center justify-between gap-1.5 shrink-0 ${cardCls}`}>
         <div className="flex items-center gap-1 min-w-0">
           <button
             type="button"
             aria-label="Previous Period"
             onClick={() =>
-              setAnchorDate((d) => shiftIsoDate(d, viewMode === "month" ? -30 : viewMode === "week" ? -7 : -1))
+              setAnchorDate((d) =>
+                viewMode === "month" || viewMode === "agenda"
+                  ? shiftIsoMonth(d, -1)
+                  : shiftIsoDate(d, viewMode === "week" ? -7 : -1)
+              )
             }
             className={`h-[28px] w-[28px] rounded-[6px] border inline-flex items-center justify-center shrink-0 cursor-pointer ${subCls}`}
           >
             <ChevronLeft className="w-3.5 h-3.5" />
           </button>
-          <span className="text-[12.5px] sm:text-[13px] font-semibold px-1 truncate min-w-0 text-center">
-            {monthLabel}
+          <span className="text-[12.5px] sm:text-[13px] font-semibold px-1 truncate min-w-0 text-center" data-testid="calendar-period-label">
+            {periodHeadingLabel}
           </span>
           <button
             type="button"
             aria-label="Next Period"
             onClick={() =>
-              setAnchorDate((d) => shiftIsoDate(d, viewMode === "month" ? 30 : viewMode === "week" ? 7 : 1))
+              setAnchorDate((d) =>
+                viewMode === "month" || viewMode === "agenda"
+                  ? shiftIsoMonth(d, 1)
+                  : shiftIsoDate(d, viewMode === "week" ? 7 : 1)
+              )
             }
             className={`h-[28px] w-[28px] rounded-[6px] border inline-flex items-center justify-center shrink-0 cursor-pointer ${subCls}`}
           >
@@ -1026,7 +1097,7 @@ export default function CalendarWorkspace({
           </button>
           <button
             type="button"
-            onClick={() => setAnchorDate(new Date().toISOString().slice(0, 10))}
+            onClick={() => setAnchorDate(getTodayIstIso())}
             className={`h-[28px] px-2 rounded-[6px] border text-[11px] font-medium shrink-0 cursor-pointer ${subCls}`}
           >
             Today
@@ -1172,7 +1243,7 @@ export default function CalendarWorkspace({
 
       {/* Schedule Form */}
       {createOpen && (
-        <form onSubmit={handleCreateMeeting} className={`border rounded-[6px] p-3.5 space-y-3 ${cardCls}`}>
+        <form onSubmit={handleCreateMeeting} className={`border rounded-[6px] p-3.5 space-y-3 shrink-0 md:max-h-[58vh] md:overflow-y-auto ${cardCls}`}>
           <div className="flex items-center justify-between">
             <h4 className="text-[13px] font-semibold flex items-center gap-1.5">
               <CalendarIcon className="w-4 h-4" /> New Meeting (IST · Asia/Kolkata)
@@ -1508,8 +1579,8 @@ export default function CalendarWorkspace({
       )}
 
       {/* Unified Calendar Grid + List + Detail Panel */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5">
-        <div className="lg:col-span-8 space-y-2 min-w-0">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 md:flex-1 md:min-h-0">
+        <div className="lg:col-span-8 space-y-2 min-w-0 md:min-h-0 md:overflow-y-auto md:pr-1" data-testid="calendar-main-content">
           {viewMode === "month" ? (
             <div className={`border rounded-[8px] overflow-hidden ${cardCls}`} data-testid="calendar-month-grid">
               <div className={`grid grid-cols-7 border-b text-[10.5px] text-center font-medium py-1 ${isDark ? "bg-[#232A31] border-[#373F48]" : "bg-[#F4F6F8] border-[#AAB1BA]"}`}>
@@ -1664,8 +1735,16 @@ export default function CalendarWorkspace({
               })}
             </div>
           ) : (
-            <>
-              {(holidayByDate.get(anchorDate) || []).filter((h) => !h.is_working_exception).length > 0 && (
+            <div className="space-y-2" data-testid={viewMode === "agenda" ? "calendar-agenda-list" : "calendar-day-list"}>
+              {viewMode === "agenda" && (
+                <div className={`px-2.5 py-1.5 rounded-[6px] border text-[11px] flex items-center justify-between ${subCls}`}>
+                  <span className="font-semibold">Agenda · {monthLabel}</span>
+                  <span className={mutedCls}>
+                    {filteredOperationalEvents.length + displayedMeetings.length} item(s)
+                  </span>
+                </div>
+              )}
+              {viewMode === "day" && (holidayByDate.get(anchorDate) || []).filter((h) => !h.is_working_exception).length > 0 && (
                 <div className="p-2.5 rounded-[6px] border border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300 text-[12px] flex items-center justify-between">
                   <span className="font-semibold">
                     Holiday on {anchorDate}: {(holidayByDate.get(anchorDate) || []).map((h) => h.name).join(", ")}
@@ -1825,27 +1904,29 @@ export default function CalendarWorkspace({
             })}
                 </>
               )}
-            </>
+            </div>
           )}
         </div>
 
-        {/* Right Panel: Selected Item Detail OR Upcoming Next 7 Days */}
-        <div className={`lg:col-span-4 border rounded-[8px] overflow-hidden h-fit ${cardCls}`}>
+        {/* Right Panel: Selected Event Details OR Upcoming Next 7 Days */}
+        <div className={`lg:col-span-4 border rounded-[8px] overflow-hidden flex flex-col h-fit md:max-h-full ${cardCls}`} data-testid="calendar-side-panel">
           {(selectedOpEvent || selectedMeeting) && (
-            <div className="px-3 py-2 border-b border-[#AAB1BA] dark:border-[#373F48] flex items-center justify-between">
+            <div className="px-3 py-2 border-b border-[#AAB1BA] dark:border-[#373F48] flex items-center justify-between gap-2 shrink-0" data-testid="calendar-selected-detail-header">
+              <span className="text-[12px] font-semibold tracking-tight">Selected Event Details</span>
               <button
                 type="button"
+                data-testid="calendar-back-to-upcoming-btn"
                 onClick={() => {
                   setSelectedOpEvent(null);
                   setSelectedMeeting(null);
                 }}
-                className="inline-flex items-center gap-1 text-[11.5px] font-medium opacity-80 hover:opacity-100 cursor-pointer"
+                className="inline-flex items-center gap-1 text-[11px] font-medium opacity-80 hover:opacity-100 cursor-pointer"
               >
-                <ChevronLeft className="w-3.5 h-3.5" /> Upcoming (Next 7 days)
+                <ChevronLeft className="w-3.5 h-3.5" /> Back to Upcoming
               </button>
             </div>
           )}
-          <div className="p-3 space-y-3">
+          <div className="p-3 space-y-3 flex-1 min-h-0 overflow-y-auto">
           {selectedOpEvent ? (
             <div className="space-y-2.5" data-testid="calendar-op-detail-panel">
               <div className="flex items-start justify-between gap-2">
@@ -2192,7 +2273,9 @@ export default function CalendarWorkspace({
             <div className="space-y-2" data-testid="calendar-upcoming-panel">
               <div className="flex items-center justify-between pb-1.5 border-b border-[#AAB1BA] dark:border-[#373F48]">
                 <h3 className="text-[13.5px] font-semibold tracking-tight">Upcoming</h3>
-                <span className={`text-[11px] font-medium ${mutedCls}`}>Next 7 days</span>
+                <span className={`text-[11px] font-medium ${mutedCls}`}>
+                  Next 7 days ({todayCompanyIso.slice(5)} – {upcomingWindowEndIso.slice(5)})
+                </span>
               </div>
               {upcomingNext7.length === 0 ? (
                 <p className={`text-[12px] py-4 text-center ${mutedCls}`}>
