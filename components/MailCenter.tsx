@@ -130,7 +130,7 @@ const FontSizeTextStyle = TextStyle.extend({
 
 const BLOCKED_ATTACH_EXT = /\.(exe|bat|cmd|sh|js|mjs|vbs|scr|msi|com|pif|dll)$/i;
 const ALLOWED_ATTACH_ACCEPT =
-  ".pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.ppt,.pptx,.jpg,.jpeg,.png,.webp";
+  ".pdf,.dwg,.doc,.docx,.xls,.xlsx,.csv,.txt,.ppt,.pptx,.jpg,.jpeg,.png,.webp";
 
 const FALLBACK_AVEN_SIGNATURE: EmailSignature = {
   id: "sig_aven_default",
@@ -261,6 +261,13 @@ interface PendingAttachment {
   uploadProgress?: number;
   uploadError?: string;
   rawFile?: File;
+}
+
+function missingDraftFile(filename: string): PendingAttachment {
+  return {
+    filename, contentType: "application/octet-stream", sizeBytes: 0,
+    uploadStatus: "error", uploadError: "File not saved. Attach it again or remove it before sending.",
+  };
 }
 
 function getAuthHeaders(): Record<string, string> {
@@ -439,6 +446,8 @@ export default function MailCenter({
   const [aiEnabled, setAiEnabled] = useState(true);
   const [history, setHistory] = useState<EmailHistoryEntry[]>([]);
   const [drafts, setDrafts] = useState<EmailDraft[]>([]);
+  const [draftsUnavailable, setDraftsUnavailable] = useState(false);
+  const draftVersion = useRef(0);
   const [templates, setTemplates] = useState<EmailTemplate[]>([]);
   const [signatures, setSignatures] = useState<EmailSignature[]>([FALLBACK_AVEN_SIGNATURE]);
   const [defaultSigId, setDefaultSigId] = useState<string>("sig_aven_default");
@@ -942,6 +951,7 @@ export default function MailCenter({
         const usableAtts: PendingAttachment[] = [];
         for (const a of rawAtts) {
           if (a?.omittedOnRecovery || (!a?.base64 && !a?.storageRefId)) {
+            if (a?.filename) usableAtts.push(missingDraftFile(String(a.filename)));
             if (a?.filename && !omittedFiles.includes(String(a.filename))) {
               omittedFiles.push(String(a.filename));
             }
@@ -1027,22 +1037,28 @@ export default function MailCenter({
     setLoading(true);
     try {
       const mailTask = (async () => {
+        const version = draftVersion.current;
         let mailRes = await fetch("/api/mail", { cache: "no-store", credentials: "same-origin", headers: getAuthHeaders() }).catch(() => null);
         if (!mailRes || !mailRes.ok) {
           mailRes = await fetch("/api/mail", { cache: "no-store", credentials: "same-origin", headers: getAuthHeaders() }).catch(() => null);
         }
         const data = mailRes?.ok ? await mailRes.json().catch(() => null) : null;
+        if (!data && version === draftVersion.current) setDraftsUnavailable(true);
         if (data) {
           setZohoStatus(data.zoho);
           setAiEnabled(Boolean(data.aiEnabled));
           setHistory(Array.isArray(data.history) ? data.history : []);
-          setDrafts(Array.isArray(data.drafts) ? data.drafts : []);
+          if (version === draftVersion.current) {
+            const unavailable = Boolean(data.draftsUnavailable) || !Array.isArray(data.drafts);
+            setDraftsUnavailable(unavailable);
+            if (!unavailable) setDrafts(data.drafts);
+          }
           setTemplates(Array.isArray(data.templates) ? data.templates : []);
           const normalizedDefaultCc = parseEmailList(data.zoho?.defaultCc);
           if (normalizedDefaultCc.length > 0) {
             setComposeTabs((prev) =>
               prev.map((t) =>
-                t.composeMode === "new" && t.ccChips.length === 0 && !t.bodyDirty
+                t.composeMode === "new" && !t.draftId && t.ccChips.length === 0 && !t.bodyDirty
                   ? { ...t, ccChips: normalizedDefaultCc, showCc: true }
                   : t
               )
@@ -1368,7 +1384,9 @@ export default function MailCenter({
             let errTxt = `Upload failed (HTTP ${xhr.status}).`;
             try {
               const parsed = JSON.parse(xhr.responseText || "{}");
-              if (parsed?.error?.message) errTxt = parsed.error.message;
+              if (typeof parsed?.error?.message === "string" && /^Invalid Signature/i.test(parsed.error.message)) {
+                errTxt = "Private upload authorization failed. Retry or save to ERP Drafts.";
+              } else if (parsed?.error?.message) errTxt = parsed.error.message;
               else if (parsed?.error) errTxt = String(parsed.error);
             } catch {}
             reject(new Error(errTxt));
@@ -1645,7 +1663,7 @@ export default function MailCenter({
     const tid = explicitTabId || activeComposeTabIdRef.current;
     if (!canSend || !editor || !tid) return;
     const targetTab = composeTabs.find((t) => t.tabId === tid);
-    if (!targetTab || targetTab.sending) return;
+    if (!targetTab || targetTab.sending || targetTab.savingDraft) return;
     setStatusBanner(null);
 
     const committedTo = commitRecipientText(targetTab.toChips, targetTab.toInput);
@@ -1773,12 +1791,14 @@ export default function MailCenter({
 
       // If this compose tab originated from a saved ERP draft, clear that draft now that send succeeded
       if (targetTab.draftId) {
+        draftVersion.current += 1;
         const sentDraftId = targetTab.draftId;
         setDrafts((prev) => prev.filter((d) => String(d.id) !== sentDraftId));
-        void fetch(`/api/mail/drafts?id=${encodeURIComponent(sentDraftId)}`, {
+        const removed = await fetch(`/api/mail/drafts?id=${encodeURIComponent(sentDraftId)}`, {
           method: "DELETE",
           headers: getAuthHeaders(),
-        }).catch(() => {});
+        }).catch(() => null);
+        if (!removed?.ok) notify.info("Email sent. The saved ERP draft could not be cleared.");
       }
 
       // Remove ONLY the successfully sent compose tab and leave all other open tabs intact
@@ -1816,7 +1836,7 @@ export default function MailCenter({
     const tid = explicitTabId || activeComposeTabIdRef.current;
     if (!canSend || !editor || !tid) return;
     const targetTab = composeTabs.find((t) => t.tabId === tid);
-    if (!targetTab || targetTab.savingDraft) return;
+    if (!targetTab || targetTab.savingDraft || targetTab.sending) return;
     setStatusBanner(null);
 
     const committedTo = commitRecipientText(targetTab.toChips, targetTab.toInput);
@@ -1845,25 +1865,22 @@ export default function MailCenter({
       return;
     }
 
-    if (targetTab.attachments.some((a) => a.uploadStatus === "uploading")) {
-      setStatusBanner({ type: "error", text: "Wait for attachment upload to finish before saving draft." });
-      return;
-    }
-
+    // Keep the editor and any in-flight retries intact. Save a reminder, never a
+    // fake uploaded attachment, for every file that could not be persisted.
+    const ready = targetTab.attachments.filter((a) =>
+      a.uploadStatus !== "uploading" && a.uploadStatus !== "error" && (a.storageRefId || a.base64)
+    );
     updateComposeTab(tid, { savingDraft: true, bodyHtml: currentHtml });
     try {
-      const draftBudget = await ensureAttachmentsWithinJsonBudget(tid, currentHtml, targetTab.attachments);
-      if (!draftBudget.ok) {
-        updateComposeTab(tid, { savingDraft: false });
-        setStatusBanner({
-          type: "error",
-          text: "Draft body and attachments exceed the safe payload limit. Remove or shrink oversized inline images.",
-        });
-        return;
-      }
-      const attachmentPayload = draftBudget.attachments
-        .filter((a) => a.storageRefId || a.base64)
-        .map((a) => ({
+      const draftBudget = await ensureAttachmentsWithinJsonBudget(tid, currentHtml, ready);
+      const persisted = draftBudget.attachments.filter((a) =>
+        a.storageRefId || (draftBudget.ok && a.base64)
+      );
+      const missing = targetTab.attachments.filter((a) =>
+        !persisted.some((saved) => saved.filename === a.filename)
+      );
+      const attachmentPayload = [
+        ...persisted.map((a) => ({
           name: a.filename,
           mimeType: a.contentType,
           size: a.sizeBytes,
@@ -1871,7 +1888,9 @@ export default function MailCenter({
           contentType: a.contentType,
           sizeBytes: a.sizeBytes,
           ...(a.storageRefId ? { storageRefId: a.storageRefId } : { base64: a.base64 }),
-        }));
+        })),
+        ...missing.map((a) => ({ filename: a.filename, needsReattach: true })),
+      ];
       const res = await fetch("/api/mail/drafts", {
         method: "POST",
         headers: getAuthHeaders(),
@@ -1891,7 +1910,11 @@ export default function MailCenter({
       const data = await res.json().catch(() => ({}));
       if (res.ok && data?.id) {
         const savedId = String(data.id);
-        updateComposeTab(tid, { draftId: savedId, savingDraft: false, bodyDirty: false });
+        draftVersion.current += 1;
+        updateComposeTab(tid, (latest) => ({
+          ...latest, draftId: savedId, savingDraft: false,
+          bodyDirty: latest.bodyHtml !== currentHtml || missing.length > 0,
+        }));
         const savedDraftItem = {
           id: savedId,
           mailbox_id: targetTab.mailboxId || activeMailbox?.id || null,
@@ -1911,11 +1934,14 @@ export default function MailCenter({
             ? prev.map((d) => (String(d.id) === savedId ? { ...d, ...savedDraftItem } : d))
             : [savedDraftItem, ...prev];
         });
-        notify.success("Draft saved successfully.");
-        void fetchMailData();
+        if (missing.length) {
+          notify.info(`Saved to ERP Drafts without ${missing.length} file(s). Finish or retry uploads and save again.`);
+        } else {
+          notify.success("Saved to ERP Tools → ERP Drafts.");
+        }
       } else {
         updateComposeTab(tid, { savingDraft: false });
-        setStatusBanner({ type: "error", text: data?.error || "Failed to save email draft." });
+        setStatusBanner({ type: "error", text: data?.error || `Draft not saved (HTTP ${res.status}). Keep this tab open and retry.` });
       }
     } catch {
       updateComposeTab(tid, { savingDraft: false });
@@ -3021,7 +3047,7 @@ export default function MailCenter({
               )}
               {(
                 [
-                  { id: "drafts", label: `ERP Drafts (${drafts.length})`, short: "Auto-saved compose drafts", icon: FileEdit },
+                  { id: "drafts", label: `ERP Drafts (${drafts.length})`, short: "Saved with Save Draft", icon: FileEdit },
                   { id: "history", label: `ERP Sent History (${history.length})`, short: "Audit trail of ERP emails sent", icon: Clock },
                   { id: "templates", label: `ERP Templates (${templates.length})`, short: "Manage reusable email templates", icon: FileText },
                   { id: "signatures", label: `Signatures (${signatures.length})`, short: "Configure personal & corporate signatures", icon: PenTool },
@@ -3158,7 +3184,7 @@ export default function MailCenter({
               {canSend && (
                 <button
                   type="button"
-                  disabled={activeComposeTab.sending}
+                  disabled={activeComposeTab.sending || activeComposeTab.savingDraft}
                   onClick={() => handleSendEmail(activeComposeTab.tabId)}
                   className="px-3.5 h-[32px] rounded-[6px] text-[12px] font-medium border border-[#080808] dark:border-[#FFFFFF] bg-[#080808] dark:bg-[#FFFFFF] hover:bg-[#1A1A1A] dark:hover:bg-[#EAEAEA] text-[#FFFFFF] dark:text-[#080808] disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
                 >
@@ -3168,7 +3194,7 @@ export default function MailCenter({
               {canSend && (
                 <button
                   type="button"
-                  disabled={activeComposeTab.savingDraft}
+                  disabled={activeComposeTab.savingDraft || activeComposeTab.sending}
                   onClick={() => handleSaveDraft(activeComposeTab.tabId)}
                   className={`hidden sm:inline-flex px-3 h-[32px] rounded-[6px] text-xs font-medium border cursor-pointer items-center gap-1.5 disabled:opacity-50 ${
                     isDark ? "border-[#363636] bg-[#101010] hover:bg-[#181818] text-[#FFFFFF]" : "border-[#DADADA] bg-[#FFFFFF] hover:bg-[#F5F5F5] text-[#080808]"
@@ -4184,7 +4210,12 @@ export default function MailCenter({
       {/* DRAFTS TAB */}
       {activeTab === "drafts" && (
         <div className={`${cardCls} rounded-xl p-4 space-y-3`}>
-          {drafts.length === 0 ? (
+          {draftsUnavailable && (
+            <button type="button" className="text-xs underline" onClick={() => void fetchMailData()}>
+              Could not refresh ERP Drafts. Retry
+            </button>
+          )}
+          {drafts.length === 0 && !draftsUnavailable ? (
             <p className="text-xs opacity-60 py-6 text-center">No saved email drafts.</p>
           ) : (
             drafts.map((d) => (
@@ -4210,8 +4241,8 @@ export default function MailCenter({
                       }
                       const restoredAttachments: PendingAttachment[] = Array.isArray(draftAny.attachments)
                         ? draftAny.attachments
-                            .filter((a: any) => a && (a.filename || a.name) && (a.base64 || a.storageRefId))
-                            .map((a: any) => ({
+                            .filter((a: any) => a && (a.filename || a.name) && (a.base64 || a.storageRefId || a.needsReattach))
+                            .map((a: any) => a.needsReattach ? missingDraftFile(String(a.filename || a.name)) : ({
                               id: a.storageRefId ? String(a.storageRefId) : undefined,
                               filename: String(a.filename || a.name),
                               contentType: String(a.contentType || a.mimeType || "application/pdf"),
@@ -4235,7 +4266,7 @@ export default function MailCenter({
                         selectedQuoteNo: d.quotation_no || "",
                         documentType: d.document_type || "General",
                         attachments: restoredAttachments,
-                        bodyHtml: d.body_html || DEFAULT_COMPOSE_BODY,
+                        bodyHtml: d.body_html || "<p></p>",
                         bodyDirty: false,
                       });
                     }}
@@ -4245,10 +4276,15 @@ export default function MailCenter({
                   </button>
                   <button
                     onClick={async () => {
-                      await fetch(`/api/mail/drafts?id=${encodeURIComponent(d.id)}`, {
+                      const response = await fetch(`/api/mail/drafts?id=${encodeURIComponent(d.id)}`, {
                         method: "DELETE",
                         headers: getAuthHeaders(),
-                      });
+                      }).catch(() => null);
+                      if (!response?.ok) {
+                        notify.error("Draft could not be deleted. Refresh and retry.");
+                        return;
+                      }
+                      draftVersion.current += 1;
                       await fetchMailData();
                     }}
                     className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 cursor-pointer"

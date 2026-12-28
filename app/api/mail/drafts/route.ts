@@ -1,10 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { query } from "@/lib/db";
 import { authenticateRequest } from "@/lib/auth";
 import { normalizeRole } from "@/lib/permissions";
 import { authorizeMailboxAction } from "@/lib/mail-auth";
 import { sanitizeEmailHtml, stripHtmlToText } from "@/lib/email-sanitizer";
-import { getEmailDraftsColumns } from "@/lib/mail-drafts";
+import { draftOwnerPredicate, getEmailDraftsColumns } from "@/lib/mail-drafts";
 import { cleanupUnusedMailTempAttachments } from "@/lib/mail-attachments";
 
 export async function POST(req: NextRequest) {
@@ -15,7 +16,7 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json();
-    const id = body.id ? String(body.id).trim().slice(0, 100) : "draft_" + Date.now();
+    const id = body.id ? String(body.id).trim().slice(0, 100) : "draft_" + randomUUID();
     const quotationNo = body.quotation_no ? String(body.quotation_no).trim().slice(0, 100) : null;
     const documentType = body.document_type ? String(body.document_type).trim().slice(0, 60) : "General";
     const mailboxId = body.mailbox_id ? String(body.mailbox_id).trim().slice(0, 100) : null;
@@ -27,7 +28,10 @@ export async function POST(req: NextRequest) {
     const rawAttachments = Array.isArray(body.attachments) ? body.attachments : [];
     const attachments: any[] = [];
     for (const att of rawAttachments) {
-      if (att?.storageRefId) {
+      if (att?.needsReattach === true) {
+        const filename = String(att.filename || "").trim().slice(0, 220);
+        if (filename) attachments.push({ filename, needsReattach: true });
+      } else if (att?.storageRefId) {
         const refId = String(att.storageRefId).trim();
         const ownRes = await query(`SELECT owner_user_id FROM mail_temp_attachments WHERE id = $1 LIMIT 1`, [refId]).catch(() => null);
         if (!ownRes?.rows?.[0] || ownRes.rows[0].owner_user_id !== auth.user.userId) {
@@ -67,32 +71,8 @@ export async function POST(req: NextRequest) {
     const cols = await getEmailDraftsColumns();
     const isAdmin = normalizeRole(auth.user.role) === "Admin";
 
-    // Ownership check if updating an existing draft
-    if (body.id) {
-      const ownerCols = [
-        cols.has("user_id") ? "user_id" : null,
-        cols.has("updated_by") ? "updated_by" : null,
-      ].filter(Boolean);
-      if (ownerCols.length > 0 && !isAdmin) {
-        const existingRes = await query(
-          `SELECT ${ownerCols.join(", ")} FROM email_drafts WHERE id = $1 LIMIT 1`,
-          [id]
-        );
-        const existing = existingRes?.rows?.[0];
-        if (existing) {
-          const matchesUser =
-            (existing.user_id && String(existing.user_id) === String(auth.user.id)) ||
-            (existing.user_id && String(existing.user_id).toLowerCase() === auth.user.email.toLowerCase()) ||
-            (existing.updated_by && String(existing.updated_by).toLowerCase() === auth.user.email.toLowerCase());
-          if (!matchesUser) {
-            return NextResponse.json({ error: "Forbidden: You cannot modify another user's draft." }, { status: 403 });
-          }
-        }
-      }
-    }
-
     const fieldMap: Array<[string, any]> = [["id", id]];
-    if (cols.has("user_id")) fieldMap.push(["user_id", String(auth.user.id || auth.user.email)]);
+    if (cols.has("user_id")) fieldMap.push(["user_id", auth.user.userId]);
     if (cols.has("mailbox_id")) fieldMap.push(["mailbox_id", mailboxId]);
     if (cols.has("quotation_no")) fieldMap.push(["quotation_no", quotationNo]);
     if (cols.has("quote_ref")) fieldMap.push(["quote_ref", quotationNo]);
@@ -115,14 +95,21 @@ export async function POST(req: NextRequest) {
       updateAssignments.push("updated_at = CURRENT_TIMESTAMP");
     }
 
-    await query(
+    // Check ownership atomically, including conflicting inserts.
+    const owner = isAdmin ? "TRUE" : draftOwnerPredicate(cols, auth.user, values);
+    const saved = await query(
       `INSERT INTO email_drafts (${colNames.join(", ")}${cols.has("updated_at") ? ", updated_at" : ""})
        VALUES (${placeholders.join(", ")}${cols.has("updated_at") ? ", CURRENT_TIMESTAMP" : ""})
-       ON CONFLICT (id) DO UPDATE SET ${updateAssignments.join(", ")}`,
+       ON CONFLICT (id) DO UPDATE SET ${updateAssignments.join(", ")}
+       WHERE ${owner} RETURNING id`,
       values
     );
 
-    return NextResponse.json({ success: true, id });
+    if (!saved) throw new Error("Draft storage unavailable.");
+    if (!saved.rows[0]) {
+      return NextResponse.json({ error: "Forbidden: Cannot update this draft." }, { status: 403 });
+    }
+    return NextResponse.json({ success: true, id: saved.rows[0].id });
   } catch (err: any) {
     console.error("Failed to save email draft:", err);
     return NextResponse.json({ error: "Failed to save email draft." }, { status: 500 });
@@ -144,34 +131,18 @@ export async function DELETE(req: NextRequest) {
   try {
     const cols = await getEmailDraftsColumns();
     const isAdmin = normalizeRole(auth.user.role) === "Admin";
-    if (!isAdmin) {
-      const ownerCols = [
-        cols.has("user_id") ? "user_id" : null,
-        cols.has("updated_by") ? "updated_by" : null,
-      ].filter(Boolean);
-      if (ownerCols.length > 0) {
-        const existingRes = await query(
-          `SELECT ${ownerCols.join(", ")} FROM email_drafts WHERE id = $1 LIMIT 1`,
-          [id]
-        );
-        const existing = existingRes?.rows?.[0];
-        if (existing) {
-          const matchesUser =
-            (existing.user_id && String(existing.user_id) === String(auth.user.id)) ||
-            (existing.user_id && String(existing.user_id).toLowerCase() === auth.user.email.toLowerCase()) ||
-            (existing.updated_by && String(existing.updated_by).toLowerCase() === auth.user.email.toLowerCase());
-          if (!matchesUser) {
-            return NextResponse.json({ error: "Forbidden: You cannot delete another user's draft." }, { status: 403 });
-          }
-        }
-      }
+    const params: any[] = [id];
+    const owner = isAdmin ? "TRUE" : draftOwnerPredicate(cols, auth.user, params);
+    const prevDraftRes = await query(
+      `DELETE FROM email_drafts WHERE id = $1 AND ${owner} RETURNING attachments`, params
+    );
+    if (!prevDraftRes) throw new Error("Draft storage unavailable.");
+    if (!prevDraftRes.rows[0]) {
+      return NextResponse.json({ error: "Forbidden: Draft unavailable." }, { status: 403 });
     }
-
-    const prevDraftRes = await query(`SELECT attachments FROM email_drafts WHERE id = $1 LIMIT 1`, [id]).catch(() => null);
     const prevAtts = Array.isArray(prevDraftRes?.rows?.[0]?.attachments) ? prevDraftRes.rows[0].attachments : [];
     const prevRefIds = prevAtts.map((a: any) => String(a?.storageRefId || "").trim()).filter(Boolean);
 
-    await query(`DELETE FROM email_drafts WHERE id = $1`, [id]);
     if (prevRefIds.length > 0) {
       await cleanupUnusedMailTempAttachments(prevRefIds).catch(() => {});
     }

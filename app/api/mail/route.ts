@@ -12,7 +12,7 @@ import {
 import { getEffectiveAiConfig, getEffectiveSmtpConfig } from "@/lib/settings-store";
 import { isPrivateOrBlockedSmtpHost, resolveAndValidateSmtpHost } from "@/lib/crypto";
 import { getAuthorizedMailboxes } from "@/lib/mail-auth";
-import { getEmailDraftsColumns } from "@/lib/mail-drafts";
+import { draftOwnerPredicate, getEmailDraftsColumns } from "@/lib/mail-drafts";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -150,16 +150,7 @@ export async function GET(req: NextRequest) {
     const draftOwnerConds: string[] = [];
     const draftParams: any[] = [];
     if (!isAdmin) {
-      if (draftCols.has("user_id") && draftCols.has("updated_by")) {
-        draftOwnerConds.push("(user_id = $1 OR LOWER(user_id) = LOWER($2) OR LOWER(updated_by) = LOWER($2))");
-        draftParams.push(String(auth.user.userId || auth.user.id), auth.user.email);
-      } else if (draftCols.has("user_id")) {
-        draftOwnerConds.push("(user_id = $1 OR LOWER(user_id) = LOWER($2))");
-        draftParams.push(String(auth.user.userId || auth.user.id), auth.user.email);
-      } else if (draftCols.has("updated_by")) {
-        draftOwnerConds.push("LOWER(updated_by) = LOWER($1)");
-        draftParams.push(auth.user.email);
-      }
+      draftOwnerConds.push(draftOwnerPredicate(draftCols, auth.user, draftParams));
       if (draftCols.has("mailbox_id")) {
         if (allowedMailboxIds && allowedMailboxIds.length > 0) {
           draftParams.push(allowedMailboxIds);
@@ -252,6 +243,7 @@ export async function GET(req: NextRequest) {
       aiEnabled: aiCfg.enabled,
       history: historyRes?.rows || [],
       drafts: draftsRes?.rows || [],
+      draftsUnavailable: !draftsRes,
       templates: templatesRes?.rows || [],
     });
   } catch (err: any) {

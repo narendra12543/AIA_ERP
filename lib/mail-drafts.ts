@@ -29,3 +29,22 @@ export async function getEmailDraftsColumns(): Promise<Set<string>> {
   }
   return new Set(["id", "user_id", "to_emails", "cc_emails", "bcc_emails", "subject", "body_html", "attachments", "quote_ref", "mailbox_id"]);
 }
+
+// Older ERP drafts may store a session ID. Resolve only sessions still linked to
+// this user. New writes always store the stable users.id, across sign-ins.
+export function draftOwnerPredicate(
+  cols: Set<string>, user: { userId: string; email: string }, params: any[]
+): string {
+  const alternatives: string[] = [];
+  if (cols.has("user_id")) {
+    const uid = "$" + params.push(user.userId);
+    alternatives.push(`email_drafts.user_id = ${uid}`,
+      `EXISTS (SELECT 1 FROM sessions AS ds WHERE ds.id = email_drafts.user_id AND ds.user_id = ${uid})`);
+  }
+  if (user.email && (cols.has("user_id") || cols.has("updated_by"))) {
+    const email = "$" + params.push(user.email);
+    if (cols.has("user_id")) alternatives.push(`LOWER(email_drafts.user_id) = LOWER(${email})`);
+    if (cols.has("updated_by")) alternatives.push(`LOWER(email_drafts.updated_by) = LOWER(${email})`);
+  }
+  return alternatives.length ? "(" + alternatives.join(" OR ") + ")" : "FALSE";
+}

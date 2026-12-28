@@ -16,6 +16,7 @@ export const MAIL_USER_QUOTA_BYTES =
 
 const ALLOWED_MAIL_EXT_MIME: Record<string, string[]> = {
   ".pdf": ["application/pdf"],
+  ".dwg": ["image/vnd.dwg", "image/x-dwg", "application/acad", "application/x-acad", "application/dwg", "application/x-dwg", "application/autocad_dwg"],
   ".png": ["image/png"],
   ".jpg": ["image/jpeg", "image/jpg"],
   ".jpeg": ["image/jpeg", "image/jpg"],
@@ -71,7 +72,7 @@ export function validateMailAttachmentMeta(params: {
   if (!ext || BLOCKED_MAIL_EXTS.has(ext) || !ALLOWED_MAIL_EXT_MIME[ext]) {
     return {
       ok: false,
-      error: `Unsupported or blocked attachment type (${ext || "unknown"}). Allowed: PDF, DOC/DOCX, XLS/XLSX, CSV, TXT, PPT/PPTX, PNG, JPG, WebP.`,
+      error: `Unsupported or blocked attachment type (${ext || "unknown"}). Allowed: PDF, DWG, DOC/DOCX, XLS/XLSX, CSV, TXT, PPT/PPTX, PNG, JPG, WebP.`,
     };
   }
   if (mime && !ALLOWED_MAIL_EXT_MIME[ext].includes(mime) && mime !== "application/octet-stream") {
@@ -96,6 +97,10 @@ export function validateMailAttachmentBufferSignature(ext: string, buf: Buffer):
   if (buf.length === 0) return { ok: false, error: "Attachment file is empty." };
   if (buf.length > MAIL_MAX_FILE_BYTES) {
     return { ok: false, error: `Verified file size exceeds ${(MAIL_MAX_FILE_BYTES / 1_000_000).toFixed(0)} MB limit.` };
+  }
+  // Only recognise binary AutoCAD drawings. Never render DWG inline.
+  if (ext === ".dwg" && (buf.length < 32 || !/^AC10(?:09|12|14|15|18|21|24|27|32)$/.test(buf.subarray(0, 6).toString("latin1")))) {
+    return { ok: false, error: "Invalid or unsupported DWG header." };
   }
   if (ext === ".pdf" && buf.subarray(0, 5).toString("ascii") !== "%PDF-") {
     return { ok: false, error: "Invalid PDF signature." };
@@ -148,6 +153,7 @@ export function createCloudinaryDirectUploadParams(params: {
         api_key: string;
         timestamp: number;
         signature: string;
+        overwrite: "true";
         public_id: string;
         type: "authenticated";
       };
@@ -176,15 +182,9 @@ export function createCloudinaryDirectUploadParams(params: {
     secure: true,
   });
 
-  const signature = cloudinary.utils.api_sign_request(
-    {
-      overwrite: "true",
-      public_id: publicId,
-      timestamp,
-      type: "authenticated",
-    },
-    cfg.apiSecret
-  );
+  // The browser posts these exact values as multipart fields for raw and image uploads.
+  const signedFields = { overwrite: "true", public_id: publicId, timestamp, type: "authenticated" } as const;
+  const signature = cloudinary.utils.api_sign_request({ ...signedFields }, cfg.apiSecret);
 
   return {
     mode: "cloudinary_direct",
@@ -193,10 +193,8 @@ export function createCloudinaryDirectUploadParams(params: {
     storageKey: `${publicId}|${isImage ? params.ext.replace(".", "") : ""}`,
     fields: {
       api_key: cfg.apiKey,
-      timestamp,
+      ...signedFields,
       signature,
-      public_id: publicId,
-      type: "authenticated",
     },
   };
 }
