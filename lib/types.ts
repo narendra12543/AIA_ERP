@@ -210,6 +210,8 @@ export interface EmailDraft {
   quote_ref?: string;
   quotation_no?: string | null;
   document_type?: string | null;
+  mailbox_id?: string | null;
+  provider_draft_id?: string | null;
   updated_at: string;
   created_at?: string;
 }
@@ -229,7 +231,9 @@ export interface EmailHistoryEntry {
   sent_by?: string;
   status: "sent" | "failed";
   provider?: string;
+  mailbox_id?: string | null;
   message_id?: string | null;
+  provider_message_id?: string | null;
   error_message?: string | null;
   sent_at: string;
 }

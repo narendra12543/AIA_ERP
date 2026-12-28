@@ -69,6 +69,7 @@ interface ZohoMailboxWorkspaceProps {
   searchQuery: string;
   clientMode: boolean;
   refreshNonce: number;
+  erpSentHistory?: any[];
   listWidth?: number | null;
   onChangeListWidth?: (w: number) => void;
   onRefreshFolders: () => void;
@@ -110,6 +111,7 @@ export default function ZohoMailboxWorkspace({
   searchQuery,
   clientMode,
   refreshNonce,
+  erpSentHistory = [],
   listWidth = null,
   onChangeListWidth,
   onRefreshFolders,
@@ -758,6 +760,65 @@ export default function ZohoMailboxWorkspace({
 
   const activeFolderObj = folders.find((f) => f.folderId === activeFolderId);
   const activeFolderName = activeFolderObj?.folderName || "Inbox";
+  const isSentFolder = (() => {
+    const k = String(activeFolderObj?.folderType || activeFolderObj?.folderName || "").toLowerCase().trim();
+    return k === "sent" || k === "sent mail" || k === "sent items";
+  })();
+
+  // Deduplicate Zoho Sent + authorized ERP Sent History strictly by verified provider message IDs (never subject alone)
+  const unifiedErpSentExtras = React.useMemo(() => {
+    if (!isSentFolder || !Array.isArray(erpSentHistory) || erpSentHistory.length === 0) return [];
+    const normId = (v: any) =>
+      String(v || "")
+        .trim()
+        .replace(/^<|>$/g, "")
+        .toLowerCase();
+    const seenZohoIds = new Set<string>();
+    for (const m of messages) {
+      for (const candidate of [m?.messageId, m?.providerMessageId, m?.message_id, m?.internetMessageId]) {
+        const nid = normId(candidate);
+        if (nid) seenZohoIds.add(nid);
+      }
+    }
+    const q = debouncedSearch.trim().toLowerCase();
+    const activeMbxId = activeMailbox?.id ? String(activeMailbox.id) : null;
+    const extras: any[] = [];
+    const seenErpIds = new Set<string>();
+    for (const h of erpSentHistory) {
+      if (!h) continue;
+      if (activeMbxId && h.mailbox_id && String(h.mailbox_id) !== activeMbxId) continue;
+      const verifiedMid = normId(h.provider_message_id || h.message_id);
+      if (verifiedMid && seenZohoIds.has(verifiedMid)) continue;
+      const rowKey = verifiedMid ? `mid:${verifiedMid}` : `id:${String(h.id || "")}`;
+      if (seenErpIds.has(rowKey)) continue;
+      seenErpIds.add(rowKey);
+      if (q) {
+        const hay = `${h.to_emails || ""} ${h.subject || ""} ${h.quotation_no || ""} ${h.document_type || ""} ${h.sent_by || ""}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+      extras.push({
+        messageId: `erp_hist_${h.id}`,
+        _isErpAudit: true,
+        _erpRow: h,
+        subject: h.subject || "(No Subject)",
+        fromName: h.sent_by || h.from_email || "ERP Mail",
+        fromAddress: h.from_email || "",
+        toAddress: h.to_emails || "",
+        ccAddress: h.cc_emails || "",
+        receivedTime: h.sent_at || null,
+        summary: [
+          h.status === "failed" ? "Delivery failed" : "ERP audit record",
+          h.quotation_no || h.document_type || "",
+          h.to_emails ? `To: ${h.to_emails}` : "",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+        isRead: true,
+        hasAttachment: false,
+      });
+    }
+    return extras;
+  }, [isSentFolder, erpSentHistory, messages, debouncedSearch, activeMailbox?.id]);
 
   const cardCls = isDark
     ? "bg-[#1B2026] border-[#373F48] text-[#F1F3F5]"
@@ -936,7 +997,7 @@ export default function ZohoMailboxWorkspace({
 
             {/* Scrollable Message Rows */}
             <div ref={listScrollRef} data-testid="mail-list-scroll" className={`flex-1 overflow-y-auto min-h-0 overscroll-contain divide-y ${dividerCls}`}>
-              {messages.length === 0 ? (
+              {messages.length === 0 && unifiedErpSentExtras.length === 0 ? (
                 <div className={`p-8 text-center text-xs space-y-2 ${mutedCls}`}>
                   <div>
                     {loadingFolders || loadingMessages
@@ -958,7 +1019,8 @@ export default function ZohoMailboxWorkspace({
                   )}
                 </div>
               ) : (
-                messages.map((m) => {
+                <>
+                {messages.map((m) => {
                   const preview = decodeEmailMetadataText(m.summary);
                   const senderInfo = normalizeSender(m.fromName, m.fromAddress);
                   const subjectText = decodeEmailMetadataText(m.subject) || "(No Subject)";
@@ -1038,7 +1100,57 @@ export default function ZohoMailboxWorkspace({
                       </div>
                     </div>
                   );
-                })
+                })}
+                {isSentFolder &&
+                  unifiedErpSentExtras.map((m) => {
+                    const h = m._erpRow;
+                    const isActive = activeMessage?.messageId === m.messageId;
+                    const isFailed = h?.status === "failed";
+                    return (
+                      <div
+                        key={m.messageId}
+                        data-testid="erp-sent-audit-row"
+                        onClick={() => setActiveMessage(m)}
+                        className={`px-3 py-2.5 cursor-pointer flex items-start gap-2.5 transition-colors border-l-[3px] ${
+                          isActive
+                            ? isDark
+                              ? "bg-[#181818] border-l-[#FFFFFF]"
+                              : "bg-[#F5F5F5] border-l-[#080808]"
+                            : isDark
+                            ? "border-l-transparent hover:bg-[#181818]/70"
+                            : "border-l-transparent hover:bg-[#F5F5F5]/80"
+                        }`}
+                      >
+                        <div className="w-3.5 mt-1 shrink-0" aria-hidden="true" />
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className={`text-[10px] px-1.5 py-0.5 rounded border font-medium shrink-0 ${
+                                  isFailed
+                                    ? "border-rose-500/40 bg-rose-500/10 text-rose-500"
+                                    : isDark
+                                    ? "border-[#373F48] bg-[#232A31] text-[#D1D5DB]"
+                                    : "border-[#AAB1BA] bg-[#F4F6F8] text-[#17191C]"
+                                }`}
+                              >
+                                {isFailed ? "Failed" : "ERP Audit"}
+                              </span>
+                              <span className="text-xs font-medium truncate">{h?.to_emails || "Unspecified"}</span>
+                            </div>
+                            <span className={`text-[10px] shrink-0 ${mutedCls}`}>
+                              {h?.sent_at
+                                ? new Date(h.sent_at).toLocaleDateString(undefined, { month: "short", day: "numeric" })
+                                : ""}
+                            </span>
+                          </div>
+                          <div className="text-xs font-medium truncate mt-0.5">{m.subject}</div>
+                          <div className={`text-[11px] truncate ${mutedCls}`}>{m.summary}</div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </>
               )}
             </div>
 
@@ -1115,7 +1227,45 @@ export default function ZohoMailboxWorkspace({
                   Select an email from the list to read, reply, forward, or preview PDF, Office, and image attachments.
                 </p>
               </div>
-            ) : (() => {
+            ) : activeMessage._isErpAudit ? (() => {
+              const h = activeMessage._erpRow || {};
+              return (
+                <div className="flex-1 min-h-0 overflow-y-auto flex flex-col">
+                  <div className={`sticky top-0 z-10 px-3 py-2 border-b flex items-center justify-between gap-2 ${subCls}`}>
+                    <button
+                      type="button"
+                      onClick={handleBackToList}
+                      className="lg:hidden inline-flex items-center gap-1 h-[30px] px-2 rounded-[6px] border border-[#DADADA] dark:border-[#363636] text-xs font-medium cursor-pointer"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" /> Back
+                    </button>
+                    <span className={`text-[11px] font-medium px-2 py-0.5 rounded border ${isDark ? "border-[#373F48] bg-[#1B2026]" : "border-[#AAB1BA] bg-[#FFFFFF]"}`}>
+                      {h.status === "failed" ? "ERP Send Failed (Audit Record)" : "ERP Sent Audit Record (Read-Only)"}
+                    </span>
+                  </div>
+                  <div className="p-4 sm:p-5 space-y-3 text-xs">
+                    <h3 className="text-base font-semibold break-words">{h.subject || "(No Subject)"}</h3>
+                    <div className={`p-3 rounded-lg border space-y-1.5 ${subCls}`}>
+                      <div><span className={mutedCls}>To: </span><span className="font-medium break-all">{h.to_emails || "-"}</span></div>
+                      {h.cc_emails && <div><span className={mutedCls}>CC: </span><span className="break-all">{h.cc_emails}</span></div>}
+                      <div><span className={mutedCls}>From: </span><span>{h.from_email || "-"}</span></div>
+                      <div><span className={mutedCls}>Sent By: </span><span>{h.sent_by || "-"}</span></div>
+                      <div><span className={mutedCls}>Document: </span><span>{h.quotation_no || h.document_type || "-"}</span></div>
+                      <div><span className={mutedCls}>Timestamp: </span><span>{h.sent_at ? new Date(h.sent_at).toLocaleString() : "-"}</span></div>
+                      {(h.provider_message_id || h.message_id) && (
+                        <div><span className={mutedCls}>Provider Message ID: </span><span className="font-mono text-[11px] break-all">{h.provider_message_id || h.message_id}</span></div>
+                      )}
+                      {h.error_message && (
+                        <div className="text-rose-500 pt-1"><span className="font-medium">Error: </span>{h.error_message}</div>
+                      )}
+                    </div>
+                    <p className={`text-[11px] ${mutedCls}`}>
+                      This audit record is retained permanently for ERP compliance and is never deleted when mailbox messages are removed.
+                    </p>
+                  </div>
+                </div>
+              );
+            })() : (() => {
               const sender = normalizeSender(activeMessage.fromName, activeMessage.fromAddress);
               const toList = parseEmailParticipants(activeMessage.toAddress);
               const ccList = parseEmailParticipants(activeMessage.ccAddress);

@@ -169,6 +169,7 @@ export async function GET(req: NextRequest) {
     const histSentByExpr = mailMeta.hasHistorySentBy ? "sent_by" : "''::text AS sent_by";
     const histMbxExpr = hasHistMailboxCol ? "mailbox_id" : "NULL::text AS mailbox_id";
     const draftBccExpr = draftCols.has("bcc_emails") ? "bcc_emails" : "''::text AS bcc_emails";
+    const draftProviderIdExpr = draftCols.has("provider_draft_id") ? "provider_draft_id" : "NULL::text AS provider_draft_id";
     const tplSubjExpr = mailMeta.hasTplSubjectTemplate ? "subject_template" : "subject AS subject_template";
     const tplDefaultExpr = mailMeta.hasTplIsDefault ? "is_default" : "true AS is_default";
     const tplOrderExpr = mailMeta.hasTplIsDefault ? "ORDER BY is_default DESC, name ASC" : "ORDER BY name ASC";
@@ -205,7 +206,7 @@ export async function GET(req: NextRequest) {
     const [historyRes, draftsRes, templatesRes] = await Promise.all([
       historyPromise,
       query(
-        `SELECT id, ${quoteExpr}, ${docTypeExpr}, ${mailboxExpr},
+        `SELECT id, ${quoteExpr}, ${docTypeExpr}, ${mailboxExpr}, ${draftProviderIdExpr},
                 to_emails, cc_emails, ${draftBccExpr},
                 subject, body_html, attachments, ${updatedByExpr}, updated_at
          FROM email_drafts

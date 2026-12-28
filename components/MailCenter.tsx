@@ -191,6 +191,8 @@ const DEFAULT_COMPOSE_BODY = `<p>Dear Sir/Madam,</p><p>Please find attached the 
 interface ComposeTabState {
   tabId: string;
   draftId: string | null;
+  providerDraftId?: string | null;
+  draftUpdatedAt?: string | null;
   composeMode: "new" | "reply" | "replyAll" | "forward";
   replyMeta: { originalMessageId?: string; inReplyTo?: string };
   selectedQuoteNo: string;
@@ -447,6 +449,9 @@ export default function MailCenter({
   const [history, setHistory] = useState<EmailHistoryEntry[]>([]);
   const [drafts, setDrafts] = useState<EmailDraft[]>([]);
   const [draftsUnavailable, setDraftsUnavailable] = useState(false);
+  const [zohoDrafts, setZohoDrafts] = useState<any[]>([]);
+  const [zohoDraftsLoading, setZohoDraftsLoading] = useState(false);
+  const [zohoDraftsError, setZohoDraftsError] = useState<string | null>(null);
   const draftVersion = useRef(0);
   const [templates, setTemplates] = useState<EmailTemplate[]>([]);
   const [signatures, setSignatures] = useState<EmailSignature[]>([FALLBACK_AVEN_SIGNATURE]);
@@ -1794,11 +1799,17 @@ export default function MailCenter({
         draftVersion.current += 1;
         const sentDraftId = targetTab.draftId;
         setDrafts((prev) => prev.filter((d) => String(d.id) !== sentDraftId));
-        const removed = await fetch(`/api/mail/drafts?id=${encodeURIComponent(sentDraftId)}`, {
+        const removed = await fetch(`/api/mail/drafts?id=${encodeURIComponent(sentDraftId)}&deleteRemote=1`, {
           method: "DELETE",
           headers: getAuthHeaders(),
         }).catch(() => null);
         if (!removed?.ok) notify.info("Email sent. The saved ERP draft could not be cleared.");
+      } else if (targetTab.providerDraftId && (targetTab.mailboxId || activeMailbox?.id)) {
+        const mbxId = String(targetTab.mailboxId || activeMailbox?.id);
+        await fetch(
+          `/api/mail/drafts?deleteRemote=1&mailboxId=${encodeURIComponent(mbxId)}&providerDraftId=${encodeURIComponent(targetTab.providerDraftId)}`,
+          { method: "DELETE", headers: getAuthHeaders() }
+        ).catch(() => null);
       }
 
       // Remove ONLY the successfully sent compose tab and leave all other open tabs intact
@@ -1896,6 +1907,9 @@ export default function MailCenter({
         headers: getAuthHeaders(),
         body: JSON.stringify({
           id: targetTab.draftId || undefined,
+          provider_draft_id: targetTab.providerDraftId || null,
+          expected_updated_at: targetTab.draftUpdatedAt || null,
+          sync_to_zoho: Boolean((targetTab.mailboxId || activeMailbox?.id) && activeMailbox?.connection_status === "Connected"),
           mailbox_id: targetTab.mailboxId || activeMailbox?.id || null,
           quotation_no: targetTab.selectedQuoteNo || null,
           document_type: targetTab.documentType,
@@ -1910,14 +1924,21 @@ export default function MailCenter({
       const data = await res.json().catch(() => ({}));
       if (res.ok && data?.id) {
         const savedId = String(data.id);
+        const savedProviderDraftId = data.provider_draft_id ? String(data.provider_draft_id) : targetTab.providerDraftId || null;
+        const savedUpdatedAt = data.updated_at ? String(data.updated_at) : new Date().toISOString();
         draftVersion.current += 1;
         updateComposeTab(tid, (latest) => ({
-          ...latest, draftId: savedId, savingDraft: false,
+          ...latest,
+          draftId: savedId,
+          providerDraftId: savedProviderDraftId,
+          draftUpdatedAt: savedUpdatedAt,
+          savingDraft: false,
           bodyDirty: latest.bodyHtml !== currentHtml || missing.length > 0,
         }));
         const savedDraftItem = {
           id: savedId,
           mailbox_id: targetTab.mailboxId || activeMailbox?.id || null,
+          provider_draft_id: savedProviderDraftId,
           quotation_no: targetTab.selectedQuoteNo || null,
           document_type: targetTab.documentType,
           to_emails: allTo,
@@ -1926,7 +1947,7 @@ export default function MailCenter({
           subject: targetTab.subject,
           body_html: currentHtml,
           attachments: attachmentPayload,
-          updated_at: new Date().toISOString(),
+          updated_at: savedUpdatedAt,
         } as unknown as EmailDraft;
         setDrafts((prev) => {
           const exists = prev.some((d) => String(d.id) === savedId);
@@ -1934,14 +1955,28 @@ export default function MailCenter({
             ? prev.map((d) => (String(d.id) === savedId ? { ...d, ...savedDraftItem } : d))
             : [savedDraftItem, ...prev];
         });
-        if (missing.length) {
-          notify.info(`Saved to ERP Drafts without ${missing.length} file(s). Finish or retry uploads and save again.`);
+        if (data.zohoSynced) {
+          void loadZohoDrafts(false);
+          notify.success(
+            missing.length
+              ? `Draft saved & synced (without ${missing.length} pending file(s)).`
+              : "Draft saved & synced to Zoho."
+          );
+        } else if (data.zohoSyncError) {
+          notify.info(`Draft saved locally in ERP. Zoho sync pending: ${data.zohoSyncError}`);
+        } else if (missing.length) {
+          notify.info(`Draft saved without ${missing.length} file(s). Finish or retry uploads and save again.`);
         } else {
-          notify.success("Saved to ERP Tools → ERP Drafts.");
+          notify.success("Draft saved.");
         }
       } else {
         updateComposeTab(tid, { savingDraft: false });
-        setStatusBanner({ type: "error", text: data?.error || `Draft not saved (HTTP ${res.status}). Keep this tab open and retry.` });
+        setStatusBanner({
+          type: "error",
+          text: res.status === 409
+            ? (data?.error || "Draft was modified elsewhere. Refresh Drafts before overwriting.")
+            : (data?.error || `Draft not saved (HTTP ${res.status}). Keep this tab open and retry.`),
+        });
       }
     } catch {
       updateComposeTab(tid, { savingDraft: false });
@@ -2164,6 +2199,76 @@ export default function MailCenter({
     ? String(activeMailbox.email_address).split("@")[0]
     : "mail";
   const shortMbxTitle = shortMbx.charAt(0).toUpperCase() + shortMbx.slice(1);
+  const isDraftsFolderObj = (f: any) => {
+    const k = String(f?.folderType || f?.folderName || "").toLowerCase().trim();
+    return k === "drafts" || k === "draft";
+  };
+  const isSentFolderObj = (f: any) => {
+    const k = String(f?.folderType || f?.folderName || "").toLowerCase().trim();
+    return k === "sent" || k === "sent mail" || k === "sent items";
+  };
+  const isTemplatesFolderObj = (f: any) => {
+    const k = String(f?.folderType || f?.folderName || "").toLowerCase().trim();
+    return k === "templates" || k === "template";
+  };
+
+  const zohoDraftsFolderObj = folders.find(isDraftsFolderObj) || null;
+  const zohoSentFolderObj = folders.find(isSentFolderObj) || null;
+  const visiblePrimaryFolders = folders.filter((f) => !isTemplatesFolderObj(f));
+
+  const loadZohoDrafts = useCallback(async (forceSync = false) => {
+    if (!activeMailbox?.id || activeMailbox?.connection_status !== "Connected" || !zohoDraftsFolderObj?.folderId) {
+      setZohoDrafts([]);
+      setZohoDraftsError(null);
+      return;
+    }
+    setZohoDraftsLoading(true);
+    setZohoDraftsError(null);
+    try {
+      const url = `/api/mail/messages?mailboxId=${encodeURIComponent(activeMailbox.id)}&folderId=${encodeURIComponent(zohoDraftsFolderObj.folderId)}${forceSync ? "&refresh=1" : ""}`;
+      const res = await fetch(url, { cache: "no-store", credentials: "same-origin", headers: getAuthHeaders() });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setZohoDraftsError(data?.error || `Zoho drafts sync failed (HTTP ${res.status}).`);
+        return;
+      }
+      setZohoDrafts(Array.isArray(data?.messages) ? data.messages : []);
+    } catch {
+      setZohoDraftsError("Could not reach Zoho to sync drafts.");
+    } finally {
+      setZohoDraftsLoading(false);
+    }
+  }, [activeMailbox?.id, activeMailbox?.connection_status, zohoDraftsFolderObj?.folderId]);
+
+  useEffect(() => {
+    if (activeTab === "drafts") {
+      void loadZohoDrafts(false);
+    }
+  }, [activeTab, loadZohoDrafts, refreshNonce]);
+
+  // Deduplicate Zoho drafts against ERP drafts strictly by verified provider_draft_id (never subject alone)
+  const erpProviderDraftIds = new Set(
+    drafts.map((d) => String(d.provider_draft_id || "").trim().toLowerCase()).filter(Boolean)
+  );
+  const uniqueZohoDrafts = zohoDrafts.filter((z) => {
+    const zid = String(z?.messageId || "").trim().toLowerCase();
+    return zid && !erpProviderDraftIds.has(zid);
+  });
+  const unifiedDraftsCount = drafts.length + uniqueZohoDrafts.length;
+
+  // Defensive deduplication for Templates (preserving all 14 ERP templates)
+  const uniqueTemplates = (() => {
+    const seen = new Set<string>();
+    const out: EmailTemplate[] = [];
+    for (const t of templates) {
+      const tid = String(t?.id || "").trim();
+      if (!tid || seen.has(tid)) continue;
+      seen.add(tid);
+      out.push(t);
+    }
+    return out;
+  })();
+
   const activeFolderObj = folders.find((f) => f.folderId === activeFolderId);
   const currentLocationLabel =
     activeTab === "inbox"
@@ -2173,9 +2278,9 @@ export default function MailCenter({
       : activeTab === "compose"
       ? "Compose"
       : activeTab === "drafts"
-      ? "ERP Drafts"
+      ? "Drafts"
       : activeTab === "history"
-      ? "ERP Sent History"
+      ? "Sent"
       : activeTab === "templates"
       ? "Templates"
       : activeTab === "campaigns"
@@ -2705,17 +2810,26 @@ export default function MailCenter({
                     )}
                   </div>
                 ) : (
-                  folders.map((f) => {
+                  visiblePrimaryFolders.map((f) => {
                     const Icon = getZohoFolderIcon(f);
-                    const isAct = activeTab === "inbox" && !clientMode && activeFolderId === f.folderId;
+                    const isDrafts = isDraftsFolderObj(f);
+                    const isAct = isDrafts
+                      ? activeTab === "drafts"
+                      : activeTab === "inbox" && !clientMode && activeFolderId === f.folderId;
+                    const badgeCount = isDrafts ? unifiedDraftsCount : f.unreadCount;
                     return (
                       <button
                         key={f.folderId}
                         type="button"
                         onClick={() => {
-                          setActiveFolderId(f.folderId);
                           setClientMode(false);
-                          setActiveTab("inbox");
+                          if (isDrafts) {
+                            setActiveFolderId(f.folderId);
+                            setActiveTab("drafts");
+                          } else {
+                            setActiveFolderId(f.folderId);
+                            setActiveTab("inbox");
+                          }
                           setMobileDrawerOpen(false);
                         }}
                         className={`w-full min-h-[40px] px-2.5 py-2 rounded-[8px] text-[13px] leading-[20px] font-medium flex items-center justify-between gap-2 cursor-pointer ${
@@ -2732,7 +2846,7 @@ export default function MailCenter({
                           <Icon className="w-4 h-4 shrink-0" />
                           <span className="truncate">{f.folderName}</span>
                         </span>
-                        {f.unreadCount > 0 && (
+                        {badgeCount > 0 && (
                           <span
                             className={`text-[11px] leading-[16px] px-1.5 py-0.5 rounded-full font-medium tabular-nums ${
                               isAct
@@ -2744,16 +2858,90 @@ export default function MailCenter({
                                 : "bg-white/[0.14] text-[#FFFFFF]"
                             }`}
                           >
-                            {f.unreadCount}
+                            {badgeCount}
                           </span>
                         )}
                       </button>
                     );
                   })
                 )}
+                {/* Always keep exactly one Sent, Drafts, and Templates entry accessible even when Zoho is disconnected */}
+                {!zohoSentFolderObj && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClientMode(false);
+                      setActiveTab("history");
+                      setMobileDrawerOpen(false);
+                    }}
+                    className={`w-full min-h-[40px] px-2.5 py-2 rounded-[8px] text-[13px] leading-[20px] font-medium flex items-center justify-between gap-2 cursor-pointer ${
+                      activeTab === "history"
+                        ? isDark ? "bg-[#080808] text-[#FFFFFF]" : "bg-[#FFFFFF] text-[#080808]"
+                        : isDark ? "text-[#080808]/80 hover:bg-black/[0.06]" : "text-[#FFFFFF]/80 hover:bg-white/[0.10]"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Clock className="w-4 h-4 shrink-0" />
+                      <span className="truncate">Sent</span>
+                    </span>
+                    {history.length > 0 && (
+                      <span className={`text-[11px] leading-[16px] px-1.5 py-0.5 rounded-full font-medium tabular-nums ${isDark ? "bg-black/[0.08] text-[#080808]" : "bg-white/[0.14] text-[#FFFFFF]"}`}>
+                        {history.length}
+                      </span>
+                    )}
+                  </button>
+                )}
+                {!zohoDraftsFolderObj && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClientMode(false);
+                      setActiveTab("drafts");
+                      setMobileDrawerOpen(false);
+                    }}
+                    className={`w-full min-h-[40px] px-2.5 py-2 rounded-[8px] text-[13px] leading-[20px] font-medium flex items-center justify-between gap-2 cursor-pointer ${
+                      activeTab === "drafts"
+                        ? isDark ? "bg-[#080808] text-[#FFFFFF]" : "bg-[#FFFFFF] text-[#080808]"
+                        : isDark ? "text-[#080808]/80 hover:bg-black/[0.06]" : "text-[#FFFFFF]/80 hover:bg-white/[0.10]"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <FileEdit className="w-4 h-4 shrink-0" />
+                      <span className="truncate">Drafts</span>
+                    </span>
+                    {unifiedDraftsCount > 0 && (
+                      <span className={`text-[11px] leading-[16px] px-1.5 py-0.5 rounded-full font-medium tabular-nums ${isDark ? "bg-black/[0.08] text-[#080808]" : "bg-white/[0.14] text-[#FFFFFF]"}`}>
+                        {unifiedDraftsCount}
+                      </span>
+                    )}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClientMode(false);
+                    setActiveTab("templates");
+                    setMobileDrawerOpen(false);
+                  }}
+                  className={`w-full min-h-[40px] px-2.5 py-2 rounded-[8px] text-[13px] leading-[20px] font-medium flex items-center justify-between gap-2 cursor-pointer ${
+                    activeTab === "templates"
+                      ? isDark ? "bg-[#080808] text-[#FFFFFF]" : "bg-[#FFFFFF] text-[#080808]"
+                      : isDark ? "text-[#080808]/80 hover:bg-black/[0.06]" : "text-[#FFFFFF]/80 hover:bg-white/[0.10]"
+                  }`}
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <FileText className="w-4 h-4 shrink-0" />
+                    <span className="truncate">Templates</span>
+                  </span>
+                  {uniqueTemplates.length > 0 && (
+                    <span className={`text-[11px] leading-[16px] px-1.5 py-0.5 rounded-full font-medium tabular-nums ${activeTab === "templates" ? (isDark ? "bg-[#FFFFFF] text-[#080808]" : "bg-[#080808] text-[#FFFFFF]") : isDark ? "bg-black/[0.08] text-[#080808]" : "bg-white/[0.14] text-[#FFFFFF]"}`}>
+                      {uniqueTemplates.length}
+                    </span>
+                  )}
+                </button>
               </div>
 
-              {/* ERP Tools (clearly distinguished from Zoho folders) */}
+              {/* ERP Tools (unique tools only; Drafts, Sent, Templates unified above) */}
               <div className={`space-y-1 pt-3 border-t ${isDark ? "border-black/10" : "border-white/12"}`}>
                 <div
                   className={`text-[11px] leading-[16px] font-medium uppercase tracking-wider px-1 pb-1 ${
@@ -2764,9 +2952,6 @@ export default function MailCenter({
                 </div>
                 {(
                   [
-                    { id: "drafts", label: `ERP Drafts (${drafts.length})`, icon: FileEdit },
-                    { id: "history", label: `ERP Sent History (${history.length})`, icon: Clock },
-                    { id: "templates", label: `ERP Templates (${templates.length})`, icon: FileText },
                     { id: "signatures", label: `Signatures (${signatures.length})`, icon: PenTool },
                     ...(showCampaignsTab ? [{ id: "campaigns" as const, label: "aMail Campaigns", icon: Megaphone }] : []),
                   ] as const
@@ -2989,18 +3174,27 @@ export default function MailCenter({
                 )}
               </div>
             ) : (
-              folders.map((f) => {
+              visiblePrimaryFolders.map((f) => {
                 const Icon = getZohoFolderIcon(f);
-                const isAct = activeTab === "inbox" && !clientMode && activeFolderId === f.folderId;
+                const isDrafts = isDraftsFolderObj(f);
+                const isAct = isDrafts
+                  ? activeTab === "drafts"
+                  : activeTab === "inbox" && !clientMode && activeFolderId === f.folderId;
+                const badgeCount = isDrafts ? unifiedDraftsCount : f.unreadCount;
                 return (
                   <button
                     key={f.folderId}
                     type="button"
                     title={f.folderName}
                     onClick={() => {
-                      setActiveFolderId(f.folderId);
                       setClientMode(false);
-                      setActiveTab("inbox");
+                      if (isDrafts) {
+                        setActiveFolderId(f.folderId);
+                        setActiveTab("drafts");
+                      } else {
+                        setActiveFolderId(f.folderId);
+                        setActiveTab("inbox");
+                      }
                     }}
                     className={`w-full py-1.5 rounded-lg text-xs flex items-center gap-2 cursor-pointer ${
                       mailSidebarCollapsed ? "justify-center px-0" : "justify-between px-2.5"
@@ -3018,7 +3212,7 @@ export default function MailCenter({
                       <Icon className="w-4 h-4 shrink-0" />
                       {!mailSidebarCollapsed && <span className="truncate">{f.folderName}</span>}
                     </span>
-                    {!mailSidebarCollapsed && f.unreadCount > 0 && (
+                    {!mailSidebarCollapsed && badgeCount > 0 && (
                       <span
                         className={`text-[10px] px-1.5 py-0.5 rounded-full border font-medium shrink-0 ${
                           isAct
@@ -3030,15 +3224,94 @@ export default function MailCenter({
                             : "bg-[#F5F5F5] text-[#080808] border-[#DADADA]"
                         }`}
                       >
-                        {f.unreadCount}
+                        {badgeCount}
                       </span>
                     )}
                   </button>
                 );
               })
             )}
+            {!zohoSentFolderObj && (
+              <button
+                type="button"
+                title="Sent"
+                onClick={() => {
+                  setClientMode(false);
+                  setActiveTab("history");
+                }}
+                className={`w-full py-1.5 rounded-lg text-xs flex items-center gap-2 cursor-pointer ${
+                  mailSidebarCollapsed ? "justify-center px-0" : "justify-between px-2.5"
+                } ${
+                  activeTab === "history"
+                    ? isDark ? "bg-[#FFFFFF] text-[#080808] font-semibold" : "bg-[#080808] text-[#FFFFFF] font-semibold"
+                    : isDark ? "text-[#B5B5B5] hover:text-[#FFFFFF] hover:bg-[#181818]" : "text-[#525252] hover:text-[#080808] hover:bg-[#F5F5F5]"
+                }`}
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <Clock className="w-4 h-4 shrink-0" />
+                  {!mailSidebarCollapsed && <span className="truncate">Sent</span>}
+                </span>
+                {!mailSidebarCollapsed && history.length > 0 && (
+                  <span className={`text-[10px] px-1.5 py-0.5 rounded-full border font-medium shrink-0 ${isDark ? "bg-[#181818] text-[#FFFFFF] border-[#363636]" : "bg-[#F5F5F5] text-[#080808] border-[#DADADA]"}`}>
+                    {history.length}
+                  </span>
+                )}
+              </button>
+            )}
+            {!zohoDraftsFolderObj && (
+              <button
+                type="button"
+                title="Drafts"
+                onClick={() => {
+                  setClientMode(false);
+                  setActiveTab("drafts");
+                }}
+                className={`w-full py-1.5 rounded-lg text-xs flex items-center gap-2 cursor-pointer ${
+                  mailSidebarCollapsed ? "justify-center px-0" : "justify-between px-2.5"
+                } ${
+                  activeTab === "drafts"
+                    ? isDark ? "bg-[#FFFFFF] text-[#080808] font-semibold" : "bg-[#080808] text-[#FFFFFF] font-semibold"
+                    : isDark ? "text-[#B5B5B5] hover:text-[#FFFFFF] hover:bg-[#181818]" : "text-[#525252] hover:text-[#080808] hover:bg-[#F5F5F5]"
+                }`}
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <FileEdit className="w-4 h-4 shrink-0" />
+                  {!mailSidebarCollapsed && <span className="truncate">Drafts</span>}
+                </span>
+                {!mailSidebarCollapsed && unifiedDraftsCount > 0 && (
+                  <span className={`text-[10px] px-1.5 py-0.5 rounded-full border font-medium shrink-0 ${isDark ? "bg-[#181818] text-[#FFFFFF] border-[#363636]" : "bg-[#F5F5F5] text-[#080808] border-[#DADADA]"}`}>
+                    {unifiedDraftsCount}
+                  </span>
+                )}
+              </button>
+            )}
+            <button
+              type="button"
+              title="Templates"
+              onClick={() => {
+                setClientMode(false);
+                setActiveTab("templates");
+              }}
+              className={`w-full py-1.5 rounded-lg text-xs flex items-center gap-2 cursor-pointer ${
+                mailSidebarCollapsed ? "justify-center px-0" : "justify-between px-2.5"
+              } ${
+                activeTab === "templates"
+                  ? isDark ? "bg-[#FFFFFF] text-[#080808] font-semibold" : "bg-[#080808] text-[#FFFFFF] font-semibold"
+                  : isDark ? "text-[#B5B5B5] hover:text-[#FFFFFF] hover:bg-[#181818]" : "text-[#525252] hover:text-[#080808] hover:bg-[#F5F5F5]"
+              }`}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <FileText className="w-4 h-4 shrink-0" />
+                {!mailSidebarCollapsed && <span className="truncate">Templates</span>}
+              </span>
+              {!mailSidebarCollapsed && uniqueTemplates.length > 0 && (
+                <span className={`text-[10px] px-1.5 py-0.5 rounded-full border font-medium shrink-0 ${activeTab === "templates" ? (isDark ? "bg-[#080808] text-[#FFFFFF] border-[#080808]" : "bg-[#FFFFFF] text-[#080808] border-[#FFFFFF]") : isDark ? "bg-[#181818] text-[#FFFFFF] border-[#363636]" : "bg-[#F5F5F5] text-[#080808] border-[#DADADA]"}`}>
+                  {uniqueTemplates.length}
+                </span>
+              )}
+            </button>
 
-            {/* ERP Tools */}
+            {/* ERP Tools (unique tools only; Drafts, Sent, Templates unified above) */}
             <div className={`pt-2 mt-2 border-t space-y-0.5 ${isDark ? "border-[#363636]" : "border-[#DADADA]"}`}>
               {!mailSidebarCollapsed && (
                 <div className={`text-[10px] font-medium uppercase tracking-wider px-2 py-1 ${isDark ? "text-[#B5B5B5]" : "text-[#525252]"}`}>
@@ -3047,9 +3320,6 @@ export default function MailCenter({
               )}
               {(
                 [
-                  { id: "drafts", label: `ERP Drafts (${drafts.length})`, short: "Saved with Save Draft", icon: FileEdit },
-                  { id: "history", label: `ERP Sent History (${history.length})`, short: "Audit trail of ERP emails sent", icon: Clock },
-                  { id: "templates", label: `ERP Templates (${templates.length})`, short: "Manage reusable email templates", icon: FileText },
                   { id: "signatures", label: `Signatures (${signatures.length})`, short: "Configure personal & corporate signatures", icon: PenTool },
                   ...(showCampaignsTab ? [{ id: "campaigns" as const, label: "aMail Campaigns", short: "Guided B2B email marketing campaigns", icon: Megaphone }] : []),
                 ] as const
@@ -4166,6 +4436,7 @@ export default function MailCenter({
           searchQuery={searchQuery}
           clientMode={clientMode}
           refreshNonce={refreshNonce}
+          erpSentHistory={history}
           listWidth={mailListWidth}
           onChangeListWidth={(w) => {
             setMailListWidth(w);
@@ -4207,18 +4478,47 @@ export default function MailCenter({
         />
       )}
 
-      {/* DRAFTS TAB */}
+      {/* UNIFIED DRAFTS TAB (Authorized ERP Drafts + Deduplicated Zoho Drafts) */}
       {activeTab === "drafts" && (
         <div className={`${cardCls} rounded-xl p-4 space-y-3`}>
-          {draftsUnavailable && (
-            <button type="button" className="text-xs underline" onClick={() => void fetchMailData()}>
-              Could not refresh ERP Drafts. Retry
-            </button>
+          {(draftsUnavailable || zohoDraftsError) && (
+            <div className={`p-2.5 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2 ${isDark ? "border-amber-500/40 bg-amber-500/10 text-amber-200" : "border-amber-500/50 bg-amber-50 text-amber-900"}`}>
+              <span>
+                {draftsUnavailable ? "Could not refresh ERP drafts. " : ""}
+                {zohoDraftsError ? `Zoho drafts sync failed: ${zohoDraftsError}` : ""}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  if (draftsUnavailable) void fetchMailData();
+                  if (zohoDraftsError) void loadZohoDrafts(true);
+                }}
+                className="font-semibold underline cursor-pointer shrink-0"
+              >
+                Retry sync
+              </button>
+            </div>
           )}
-          {drafts.length === 0 && !draftsUnavailable ? (
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wider opacity-75">
+              Drafts ({unifiedDraftsCount})
+            </h3>
+            {zohoDraftsFolderObj?.folderId && (
+              <button
+                type="button"
+                onClick={() => void loadZohoDrafts(true)}
+                disabled={zohoDraftsLoading}
+                className="text-[11px] font-medium px-2 py-1 rounded border border-[#DADADA] dark:border-[#363636] cursor-pointer disabled:opacity-50"
+              >
+                {zohoDraftsLoading ? "Syncing..." : "Sync Zoho Drafts"}
+              </button>
+            )}
+          </div>
+          {drafts.length === 0 && uniqueZohoDrafts.length === 0 && !draftsUnavailable && !zohoDraftsLoading ? (
             <p className="text-xs opacity-60 py-6 text-center">No saved email drafts.</p>
           ) : (
-            drafts.map((d) => (
+            <>
+            {drafts.map((d) => (
               <div
                 key={d.id}
                 className={`p-3 rounded-lg border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
@@ -4226,8 +4526,13 @@ export default function MailCenter({
                 }`}
               >
                 <div className="min-w-0">
-                  <div className="text-xs font-medium truncate">{d.subject || "(No subject)"}</div>
-                  <div className="text-[11px] opacity-70 truncate">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className={`text-[10px] px-1.5 py-0.5 rounded border font-medium shrink-0 ${isDark ? "border-[#373F48] bg-[#232A31] text-[#D1D5DB]" : "border-[#AAB1BA] bg-[#FFFFFF] text-[#17191C]"}`}>
+                      {d.provider_draft_id ? "Synced" : "ERP"}
+                    </span>
+                    <div className="text-xs font-medium truncate">{d.subject || "(No subject)"}</div>
+                  </div>
+                  <div className="text-[11px] opacity-70 truncate mt-0.5">
                     To: {d.to_emails || "Unspecified"} · {d.document_type || "General"}
                   </div>
                 </div>
@@ -4256,6 +4561,8 @@ export default function MailCenter({
                       const draftBcc = parseEmailList(d.bcc_emails || "");
                       openNewComposeTab({
                         draftId: d.id,
+                        providerDraftId: d.provider_draft_id || null,
+                        draftUpdatedAt: d.updated_at || null,
                         mailboxId: draftAny.mailbox_id || activeMailbox?.id || null,
                         toChips: parseEmailList(d.to_emails || ""),
                         ccChips: draftCc,
@@ -4274,26 +4581,197 @@ export default function MailCenter({
                   >
                     Resume
                   </button>
+                  {!d.provider_draft_id && (d.mailbox_id || activeMailbox?.id) && activeMailbox?.connection_status === "Connected" && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const syncRes = await fetch("/api/mail/drafts", {
+                            method: "POST",
+                            headers: getAuthHeaders(),
+                            body: JSON.stringify({
+                              id: d.id,
+                              mailbox_id: d.mailbox_id || activeMailbox?.id,
+                              quotation_no: d.quotation_no || null,
+                              document_type: d.document_type || "General",
+                              to_emails: d.to_emails || "",
+                              cc_emails: d.cc_emails || "",
+                              bcc_emails: d.bcc_emails || "",
+                              subject: d.subject || "",
+                              body_html: d.body_html || "<p></p>",
+                              attachments: Array.isArray(d.attachments) ? d.attachments : [],
+                              expected_updated_at: d.updated_at || null,
+                              sync_to_zoho: true,
+                            }),
+                          });
+                          const syncData = await syncRes.json().catch(() => ({}));
+                          if (syncRes.ok && syncData?.zohoSynced) {
+                            notify.success("Draft synced to Zoho.");
+                            draftVersion.current += 1;
+                            await fetchMailData();
+                            void loadZohoDrafts(false);
+                          } else {
+                            notify.error(syncData?.zohoSyncError || syncData?.error || "Zoho sync failed. Draft remains safe in ERP.");
+                          }
+                        } catch {
+                          notify.error("Network error syncing draft to Zoho. Draft remains safe in ERP.");
+                        }
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium border border-[#DADADA] dark:border-[#363636] cursor-pointer"
+                      title="Sync this ERP draft to Zoho Mail Drafts"
+                    >
+                      Sync to Zoho
+                    </button>
+                  )}
                   <button
                     onClick={async () => {
-                      const response = await fetch(`/api/mail/drafts?id=${encodeURIComponent(d.id)}`, {
-                        method: "DELETE",
-                        headers: getAuthHeaders(),
-                      }).catch(() => null);
+                      const msg = d.provider_draft_id
+                        ? "Delete this synced draft from both ERP and Zoho Mail?"
+                        : "Delete this ERP draft?";
+                      if (!window.confirm(msg)) return;
+                      const response = await fetch(
+                        `/api/mail/drafts?id=${encodeURIComponent(d.id)}${d.provider_draft_id ? "&deleteRemote=1" : ""}`,
+                        { method: "DELETE", headers: getAuthHeaders() }
+                      ).catch(() => null);
                       if (!response?.ok) {
                         notify.error("Draft could not be deleted. Refresh and retry.");
                         return;
                       }
                       draftVersion.current += 1;
                       await fetchMailData();
+                      if (d.provider_draft_id) void loadZohoDrafts(false);
                     }}
                     className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 cursor-pointer"
+                    title="Delete draft"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
               </div>
-            ))
+            ))}
+            {uniqueZohoDrafts.map((z) => (
+              <div
+                key={`zoho_${z.messageId}`}
+                className={`p-3 rounded-lg border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  isDark ? "border-[#363636] bg-[#181818]" : "border-[#DADADA] bg-[#F5F5F5]"
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className={`text-[10px] px-1.5 py-0.5 rounded border font-medium shrink-0 ${isDark ? "border-[#373F48] bg-[#232A31] text-[#D1D5DB]" : "border-[#AAB1BA] bg-[#FFFFFF] text-[#17191C]"}`}>
+                      Zoho
+                    </span>
+                    <div className="text-xs font-medium truncate">{z.subject || "(No subject)"}</div>
+                  </div>
+                  <div className="text-[11px] opacity-70 truncate mt-0.5">
+                    To: {z.toAddress || "Unspecified"} · {z.receivedTime ? new Date(z.receivedTime).toLocaleDateString() : ""}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={async () => {
+                      if (!activeMailbox?.id || !zohoDraftsFolderObj?.folderId) return;
+                      try {
+                        const res = await fetch(
+                          `/api/mail/messages?mailboxId=${encodeURIComponent(activeMailbox.id)}&folderId=${encodeURIComponent(zohoDraftsFolderObj.folderId)}&messageId=${encodeURIComponent(String(z.messageId))}`,
+                          { cache: "no-store", credentials: "same-origin", headers: getAuthHeaders() }
+                        );
+                        const detail = res.ok ? await res.json().catch(() => null) : null;
+                        const msg = detail?.message || z;
+                        const zCc = parseEmailList(msg.ccAddress || "");
+                        const zBcc = parseEmailList(msg.bccAddress || "");
+                        // Restore existing Zoho draft attachments on demand (never silently omit!)
+                        const restoredZohoAtts: PendingAttachment[] = [];
+                        const rawZAtts = Array.isArray(msg.attachments) ? msg.attachments.filter((a: any) => !a?.isInline) : [];
+                        for (const za of rawZAtts) {
+                          const fn = String(za.attachmentName || za.fileName || za.name || "attachment");
+                          const aid = String(za.attachmentId || "");
+                          if (!aid) {
+                            restoredZohoAtts.push(missingDraftFile(fn));
+                            continue;
+                          }
+                          try {
+                            const attResp = await fetch(
+                              `/api/mail/messages?mailboxId=${encodeURIComponent(activeMailbox.id)}&folderId=${encodeURIComponent(zohoDraftsFolderObj.folderId)}&messageId=${encodeURIComponent(String(z.messageId))}&attachmentId=${encodeURIComponent(aid)}&download=1&name=${encodeURIComponent(fn)}`,
+                              { cache: "no-store", credentials: "same-origin", headers: getAuthHeaders() }
+                            );
+                            if (!attResp.ok) throw new Error(`HTTP ${attResp.status}`);
+                            const blob = await attResp.blob();
+                            const ct = String(za.contentType || blob.type || "application/octet-stream");
+                            const b64 = await new Promise<string>((resolve, reject) => {
+                              const r = new FileReader();
+                              r.onload = () => resolve(String(r.result || "").replace(/^data:[^;]+;base64,/, ""));
+                              r.onerror = () => reject(new Error("read failed"));
+                              r.readAsDataURL(blob);
+                            });
+                            restoredZohoAtts.push({
+                              id: aid,
+                              filename: fn,
+                              contentType: ct,
+                              sizeBytes: blob.size || Number(za.attachmentSize || 0),
+                              base64: b64,
+                              uploadStatus: "uploaded",
+                              uploadProgress: 100,
+                            });
+                          } catch {
+                            restoredZohoAtts.push({
+                              filename: fn,
+                              contentType: String(za.contentType || "application/octet-stream"),
+                              sizeBytes: Number(za.attachmentSize || 0),
+                              uploadStatus: "error",
+                              uploadError: "Failed to load Zoho draft attachment. Re-attach or retry Resume.",
+                            });
+                          }
+                        }
+                        if (restoredZohoAtts.some((a) => a.uploadStatus === "error")) {
+                          notify.error("Some Zoho draft attachments failed to load. Re-attach before sending.");
+                        }
+                        openNewComposeTab({
+                          draftId: null,
+                          providerDraftId: String(z.messageId),
+                          mailboxId: activeMailbox.id,
+                          toChips: parseEmailList(msg.toAddress || ""),
+                          ccChips: zCc,
+                          bccChips: zBcc,
+                          showCc: zCc.length > 0 || true,
+                          showBcc: zBcc.length > 0,
+                          subject: msg.subject || "",
+                          attachments: restoredZohoAtts,
+                          bodyHtml: msg.htmlContent || "<p></p>",
+                          bodyDirty: false,
+                        });
+                      } catch {
+                        notify.error("Could not load Zoho draft. Retry sync.");
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium border border-[#DADADA] dark:border-[#363636] bg-[#FFFFFF] dark:bg-[#101010] hover:bg-[#F5F5F5] dark:hover:bg-[#181818] text-[#080808] dark:text-[#FFFFFF] cursor-pointer"
+                  >
+                    Resume
+                  </button>
+                  <button
+                    onClick={async () => {
+                      if (!activeMailbox?.id) return;
+                      if (!window.confirm("Delete this draft from Zoho Mail?")) return;
+                      const delRes = await fetch(
+                        `/api/mail/drafts?deleteRemote=1&mailboxId=${encodeURIComponent(activeMailbox.id)}&providerDraftId=${encodeURIComponent(String(z.messageId))}`,
+                        { method: "DELETE", headers: getAuthHeaders() }
+                      ).catch(() => null);
+                      if (!delRes?.ok) {
+                        notify.error("Could not delete Zoho draft. Retry sync.");
+                        return;
+                      }
+                      void loadZohoDrafts(true);
+                      notify.success("Zoho draft deleted.");
+                    }}
+                    className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-500/10 cursor-pointer"
+                    title="Delete Zoho draft"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+            </>
           )}
         </div>
       )}
@@ -4346,10 +4824,15 @@ export default function MailCenter({
       {/* TEMPLATES TAB */}
       {activeTab === "templates" && (
         <div className={`${cardCls} rounded-xl p-4 space-y-4`}>
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-semibold uppercase tracking-wider opacity-75">
-              B2B Email Templates ({templates.length})
-            </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-wider opacity-75">
+                Email Templates ({uniqueTemplates.length})
+              </h3>
+              <p className="text-[11px] opacity-60 mt-0.5">
+                Zoho Mail template sync requires ZohoMail.templates OAuth scope (not enabled). Showing ERP templates.
+              </p>
+            </div>
             {canManageTemplates && (
               <button
                 onClick={() =>
@@ -4409,7 +4892,7 @@ export default function MailCenter({
             </div>
           )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {templates.map((t) => (
+            {uniqueTemplates.map((t) => (
               <div
                 key={t.id}
                 className={`p-3 rounded-lg border flex flex-col justify-between gap-2 ${
