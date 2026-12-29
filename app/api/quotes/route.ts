@@ -1146,6 +1146,7 @@ export async function PUT(req: NextRequest) {
         delete nextQuote.snapshot_lock_state;
         delete nextQuote.snapshot_review_required;
         delete nextQuote.snapshot_lock_reason;
+        delete nextQuote.omit_unchanged_drawing;
 
         let updatedAtDb: any = null;
         if (hasCompanyProfiles) {
@@ -1200,7 +1201,12 @@ export async function PUT(req: NextRequest) {
           sentAt: nextQuote.sent_at,
           hasLinkedOrder: Boolean(putEvidence.hasConfirmedFinanceOrder),
         });
-        return {
+        const shouldOmitLargeImageEcho =
+          body.omit_unchanged_drawing === true &&
+          typeof preservedDesignImage === "string" &&
+          preservedDesignImage.startsWith("data:image/") &&
+          preservedDesignImage.length > 65536;
+        const responseQuote: any = {
           ...nextQuote,
           ...(updatedAtDb ? { updated_at: updatedAtDb } : {}),
           status: resolvedPostStatus,
@@ -1209,6 +1215,11 @@ export async function PUT(req: NextRequest) {
           snapshot_review_required: postSaveLock.needsReview,
           snapshot_lock_reason: postSaveLock.reason,
         };
+        if (shouldOmitLargeImageEcho) {
+          delete responseQuote.design_image_path;
+          responseQuote._unchanged_drawing_preserved = true;
+        }
+        return responseQuote;
       } else {
         if (!hasPermission(auth.user, "quotations.create")) {
           throw new Error("Forbidden: Missing required permission (quotations.create)");

@@ -3,6 +3,14 @@ import { query } from "@/lib/db";
 import { authenticateRequest, logAudit } from "@/lib/auth";
 import { sanitizeEmailHtml } from "@/lib/email-sanitizer";
 
+async function getEmailTemplateColumns(): Promise<Set<string>> {
+  const res = await query(
+    `SELECT column_name FROM information_schema.columns WHERE table_name = 'email_templates'`,
+    []
+  ).catch(() => null);
+  return new Set((res?.rows || []).map((r: any) => String(r.column_name)));
+}
+
 export async function POST(req: NextRequest) {
   const auth = await authenticateRequest(req, { requiredPermission: "mail.templates" });
   if ("error" in auth) {
@@ -14,7 +22,7 @@ export async function POST(req: NextRequest) {
     const id = body.id ? String(body.id).trim() : "tpl_" + Date.now();
     const name = String(body.name || "").trim().slice(0, 120);
     const category = String(body.category || "General").trim().slice(0, 60);
-    const subjectTemplate = String(body.subject_template || "").trim().slice(0, 300);
+    const subjectTemplate = String(body.subject_template || body.subject || "").trim().slice(0, 300);
     const bodyHtml = sanitizeEmailHtml(String(body.body_html || ""));
 
     if (!name || !subjectTemplate || !bodyHtml) {
@@ -24,17 +32,37 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const tCols = await getEmailTemplateColumns();
+    const subjCol = tCols.has("subject_template") ? "subject_template" : "subject";
+    const cols = ["id", "name", "category", subjCol, "body_html"];
+    const vals: any[] = [id, name, category, subjectTemplate, bodyHtml];
+    const updates = [
+      "name = EXCLUDED.name",
+      "category = EXCLUDED.category",
+      `${subjCol} = EXCLUDED.${subjCol}`,
+      "body_html = EXCLUDED.body_html",
+    ];
+    if (tCols.has("is_default")) {
+      cols.push("is_default");
+      vals.push(false);
+    } else if (tCols.has("is_system")) {
+      cols.push("is_system");
+      vals.push(false);
+    }
+    if (tCols.has("created_by")) {
+      cols.push("created_by");
+      vals.push(auth.user.email);
+    }
+    if (tCols.has("updated_at")) {
+      updates.push("updated_at = CURRENT_TIMESTAMP");
+    }
+    const placeholders = vals.map((_, i) => `$${i + 1}`).join(",");
+    const insertCols = cols.join(", ");
     await query(
-      `INSERT INTO email_templates (
-         id, name, category, subject_template, body_html, is_default, created_by, updated_at
-       ) VALUES ($1,$2,$3,$4,$5,false,$6,CURRENT_TIMESTAMP)
-       ON CONFLICT (id) DO UPDATE SET
-         name = EXCLUDED.name,
-         category = EXCLUDED.category,
-         subject_template = EXCLUDED.subject_template,
-         body_html = EXCLUDED.body_html,
-         updated_at = CURRENT_TIMESTAMP`,
-      [id, name, category, subjectTemplate, bodyHtml, auth.user.email]
+      `INSERT INTO email_templates (${insertCols}${tCols.has("updated_at") ? ", updated_at" : ""})
+       VALUES (${placeholders}${tCols.has("updated_at") ? ", CURRENT_TIMESTAMP" : ""})
+       ON CONFLICT (id) DO UPDATE SET ${updates.join(", ")}`,
+      vals
     );
 
     await logAudit(
@@ -63,12 +91,16 @@ export async function DELETE(req: NextRequest) {
   }
 
   try {
-    const check = await query(`SELECT is_default FROM email_templates WHERE id = $1`, [id]);
-    if (check?.rows[0]?.is_default) {
-      return NextResponse.json(
-        { error: "Built-in default templates can be edited but not deleted." },
-        { status: 400 }
-      );
+    const tCols = await getEmailTemplateColumns();
+    const lockCol = tCols.has("is_default") ? "is_default" : tCols.has("is_system") ? "is_system" : null;
+    if (lockCol) {
+      const check = await query(`SELECT ${lockCol} AS locked FROM email_templates WHERE id = $1`, [id]);
+      if (check?.rows[0]?.locked) {
+        return NextResponse.json(
+          { error: "Built-in default templates can be edited but not deleted." },
+          { status: 400 }
+        );
+      }
     }
     await query(`DELETE FROM email_templates WHERE id = $1`, [id]);
     await logAudit(

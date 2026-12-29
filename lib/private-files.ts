@@ -171,6 +171,7 @@ export interface StoredPrivateFileRecord {
   is_private: boolean;
   malware_scan_status: string;
   data_classification?: "Internal" | "Confidential" | "Restricted" | string;
+  metadata?: Record<string, any>;
   created_at: string;
 }
 
@@ -190,7 +191,8 @@ export async function storePrivateFile(params: {
     | "finance"
     | "procurement"
     | "reimbursement"
-    | "asset";
+    | "asset"
+    | "quotation";
   sourceRecordId?: string | null;
   fileName: string;
   mimeType: string;
@@ -210,7 +212,7 @@ export async function storePrivateFile(params: {
   const requestedClass: "Internal" | "Confidential" | "Restricted" =
     params.dataClassification && classificationRank[params.dataClassification]
       ? params.dataClassification
-      : ["report", "finance", "procurement"].includes(params.sourceModule)
+      : ["report", "finance", "procurement", "quotation"].includes(params.sourceModule)
       ? "Confidential"
       : "Internal";
 

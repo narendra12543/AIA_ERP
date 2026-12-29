@@ -419,17 +419,36 @@ export async function POST(req: NextRequest) {
     );
 
     const safeFileName = (fileName || "document.pdf").replace(/["\r\n]/g, "");
-    return new NextResponse(pdfBytes, {
-      status: 200,
-      headers: {
-        "Content-Type": "application/pdf",
-        "Content-Length": String(pdfBytes.length),
-        "Content-Disposition": `attachment; filename="${safeFileName}"`,
-        "Cache-Control": "no-store, no-cache, must-revalidate",
-        "X-PDF-Request-Id": requestId,
-        "X-PDF-Total-Ms": String(totalMs),
-        "X-PDF-Cold-Start": String(isColdStart),
+    const CHUNK_SIZE = 64 * 1024;
+    const pdfStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        try {
+          for (let offset = 0; offset < pdfBytes.length; offset += CHUNK_SIZE) {
+            const end = Math.min(offset + CHUNK_SIZE, pdfBytes.length);
+            controller.enqueue(new Uint8Array(pdfBytes.buffer, pdfBytes.byteOffset + offset, end - offset));
+          }
+          controller.close();
+        } catch (streamErr) {
+          controller.error(streamErr);
+        }
       },
+    });
+    const streamHeaders: Record<string, string> = {
+      "Content-Type": "application/pdf",
+      "Content-Disposition": `attachment; filename="${safeFileName}"`,
+      "Cache-Control": "no-store, no-cache, must-revalidate",
+      "X-PDF-Request-Id": requestId,
+      "X-PDF-Total-Ms": String(totalMs),
+      "X-PDF-Cold-Start": String(isColdStart),
+      "X-PDF-Bytes": String(pdfBytes.length),
+      "X-PDF-Streamed": "true",
+    };
+    if (pdfBytes.length <= 4 * 1024 * 1024) {
+      streamHeaders["Content-Length"] = String(pdfBytes.length);
+    }
+    return new NextResponse(pdfStream, {
+      status: 200,
+      headers: streamHeaders,
     });
   } catch (error: any) {
     const totalMs = Math.round(performance.now() - tStart);

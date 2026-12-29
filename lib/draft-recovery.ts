@@ -37,6 +37,73 @@ const MAX_WAIT_MS = 15000;
 // Keep client request well under Vercel's 4.5 MB serverless body limit and PG 3.5 MB snapshot cap
 export const CLIENT_MAX_SNAPSHOT_BYTES = Math.floor(2.8 * 1024 * 1024);
 
+// New or changed images must stay exact. Leave 64 KiB headroom below
+// the existing 3.5 MiB server limit. All other modules keep their old budget.
+const MAX_QUOTE_BYTES = Math.floor(3.5 * 1024 * 1024) - 65536;
+export const LARGE_QUOTE_WARNING =
+  "This quotation is too large for automatic recovery. Use Save / Update before leaving.";
+
+type ConfirmedDrawing = { id: string; version: number; src: string };
+
+// Never infer persistence from the editable quote cache. Only a successful GET
+// or save can establish a reference to an unchanged drawing.
+function confirmedDrawing(q: any): ConfirmedDrawing | null {
+  const src = q?.design_image_path;
+  if (
+    !q?.id ||
+    !Number.isSafeInteger(Number(q.version)) ||
+    Number(q.version) < 1 ||
+    q._lightweight ||
+    typeof src !== "string" ||
+    src.length < CLIENT_MAX_SNAPSHOT_BYTES - 65536 ||
+    !src.startsWith("data:image/")
+  ) {
+    return null;
+  }
+  return { id: String(q.id), version: Number(q.version), src };
+}
+
+function quoteRecoveryPayload(payload: any, saved: ConfirmedDrawing | null, version: number) {
+  const q = payload?.quote;
+  if (!q || !saved || payload.recordId !== q.id || saved.version !== version) return payload;
+  if (
+    !q._lightweight &&
+    saved.id === q.id &&
+    saved.version === Number(q.version) &&
+    saved.src === q.design_image_path
+  ) {
+    const quote = { ...q };
+    delete quote.design_image_path;
+    return { ...payload, quote, drawingVersion: saved.version };
+  }
+  return payload;
+}
+
+export async function restoreQuoteDrawing(snapshot: RecoverySnapshotRecord): Promise<RecoverySnapshotRecord> {
+  const p = snapshot.payload;
+  if (snapshot.module !== "quotation" || !p?.drawingVersion) return snapshot;
+  const id = p.quote?.id;
+  if (
+    !id ||
+    p.recordId !== id ||
+    p.drawingVersion !== snapshot.baseVersion ||
+    p.drawingVersion !== Number(p.quote.version)
+  ) {
+    throw new Error("Invalid quotation drawing reference");
+  }
+  // Read via the normal scoped quotation API, never by untrusted snapshot ID in SQL.
+  const res = await fetch("/api/quotes?id=" + encodeURIComponent(id), {
+    cache: "no-store",
+    headers: getRecoveryAuthHeaders(),
+    signal: AbortSignal.timeout(15000),
+  });
+  const saved = res.ok ? confirmedDrawing(await res.json()) : null;
+  if (!saved || saved.id !== id || saved.version !== p.drawingVersion) {
+    throw new Error("Cannot verify the original quotation drawing");
+  }
+  return { ...snapshot, payload: { ...p, quote: { ...p.quote, design_image_path: saved.src } } };
+}
+
 function utf8ByteLength(str: string): number {
   if (typeof TextEncoder !== "undefined") {
     return new TextEncoder().encode(str).length;
@@ -55,7 +122,13 @@ function prepareClientPayload(
     return { prepared: {}, partial: false, omittedNames: [], exceedsBudget: true };
   }
 
-  if (utf8ByteLength(json) <= CLIENT_MAX_SNAPSHOT_BYTES) {
+  const budget =
+    module === "quotation" &&
+    typeof payload?.quote?.design_image_path === "string" &&
+    payload.quote.design_image_path.startsWith("data:image/")
+      ? MAX_QUOTE_BYTES
+      : CLIENT_MAX_SNAPSHOT_BYTES;
+  if (utf8ByteLength(json) <= budget) {
     return { prepared: payload, partial: false, omittedNames: [], exceedsBudget: false };
   }
 
@@ -132,7 +205,7 @@ function prepareClientPayload(
   }
 
   if (module === "quotation" && payload?.quote && typeof payload.quote === "object") {
-    // Only strip inline base64 data:image strings if huge (> 2.8 MB); HTTPS Cloudinary URLs are tiny and always preserved
+    // Legacy preview fields only. Never drop the actual design_image_path.
     const qCopy = { ...payload.quote };
     for (const k of ["productImage", "product_image", "image", "technicalImage"] as const) {
       if (typeof qCopy[k] === "string" && qCopy[k].startsWith("data:image/") && qCopy[k].length > 512 * 1024) {
@@ -147,7 +220,7 @@ function prepareClientPayload(
       prepared: candidate,
       partial,
       omittedNames,
-      exceedsBudget: finalBytes > CLIENT_MAX_SNAPSHOT_BYTES,
+      exceedsBudget: finalBytes > budget,
     };
   }
 
@@ -195,6 +268,24 @@ export class WorkspaceRecoveryScheduler {
     detail?: string | null
   ) => void;
   private isEnabled = true;
+  private oversizedQuoteKey: string | null = null;
+  private savedDrawings = new Map<string, ConfirmedDrawing>();
+
+  rememberSavedDrawing(quote: unknown) {
+    const confirmed = confirmedDrawing(quote);
+    if (!confirmed) return;
+    this.savedDrawings.set(confirmed.id, confirmed);
+    if (this.savedDrawings.size > 20) {
+      const oldest = this.savedDrawings.keys().next().value;
+      if (oldest) this.savedDrawings.delete(oldest);
+    }
+  }
+
+  private clearQuoteWarning(key: string) {
+    if (this.oversizedQuoteKey !== key) return;
+    this.oversizedQuoteKey = null;
+    if (this.statusDetail === LARGE_QUOTE_WARNING) this.emitStatus("idle", this.lastSavedAt, null);
+  }
 
   private bumpGeneration(mapKey: string): number {
     const next = (this.generations.get(mapKey) || 0) + 1;
@@ -215,6 +306,7 @@ export class WorkspaceRecoveryScheduler {
   setEnabled(enabled: boolean) {
     this.isEnabled = enabled;
     if (!enabled) {
+      this.savedDrawings.clear();
       this.clearTimers();
     }
   }
@@ -256,6 +348,13 @@ export class WorkspaceRecoveryScheduler {
 
   seedSavedHash(module: ClientRecoveryModule, recordKey: string, payload: unknown) {
     const key = `${module}::${recordKey || "default"}`;
+    if (module === "quotation") {
+      const q = (payload as any)?.quote;
+      this.rememberSavedDrawing(q);
+      const qId = String(q?.id || "");
+      payload = quoteRecoveryPayload(payload, qId ? this.savedDrawings.get(qId) || null : null, Number(q?.version));
+      this.clearQuoteWarning(key);
+    }
     this.lastSavedHash.set(key, computePayloadHash(payload));
   }
 
@@ -268,14 +367,30 @@ export class WorkspaceRecoveryScheduler {
     if (!this.isEnabled) return;
     const normKey = recordKey || "default";
     const mapKey = `${module}::${normKey}`;
-    const hash = computePayloadHash(payload);
+    if (module === "quotation") {
+      const qId = String(payload?.quote?.id || payload?.recordId || "");
+      payload = quoteRecoveryPayload(payload, qId ? this.savedDrawings.get(qId) || null : null, baseVersion);
+    }
+    // Defer hashing new inline drawings until the debounce actually fires.
+    const hash =
+      module === "quotation" && payload?.quote?.design_image_path?.length >= 131072
+        ? ""
+        : computePayloadHash(payload);
 
-    if (this.lastSavedHash.get(mapKey) === hash) {
+    if (
+      hash &&
+      this.lastSavedHash.get(mapKey) === hash &&
+      (module !== "quotation" || !this.inFlightFlushes.has(mapKey))
+    ) {
+      if (module === "quotation") {
+        if (this.pending.has(mapKey)) this.cancelPending(module, normKey);
+        this.clearQuoteWarning(mapKey);
+      }
       return;
     }
 
     const existing = this.pending.get(mapKey);
-    if (existing && existing.hash === hash) {
+    if (hash && existing && existing.hash === hash) {
       return;
     }
 
@@ -322,8 +437,20 @@ export class WorkspaceRecoveryScheduler {
       this.timers.delete(mapKey);
     }
 
+    if (!entry.hash) {
+      entry.hash = computePayloadHash(entry.payload);
+      if (entry.hash === this.lastSavedHash.get(mapKey) && !this.inFlightFlushes.has(mapKey)) {
+        this.clearQuoteWarning(mapKey);
+        return true;
+      }
+    }
     const prep = prepareClientPayload(entry.module, entry.payload);
     if (prep.exceedsBudget) {
+      if (entry.module === "quotation") {
+        this.oversizedQuoteKey = mapKey;
+        if (this.statusDetail !== LARGE_QUOTE_WARNING) this.emitStatus("error", this.lastSavedAt, LARGE_QUOTE_WARNING);
+        return false;
+      }
       this.emitStatus(
         "error",
         this.lastSavedAt,
@@ -332,6 +459,7 @@ export class WorkspaceRecoveryScheduler {
       return false;
     }
 
+    if (this.oversizedQuoteKey === mapKey) this.oversizedQuoteKey = null;
     this.emitStatus("saving", this.lastSavedAt, null);
     const runFlush = (async (): Promise<boolean> => {
       try {
@@ -344,7 +472,9 @@ export class WorkspaceRecoveryScheduler {
             baseVersion: entry.baseVersion,
             payload: prep.prepared,
           }),
-          keepalive,
+          // Browsers reject keepalive requests with bodies over 64 KiB.
+          keepalive:
+            keepalive && !(entry.module === "quotation" && entry.payload?.quote?.design_image_path?.length >= 65536),
         });
 
         // If the underlying record was manually saved/discarded while this snapshot PUT was in flight,
@@ -466,6 +596,9 @@ export class WorkspaceRecoveryScheduler {
   }
 
   async discardSnapshot(module?: ClientRecoveryModule, recordKey?: string): Promise<void> {
+    if (this.oversizedQuoteKey && (!module || module === "quotation")) {
+      this.clearQuoteWarning(recordKey ? `quotation::${recordKey}` : this.oversizedQuoteKey);
+    }
     const waitPromises: Promise<unknown>[] = [];
     if (module && recordKey) {
       const mapKey = `${module}::${recordKey}`;

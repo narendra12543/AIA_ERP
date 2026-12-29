@@ -8,7 +8,7 @@ import {
   normalizeEmailCid,
   sanitizeIncomingEmailHtml,
 } from "@/lib/mail-auth";
-import { isZohoMockEnabled, zohoFetch } from "@/lib/zoho-mail";
+import { isZohoMockEnabled, ZohoApiError, zohoFetch } from "@/lib/zoho-mail";
 import { parseEmailList, sanitizeEmailHtml, stripHtmlToText } from "@/lib/email-sanitizer";
 import { decodeEmailMetadataText, normalizeSender, parseEmailParticipants } from "@/lib/email-metadata";
 import {
@@ -800,10 +800,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: auth.error, code: auth.code }, { status: auth.status });
   }
 
+  let zohoStage: "request_parse" | "inline_upload" | "attachment_upload" | "message_submit" | null = "request_parse";
+  let zohoMode = "new";
+
   try {
     const body = await req.json();
     const mailboxId = String(body.mailboxId || "").trim();
     const mode = String(body.mode || "new").toLowerCase(); // 'new' | 'reply' | 'replyAll' | 'forward' | 'draft'
+    zohoMode = mode;
     const isDraft = mode === "draft";
     const requiredCap = isDraft
       ? "compose"
@@ -981,6 +985,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    zohoStage = "inline_upload";
     const inlineResult = await prepareOutgoingInlineImages({
       html: safeHtml,
       mailboxId,
@@ -998,14 +1003,24 @@ export async function POST(req: NextRequest) {
     if (isZohoMockEnabled()) {
       providerMessageId = `zoho_mock_${Date.now()}`;
     } else {
-      // Upload regular + inline CID attachments to Zoho if present
+      // Zoho Mail API /messages accepts ONLY { storeName, attachmentName, attachmentPath } per item in
+      // payload.attachments; inline CID linkage relies on ?isInline=true during upload + cid:<name> in HTML.
       const uploadedAttachments: Array<{
         storeName: string;
         attachmentName: string;
         attachmentPath: string;
-        isInline?: boolean;
-        cid?: string;
-      }> = [...inlineResult.inlineAttachments];
+      }> = [];
+      for (const inlineAtt of inlineResult.inlineAttachments) {
+        if (inlineAtt?.storeName && inlineAtt?.attachmentPath) {
+          uploadedAttachments.push({
+            storeName: String(inlineAtt.storeName),
+            attachmentName: String(inlineAtt.attachmentName || "inline.png"),
+            attachmentPath: String(inlineAtt.attachmentPath),
+          });
+        }
+      }
+
+      zohoStage = "attachment_upload";
       for (const att of regularBuffersToSend) {
         // Zoho Mail API requires raw binary uploads on /messages/attachments?fileName=... to use
         // Content-Type: application/octet-stream (otherwise Zoho rejects with HTTP 415) and returns JSON metadata.
@@ -1017,9 +1032,25 @@ export async function POST(req: NextRequest) {
             Accept: "application/json",
           },
         });
+        const upStatusCode = Number(upRes?.status?.code);
+        if ((Number.isFinite(upStatusCode) && upStatusCode >= 400) || (upRes?.data?.errorCode && !upRes?.data?.storeName)) {
+          throw new ZohoApiError(
+            String(upRes?.data?.moreInfo || upRes?.status?.description || "Zoho attachment upload failed."),
+            {
+              httpStatus: Number.isFinite(upStatusCode) && upStatusCode >= 400 ? upStatusCode : 400,
+              providerStatusCode: Number.isFinite(upStatusCode) ? upStatusCode : null,
+              providerErrorCode: upRes?.data?.errorCode ? String(upRes.data.errorCode) : null,
+              providerDescription: String(upRes?.data?.moreInfo || upRes?.status?.description || "").trim() || null,
+              stage: "attachment_upload",
+            }
+          );
+        }
         const uploadedItem = Array.isArray(upRes.data) ? upRes.data[0] : upRes.data;
         if (!uploadedItem?.storeName || !uploadedItem?.attachmentPath) {
-          throw new Error(`Zoho attachment upload did not return storage metadata for "${att.filename}".`);
+          throw new ZohoApiError("Zoho attachment upload did not return required storage metadata.", {
+            httpStatus: 502,
+            stage: "attachment_upload",
+          });
         }
         uploadedAttachments.push({
           storeName: String(uploadedItem.storeName),
@@ -1028,29 +1059,51 @@ export async function POST(req: NextRequest) {
         });
       }
 
-      const payload: Record<string, any> = {
-        fromAddress: gate.mailbox.email_address,
-        toAddress: toList.join(","),
-        ccAddress: ccList.join(","),
-        bccAddress: bccList.join(","),
-        subject,
-        content: finalOutgoingHtml || plainText,
-        mailFormat: "html",
-        askReceipt: "no",
-      };
-      if (isDraft) payload.mode = "draft";
-      if (body.inReplyTo) payload.inReplyTo = String(body.inReplyTo);
-      if (uploadedAttachments.length > 0) payload.attachments = uploadedAttachments;
-
+      zohoStage = "message_submit";
       const sendPath =
         (mode === "reply" || mode === "replyall" || mode === "forward") && body.originalMessageId
           ? `/messages/${encodeURIComponent(String(body.originalMessageId))}`
           : "/messages";
-      if (mode === "reply") payload.action = "reply";
-      else if (mode === "replyall") payload.action = "replyall";
-      else if (mode === "forward") payload.action = "forward";
+
+      const payload: Record<string, any> = {
+        fromAddress: gate.mailbox.email_address,
+        toAddress: toList.join(","),
+        subject,
+        content: finalOutgoingHtml || plainText || "<p></p>",
+        mailFormat: "html",
+        askReceipt: "no",
+      };
+      if (ccList.length > 0) payload.ccAddress = ccList.join(",");
+      if (bccList.length > 0) payload.bccAddress = bccList.join(",");
+      if (isDraft) payload.mode = "draft";
+      if (body.inReplyTo && String(body.inReplyTo).trim()) payload.inReplyTo = String(body.inReplyTo).trim();
+      if (uploadedAttachments.length > 0) {
+        payload.attachments = uploadedAttachments.map((a) => ({
+          storeName: a.storeName,
+          attachmentName: a.attachmentName,
+          attachmentPath: a.attachmentPath,
+        }));
+      }
+      if (sendPath !== "/messages") {
+        if (mode === "reply") payload.action = "reply";
+        else if (mode === "replyall") payload.action = "replyall";
+        else if (mode === "forward") payload.action = "forward";
+      }
 
       const zRes = await zohoFetch(mailboxId, sendPath, { method: "POST", body: payload });
+      const zStatusCode = Number(zRes?.status?.code);
+      if ((Number.isFinite(zStatusCode) && zStatusCode >= 400) || (zRes?.data?.errorCode && !zRes?.data?.messageId)) {
+        throw new ZohoApiError(
+          String(zRes?.data?.moreInfo || zRes?.status?.description || "Zoho Mail rejected message submission."),
+          {
+            httpStatus: Number.isFinite(zStatusCode) && zStatusCode >= 400 ? zStatusCode : 400,
+            providerStatusCode: Number.isFinite(zStatusCode) ? zStatusCode : null,
+            providerErrorCode: zRes?.data?.errorCode ? String(zRes.data.errorCode) : null,
+            providerDescription: String(zRes?.data?.moreInfo || zRes?.status?.description || "").trim() || null,
+            stage: "message_submit",
+          }
+        );
+      }
       providerMessageId = zRes.data?.messageId ? String(zRes.data.messageId) : `zoho_${Date.now()}`;
     }
 
@@ -1112,8 +1165,35 @@ export async function POST(req: NextRequest) {
       verifiedAttachmentSizes: regularBuffersToSend.map((a) => ({ filename: a.filename, bytes: a.buffer.length })),
     });
   } catch (err: any) {
-    console.error("Zoho Mail send/draft error:", err);
-    return NextResponse.json({ error: err?.message || "Failed to send via Zoho Mail API." }, { status: 502 });
+    if (zohoStage === "request_parse") {
+      return NextResponse.json({ error: "Invalid email request payload.", code: "INVALID_REQUEST", stage: zohoStage }, { status: 400 });
+    }
+    const stage = err instanceof ZohoApiError && err.stage ? err.stage : zohoStage;
+    const providerErrorCode = err instanceof ZohoApiError ? err.providerErrorCode : null;
+    const providerStatusCode = err instanceof ZohoApiError ? err.providerStatusCode : null;
+    const providerHttpStatus = err instanceof ZohoApiError ? err.httpStatus : null;
+    // Log strictly non-PII diagnostic fields (never addresses, subjects, bodies, filenames, or tokens)
+    console.error("Zoho Mail send/draft failed", {
+      stage,
+      mode: zohoMode,
+      providerHttpStatus,
+      providerStatusCode,
+      providerErrorCode,
+    });
+    const code =
+      stage === "inline_upload" || stage === "attachment_upload"
+        ? "ZOHO_UPLOAD_REJECTED"
+        : "ZOHO_MESSAGE_REJECTED";
+    return NextResponse.json(
+      {
+        error: err?.message || "Failed to send via Zoho Mail API.",
+        code,
+        stage,
+        providerErrorCode,
+        providerStatusCode,
+      },
+      { status: 502 }
+    );
   }
 }
 

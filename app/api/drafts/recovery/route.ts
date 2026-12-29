@@ -430,7 +430,29 @@ export async function PUT(req: NextRequest) {
   }
 
   try {
-    const body = await req.json();
+    const rawContentLength = Number(req.headers.get("content-length") || "0");
+    if (Number.isFinite(rawContentLength) && rawContentLength > 8 * 1024 * 1024) {
+      return NextResponse.json(
+        { error: "Draft snapshot exceeds maximum allowed recovery storage limit (3.5 MB)." },
+        { status: 413 }
+      );
+    }
+
+    let body: any;
+    try {
+      body = await req.json();
+    } catch (parseErr: any) {
+      if (
+        (Number.isFinite(rawContentLength) && rawContentLength > MAX_SNAPSHOT_BYTES) ||
+        /exceeded|too large|unterminated|unexpected end/i.test(String(parseErr?.message || ""))
+      ) {
+        return NextResponse.json(
+          { error: "Draft snapshot exceeds maximum allowed recovery storage limit (3.5 MB)." },
+          { status: 413 }
+        );
+      }
+      return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
+    }
 
     if (body.userId && String(body.userId) !== auth.user.userId) {
       await logAudit(

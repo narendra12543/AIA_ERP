@@ -367,6 +367,33 @@ export async function getValidMailboxAccessToken(mailboxId: string): Promise<{
   };
 }
 
+export class ZohoApiError extends Error {
+  httpStatus: number;
+  providerStatusCode: number | null;
+  providerErrorCode: string | null;
+  providerDescription: string | null;
+  stage: string | null;
+
+  constructor(
+    message: string,
+    details: {
+      httpStatus: number;
+      providerStatusCode?: number | null;
+      providerErrorCode?: string | null;
+      providerDescription?: string | null;
+      stage?: string | null;
+    }
+  ) {
+    super(message);
+    this.name = "ZohoApiError";
+    this.httpStatus = details.httpStatus;
+    this.providerStatusCode = details.providerStatusCode ?? null;
+    this.providerErrorCode = details.providerErrorCode ?? null;
+    this.providerDescription = details.providerDescription ?? null;
+    this.stage = details.stage ?? null;
+  }
+}
+
 export async function zohoFetch(
   mailboxId: string,
   pathSuffix: string,
@@ -408,7 +435,10 @@ export async function zohoFetch(
       clearTimeout(timer);
 
       if (res.status === 401) {
-        throw new Error("Zoho authorization expired or revoked (401). Please reconnect mailbox.");
+        throw new ZohoApiError("Zoho authorization expired or revoked (401). Please reconnect mailbox.", {
+          httpStatus: 401,
+          providerStatusCode: 401,
+        });
       }
       if ((res.status === 429 || res.status >= 502) && attempt < maxAttempts) {
         const backoff = 300 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 150);
@@ -417,13 +447,37 @@ export async function zohoFetch(
       }
 
       if (options.isBinary) {
-        if (!res.ok) throw new Error(`Zoho attachment fetch failed (${res.status})`);
+        if (!res.ok) {
+          throw new ZohoApiError(`Zoho attachment fetch failed (${res.status})`, {
+            httpStatus: res.status,
+            providerStatusCode: res.status,
+          });
+        }
         return { buffer: Buffer.from(await res.arrayBuffer()), contentType: res.headers.get("content-type") || "application/octet-stream" };
       }
 
       const json = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(json?.data?.moreInfo || json?.status?.description || `Zoho Mail API error (${res.status})`);
+      const rawStatusCode = Number(json?.status?.code);
+      const providerStatusCode = Number.isFinite(rawStatusCode) && rawStatusCode > 0 ? rawStatusCode : null;
+      const providerErrorCode = json?.data?.errorCode ? String(json.data.errorCode) : null;
+      const providerDescription =
+        String(json?.data?.moreInfo || json?.status?.description || json?.error || "").trim() || null;
+
+      const hasHttp200ProviderError =
+        res.ok &&
+        ((providerStatusCode !== null && providerStatusCode >= 400) ||
+          (Boolean(providerErrorCode) &&
+            !json?.data?.messageId &&
+            !json?.data?.storeName &&
+            !Array.isArray(json?.data)));
+
+      if (!res.ok || hasHttp200ProviderError) {
+        throw new ZohoApiError(providerDescription || `Zoho Mail API error (${res.status})`, {
+          httpStatus: res.status,
+          providerStatusCode,
+          providerErrorCode,
+          providerDescription,
+        });
       }
       return { data: json?.data, status: json?.status, ctx };
     } catch (err: any) {

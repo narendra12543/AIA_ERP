@@ -44,7 +44,7 @@
     },
     {
       "path": "lib/pdf-export.ts",
-      "sha256": "3014D7BBEFB9AEB17C09C3CD25026219AA8E73FF652050151CE1EC3AC9001B99",
+      "sha256": "4DCF42F6EA00AE1690D5D606130608EDE595257D7EA78DFB1F9DEBDB3EE84850",
       "module": "Client PDF Export Orchestrator"
     },
     {
@@ -54,7 +54,7 @@
     },
     {
       "path": "app/api/export-pdf/route.ts",
-      "sha256": "08EAEEEF16573FC19380EA2C8BDFB6AD08D9DAEF5DBD14587AAA88F07F1657B4",
+      "sha256": "9F74A408720DD509AD429F50B37DD8A9066DAF1B23BD9184F879B0A5D1896B70",
       "module": "Native Chromium Vector PDF Engine"
     }
   ]

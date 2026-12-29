@@ -2,10 +2,24 @@ export interface PdfExportOptions {
   fileName: string;
   elements: (HTMLElement | null)[];
   onProgress?: (message: string) => void;
+  signal?: AbortSignal;
+  timeoutMs?: number;
 }
 
 // Single-flight lock to prevent duplicate simultaneous exports
 let activeExportPromise: Promise<boolean> | null = null;
+let activeExportId = 0;
+let activeExportController: AbortController | null = null;
+
+export function cancelActivePdfExport(): void {
+  if (activeExportController) {
+    try {
+      activeExportController.abort(new DOMException("PDF export cancelled", "AbortError"));
+    } catch {
+      activeExportController.abort();
+    }
+  }
+}
 
 /**
  * Normalize image src attributes so local /assets/... paths and Cloudinary HTTPS URLs
@@ -307,10 +321,25 @@ export async function exportElementsToPdf(options: PdfExportOptions): Promise<bo
     return activeExportPromise;
   }
 
-  activeExportPromise = runExportWithRetry(options).finally(() => {
-    activeExportPromise = null;
+  const exportId = ++activeExportId;
+  const controller = new AbortController();
+  activeExportController = controller;
+  if (options.signal) {
+    if (options.signal.aborted) {
+      controller.abort(options.signal.reason);
+    } else {
+      options.signal.addEventListener("abort", () => controller.abort(options.signal?.reason), { once: true });
+    }
+  }
+
+  const exportPromise = runExportWithRetry({ ...options, signal: controller.signal }).finally(() => {
+    if (activeExportId === exportId) {
+      activeExportPromise = null;
+      activeExportController = null;
+    }
   });
-  return activeExportPromise;
+  activeExportPromise = exportPromise;
+  return exportPromise;
 }
 
 export interface GeneratedPdfAttachment {
@@ -327,8 +356,10 @@ export async function exportElementsToPdfBase64({
   fileName,
   elements,
   onProgress,
+  signal,
+  timeoutMs,
 }: PdfExportOptions): Promise<GeneratedPdfAttachment | null> {
-  const bytes = await fetchValidatedPdfBytes({ fileName, elements, onProgress });
+  const bytes = await fetchValidatedPdfBytes({ fileName, elements, onProgress, signal, timeoutMs });
   if (!bytes) return null;
 
   // Convert Uint8Array to base64 safely in chunks
@@ -359,6 +390,8 @@ async function fetchValidatedPdfBytes({
   fileName,
   elements,
   onProgress,
+  signal,
+  timeoutMs = 90_000,
 }: PdfExportOptions): Promise<Uint8Array | null> {
   const validElements = elements.filter((e): e is HTMLElement => e !== null);
   if (validElements.length === 0) {
@@ -388,6 +421,21 @@ async function fetchValidatedPdfBytes({
   let lastErrorMsg = "PDF export failed.";
 
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    if (signal?.aborted) {
+      lastErrorMsg = "PDF export cancelled.";
+      break;
+    }
+    const attemptController = new AbortController();
+    let timedOut = false;
+    const onParentAbort = () => attemptController.abort(signal?.reason);
+    if (signal) {
+      signal.addEventListener("abort", onParentAbort, { once: true });
+    }
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      attemptController.abort();
+    }, timeoutMs);
+
     try {
       if (onProgress) {
         onProgress(
@@ -402,6 +450,7 @@ async function fetchValidatedPdfBytes({
         credentials: "same-origin",
         headers,
         body: JSON.stringify({ html: fullHtml, fileName }),
+        signal: attemptController.signal,
       });
 
       if (apiRes.ok) {
@@ -432,19 +481,32 @@ async function fetchValidatedPdfBytes({
       const errData = await apiRes.json().catch(() => ({}));
       lastErrorMsg = errData.error || `Server PDF export error (${apiRes.status})`;
 
-      // Never retry auth/permission/validation errors
-      if (!isTransientHttpStatus(apiRes.status) || attempt >= MAX_RETRIES) {
+      // Never retry auth/permission/validation/413 payload errors
+      if (apiRes.status === 413 || !isTransientHttpStatus(apiRes.status) || attempt >= MAX_RETRIES) {
         break;
       }
 
       const delay = parseRetryAfterMs(apiRes.headers.get("Retry-After"), BACKOFF_MS[attempt]);
       await new Promise((r) => setTimeout(r, delay));
     } catch (netErr: any) {
+      if (timedOut) {
+        lastErrorMsg = "PDF generation timed out. Please retry.";
+        break;
+      }
+      if (signal?.aborted || netErr?.name === "AbortError") {
+        lastErrorMsg = "PDF export cancelled.";
+        break;
+      }
       lastErrorMsg = netErr?.message || "Network error during PDF generation";
       if (attempt >= MAX_RETRIES) {
         break;
       }
       await new Promise((r) => setTimeout(r, BACKOFF_MS[attempt]));
+    } finally {
+      clearTimeout(timeoutId);
+      if (signal) {
+        signal.removeEventListener("abort", onParentAbort);
+      }
     }
   }
 

@@ -52,10 +52,16 @@ import Overview from "../components/Overview";
 const QuotationSystem = dynamic(() => import("../components/QuotationSystem"), { loading: WorkspaceFallback });
 import {
   WorkspaceRecoveryScheduler,
+  LARGE_QUOTE_WARNING,
+  restoreQuoteDrawing,
   fetchRecoverySnapshots,
   type DraftSaveStatus,
   type RecoverySnapshotRecord,
 } from "../lib/draft-recovery";
+import {
+  resolveQuotationDrawingForPdfExport,
+  uploadQuotationDrawingDataUrl,
+} from "../lib/quotation-drawing-client";
 const PurchaseOrdersWorkspace = dynamic(() => import("../components/PurchaseOrdersWorkspace"), { loading: WorkspaceFallback });
 const FinanceOperationsView = dynamic(() => import("../components/FinanceOperationsView"), { loading: WorkspaceFallback });
 const StaffPortalView = dynamic(() => import("../components/StaffPortalView"), { loading: WorkspaceFallback });
@@ -282,6 +288,16 @@ export default function Home() {
   const quoteEditSeqRef = useRef<number>(0);
   const quoteIdAliasRef = useRef<Map<string, string>>(new Map());
   const exportInFlightRef = useRef<boolean>(false);
+  const exportStartedAtRef = useRef<number>(0);
+  const exportSeqRef = useRef<number>(0);
+  const drawingUploadPromisesRef = useRef<Map<string, Promise<string | null>>>(new Map());
+  const latestDrawingSignatureRef = useRef<Map<string, string>>(new Map());
+  const savedDrawingSrcByQuoteRef = useRef<Map<string, string>>(new Map());
+  const [pdfExportImgOverride, setPdfExportImgOverride] = useState<{
+    quoteId: string;
+    src: string;
+    createdAt: number;
+  } | null>(null);
   interface NavHistoryEntry {
     view: AppView;
     subTarget?: string;
@@ -443,6 +459,7 @@ export default function Home() {
               : "Draft sync warning — retrying");
         setDraftSaveStatus(status);
         setDraftStatusDetail(msg);
+        if (msg === LARGE_QUOTE_WARNING) return; // already shown in the inline recovery banner
         if (status === "partial") {
           notify.warning(msg, { dedupeKey: `draft_partial_${msg}` });
         } else {
@@ -577,6 +594,10 @@ export default function Home() {
     );
     const cachedFull = hydratedQuoteCacheRef.current.get(q.id);
     if (cachedFull && Number((cachedFull as any).version || 1) >= targetVer && !(cachedFull as any)._lightweight) {
+      if (typeof cachedFull.design_image_path === "string" && cachedFull.design_image_path) {
+        savedDrawingSrcByQuoteRef.current.set(q.id, cachedFull.design_image_path);
+      }
+      recoverySchedulerRef.current?.rememberSavedDrawing(cachedFull);
       if (currentQuoteRef.current?.id === q.id && (currentQuoteRef.current as any)._lightweight) {
         const mergedCached: Quotation = quoteDirtyRef.current
           ? {
@@ -610,6 +631,10 @@ export default function Home() {
         const full = await res.json();
         if (!full?.id) return q;
         const serverVer = Number(full.version || 1);
+        if (typeof full.design_image_path === "string" && full.design_image_path) {
+          savedDrawingSrcByQuoteRef.current.set(full.id, full.design_image_path);
+        }
+        recoverySchedulerRef.current?.rememberSavedDrawing(full);
         const prevAuthVer = authoritativeQuoteVersionRef.current.get(full.id) || 0;
         const bestVer = Math.max(serverVer, prevAuthVer);
         authoritativeQuoteVersionRef.current.set(full.id, bestVer);
@@ -1637,7 +1662,48 @@ export default function Home() {
       const preFetchEditSeq = quoteEditSeqRef.current;
 
       try {
+        // Wait for any in-flight private drawing upload before serializing quotation JSON.
+        const pendingUpload =
+          drawingUploadPromisesRef.current.get(preparedQuote.id) ||
+          (quote.id ? drawingUploadPromisesRef.current.get(quote.id) : undefined);
+        if (pendingUpload) {
+          const uploadedRef = await Promise.race([
+            pendingUpload.catch(() => null),
+            new Promise<null>((r) => setTimeout(() => r(null), 45_000)),
+          ]);
+          if (uploadedRef) {
+            preparedQuote.design_image_path = uploadedRef;
+          } else {
+            notify.error("Design drawing upload did not complete. Quotation was not saved without its drawing — please retry.", {
+              dedupeKey: `quote_draw_pending_fail_${preparedQuote.id}`,
+            });
+            return null;
+          }
+        }
+
         const payload: any = { ...preparedQuote };
+        const rawDesignSrc = typeof payload.design_image_path === "string" ? payload.design_image_path : "";
+        const isLargeInlineDrawing = rawDesignSrc.startsWith("data:image/") && rawDesignSrc.length >= 4096;
+        if (isLargeInlineDrawing) {
+          const persistedDrawingSrc =
+            (canonicalId ? savedDrawingSrcByQuoteRef.current.get(canonicalId) : undefined) ||
+            (quote.id ? savedDrawingSrcByQuoteRef.current.get(quote.id) : undefined);
+          if (isExisting && persistedDrawingSrc === rawDesignSrc && rawDesignSrc.length > 65536) {
+            // Historical unchanged inline drawing: avoid re-transmitting multi-MB JSON over Vercel.
+            payload.omit_unchanged_drawing = true;
+            delete payload.design_image_path;
+          } else {
+            const uploaded = await uploadQuotationDrawingDataUrl({
+              dataUrl: rawDesignSrc,
+              quoteId: isExisting ? canonicalId : undefined,
+              headers: getTabAuthHeaders(),
+              signal: AbortSignal.timeout(45_000),
+            });
+            payload.design_image_path = uploaded.src;
+            preparedQuote.design_image_path = uploaded.src;
+          }
+        }
+
         if (!isExisting) {
           if (isRevisionDraft) {
             payload.auto_number = false;
@@ -1661,8 +1727,15 @@ export default function Home() {
           method: isExisting ? "PUT" : "POST",
           headers: { "Content-Type": "application/json", ...getTabAuthHeaders() },
           body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(30_000),
         });
         const data = await res.json().catch(() => null);
+        if (res.status === 413) {
+          notify.error("Quotation payload too large for server limit. Ensure the design image is <= 10 MB and retry.", {
+            dedupeKey: `quote_413_${preparedQuote.id}`,
+          });
+          return null;
+        }
 
         if (res.status === 401) {
           void handleLogout("Your session has expired. Please sign in again.");
@@ -1757,6 +1830,11 @@ export default function Home() {
             _lightweight: false,
           } as Quotation;
           delete (syncedQuote as any)._isRevisionDraft;
+          delete (syncedQuote as any)._unchanged_drawing_preserved;
+          if (typeof syncedQuote.design_image_path === "string" && syncedQuote.design_image_path) {
+            savedDrawingSrcByQuoteRef.current.set(resolvedId || preparedQuote.id, syncedQuote.design_image_path);
+          }
+          recoverySchedulerRef.current?.rememberSavedDrawing(syncedQuote);
 
           if (hadInFlightEdits) {
             // Preserve genuine edits typed while save was in flight against the new committed version (never old v1)
@@ -1798,9 +1876,13 @@ export default function Home() {
         if (data?.error) {
           notify.error(data.error, { dedupeKey: `quote_save_err_${preparedQuote.id}` });
         }
-      } catch (e) {
+      } catch (e: any) {
         console.warn("Failed to persist quote to database", e);
-        notify.error("Could not save quotation right now. Your edits remain intact.", {
+        const msg =
+          e?.name === "TimeoutError" || e?.name === "AbortError"
+            ? "Quotation save request timed out. Your local changes are preserved — please retry."
+            : e?.message || "Could not save quotation right now. Your edits remain intact.";
+        notify.error(msg, {
           dedupeKey: `quote_net_err_${preparedQuote.id}`,
         });
       } finally {
@@ -2156,31 +2238,204 @@ export default function Home() {
     return null;
   }
 
+  function getQuotationDrawingSignature(src: string | null | undefined): string {
+    if (!src) return "";
+    return `${src.length}:${src.slice(0, 48)}:${src.slice(-48)}`;
+  }
+
+  function startQuotationDrawingUpload(targetQuote: Quotation): boolean {
+    const raw = typeof targetQuote.design_image_path === "string" ? targetQuote.design_image_path : "";
+    if (!raw.startsWith("data:image/") || raw.length < 4096) return false;
+    const qId = targetQuote.id || "current";
+    // Skip re-uploading an unchanged historical inline Base64 drawing already persisted in DB
+    if (persistedQuoteIdsRef.current.has(qId) && savedDrawingSrcByQuoteRef.current.get(qId) === raw) {
+      return false;
+    }
+    const sig = getQuotationDrawingSignature(raw);
+    if (latestDrawingSignatureRef.current.get(qId) === sig && drawingUploadPromisesRef.current.has(qId)) {
+      return true;
+    }
+    latestDrawingSignatureRef.current.set(qId, sig);
+    const isExisting = persistedQuoteIdsRef.current.has(qId);
+
+    const p = uploadQuotationDrawingDataUrl({
+      dataUrl: raw,
+      quoteId: isExisting ? qId : undefined,
+      headers: getTabAuthHeaders(),
+      signal: AbortSignal.timeout(45_000),
+    })
+      .then((uploaded) => {
+        if (latestDrawingSignatureRef.current.get(qId) !== sig) {
+          return uploaded.src;
+        }
+        const liveNow = currentQuoteRef.current;
+        if (
+          liveNow &&
+          (liveNow.id === qId || quoteIdAliasRef.current.get(qId) === liveNow.id) &&
+          getQuotationDrawingSignature(liveNow.design_image_path) === sig
+        ) {
+          const updatedLive: Quotation = { ...liveNow, design_image_path: uploaded.src } as Quotation;
+          applyCurrentQuote(updatedLive);
+          recoverySchedulerRef.current?.scheduleSave(
+            "quotation",
+            updatedLive.id || "current",
+            {
+              quote: updatedLive,
+              recordId: updatedLive.id,
+              loadedUpdatedAt: (updatedLive as any).updated_at || null,
+            },
+            Number((updatedLive as any).version || 1)
+          );
+        }
+        setQuotations((prev) =>
+          prev.map((row) =>
+            (row.id === qId || quoteIdAliasRef.current.get(qId) === row.id) &&
+            getQuotationDrawingSignature(row.design_image_path) === sig
+              ? ({ ...row, design_image_path: uploaded.src } as Quotation)
+              : row
+          )
+        );
+        return uploaded.src;
+      })
+      .catch((err: any) => {
+        const msg = err?.message || "Failed to store design drawing privately.";
+        notify.error(msg, {
+          dedupeKey: `quote_drawing_err_${qId}`,
+        });
+        const isValidationReject = /exceeds.*10 MB|Only PNG, JPG, JPEG, and WebP/i.test(msg);
+        const liveNow = currentQuoteRef.current;
+        if (liveNow && liveNow.id === qId && getQuotationDrawingSignature(liveNow.design_image_path) === sig) {
+          const targetQuoteForRec = isValidationReject
+            ? ({
+                ...liveNow,
+                design_image_path: savedDrawingSrcByQuoteRef.current.get(qId) || "",
+              } as Quotation)
+            : liveNow;
+          if (isValidationReject) {
+            applyCurrentQuote(targetQuoteForRec);
+          }
+          recoverySchedulerRef.current?.scheduleSave(
+            "quotation",
+            targetQuoteForRec.id || "current",
+            {
+              quote: targetQuoteForRec,
+              recordId: targetQuoteForRec.id,
+              loadedUpdatedAt: (targetQuoteForRec as any).updated_at || null,
+            },
+            Number((targetQuoteForRec as any).version || 1)
+          );
+        }
+        return null;
+      })
+      .finally(() => {
+        if (drawingUploadPromisesRef.current.get(qId) === p) {
+          drawingUploadPromisesRef.current.delete(qId);
+        }
+      });
+
+    drawingUploadPromisesRef.current.set(qId, p);
+    return true;
+  }
+
+  async function waitForImagesInContainer(root: HTMLElement, timeoutMs = 15_000) {
+    const imgs = Array.from(root.querySelectorAll("img"));
+    if (imgs.length === 0) return;
+    await Promise.race([
+      Promise.all(
+        imgs.map(
+          (img) =>
+            new Promise<void>((resolve) => {
+              if (img.complete && img.naturalWidth > 0) {
+                resolve();
+                return;
+              }
+              const done = () => {
+                img.removeEventListener("load", done);
+                img.removeEventListener("error", done);
+                resolve();
+              };
+              img.addEventListener("load", done, { once: true });
+              img.addEventListener("error", done, { once: true });
+              if (img.complete) resolve();
+            })
+        )
+      ),
+      new Promise<void>((r) => setTimeout(r, timeoutMs)),
+    ]);
+  }
+
   // 1. Export Official 2-Page Quotation PDF (Page 1 Technical + Page 2 Commercial Offer)
   async function handleExportQuotation() {
     if (exportInFlightRef.current) {
-      notify.info("PDF generation is already in progress...", { dedupeKey: "pdf_busy_lock" });
-      return;
+      if (exportStartedAtRef.current > 0 && Date.now() - exportStartedAtRef.current > 95_000) {
+        exportInFlightRef.current = false;
+      } else {
+        notify.info("PDF generation is already in progress...", { dedupeKey: "pdf_busy_lock" });
+        return;
+      }
     }
+    const myExportSeq = ++exportSeqRef.current;
     exportInFlightRef.current = true;
+    exportStartedAtRef.current = Date.now();
+    const exportController = new AbortController();
+    const hardTimer = setTimeout(() => exportController.abort(), 95_000);
     try {
       if ((currentQuoteRef.current as any)?._lightweight) {
         await ensureFullQuote(currentQuoteRef.current);
         await new Promise((r) => setTimeout(r, 40));
       }
       const activeQuote = currentQuoteRef.current || currentQuote;
-      const fileName = buildQuotationPdfName(activeQuote.quotation_no, activeQuote.date);
+      const pendingUpload = activeQuote.id ? drawingUploadPromisesRef.current.get(activeQuote.id) : undefined;
+      if (pendingUpload) {
+        const uploadedRef = await Promise.race([
+          pendingUpload.catch(() => null),
+          new Promise<null>((r) => setTimeout(() => r(null), 30_000)),
+        ]);
+        if (!uploadedRef) {
+          notify.error("Design drawing upload is still incomplete. Please wait or re-upload before generating PDF.", {
+            dedupeKey: `pdf_draw_pending_${activeQuote.id}`,
+          });
+          return;
+        }
+      }
+      const latestQuote = currentQuoteRef.current || activeQuote;
+      const fileName = buildQuotationPdfName(latestQuote.quotation_no, latestQuote.date);
+
+      const resolvedDrawing = await resolveQuotationDrawingForPdfExport({
+        designImagePath: latestQuote.design_image_path,
+        quoteId: persistedQuoteIdsRef.current.has(latestQuote.id) ? latestQuote.id : undefined,
+        headers: getTabAuthHeaders(),
+        signal: exportController.signal,
+      }).catch((err: any) => {
+        console.warn("[handleExportQuotation] Drawing export prep fallback:", err?.message || err);
+        return { overrideSrc: null };
+      });
+
+      if (resolvedDrawing.overrideSrc) {
+        setPdfExportImgOverride({
+          quoteId: latestQuote.id,
+          src: resolvedDrawing.overrideSrc,
+          createdAt: Date.now(),
+        });
+        await new Promise((r) => setTimeout(r, 70));
+      } else {
+        setPdfExportImgOverride(null);
+      }
+
       const p1 = await ensurePrintElementReady("export_page1");
       const p2 = await ensurePrintElementReady("export_table2");
       if (!p1 || !p2) {
         console.error("Quotation elements not found in DOM");
         return;
       }
+      await waitForImagesInContainer(p1, 15_000);
 
       notify.info(`Preparing ${fileName}...`, { dedupeKey: `pdf_prep_${fileName}` });
       const success = await exportPdfLazily({
         fileName,
         elements: [p1, p2],
+        signal: exportController.signal,
+        timeoutMs: 90_000,
         onProgress: (msg) => {
           if (msg) notify.info(msg, { dedupeKey: `pdf_stage_${fileName}_${msg.slice(0, 14)}` });
         },
@@ -2189,8 +2444,15 @@ export default function Home() {
       if (success) {
         notify.success(`Saved ${fileName} successfully!`, { dedupeKey: `pdf_done_${fileName}` });
       }
+    } catch (err: any) {
+      notify.error(err?.message || "Failed to generate Quotation PDF.", { dedupeKey: "pdf_gen_err" });
     } finally {
-      exportInFlightRef.current = false;
+      clearTimeout(hardTimer);
+      if (exportSeqRef.current === myExportSeq) {
+        setPdfExportImgOverride(null);
+        exportInFlightRef.current = false;
+        exportStartedAtRef.current = 0;
+      }
     }
   }
 
@@ -2282,26 +2544,37 @@ export default function Home() {
 
   // 4. Export Official 1-Page Purchase Order (PO) PDF
   async function handleExportPurchaseOrder(poOverride?: POType) {
-    const activePo = poOverride || (effectiveView === "purchase_orders" ? workspacePoData : null);
-    const fileName = buildPOPdfName(
-      activePo?.po_number || "PO-2026-011",
-      activePo?.po_date || currentQuote.date
-    );
-    const po = await ensurePrintElementReady("export_po");
-    if (!po) {
-      console.error("PO element not found in DOM");
+    if (exportInFlightRef.current) {
+      notify.info("PDF generation is already in progress...", { dedupeKey: "pdf_busy_lock" });
       return;
     }
+    exportInFlightRef.current = true;
+    exportStartedAtRef.current = Date.now();
+    try {
+      const activePo = poOverride || (effectiveView === "purchase_orders" ? workspacePoData : null);
+      const fileName = buildPOPdfName(
+        activePo?.po_number || "PO-2026-011",
+        activePo?.po_date || currentQuote.date
+      );
+      const po = await ensurePrintElementReady("export_po");
+      if (!po) {
+        console.error("PO element not found in DOM");
+        return;
+      }
 
-    notify.info(`Preparing ${fileName}...`, { dedupeKey: `pdf_prep_${fileName}` });
-    const success = await exportPdfLazily({
-      fileName,
-      elements: [po],
-      onProgress: (msg) => notify.info(msg, { dedupeKey: `pdf_prog_${fileName}` }),
-    });
+      notify.info(`Preparing ${fileName}...`, { dedupeKey: `pdf_prep_${fileName}` });
+      const success = await exportPdfLazily({
+        fileName,
+        elements: [po],
+        onProgress: (msg) => notify.info(msg, { dedupeKey: `pdf_prog_${fileName}` }),
+      });
 
-    if (success) {
-      notify.success(`Saved ${fileName} successfully!`, { dedupeKey: `pdf_done_${fileName}` });
+      if (success) {
+        notify.success(`Saved ${fileName} successfully!`, { dedupeKey: `pdf_done_${fileName}` });
+      }
+    } finally {
+      exportInFlightRef.current = false;
+      exportStartedAtRef.current = 0;
     }
   }
 
@@ -2602,7 +2875,12 @@ export default function Home() {
     hydratedQuoteCacheRef.current.clear();
     quoteSaveChainRef.current.clear();
     fullQuoteInFlightRef.current.clear();
+    drawingUploadPromisesRef.current.clear();
+    latestDrawingSignatureRef.current.clear();
+    savedDrawingSrcByQuoteRef.current.clear();
+    setPdfExportImgOverride(null);
     exportInFlightRef.current = false;
+    exportStartedAtRef.current = 0;
     setQuoteConflict(null);
     setCurrentUser(null);
     setSessionExpiresAt(null);
@@ -3562,7 +3840,21 @@ export default function Home() {
                 <button
                   type="button"
                   onClick={async () => {
-                    const restoredSnaps = [...pendingRecoverySnapshots];
+                    const owner = currentUserRef.current;
+                    const restoredSnaps: RecoverySnapshotRecord[] = [];
+                    const retained: RecoverySnapshotRecord[] = [];
+                    for (const snapshot of pendingRecoverySnapshots) {
+                      try {
+                        restoredSnaps.push(await restoreQuoteDrawing(snapshot));
+                      } catch {
+                        retained.push(snapshot);
+                      }
+                    }
+                    if (currentUserRef.current !== owner) return;
+                    if (retained.length) {
+                      notify.error("Cannot verify an original quotation drawing. Its draft was retained. Check the connection and quotation version.");
+                      if (!restoredSnaps.length) return;
+                    }
                     let targetView: AppView | null = null;
                     for (const snap of restoredSnaps) {
                       if (snap.module === "quotation" && snap.payload?.quote) {
@@ -3570,6 +3862,7 @@ export default function Home() {
                         if (rq?.id && Number((rq as any).version || 0) >= 1) {
                           persistedQuoteIdsRef.current.add(String(rq.id));
                         }
+                        if (snap.payload.drawingVersion) recoverySchedulerRef.current?.rememberSavedDrawing(rq);
                         quoteDirtyRef.current = true;
                         setCurrentQuote(rq);
                         if (!targetView) targetView = "quotation";
@@ -3601,8 +3894,16 @@ export default function Home() {
                       }
                     }
                     const count = restoredSnaps.length;
-                    setPendingRecoverySnapshots([]);
-                    await recoverySchedulerRef.current?.discardSnapshot();
+                    setPendingRecoverySnapshots(retained);
+                    if (retained.length) {
+                      await Promise.all(
+                        restoredSnaps.map((snap) =>
+                          recoverySchedulerRef.current?.discardSnapshot(snap.module, snap.recordKey)
+                        )
+                      );
+                    } else {
+                      await recoverySchedulerRef.current?.discardSnapshot();
+                    }
                     if (targetView) setCurrentView(targetView);
                     notify.success(
                       `Recovered ${count} workspace draft${count > 1 ? "s" : ""}.`,
@@ -3870,13 +4171,24 @@ export default function Home() {
                 company={mailSeed?.autoAttachDoc === "po" ? effectivePoCompany : effectiveQuoteCompany}
                 companyProfiles={companyProfiles}
                 onSelectQuoteForPrint={async (q) => {
-                  if ((q as any)?._lightweight) {
-                    const full = await ensureFullQuote(q);
-                    if (full) applyCurrentQuote(full);
-                    return full || q;
+                  const target = (q as any)?._lightweight ? (await ensureFullQuote(q)) || q : q;
+                  applyCurrentQuote(target);
+                  const resolved = await resolveQuotationDrawingForPdfExport({
+                    designImagePath: target.design_image_path,
+                    quoteId: persistedQuoteIdsRef.current.has(target.id) ? target.id : undefined,
+                    headers: getTabAuthHeaders(),
+                    signal: AbortSignal.timeout(35_000),
+                  }).catch(() => ({ overrideSrc: null }));
+                  if (resolved.overrideSrc) {
+                    setPdfExportImgOverride({
+                      quoteId: target.id,
+                      src: resolved.overrideSrc,
+                      createdAt: Date.now(),
+                    });
+                  } else {
+                    setPdfExportImgOverride(null);
                   }
-                  applyCurrentQuote(q);
-                  return q;
+                  return target;
                 }}
                 quotations={quotations}
                 currentQuote={currentQuote}
@@ -4189,6 +4501,7 @@ export default function Home() {
                         Number((cached as any).version || 0) >= Math.max(authVer, Number((q as any).version || 0))
                       ) {
                         baseQ = cached;
+                        recoverySchedulerRef.current?.rememberSavedDrawing(cached);
                       }
                     } else {
                       quoteEditSeqRef.current += 1;
@@ -4204,16 +4517,24 @@ export default function Home() {
                     applyCurrentQuote(normalizedQ);
 
                     if (isSameRecord) {
-                      recoverySchedulerRef.current?.scheduleSave(
-                        "quotation",
-                        normalizedQ.id || "current",
-                        {
-                          quote: normalizedQ,
-                          recordId: normalizedQ.id,
-                          loadedUpdatedAt: (normalizedQ as any).updated_at || null,
-                        },
-                        Number((normalizedQ as any).version || 1)
-                      );
+                      const prevDrawing = liveCur?.design_image_path || "";
+                      const nextDrawing = normalizedQ.design_image_path || "";
+                      if (prevDrawing !== nextDrawing && !nextDrawing.startsWith("data:image/")) {
+                        latestDrawingSignatureRef.current.delete(normalizedQ.id || "current");
+                      }
+                      const startedUpload = startQuotationDrawingUpload(normalizedQ);
+                      if (!startedUpload) {
+                        recoverySchedulerRef.current?.scheduleSave(
+                          "quotation",
+                          normalizedQ.id || "current",
+                          {
+                            quote: normalizedQ,
+                            recordId: normalizedQ.id,
+                            loadedUpdatedAt: (normalizedQ as any).updated_at || null,
+                          },
+                          Number((normalizedQ as any).version || 1)
+                        );
+                      }
                     }
                   }}
                   onSaveQuote={handleSaveQuotation}
@@ -4697,7 +5018,17 @@ export default function Home() {
       <div id="dedicated_print_root" aria-hidden="true">
         {/* 1. Official 2-Page Quotation */}
         <div id="export_page1">
-          <Page1Technical quote={currentQuote} company={effectiveQuoteCompany} specProfiles={specProfiles} />
+          <Page1Technical
+            quote={
+              pdfExportImgOverride &&
+              pdfExportImgOverride.quoteId === currentQuote.id &&
+              Date.now() - pdfExportImgOverride.createdAt < 150_000
+                ? { ...currentQuote, design_image_path: pdfExportImgOverride.src }
+                : currentQuote
+            }
+            company={effectiveQuoteCompany}
+            specProfiles={specProfiles}
+          />
         </div>
         <div id="export_table2">
           <CommercialOffer quote={currentQuote} company={effectiveQuoteCompany} />
