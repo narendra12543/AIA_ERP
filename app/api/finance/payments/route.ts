@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { query, initDb } from "@/lib/db";
 import { authenticateRequest, checkOriginCsrf, logAudit, logFinancialAudit } from "@/lib/auth";
+import { normalizeRole } from "@/lib/permissions";
 import { getCurrentBusinessDate, getFYDateRange, getFYFromDate, normalizeFYCode } from "@/lib/financial-year";
 import { allocateEntityNumber, assertUserPermittedForCompany, getPermittedCompanyIdsForUser } from "@/lib/erp-core";
 import {
@@ -76,6 +77,21 @@ export async function POST(req: NextRequest) {
       String(req.headers.get("idempotency-key") || body.idempotency_key || "").trim() || null;
 
     if (action === "reverse") {
+      if (
+        normalizeRole(auth.user.role) !== "Admin" &&
+        String(auth.user.roleSlug || "").toLowerCase() !== "admin"
+      ) {
+        await logAudit(
+          auth.user.userId,
+          "PAYMENT_DELETE_DENIED",
+          { paymentId: body.payment_id || null, reason: "Admin role required" },
+          { actorName: auth.user.name, module: "finance_payments", outcome: "DENIED" }
+        ).catch(() => {});
+        return NextResponse.json(
+          { error: "Forbidden: Only Administrators can delete/reverse posted customer payments." },
+          { status: 403 }
+        );
+      }
       const payId = String(body.payment_id || "").trim();
       const txResult = await withTransaction(async (client) => {
         const idem = await checkIdempotency(client, idempotencyKey, "finance_payment_reverse", auth.user.userId, {

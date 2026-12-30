@@ -59,6 +59,13 @@ const VALID_TYPES: ReportsHubType[] = [
   "asset_custody_report",
   "joining_offboarding_report",
   "final_settlement_report",
+  "order_financial_summary",
+  "billing_unbilled_statement",
+  "advance_payment_report",
+  "period_breakup_monthly",
+  "period_breakup_quarterly",
+  "period_breakup_yearly",
+  "payment_reconciliation_exceptions",
 ];
 
 export async function GET(req: NextRequest) {
@@ -89,6 +96,10 @@ export async function GET(req: NextRequest) {
     await initDb();
     const periodPreset = sp.get("periodPreset") as "full_fy" | "this_month" | "last_month" | "quarter" | "custom" | "all_time" | null;
     const selectedIdsParam = (sp.get("selectedIds") || "").trim();
+    const columnsParam = (sp.get("columns") || "").trim();
+    const lastNRaw = parseInt(sp.get("lastN") || "", 10);
+    const minAmtRaw = sp.get("minAmount");
+    const maxAmtRaw = sp.get("maxAmount");
     const payload = await generateReportsHubPayload(auth.user, {
       reportType,
       fy: sp.get("fy") || undefined,
@@ -108,6 +119,12 @@ export async function GET(req: NextRequest) {
       paymentStatus: sp.get("paymentStatus") || undefined,
       docStatus: sp.get("docStatus") || undefined,
       search: sp.get("search") || undefined,
+      lastN: Number.isFinite(lastNRaw) && lastNRaw > 0 ? lastNRaw : undefined,
+      sortBy: sp.get("sortBy") || undefined,
+      sortDir: sp.get("sortDir") === "asc" ? "asc" : sp.get("sortDir") === "desc" ? "desc" : undefined,
+      columns: columnsParam ? columnsParam.split(",").map((s) => s.trim()).filter(Boolean) : undefined,
+      minAmount: minAmtRaw !== null && minAmtRaw !== "" && Number.isFinite(Number(minAmtRaw)) ? Number(minAmtRaw) : undefined,
+      maxAmount: maxAmtRaw !== null && maxAmtRaw !== "" && Number.isFinite(Number(maxAmtRaw)) ? Number(maxAmtRaw) : undefined,
       page: parseInt(sp.get("page") || "1", 10) || 1,
       limit: parseInt(sp.get("limit") || "25", 10) || 25,
     });

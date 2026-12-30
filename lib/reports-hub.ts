@@ -6,6 +6,11 @@ import { canAccessHrReports, getQuotationActionScope, hasPermission, isCanonical
 import { parseQuotationHierarchy, RECOGNIZED_CONFIRMED_ORDER_STATUSES_SQL } from "./quote-ordering";
 import { getUnifiedCalendarFeed } from "./business-calendar";
 import {
+  computeOrderFinancialSummary,
+  computeOrderPeriodBreakup,
+  computePaymentReconciliationExceptions,
+} from "./finance-order-reports";
+import {
   buildPaymentContext,
   effectiveCustomerPaymentFilterSql,
   effectiveCustomerPaymentSql,
@@ -64,7 +69,14 @@ export type ReportsHubType =
   | "salary_payment_report"
   | "asset_custody_report"
   | "joining_offboarding_report"
-  | "final_settlement_report";
+  | "final_settlement_report"
+  | "order_financial_summary"
+  | "billing_unbilled_statement"
+  | "advance_payment_report"
+  | "period_breakup_monthly"
+  | "period_breakup_quarterly"
+  | "period_breakup_yearly"
+  | "payment_reconciliation_exceptions";
 
 export interface ReportFilterParams {
   reportType: ReportsHubType;
@@ -85,6 +97,12 @@ export interface ReportFilterParams {
   paymentStatus?: string;
   docStatus?: string;
   search?: string;
+  lastN?: number;
+  sortBy?: string;
+  sortDir?: "asc" | "desc";
+  columns?: string[];
+  minAmount?: number;
+  maxAmount?: number;
   page?: number;
   limit?: number;
   exportAll?: boolean;
@@ -115,6 +133,13 @@ export function canAccessSpecificReport(user: any, reportType: ReportsHubType): 
     "project_profitability",
     "opening_balance_statement",
     "physical_cash_verification",
+    "order_financial_summary",
+    "billing_unbilled_statement",
+    "advance_payment_report",
+    "period_breakup_monthly",
+    "period_breakup_quarterly",
+    "period_breakup_yearly",
+    "payment_reconciliation_exceptions",
   ];
   if (confidentialTypes.includes(reportType)) {
     return (
@@ -3036,8 +3061,7 @@ export async function generateReportsHubPayload(
       pending_reimbursements_amount: rows.reduce((s: number, r: any) => s + r.pending_reimbursements_amount, 0),
       final_settlement_amount: rows.reduce((s: number, r: any) => s + r.final_settlement_amount, 0),
     };
-  } else {
-    // profit_and_loss
+  } else if (reportType === "profit_and_loss") {
     const [invRes, pendInvRes, spRes, directCostRes, expRes] = await Promise.all([
       query(`SELECT invoice_date, invoice_type, taxable_value FROM customer_invoices WHERE status = 'Finalized' AND invoice_type <> 'Proforma Invoice'`, []),
       query(`SELECT id FROM customer_invoices WHERE status = 'Pending Reconciliation'`, []).catch(() => ({ rows: [] })),
@@ -3100,10 +3124,244 @@ export async function generateReportsHubPayload(
       "Unbilled POs and Supplier Payable payments do not reduce profit. Expenses only count Approved Claims once.";
   }
 
+  if (
+    reportType === "order_financial_summary" ||
+    reportType === "billing_unbilled_statement" ||
+    reportType === "advance_payment_report"
+  ) {
+    const sumData = await computeOrderFinancialSummary({
+      fy: rawParams.fy,
+      fromDate: startDate,
+      toDate: endDate,
+      client: rawParams.client,
+      orderNo: rawParams.orderNo,
+      search: rawParams.search,
+      selectedIds: rawParams.selectedIds,
+      lastN: rawParams.lastN,
+      limit: 50000,
+    });
+    const t: any = sumData.totals || {};
+    if (reportType === "order_financial_summary") {
+      title = "Order Financial Summary (Consolidated Read-Only)";
+      columns = [
+        { key: "order_no", label: "Order No" },
+        { key: "order_date", label: "Order Date" },
+        { key: "client_name", label: "Customer" },
+        { key: "project_name", label: "Project / Job" },
+        { key: "quotation_no", label: "Quotation Ref" },
+        { key: "order_status", label: "Order Status" },
+        { key: "basic_amount", label: "Basic (Excl. GST)", align: "right", isCurrency: true },
+        { key: "gst_rate", label: "GST %", align: "right" },
+        { key: "gst_amount", label: "GST Amount", align: "right", isCurrency: true },
+        { key: "total_order_value", label: "Order Total", align: "right", isCurrency: true },
+        { key: "invoice_count", label: "Inv #", align: "right" },
+        { key: "billed_basic", label: "Billed Basic", align: "right", isCurrency: true },
+        { key: "invoice_gst", label: "Inv GST", align: "right", isCurrency: true },
+        { key: "total_billed", label: "Total Billed", align: "right", isCurrency: true },
+        { key: "unbilled_basic", label: "Unbilled Basic", align: "right", isCurrency: true },
+        { key: "valid_payment_count", label: "Pay #", align: "right" },
+        { key: "received", label: "Received", align: "right", isCurrency: true },
+        { key: "advance_unallocated", label: "Advance", align: "right", isCurrency: true },
+        { key: "supplier_bill_count", label: "Bill #", align: "right" },
+        { key: "supplier_bill_value", label: "Sup Bills", align: "right", isCurrency: true },
+        { key: "paid_out", label: "Paid Out", align: "right", isCurrency: true },
+        { key: "invoice_due", label: "Inv Due", align: "right", isCurrency: true },
+        { key: "order_outstanding", label: "Order Out.", align: "right", isCurrency: true },
+        { key: "net_cash", label: "Net Cash", align: "right", isCurrency: true },
+        { key: "actual_cost", label: "Actual Cost", align: "right", isCurrency: true },
+        { key: "profit", label: "Profit", align: "right", isCurrency: true },
+        { key: "profit_margin", label: "Margin %", align: "right" },
+      ];
+      rows = sumData.rows;
+      totals = {
+        basic_amount: t.basic_amount,
+        gst_amount: t.gst_amount,
+        total_order_value: t.total_order_value,
+        billed_basic: t.billed_basic,
+        invoice_gst: t.invoice_gst,
+        total_billed: t.total_billed,
+        unbilled_basic: t.unbilled_basic,
+        received: t.received,
+        supplier_bill_value: t.supplier_bill_value,
+        paid_out: t.paid_out,
+        invoice_due: t.invoice_due,
+        order_outstanding: t.order_outstanding,
+        net_cash: t.net_cash,
+        actual_cost: t.actual_cost,
+        profit: t.profit,
+      };
+      summaryCards = [
+        { label: "Orders", value: t.order_count || 0 },
+        { label: "Total Order Value", value: t.total_order_value || 0, isCurrency: true },
+        { label: "Total Billed", value: t.total_billed || 0, isCurrency: true },
+        { label: "Received", value: t.received || 0, isCurrency: true },
+        { label: "Order Outstanding", value: t.order_outstanding || 0, isCurrency: true },
+      ];
+      reconciliationNote =
+        "Independently aggregated across finalized Tax Invoices/CN/DN, effective customer payments, supplier bills, supplier payments, and approved direct expenses. Never assumes 18% GST.";
+    } else if (reportType === "billing_unbilled_statement") {
+      title = "Billing & Unbilled Statement";
+      columns = [
+        { key: "order_no", label: "Order No" },
+        { key: "order_date", label: "Order Date" },
+        { key: "client_name", label: "Customer" },
+        { key: "basic_amount", label: "Basic Amount", align: "right", isCurrency: true },
+        { key: "billed_basic", label: "Billed Basic", align: "right", isCurrency: true },
+        { key: "invoice_gst", label: "Invoice GST", align: "right", isCurrency: true },
+        { key: "total_billed", label: "Total Billed", align: "right", isCurrency: true },
+        { key: "unbilled_basic", label: "Unbilled Basic", align: "right", isCurrency: true },
+        { key: "invoice_due", label: "Invoice Due", align: "right", isCurrency: true },
+      ];
+      rows = sumData.rows;
+      totals = {
+        basic_amount: t.basic_amount,
+        billed_basic: t.billed_basic,
+        invoice_gst: t.invoice_gst,
+        total_billed: t.total_billed,
+        unbilled_basic: t.unbilled_basic,
+        invoice_due: t.invoice_due,
+      };
+      summaryCards = [
+        { label: "Basic Value", value: t.basic_amount || 0, isCurrency: true },
+        { label: "Billed Basic", value: t.billed_basic || 0, isCurrency: true },
+        { label: "Unbilled Basic", value: t.unbilled_basic || 0, isCurrency: true },
+        { label: "Invoice Due", value: t.invoice_due || 0, isCurrency: true },
+      ];
+    } else {
+      title = "Advance & Unallocated Customer Payments";
+      columns = [
+        { key: "order_no", label: "Order No" },
+        { key: "order_date", label: "Order Date" },
+        { key: "client_name", label: "Customer" },
+        { key: "total_order_value", label: "Order Total", align: "right", isCurrency: true },
+        { key: "total_billed", label: "Total Billed", align: "right", isCurrency: true },
+        { key: "received", label: "Received", align: "right", isCurrency: true },
+        { key: "advance_unallocated", label: "Advance / Unallocated", align: "right", isCurrency: true },
+        { key: "order_outstanding", label: "Order Outstanding", align: "right", isCurrency: true },
+      ];
+      rows = sumData.rows.filter(
+        (r: any) =>
+          Number(r.advance_unallocated || 0) > 0 ||
+          (Number(r.received || 0) > 0 && Number(r.total_billed || 0) < Number(r.received || 0))
+      );
+      totals = {
+        received: rows.reduce((s, r) => s + Number(r.received || 0), 0),
+        advance_unallocated: rows.reduce((s, r) => s + Number(r.advance_unallocated || 0), 0),
+      };
+    }
+  } else if (
+    reportType === "period_breakup_monthly" ||
+    reportType === "period_breakup_quarterly" ||
+    reportType === "period_breakup_yearly"
+  ) {
+    const gran =
+      reportType === "period_breakup_yearly"
+        ? "yearly"
+        : reportType === "period_breakup_quarterly"
+        ? "quarterly"
+        : "monthly";
+    title =
+      gran === "yearly"
+        ? "Multi-Year Financial Comparison"
+        : gran === "quarterly"
+        ? "Quarterly Financial Breakup"
+        : "Monthly Financial Breakup";
+    rows = await computeOrderPeriodBreakup(gran, {
+      fy: gran === "yearly" ? "ALL" : rawParams.fy,
+      fromDate: gran === "yearly" ? undefined : startDate,
+      toDate: gran === "yearly" ? undefined : endDate,
+    });
+    columns = [
+      { key: "period", label: "Period" },
+      { key: "order_count", label: "Orders", align: "right" },
+      { key: "basic_amount", label: "Basic Amount", align: "right", isCurrency: true },
+      { key: "gst_amount", label: "GST Amount", align: "right", isCurrency: true },
+      { key: "total_order_value", label: "Order Total", align: "right", isCurrency: true },
+      { key: "total_billed", label: "Total Billed", align: "right", isCurrency: true },
+      { key: "received", label: "Received", align: "right", isCurrency: true },
+      { key: "paid_out", label: "Paid Out", align: "right", isCurrency: true },
+      { key: "net_cash", label: "Net Cash", align: "right", isCurrency: true },
+      { key: "actual_cost", label: "Actual Cost", align: "right", isCurrency: true },
+      { key: "profit", label: "Profit", align: "right", isCurrency: true },
+    ];
+    totals = {
+      basic_amount: rows.reduce((s, r) => s + Number(r.basic_amount || 0), 0),
+      gst_amount: rows.reduce((s, r) => s + Number(r.gst_amount || 0), 0),
+      total_order_value: rows.reduce((s, r) => s + Number(r.total_order_value || 0), 0),
+      total_billed: rows.reduce((s, r) => s + Number(r.total_billed || 0), 0),
+      received: rows.reduce((s, r) => s + Number(r.received || 0), 0),
+      paid_out: rows.reduce((s, r) => s + Number(r.paid_out || 0), 0),
+      net_cash: rows.reduce((s, r) => s + Number(r.net_cash || 0), 0),
+      actual_cost: rows.reduce((s, r) => s + Number(r.actual_cost || 0), 0),
+      profit: rows.reduce((s, r) => s + Number(r.profit || 0), 0),
+    };
+  } else if (reportType === "payment_reconciliation_exceptions") {
+    title = "Payment Reconciliation & Exceptions";
+    rows = await computePaymentReconciliationExceptions(rawParams.fy);
+    columns = [
+      { key: "type", label: "Exception Type" },
+      { key: "severity", label: "Severity" },
+      { key: "ref", label: "Reference" },
+      { key: "date", label: "Date" },
+      { key: "party", label: "Party / Order" },
+      { key: "amount", label: "Amount", align: "right", isCurrency: true },
+      { key: "detail", label: "Diagnostic Detail" },
+    ];
+    reconciliationNote =
+      "Read-only audit report highlighting unlinked payments, unlinked negative historical entries, orphan reversal links, and overhead supplier bills.";
+  }
+
+  // Universal Custom Builder: confidential field stripping + amount range + sort + Last N + allowlisted columns
+  const hideCost = Boolean(user?.confidentialFields?.hide_manufacturing_cost);
+  const hideProfit = Boolean(user?.confidentialFields?.hide_profit_margins);
+  if (hideCost || hideProfit) {
+    const restrictedCols = new Set<string>();
+    if (hideCost) {
+      restrictedCols.add("actual_cost");
+      restrictedCols.add("direct_cost");
+    }
+    if (hideProfit) {
+      restrictedCols.add("profit");
+      restrictedCols.add("profit_margin");
+      restrictedCols.add("gross_profit");
+    }
+    if (restrictedCols.size > 0) {
+      columns = columns.filter((c) => !restrictedCols.has(c.key));
+      restrictedCols.forEach((k) => delete totals[k]);
+    }
+  }
+
+  if (rawParams.minAmount !== undefined && Number.isFinite(rawParams.minAmount)) {
+    const amtCol = columns.find((c) => c.isCurrency)?.key;
+    if (amtCol) rows = rows.filter((r) => Number(r[amtCol] ?? 0) >= rawParams.minAmount!);
+  }
+  if (rawParams.maxAmount !== undefined && Number.isFinite(rawParams.maxAmount)) {
+    const amtCol = columns.find((c) => c.isCurrency)?.key;
+    if (amtCol) rows = rows.filter((r) => Number(r[amtCol] ?? 0) <= rawParams.maxAmount!);
+  }
+  if (rawParams.sortBy && columns.some((c) => c.key === rawParams.sortBy)) {
+    const k = rawParams.sortBy;
+    const dir = rawParams.sortDir === "asc" ? 1 : -1;
+    rows = [...rows].sort((a, b) => {
+      const av = a[k];
+      const bv = b[k];
+      if (typeof av === "number" && typeof bv === "number") return (av - bv) * dir;
+      return String(av ?? "").localeCompare(String(bv ?? "")) * dir;
+    });
+  }
+  if (rawParams.lastN && Number.isFinite(rawParams.lastN) && rawParams.lastN > 0) {
+    rows = rows.slice(0, Math.min(Math.floor(rawParams.lastN), 50000));
+  }
+  if (Array.isArray(rawParams.columns) && rawParams.columns.length > 0) {
+    const allowedMap = new Map(columns.map((c) => [c.key, c]));
+    const projected = rawParams.columns.map((k) => allowedMap.get(k)).filter(Boolean) as ReportColumnDef[];
+    if (projected.length > 0) columns = projected;
+  }
+
   const allFilteredCount = rows.length;
   const totalPages = Math.max(1, Math.ceil(allFilteredCount / limit));
   const safePage = Math.min(page, totalPages);
-  const sliced = rows.slice((safePage - 1) * limit, safePage * limit);
+  const sliced = rawParams.exportAll ? rows : rows.slice((safePage - 1) * limit, safePage * limit);
 
   return {
     reportType,

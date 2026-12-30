@@ -244,6 +244,8 @@ export default function FinanceOperationsView({
   const [payRetention, setPayRetention] = useState("0");
   const [payRef, setPayRef] = useState("");
   const [payNotes, setPayNotes] = useState("");
+  const [recordPaymentModalOpen, setRecordPaymentModalOpen] = useState(false);
+  const [payUserEdited, setPayUserEdited] = useState(false);
   const hadDirtyFinanceRef = useRef(false);
 
   useEffect(() => {
@@ -257,7 +259,10 @@ export default function FinanceOperationsView({
           ordRemarks.trim() ||
           ordItems.some((it) => it.product_name.trim() || Number(it.selling_price) > 0)
       );
-    const paymentDirty = Boolean(payAmount.trim() || payRef.trim() || payNotes.trim());
+    const paymentDirty =
+      recordPaymentModalOpen &&
+      payUserEdited &&
+      Boolean(payAmount.trim() || payRef.trim() || payNotes.trim());
     if (!orderDirty && !paymentDirty) {
       if (hadDirtyFinanceRef.current) {
         hadDirtyFinanceRef.current = false;
@@ -336,6 +341,8 @@ export default function FinanceOperationsView({
     payAccountId,
     payRef,
     payNotes,
+    recordPaymentModalOpen,
+    payUserEdited,
     onFinanceRecoveryChange,
   ]);
 
@@ -377,7 +384,11 @@ export default function FinanceOperationsView({
       if (pd.payAccountId !== undefined) setPayAccountId(String(pd.payAccountId || ""));
       if (pd.payRef !== undefined) setPayRef(String(pd.payRef || ""));
       if (pd.payNotes !== undefined) setPayNotes(String(pd.payNotes || ""));
-      if (!od) setActiveTab("payments");
+      setPayUserEdited(true);
+      if (!od) {
+        setActiveTab("payments");
+        setRecordPaymentModalOpen(true);
+      }
     }
     onClearRecoveredFinance?.();
   }, [recoveredFinancePayload, onClearRecoveredFinance]);
@@ -436,6 +447,62 @@ export default function FinanceOperationsView({
   const [reportData, setReportData] = useState<{ headers: string[]; keys: string[]; rows: any[] } | null>(null);
 
   const [previewReceipt, setPreviewReceipt] = useState<string | null>(null);
+  const [paySubmitting, setPaySubmitting] = useState(false);
+  const [deletePaymentTarget, setDeletePaymentTarget] = useState<any | null>(null);
+  const [deletePaymentReason, setDeletePaymentReason] = useState("");
+  const [deletePaymentBusy, setDeletePaymentBusy] = useState(false);
+
+  const isAdminUser =
+    currentUser?.role === "Admin" ||
+    String((currentUser as any)?.roleSlug || "").toLowerCase() === "admin";
+
+  // Hide only explicitly linked zero-net reversal pairs from ordinary operational lists.
+  // Genuine refunds, unlinked negative rows, and valid posted entries remain 100% visible.
+  const operationalPayments = useMemo(() => {
+    const byId = new Map<string, any>();
+    for (const p of payments) {
+      if (p?.id) byId.set(String(p.id), p);
+    }
+    const neutralizedIds = new Set<string>();
+    for (const rev of payments) {
+      const origId = String(rev?.reversal_of_id || "").trim();
+      if (!origId) continue;
+      const orig = byId.get(origId);
+      if (!orig) continue;
+      const revStatus = String(rev.status || "");
+      const origStatus = String(orig.status || "");
+      if (origStatus === "Reversed" && (revStatus === "Reversal" || revStatus === "Posted")) {
+        const net = Number(orig.amount || 0) + Number(rev.amount || 0);
+        if (Math.abs(net) < 0.01) {
+          neutralizedIds.add(String(orig.id));
+          neutralizedIds.add(String(rev.id));
+        }
+      }
+    }
+    return payments.filter((p) => !neutralizedIds.has(String(p.id)));
+  }, [payments]);
+
+  const openRecordPaymentModal = useCallback((orderId?: string, suggestedAmt?: number) => {
+    setPayUserEdited(false);
+    if (orderId !== undefined) {
+      setPayOrderId(orderId);
+    }
+    if (suggestedAmt !== undefined && suggestedAmt > 0) {
+      setPayAmount(String(suggestedAmt));
+    } else {
+      setPayAmount("");
+    }
+    setRecordPaymentModalOpen(true);
+  }, []);
+
+  const closeRecordPaymentModal = useCallback(() => {
+    if (paySubmitting) return;
+    setRecordPaymentModalOpen(false);
+    setPayUserEdited(false);
+    setPayAmount("");
+    setPayRef("");
+    setPayNotes("");
+  }, [paySubmitting]);
 
   // AVEN360 V3.4 Precision Platinum & Obsidian Tokens
   const cardBg = isDark
@@ -958,6 +1025,8 @@ export default function FinanceOperationsView({
           : `pay_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     }
     const idemKey = payIdemKeyRef.current;
+    if (paySubmitting) return;
+    setPaySubmitting(true);
     try {
       const res = await fetch("/api/finance/payments", {
         method: "POST",
@@ -992,29 +1061,58 @@ export default function FinanceOperationsView({
       setPayRetention("0");
       setPayRef("");
       setPayNotes("");
+      setPayUserEdited(false);
+      setRecordPaymentModalOpen(false);
+      if (hadDirtyFinanceRef.current) {
+        hadDirtyFinanceRef.current = false;
+        onFinanceRecoveryChange?.(null);
+      }
       await loadFinanceData();
     } catch {
       setNotice({ type: "err", text: "Network error recording payment." });
+    } finally {
+      setPaySubmitting(false);
     }
   };
 
-  const handleReversePayment = async (paymentId: string) => {
+  const handleReversePayment = async (paymentId: string, reasonText?: string): Promise<boolean> => {
     setNotice(null);
     try {
       const res = await fetch("/api/finance/payments", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "reverse", payment_id: paymentId, reason: "Authorized payment reversal" }),
+        body: JSON.stringify({
+          action: "reverse",
+          payment_id: paymentId,
+          reason: (reasonText || "").trim() || "Authorized payment correction reversal",
+        }),
       });
       const json = await res.json().catch(() => ({}));
       if (res.ok) {
-        setNotice({ type: "ok", text: "Payment reversed with audit entry." });
+        setNotice({ type: "ok", text: "Payment reversed cleanly with balanced voucher and audit trail." });
         await loadFinanceData();
+        return true;
       } else {
         setNotice({ type: "err", text: json.error || "Failed to reverse payment." });
+        return false;
       }
     } catch {
       setNotice({ type: "err", text: "Network error reversing payment." });
+      return false;
+    }
+  };
+
+  const handleConfirmDeletePayment = async () => {
+    if (!deletePaymentTarget || deletePaymentBusy) return;
+    setDeletePaymentBusy(true);
+    try {
+      const ok = await handleReversePayment(deletePaymentTarget.id, deletePaymentReason);
+      if (ok) {
+        setDeletePaymentTarget(null);
+        setDeletePaymentReason("");
+      }
+    } finally {
+      setDeletePaymentBusy(false);
     }
   };
 
@@ -1692,9 +1790,8 @@ export default function FinanceOperationsView({
                               icon: IndianRupee,
                               hidden: Number(o.outstanding_amount || 0) <= 0,
                               onClick: () => {
-                                setPayOrderId(o.id);
-                                setPayAmount(String(o.outstanding_amount || ""));
                                 setActiveTab("payments");
+                                openRecordPaymentModal(o.id, Number(o.outstanding_amount || 0));
                               },
                             },
                             {
@@ -1756,194 +1853,192 @@ export default function FinanceOperationsView({
 
       {/* 3. CUSTOMER PAYMENTS */}
       {activeTab === "payments" && (
-        <div className="space-y-4">
-          <form onSubmit={handleRecordPayment} className={`p-4 rounded-lg border ${cardBg} space-y-3`}>
-            <div className="flex items-center justify-between">
-              <h3 className={`text-[15px] font-semibold ${textHeader}`}>Record Payment</h3>
-              {selectedPayOrder && (
-                <div className={`text-[12px] tabular-nums ${textMuted}`}>
-                  Client: <strong className={textHeader}>{selectedPayOrder.client_name}</strong> &bull; Total:{" "}
-                  {inr.format(selectedPayOrder.total_order_value)} &bull; Received:{" "}
-                  {inr.format(selectedPayOrder.received_amount)} &bull;{" "}
-                  <span className="text-rose-500 font-medium">
-                    Outstanding: {inr.format(selectedPayOrder.outstanding_amount)}
-                  </span>
-                </div>
-              )}
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-end">
-              <div>
-                <label className={`block text-[12px] font-medium mb-1 ${textMuted}`}>
-                  Order {payType === "Advance" ? "(Optional for On-Account Advance)" : "*"}
-                </label>
-                <select value={payOrderId} onChange={(e) => setPayOrderId(e.target.value)} className={`w-full h-9 px-2.5 rounded-md border text-[13px] ${inputCls}`}>
-                  <option value="">{payType === "Advance" ? "Unallocated Customer Advance..." : "Select order..."}</option>
-                  {orders.map((o) => (
-                    <option key={o.id} value={o.id}>
-                      {o.order_no} — {o.client_name} (Bal: {inr.format(o.outstanding_amount || 0)})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className={`block text-[12px] font-medium mb-1 ${textMuted}`}>Receipt Type</label>
-                <select value={payType} onChange={(e) => setPayType(e.target.value)} className={`w-full h-9 px-2.5 rounded-md border text-[13px] ${inputCls}`}>
-                  <option value="Advance">Advance</option>
-                  <option value="Milestone">Milestone</option>
-                  <option value="Balance Receipt">Balance Receipt</option>
-                  <option value="Partial">Partial</option>
-                  <option value="Full">Full Settlement</option>
-                </select>
-              </div>
-              <div>
-                <label className={`block text-[12px] font-medium mb-1 ${textMuted}`}>Payment Date *</label>
-                <input type="date" value={payDate} onChange={(e) => setPayDate(e.target.value)} className={`w-full h-9 px-2.5 rounded-md border text-[13px] ${inputCls}`} />
-              </div>
-              <div>
-                <label className={`block text-[12px] font-medium mb-1 ${textMuted}`}>Amount (₹) *</label>
-                <input type="number" step="0.01" value={payAmount} onChange={(e) => setPayAmount(e.target.value)} className={`w-full h-9 px-2.5 rounded-md border text-[13px] tabular-nums ${inputCls}`} />
-              </div>
-              <div>
-                <label className={`block text-[12px] font-medium mb-1 ${textMuted}`}>Mode &amp; Account</label>
-                <div className="flex gap-1.5">
-                  <select value={payMode} onChange={(e) => setPayMode(e.target.value)} className={`w-1/2 h-9 px-2 rounded-md border text-[12px] ${inputCls}`}>
-                    <option value="NEFT">NEFT</option>
-                    <option value="RTGS">RTGS</option>
-                    <option value="IMPS">IMPS</option>
-                    <option value="UPI">UPI</option>
-                    <option value="Cheque">Cheque</option>
-                    <option value="Cash">Cash</option>
-                  </select>
-                  <select value={payAccountId} onChange={(e) => setPayAccountId(e.target.value)} className={`w-1/2 h-9 px-2 rounded-md border text-[12px] ${inputCls}`}>
-                    {accounts.map((a) => (
-                      <option key={a.id} value={a.id}>{a.name}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              <div>
-                <label className={`block text-[12px] font-medium mb-1 ${textMuted}`}>UTR / Cheque Ref</label>
-                <input type="text" value={payRef} onChange={(e) => setPayRef(e.target.value)} placeholder="UTR / Ref" className={`w-full h-9 px-2.5 rounded-md border text-[13px] ${inputCls}`} />
-              </div>
-              <div>
-                <label className={`block text-[12px] font-medium mb-1 ${textMuted}`}>TDS Deducted (₹) / Retention (₹)</label>
-                <div className="flex gap-1.5">
-                  <input type="number" step="0.01" min="0" value={payTds} onChange={(e) => setPayTds(e.target.value)} placeholder="TDS ₹" className={`w-1/2 h-9 px-2 rounded-md border text-[12px] tabular-nums ${inputCls}`} />
-                  <input type="number" step="0.01" min="0" value={payRetention} onChange={(e) => setPayRetention(e.target.value)} placeholder="Ret. ₹" className={`w-1/2 h-9 px-2 rounded-md border text-[12px] tabular-nums ${inputCls}`} />
-                </div>
-              </div>
-              <div className="flex gap-2">
-                <input type="text" value={payNotes} onChange={(e) => setPayNotes(e.target.value)} placeholder="Payment narration / notes (optional)" className={`w-full h-9 px-2.5 rounded-md border text-[13px] ${inputCls}`} />
-                <button type="submit" className="h-9 px-3.5 rounded-md border border-[#D4D4D8] dark:border-[#38383D] bg-[#F4F4F5] dark:bg-[#202023] hover:bg-[#EDEDF0] dark:hover:bg-[#27272A] text-[#18181B] dark:text-[#E4E4E7] text-[13px] font-medium whitespace-nowrap cursor-pointer">
-                  Save
-                </button>
-              </div>
-            </div>
-          </form>
+        <div className="space-y-2.5">
+          {/* Compact Header Row — on-demand Record Payment button */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className={`text-[13px] font-semibold ${textHeader}`}>
+              Order-Wise Customer Collections ({orders.length})
+            </h4>
+            <button
+              type="button"
+              data-testid="open-record-payment-btn"
+              onClick={() => openRecordPaymentModal()}
+              className="inline-flex items-center gap-1.5 h-9 sm:h-8 px-3 rounded-md border border-[#080808] dark:border-white bg-[#080808] dark:bg-white text-white dark:text-[#080808] text-[12px] font-medium whitespace-nowrap cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+              <span>Record Payment</span>
+            </button>
+          </div>
 
-          {/* Order-Wise Grouped Customer Payments (Section 16) */}
-          <div className="space-y-2.5" data-testid="grouped-customer-payments">
-            <h4 className={`text-[13px] font-semibold ${textHeader}`}>Order-Wise Customer Collections ({orders.length})</h4>
+          {/* Order-Wise Grouped Customer Payments */}
+          <div className="space-y-2" data-testid="grouped-customer-payments">
             {orders.map((ord) => {
-              const ordPays = payments.filter((p) => p.order_id === ord.id);
+              const ordPays = operationalPayments.filter((p) => p.order_id === ord.id);
+              const validTxCount = ordPays.filter(
+                (p) => p.status === "Posted" && !p.reversal_of_id && p.payment_type !== "Reversal"
+              ).length;
+              const hasStoredBasic = ord.basic_value !== null && ord.basic_value !== undefined && ord.basic_value !== "";
+              const hasStoredGst = ord.gst_amount !== null && ord.gst_amount !== undefined && ord.gst_amount !== "";
+              const basicVal = hasStoredBasic ? Number(ord.basic_value) : null;
+              const gstVal = hasStoredGst ? Number(ord.gst_amount) : null;
               const totalOrd = Number(ord.total_order_value || 0);
+              const invAmt = Number(ord.invoiced_amount || ord.tax_invoice_amount || 0);
               const recv = Number(ord.received_amount || 0);
               const out = Math.max(0, totalOrd - recv);
               const pct = totalOrd > 0 ? Math.min(100, Math.round((recv / totalOrd) * 100)) : 0;
               const isOpen = Boolean(expandedPayOrders[ord.id]);
               return (
                 <div key={ord.id} className={`rounded-lg border ${cardBg} overflow-hidden`}>
-                  <div className="p-3 flex flex-wrap items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setExpandedPayOrders((prev) => ({ ...prev, [ord.id]: !prev[ord.id] }))}
-                      className="flex items-center gap-2 text-left flex-1 min-w-[220px] cursor-pointer"
-                    >
-                      {isOpen ? <ChevronUp className="w-4 h-4 shrink-0" /> : <ChevronDown className="w-4 h-4 shrink-0" />}
-                      <div className="min-w-0">
-                        <div className="font-semibold text-[13px] flex flex-wrap items-center gap-2">
-                          <span className="font-mono">{ord.order_no}</span>
-                          <span>{ord.client_name}</span>
-                          <span className="px-2 py-0.5 rounded-full border border-current/20 text-[10px]">{ord.payment_status || "Unpaid"}</span>
-                        </div>
-                        <div className={`text-[11px] ${textMuted} truncate`}>
-                          {ord.project_name} · {ordPays.length} tx · Invoiced: {inr.format(ord.invoiced_amount || ord.tax_invoice_amount || 0)}
-                          {ord.next_followup_date ? ` · Next Follow-up: ${String(ord.next_followup_date).slice(0, 10)}` : ""}
-                        </div>
-                      </div>
-                    </button>
-
-                    <div className="flex flex-wrap items-center gap-3 shrink-0">
-                      <div className="w-28 hidden sm:block">
-                        <div className="flex justify-between text-[10px] mb-0.5">
-                          <span>{pct}% Paid</span>
-                          <span>{inr.format(recv)} / {inr.format(totalOrd)}</span>
-                        </div>
-                        <div className="h-1.5 rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
-                          <div className="h-full bg-[#080808] dark:bg-white" style={{ width: `${pct}%` }} />
-                        </div>
-                      </div>
-                      <div className="text-right tabular-nums">
-                        <div className="text-[11px] font-semibold">Out: {inr.format(out)}</div>
-                      </div>
-                      {out > 0.01 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPayOrderId(ord.id);
-                            setPayAmount(String(out));
-                          }}
-                          className="h-7 px-2.5 rounded border border-[#080808] dark:border-white bg-[#080808] dark:bg-white text-white dark:text-[#080808] text-[11px] font-medium cursor-pointer"
-                        >
-                          Record Payment
-                        </button>
-                      )}
+                  <div className="p-2.5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <button
                         type="button"
-                        onClick={() => setWorkspaceOrderId(ord.id)}
-                        className={`h-7 px-2 rounded border text-[11px] cursor-pointer ${subCardBg}`}
+                        onClick={() => setExpandedPayOrders((prev) => ({ ...prev, [ord.id]: !prev[ord.id] }))}
+                        className="flex items-center gap-2 text-left flex-1 min-w-[200px] cursor-pointer"
                       >
-                        Order
+                        {isOpen ? <ChevronUp className="w-4 h-4 shrink-0" /> : <ChevronDown className="w-4 h-4 shrink-0" />}
+                        <div className="min-w-0">
+                          <div className="font-semibold text-[13px] flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono">{ord.order_no}</span>
+                            <span>{ord.client_name}</span>
+                            <span className="px-1.5 py-0.5 rounded-full border border-current/20 text-[10px] font-medium">
+                              {ord.payment_status || "Unpaid"}
+                            </span>
+                          </div>
+                          <div className={`text-[11px] ${textMuted} truncate`}>
+                            {ord.project_name || "Project / Job"} · {validTxCount} valid tx · {pct}% paid
+                            {ord.next_followup_date ? ` · Follow-up: ${String(ord.next_followup_date).slice(0, 10)}` : ""}
+                          </div>
+                        </div>
                       </button>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {out > 0.01 && (
+                          <button
+                            type="button"
+                            onClick={() => openRecordPaymentModal(ord.id, out)}
+                            className="h-8 sm:h-7 px-2.5 rounded border border-[#080808] dark:border-white bg-[#080808] dark:bg-white text-white dark:text-[#080808] text-[11px] font-medium whitespace-nowrap cursor-pointer"
+                          >
+                            Record Payment
+                          </button>
+                        )}
+                        <ActionOverflowMenu
+                          isDark={isDark}
+                          label={`Actions for ${ord.order_no}`}
+                          testId={`pay-order-menu-${ord.id}`}
+                          items={[
+                            {
+                              id: "open_order",
+                              label: "Open Order Workspace",
+                              icon: Briefcase,
+                              onClick: () => setWorkspaceOrderId(ord.id),
+                            },
+                            {
+                              id: "record_adv",
+                              label: "Record Payment / Advance",
+                              icon: Plus,
+                              onClick: () => openRecordPaymentModal(ord.id, out > 0 ? out : undefined),
+                            },
+                          ]}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Compact labeled financial strip inside the order row (no separate KPI cards) */}
+                    <div className={`grid grid-cols-3 sm:grid-cols-6 gap-x-3 gap-y-1.5 pt-2 border-t ${borderCol} tabular-nums text-[11px]`}>
+                      <div>
+                        <div className={`text-[10px] ${textMuted}`}>Basic (Excl. GST)</div>
+                        <div className="font-medium truncate">{basicVal !== null ? inr.format(basicVal) : "—"}</div>
+                      </div>
+                      <div>
+                        <div className={`text-[10px] ${textMuted}`}>GST</div>
+                        <div className="font-medium truncate">{gstVal !== null ? inr.format(gstVal) : "—"}</div>
+                      </div>
+                      <div>
+                        <div className={`text-[10px] ${textMuted}`}>Order Total</div>
+                        <div className="font-semibold truncate">{inr.format(totalOrd)}</div>
+                      </div>
+                      <div>
+                        <div className={`text-[10px] ${textMuted}`}>Invoiced</div>
+                        <div className="font-medium truncate">{inr.format(invAmt)}</div>
+                      </div>
+                      <div>
+                        <div className={`text-[10px] ${textMuted}`}>Received ({pct}%)</div>
+                        <div className="font-semibold text-emerald-600 dark:text-emerald-400 truncate">{inr.format(recv)}</div>
+                      </div>
+                      <div>
+                        <div className={`text-[10px] ${textMuted}`}>Outstanding</div>
+                        <div className={`font-semibold truncate ${out > 0.01 ? "text-rose-600 dark:text-rose-400" : ""}`}>
+                          {inr.format(out)}
+                        </div>
+                      </div>
                     </div>
                   </div>
 
                   {isOpen && (
-                    <div className={`border-t ${borderCol} p-3 ${subCardBg}`}>
+                    <div className={`border-t ${borderCol} p-2.5 ${subCardBg}`}>
                       {ordPays.length === 0 ? (
-                        <div className={`text-[11.5px] ${textMuted}`}>No payments recorded yet for this order.</div>
+                        <div className={`text-[11.5px] ${textMuted}`}>No active payment entries for this order.</div>
                       ) : (
                         <div className="overflow-x-auto">
                           <table className="w-full text-[12px] text-left">
                             <thead>
-                              <tr className={`border-b ${borderCol} ${textMuted}`}>
+                              <tr className={`border-b ${borderCol} ${textMuted} text-[11px]`}>
                                 <th className="py-1.5 pr-3">Date</th>
+                                <th className="py-1.5 pr-3">Type</th>
                                 <th className="py-1.5 pr-3">Mode</th>
                                 <th className="py-1.5 pr-3">Account</th>
-                                <th className="py-1.5 pr-3">Reference</th>
+                                <th className="py-1.5 pr-3">Reference / UTR</th>
                                 <th className="py-1.5 pr-3">Status</th>
-                                <th className="py-1.5 text-right">Amount</th>
-                                <th className="py-1.5 text-right">Action</th>
+                                <th className="py-1.5 pr-2 text-right">Amount</th>
+                                <th className="py-1.5 text-right w-10"></th>
                               </tr>
                             </thead>
                             <tbody className={`divide-y ${borderCol}`}>
-                              {ordPays.map((p) => (
-                                <tr key={p.id}>
-                                  <td className="py-1.5 pr-3 tabular-nums">{p.payment_date ? String(p.payment_date).slice(0, 10) : "-"}</td>
-                                  <td className="py-1.5 pr-3">{p.payment_mode}</td>
-                                  <td className="py-1.5 pr-3">{p.account_name || "-"}</td>
-                                  <td className="py-1.5 pr-3 font-mono text-[11px]">{p.transaction_ref || "-"}</td>
-                                  <td className="py-1.5 pr-3">{p.status}</td>
-                                  <td className="py-1.5 text-right tabular-nums font-medium">{inr.format(p.amount)}</td>
-                                  <td className="py-1.5 text-right">
-                                    {p.status === "Posted" && Number(p.amount) > 0 && !p.reversal_of_id && p.payment_type !== "Reversal" && (
-                                      <button onClick={() => handleReversePayment(p.id)} className="text-[11px] text-rose-500 hover:underline cursor-pointer">
-                                        Reverse
-                                      </button>
-                                    )}
-                                  </td>
-                                </tr>
-                              ))}
+                              {ordPays.map((p) => {
+                                const canDeleteTx =
+                                  isAdminUser &&
+                                  p.status === "Posted" &&
+                                  Number(p.amount) > 0 &&
+                                  !p.reversal_of_id &&
+                                  p.payment_type !== "Reversal";
+                                return (
+                                  <tr key={p.id}>
+                                    <td className="py-1.5 pr-3 tabular-nums whitespace-nowrap">
+                                      {p.payment_date ? String(p.payment_date).slice(0, 10) : "-"}
+                                    </td>
+                                    <td className="py-1.5 pr-3 whitespace-nowrap">{p.payment_type || "-"}</td>
+                                    <td className="py-1.5 pr-3 whitespace-nowrap">{p.payment_mode}</td>
+                                    <td className="py-1.5 pr-3 whitespace-nowrap">{p.account_name || "-"}</td>
+                                    <td className="py-1.5 pr-3 font-mono text-[11px] whitespace-nowrap">{p.transaction_ref || "-"}</td>
+                                    <td className="py-1.5 pr-3 whitespace-nowrap">{p.status}</td>
+                                    <td className={`py-1.5 pr-2 text-right tabular-nums font-medium whitespace-nowrap ${Number(p.amount) < 0 ? "text-rose-500" : ""}`}>
+                                      {inr.format(p.amount)}
+                                    </td>
+                                    <td className="py-1.5 text-right">
+                                      {canDeleteTx && (
+                                        <ActionOverflowMenu
+                                          isDark={isDark}
+                                          label={`Actions for payment ${p.transaction_ref || p.id}`}
+                                          testId={`pay-tx-menu-${p.id}`}
+                                          items={[
+                                            {
+                                              id: "delete_payment",
+                                              label: "Delete",
+                                              icon: Trash2,
+                                              destructive: true,
+                                              onClick: () => {
+                                                setDeletePaymentTarget(p);
+                                                setDeletePaymentReason("");
+                                              },
+                                            },
+                                          ]}
+                                        />
+                                      )}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
                             </tbody>
                           </table>
                         </div>
@@ -1955,58 +2050,280 @@ export default function FinanceOperationsView({
             })}
           </div>
 
+          {/* Flat operational payment register (neutralized zero-net reversal pairs hidden) */}
           <div className={`rounded-lg border ${cardBg} overflow-x-auto`}>
-            <table className="w-full text-[13px] text-left">
-              <thead className={`border-b ${borderCol} ${subCardBg} ${textMuted} text-[12px] font-medium`}>
+            <table className="w-full text-[12px] text-left">
+              <thead className={`border-b ${borderCol} ${subCardBg} ${textMuted} text-[11px] font-medium`}>
                 <tr>
-                  <th className="py-2.5 px-3">Date</th>
-                  <th className="py-2.5 px-3">Order No</th>
-                  <th className="py-2.5 px-3">Client</th>
-                  <th className="py-2.5 px-3">Type</th>
-                  <th className="py-2.5 px-3">Mode</th>
-                  <th className="py-2.5 px-3">Reference</th>
-                  <th className="py-2.5 px-3">Status</th>
-                  <th className="py-2.5 px-3 text-right">Amount</th>
-                  <th className="py-2.5 px-3 text-right">Action</th>
+                  <th className="py-2 px-2.5">Date</th>
+                  <th className="py-2 px-2.5">Order No</th>
+                  <th className="py-2 px-2.5">Client</th>
+                  <th className="py-2 px-2.5">Type</th>
+                  <th className="py-2 px-2.5">Mode</th>
+                  <th className="py-2 px-2.5">Reference</th>
+                  <th className="py-2 px-2.5">Status</th>
+                  <th className="py-2 px-2.5 text-right">Amount</th>
+                  <th className="py-2 px-2 text-right w-10"></th>
                 </tr>
               </thead>
               <tbody className={`divide-y ${borderCol}`}>
-                {payments.map((p) => (
-                  <tr key={p.id}>
-                    <td className="py-2.5 px-3 whitespace-nowrap tabular-nums">
-                      {p.payment_date ? String(p.payment_date).slice(0, 10) : <span className="text-[#52525B] dark:text-[#A1A1AA] text-[11px]">Date Missing (Historical)</span>}
-                    </td>
-                    <td className="py-2.5 px-3 font-mono text-[12px]">{p.order_no}</td>
-                    <td className="py-2.5 px-3">{p.client_name}</td>
-                    <td className="py-2.5 px-3 text-[12px]">{p.payment_type}</td>
-                    <td className="py-2.5 px-3 text-[12px]">{p.payment_mode}</td>
-                    <td className="py-2.5 px-3 font-mono text-[12px]">{p.transaction_ref || "-"}</td>
-                    <td className="py-2.5 px-3 text-[12px]">{p.status}</td>
-                    <td className={`py-2.5 px-3 text-right tabular-nums font-medium ${Number(p.amount) < 0 ? "text-rose-500" : "text-emerald-500"}`}>
-                      {inr.format(p.amount)}
-                    </td>
-                    <td className="py-2.5 px-3 text-right">
-                      {p.status === "Posted" && Number(p.amount) > 0 && !p.reversal_of_id && p.payment_type !== "Reversal" && (
-                        <button
-                          onClick={() => handleReversePayment(p.id)}
-                          className="text-[11px] text-rose-500 hover:underline cursor-pointer"
-                        >
-                          Reverse
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-                {payments.length === 0 && (
+                {operationalPayments.map((p) => {
+                  const canDeleteTx =
+                    isAdminUser &&
+                    p.status === "Posted" &&
+                    Number(p.amount) > 0 &&
+                    !p.reversal_of_id &&
+                    p.payment_type !== "Reversal";
+                  return (
+                    <tr key={p.id}>
+                      <td className="py-2 px-2.5 whitespace-nowrap tabular-nums">
+                        {p.payment_date ? String(p.payment_date).slice(0, 10) : <span className={`${textMuted} text-[11px]`}>Date Missing</span>}
+                      </td>
+                      <td className="py-2 px-2.5 font-mono text-[11px] whitespace-nowrap">{p.order_no || "On-Account"}</td>
+                      <td className="py-2 px-2.5">{p.client_name}</td>
+                      <td className="py-2 px-2.5 text-[11px] whitespace-nowrap">{p.payment_type}</td>
+                      <td className="py-2 px-2.5 text-[11px] whitespace-nowrap">{p.payment_mode}</td>
+                      <td className="py-2 px-2.5 font-mono text-[11px] whitespace-nowrap">{p.transaction_ref || "-"}</td>
+                      <td className="py-2 px-2.5 text-[11px] whitespace-nowrap">{p.status}</td>
+                      <td className={`py-2 px-2.5 text-right tabular-nums font-medium whitespace-nowrap ${Number(p.amount) < 0 ? "text-rose-500" : "text-emerald-600 dark:text-emerald-400"}`}>
+                        {inr.format(p.amount)}
+                      </td>
+                      <td className="py-2 px-2 text-right">
+                        {canDeleteTx && (
+                          <ActionOverflowMenu
+                            isDark={isDark}
+                            label={`Actions for payment ${p.transaction_ref || p.id}`}
+                            testId={`pay-flat-menu-${p.id}`}
+                            items={[
+                              {
+                                id: "delete_payment",
+                                label: "Delete",
+                                icon: Trash2,
+                                destructive: true,
+                                onClick: () => {
+                                  setDeletePaymentTarget(p);
+                                  setDeletePaymentReason("");
+                                },
+                              },
+                            ]}
+                          />
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {operationalPayments.length === 0 && (
                   <tr>
-                    <td colSpan={9} className={`py-8 text-center ${textMuted}`}>
-                      No customer payments recorded in {formatFYLabel(selectedFY)}.
+                    <td colSpan={9} className={`py-6 text-center ${textMuted}`}>
+                      No active customer payments recorded in {formatFYLabel(selectedFY)}.
                     </td>
                   </tr>
                 )}
               </tbody>
             </table>
           </div>
+
+          {/* ON-DEMAND COMPACT TITANIUM RECORD PAYMENT DIALOG / MOBILE BOTTOM SHEET */}
+          {recordPaymentModalOpen && (
+            <div
+              className="fixed inset-0 z-50 bg-black/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
+              onClick={(e) => {
+                if (e.target === e.currentTarget && !paySubmitting) closeRecordPaymentModal();
+              }}
+            >
+              <form
+                onSubmit={handleRecordPayment}
+                data-testid="record-payment-modal"
+                className={`w-full sm:max-w-[650px] max-h-[92dvh] overflow-y-auto rounded-t-xl sm:rounded-lg border p-3.5 sm:p-4 space-y-3 ${cardBg}`}
+              >
+                <div className={`flex items-center justify-between border-b pb-2 ${borderCol}`}>
+                  <div>
+                    <h3 className={`text-[14px] font-semibold ${textHeader}`}>Record Customer Payment</h3>
+                    {selectedPayOrder && (
+                      <div className={`text-[11px] tabular-nums mt-0.5 ${textMuted}`}>
+                        {selectedPayOrder.client_name} · Total {inr.format(selectedPayOrder.total_order_value)} · Received{" "}
+                        {inr.format(selectedPayOrder.received_amount)} ·{" "}
+                        <span className="text-rose-500 font-medium">
+                          Out {inr.format(selectedPayOrder.outstanding_amount)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={closeRecordPaymentModal}
+                    className={`p-1 cursor-pointer ${textMuted}`}
+                    aria-label="Close Record Payment"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="sm:col-span-2">
+                    <label className={`block text-[11px] font-medium mb-1 ${textMuted}`}>
+                      Order {payType === "Advance" ? "(Optional for On-Account Advance)" : "*"}
+                    </label>
+                    <select value={payOrderId} onChange={(e) => setPayOrderId(e.target.value)} className={`w-full h-9 sm:h-8 px-2.5 rounded-md border text-[12px] ${inputCls}`}>
+                      <option value="">{payType === "Advance" ? "Unallocated Customer Advance..." : "Select order..."}</option>
+                      {orders.map((o) => (
+                        <option key={o.id} value={o.id}>
+                          {o.order_no} — {o.client_name} (Bal: {inr.format(o.outstanding_amount || 0)})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={`block text-[11px] font-medium mb-1 ${textMuted}`}>Receipt Type</label>
+                    <select value={payType} onChange={(e) => setPayType(e.target.value)} className={`w-full h-9 sm:h-8 px-2.5 rounded-md border text-[12px] ${inputCls}`}>
+                      <option value="Advance">Advance</option>
+                      <option value="Milestone">Milestone</option>
+                      <option value="Balance Receipt">Balance Receipt</option>
+                      <option value="Partial">Partial</option>
+                      <option value="Full">Full Settlement</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className={`block text-[11px] font-medium mb-1 ${textMuted}`}>Payment Date *</label>
+                    <input type="date" value={payDate} onChange={(e) => setPayDate(e.target.value)} className={`w-full h-9 sm:h-8 px-2.5 rounded-md border text-[12px] ${inputCls}`} />
+                  </div>
+                  <div>
+                    <label className={`block text-[11px] font-medium mb-1 ${textMuted}`}>Amount (₹) *</label>
+                    <input type="number" step="0.01" value={payAmount} onChange={(e) => { setPayUserEdited(true); setPayAmount(e.target.value); }} placeholder="0.00" className={`w-full h-9 sm:h-8 px-2.5 rounded-md border text-[12px] tabular-nums ${inputCls}`} />
+                  </div>
+                  <div>
+                    <label className={`block text-[11px] font-medium mb-1 ${textMuted}`}>Payment Mode</label>
+                    <select value={payMode} onChange={(e) => setPayMode(e.target.value)} className={`w-full h-9 sm:h-8 px-2.5 rounded-md border text-[12px] ${inputCls}`}>
+                      <option value="NEFT">NEFT</option>
+                      <option value="RTGS">RTGS</option>
+                      <option value="IMPS">IMPS</option>
+                      <option value="UPI">UPI</option>
+                      <option value="Cheque">Cheque</option>
+                      <option value="Cash">Cash</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className={`block text-[11px] font-medium mb-1 ${textMuted}`}>Bank / Cash Account</label>
+                    <select value={payAccountId} onChange={(e) => setPayAccountId(e.target.value)} className={`w-full h-9 sm:h-8 px-2.5 rounded-md border text-[12px] ${inputCls}`}>
+                      {accounts.map((a) => (
+                        <option key={a.id} value={a.id}>{a.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className={`block text-[11px] font-medium mb-1 ${textMuted}`}>UTR / Cheque Ref</label>
+                    <input type="text" value={payRef} onChange={(e) => { setPayUserEdited(true); setPayRef(e.target.value); }} placeholder="UTR / Ref" className={`w-full h-9 sm:h-8 px-2.5 rounded-md border text-[12px] ${inputCls}`} />
+                  </div>
+                  <div>
+                    <label className={`block text-[11px] font-medium mb-1 ${textMuted}`}>TDS Deducted (₹)</label>
+                    <input type="number" step="0.01" min="0" value={payTds} onChange={(e) => setPayTds(e.target.value)} placeholder="0.00" className={`w-full h-9 sm:h-8 px-2.5 rounded-md border text-[12px] tabular-nums ${inputCls}`} />
+                  </div>
+                  <div>
+                    <label className={`block text-[11px] font-medium mb-1 ${textMuted}`}>Retention (₹)</label>
+                    <input type="number" step="0.01" min="0" value={payRetention} onChange={(e) => setPayRetention(e.target.value)} placeholder="0.00" className={`w-full h-9 sm:h-8 px-2.5 rounded-md border text-[12px] tabular-nums ${inputCls}`} />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className={`block text-[11px] font-medium mb-1 ${textMuted}`}>Notes / Narration</label>
+                    <input type="text" value={payNotes} onChange={(e) => { setPayUserEdited(true); setPayNotes(e.target.value); }} placeholder="Optional payment narration" className={`w-full h-9 sm:h-8 px-2.5 rounded-md border text-[12px] ${inputCls}`} />
+                  </div>
+                </div>
+
+                <div className={`flex items-center justify-end gap-2 pt-2 border-t ${borderCol}`}>
+                  <button
+                    type="button"
+                    disabled={paySubmitting}
+                    onClick={closeRecordPaymentModal}
+                    className={`h-9 sm:h-8 px-3 rounded-md border text-[12px] font-medium cursor-pointer ${subCardBg}`}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={paySubmitting}
+                    className="h-9 sm:h-8 px-4 rounded-md border border-[#080808] dark:border-white bg-[#080808] dark:bg-white text-white dark:text-[#080808] text-[12px] font-medium disabled:opacity-50 cursor-pointer"
+                  >
+                    {paySubmitting ? "Saving..." : "Save Payment"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+
+          {/* SINGLE ADMIN DELETE (AUTHORIZED REVERSAL) CONFIRMATION DIALOG */}
+          {deletePaymentTarget && (
+            <div
+              className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
+              onClick={(e) => {
+                if (e.target === e.currentTarget && !deletePaymentBusy) setDeletePaymentTarget(null);
+              }}
+            >
+              <div
+                data-testid="confirm-delete-payment-modal"
+                className={`w-full max-w-[440px] rounded-lg border p-4 space-y-3 ${cardBg}`}
+              >
+                <div className={`flex items-center justify-between border-b pb-2 ${borderCol}`}>
+                  <h3 className={`text-[14px] font-semibold ${textHeader}`}>Confirm Payment Deletion</h3>
+                  <button
+                    type="button"
+                    disabled={deletePaymentBusy}
+                    onClick={() => setDeletePaymentTarget(null)}
+                    className={`p-1 cursor-pointer ${textMuted}`}
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="space-y-1.5 text-[12px]">
+                  <div className="flex justify-between gap-2">
+                    <span className={textMuted}>Customer:</span>
+                    <span className="font-medium text-right">{deletePaymentTarget.client_name || "-"}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className={textMuted}>Order Ref:</span>
+                    <span className="font-mono">{deletePaymentTarget.order_no || "On-Account"}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className={textMuted}>Date:</span>
+                    <span className="tabular-nums">{deletePaymentTarget.payment_date ? String(deletePaymentTarget.payment_date).slice(0, 10) : "-"}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className={textMuted}>Amount:</span>
+                    <span className="font-semibold tabular-nums text-rose-500">{inr.format(deletePaymentTarget.amount)}</span>
+                  </div>
+                </div>
+                <div>
+                  <label className={`block text-[11px] font-medium mb-1 ${textMuted}`}>Correction Reason</label>
+                  <input
+                    type="text"
+                    value={deletePaymentReason}
+                    onChange={(e) => setDeletePaymentReason(e.target.value)}
+                    placeholder="e.g., Duplicate / wrong amount entry"
+                    className={`w-full h-8 px-2.5 rounded-md border text-[12px] ${inputCls}`}
+                  />
+                </div>
+                <p className={`text-[11px] leading-snug ${textMuted}`}>
+                  Posts an authorized balanced reversal entry and preserves full audit trails, vouchers, and accounting history.
+                </p>
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={deletePaymentBusy}
+                    onClick={() => setDeletePaymentTarget(null)}
+                    className={`h-8 px-3 rounded-md border text-[12px] cursor-pointer ${subCardBg}`}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletePaymentBusy}
+                    onClick={handleConfirmDeletePayment}
+                    className="h-8 px-3 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[12px] font-medium disabled:opacity-50 cursor-pointer"
+                  >
+                    {deletePaymentBusy ? "Reversing..." : "Confirm Delete"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -2017,9 +2334,8 @@ export default function FinanceOperationsView({
           orders={orders}
           onRecordPayment={(ordId) => {
             const ord = orders.find((o) => o.id === ordId);
-            setPayOrderId(ordId);
-            if (ord) setPayAmount(String(ord.outstanding_amount || ""));
             setActiveTab("payments");
+            openRecordPaymentModal(ordId, ord ? Number(ord.outstanding_amount || 0) : undefined);
           }}
           onOpenOrder={(ordId) => setWorkspaceOrderId(ordId)}
           onOpenWhatsApp={(ord) => setWaReminderOrder(ord)}
@@ -2660,13 +2976,20 @@ export default function FinanceOperationsView({
         <div className={`p-4 rounded-lg border ${cardBg} space-y-4`}>
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2 flex-wrap">
-              <select value={reportType} onChange={(e) => setReportType(e.target.value)} className={`h-9 px-3 rounded-md border text-[13px] ${inputCls}`}>
+              <select value={reportType} onChange={(e) => setReportType(e.target.value)} className={`h-8 px-2.5 rounded-md border text-[12px] ${inputCls}`}>
+                <option value="order_financial_summary">01. Order Financial Summary (Consolidated)</option>
                 <option value="order_register">Order Register</option>
+                <option value="billing_unbilled">Billing &amp; Unbilled Statement</option>
+                <option value="advance_payments">Advance &amp; Unallocated Payments</option>
                 <option value="client_history">Client-Wise Orders</option>
                 <option value="receivables">Outstanding Receivables</option>
                 <option value="profitability">Order-Wise Profit</option>
+                <option value="period_breakup_monthly">Monthly Breakup</option>
+                <option value="period_breakup_quarterly">Quarterly Breakup</option>
+                <option value="period_breakup_yearly">Yearly Breakup</option>
                 <option value="expenses">Expense Report</option>
                 <option value="cash_flow">Cash Flow Ledger</option>
+                <option value="payment_reconciliation">Payment Reconciliation &amp; Exceptions</option>
               </select>
               <button onClick={loadReport} className={`h-9 px-3 rounded-md border text-[13px] font-medium cursor-pointer ${subCardBg}`}>
                 Run Report
@@ -3220,9 +3543,8 @@ export default function FinanceOperationsView({
           onOrderUpdated={loadFinanceData}
           onRecordPayment={(ord) => {
             setWorkspaceOrderId(null);
-            setPayOrderId(ord.id);
-            setPayAmount(String(ord.outstanding_amount || ""));
             setActiveTab("payments");
+            openRecordPaymentModal(ord.id, Number(ord.outstanding_amount || 0));
           }}
           onOpenChallanModule={(ordId) => {
             setWorkspaceOrderId(null);

@@ -100,6 +100,13 @@ const REPORT_CATALOG: Array<{
   { id: "day_book", label: "Accounting Day Book", confidential: true },
   { id: "trial_balance", label: "General Ledger Trial Balance", confidential: true },
   { id: "profit_and_loss", label: "Profit & Loss Statement", confidential: true },
+  { id: "order_financial_summary", label: "Order Financial Summary (Consolidated)", confidential: true },
+  { id: "billing_unbilled_statement", label: "Billing & Unbilled Statement", confidential: true },
+  { id: "advance_payment_report", label: "Advance & Unallocated Payments", confidential: true },
+  { id: "period_breakup_monthly", label: "Monthly Financial Breakup", confidential: true },
+  { id: "period_breakup_quarterly", label: "Quarterly Financial Breakup", confidential: true },
+  { id: "period_breakup_yearly", label: "Multi-Year Financial Comparison", confidential: true },
+  { id: "payment_reconciliation_exceptions", label: "Payment Reconciliation & Exceptions", confidential: true },
 ];
 
 export default function ReportsHubWorkspace({ theme, currentUser, initialReportType }: ReportsHubWorkspaceProps) {
@@ -158,6 +165,97 @@ export default function ReportsHubWorkspace({ theme, currentUser, initialReportT
   const [search, setSearch] = useState<string>("");
   const [page, setPage] = useState<number>(1);
   const [limit, setLimit] = useState<number>(25);
+  const [lastN, setLastN] = useState<string>("");
+  const [minAmount, setMinAmount] = useState<string>("");
+  const [maxAmount, setMaxAmount] = useState<string>("");
+  const [sortBy, setSortBy] = useState<string>("");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  const [selectedCols, setSelectedCols] = useState<string[]>([]);
+  const [builderOpen, setBuilderOpen] = useState<boolean>(false);
+  const [presetName, setPresetName] = useState<string>("");
+  const [availableReportCols, setAvailableReportCols] = useState<Array<{ key: string; label: string }>>([]);
+
+  useEffect(() => {
+    setSelectedCols([]);
+    setSortBy("");
+  }, [reportType]);
+  const presetStorageKey = `aven_report_presets_${currentUser?.id || "anon"}`;
+  const [savedPresets, setSavedPresets] = useState<Array<{
+    id: string;
+    name: string;
+    reportType: ReportsHubType;
+    fy: string;
+    periodPreset: typeof periodPreset;
+    lastN: string;
+    sortBy: string;
+    sortDir: "asc" | "desc";
+    selectedCols: string[];
+  }>>([]);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(presetStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) setSavedPresets(parsed);
+      }
+    } catch {}
+  }, [presetStorageKey]);
+
+  const persistPresets = (next: typeof savedPresets) => {
+    setSavedPresets(next);
+    try { localStorage.setItem(presetStorageKey, JSON.stringify(next)); } catch {}
+  };
+
+  const handleSavePreset = () => {
+    const clean = presetName.trim();
+    if (!clean) {
+      notify.warning("Enter a preset name first.");
+      return;
+    }
+    const existingIdx = savedPresets.findIndex((p) => p.name.toLowerCase() === clean.toLowerCase());
+    const entry = {
+      id: existingIdx >= 0 ? savedPresets[existingIdx].id : `pr_${Date.now()}`,
+      name: clean,
+      reportType,
+      fy,
+      periodPreset,
+      lastN,
+      sortBy,
+      sortDir,
+      selectedCols,
+    };
+    const next = existingIdx >= 0
+      ? savedPresets.map((p, i) => (i === existingIdx ? entry : p))
+      : [entry, ...savedPresets].slice(0, 25);
+    persistPresets(next);
+    setPresetName("");
+    notify.success(`Saved preset "${clean}".`);
+  };
+
+  const handleLoadPreset = (id: string) => {
+    const p = savedPresets.find((x) => x.id === id);
+    if (!p) return;
+    if (!permittedReports.some((r) => r.id === p.reportType)) {
+      notify.error("You do not have permission for this preset's report.");
+      return;
+    }
+    setReportType(p.reportType);
+    setFy(p.fy);
+    setPeriodPreset(p.periodPreset);
+    setLastN(p.lastN || "");
+    setSortBy(p.sortBy || "");
+    setSortDir(p.sortDir || "desc");
+    setSelectedCols(Array.isArray(p.selectedCols) ? p.selectedCols : []);
+    setPage(1);
+    notify.success(`Loaded preset "${p.name}".`);
+  };
+
+  const handleDeletePreset = (id: string) => {
+    persistPresets(savedPresets.filter((p) => p.id !== id));
+    notify.success("Preset deleted.");
+  };
+
   const [reconModalOpen, setReconModalOpen] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -247,9 +345,17 @@ export default function ReportsHubWorkspace({ theme, currentUser, initialReportT
       if (gstType !== "all") qs.set("gstType", gstType);
       if (paymentStatus !== "all") qs.set("paymentStatus", paymentStatus);
       if (search.trim()) qs.set("search", search.trim());
+      if (lastN.trim() && Number(lastN) > 0) qs.set("lastN", String(Math.floor(Number(lastN))));
+      if (minAmount.trim() !== "" && Number.isFinite(Number(minAmount))) qs.set("minAmount", minAmount.trim());
+      if (maxAmount.trim() !== "" && Number.isFinite(Number(maxAmount))) qs.set("maxAmount", maxAmount.trim());
+      if (sortBy) {
+        qs.set("sortBy", sortBy);
+        qs.set("sortDir", sortDir);
+      }
+      if (selectedCols.length > 0) qs.set("columns", selectedCols.join(","));
       return qs.toString();
     },
-    [reportType, fy, periodPreset, page, limit, quarter, month, fromDate, toDate, partyFilter, employeeFilter, accountFilter, isSupplierReport, isCustomerReport, isEmployeeReport, isAccountReport, gstType, paymentStatus, search]
+    [reportType, fy, periodPreset, page, limit, quarter, month, fromDate, toDate, partyFilter, employeeFilter, accountFilter, isSupplierReport, isCustomerReport, isEmployeeReport, isAccountReport, gstType, paymentStatus, search, lastN, minAmount, maxAmount, sortBy, sortDir, selectedCols]
   );
 
   const abortRef = React.useRef<AbortController | null>(null);
@@ -268,7 +374,11 @@ export default function ReportsHubWorkspace({ theme, currentUser, initialReportT
       });
       if (ctrl.signal.aborted) return;
       if (res.ok) {
-        setData(await res.json());
+        const j = await res.json();
+        setData(j);
+        if (selectedCols.length === 0 && Array.isArray(j?.columns) && j.columns.length > 0) {
+          setAvailableReportCols(j.columns.map((c: any) => ({ key: c.key, label: c.label })));
+        }
       } else {
         const j = await res.json().catch(() => ({}));
         const err = j.error || `Unable to load report (HTTP ${res.status}).`;
@@ -293,7 +403,7 @@ export default function ReportsHubWorkspace({ theme, currentUser, initialReportT
     };
   }, [loadReport]);
 
-  const handleDownload = async (format: "xlsx" | "csv" | "pdf" | "ca_workbook" | "audit_pack") => {
+  const handleDownload = async (format: "xlsx" | "csv" | "pdf" | "ca_workbook" | "audit_pack" | "financial_workbook") => {
     if (!canExport) {
       notify.error("Export permission is required.");
       return;
@@ -310,7 +420,9 @@ export default function ReportsHubWorkspace({ theme, currentUser, initialReportT
     const a = document.createElement("a");
     a.href = objUrl;
     a.download =
-      format === "ca_workbook"
+      format === "financial_workbook"
+        ? `AVEN360_Financial_Workbook_${fy}.xlsx`
+        : format === "ca_workbook"
         ? `AVEN360_Accounts_${fy}.xlsx`
         : format === "audit_pack"
         ? `AVEN360_Audit_Pack_${fy}.zip`
@@ -321,9 +433,11 @@ export default function ReportsHubWorkspace({ theme, currentUser, initialReportT
     setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
     notify.success(
       format === "pdf"
-        ? "PDF report downloaded."
+        ? "Titanium PDF report downloaded."
         : format === "csv"
         ? "CSV report downloaded."
+        : format === "financial_workbook"
+        ? "14-sheet Financial Workbook downloaded."
         : format === "ca_workbook"
         ? "CA Consolidated Accounts Workbook downloaded."
         : format === "audit_pack"
@@ -352,6 +466,13 @@ export default function ReportsHubWorkspace({ theme, currentUser, initialReportT
     "payroll_register",
     "salary_payment_report",
     "final_settlement_report",
+    "order_financial_summary",
+    "billing_unbilled_statement",
+    "advance_payment_report",
+    "period_breakup_monthly",
+    "period_breakup_quarterly",
+    "period_breakup_yearly",
+    "payment_reconciliation_exceptions",
   ].includes(reportType);
   const shouldMask = isConfidentialReport && !insightsRevealed;
 
@@ -432,6 +553,22 @@ export default function ReportsHubWorkspace({ theme, currentUser, initialReportT
                   onClick: () => void handleDownload("csv"),
                 },
                 {
+                  id: "financial_workbook",
+                  label: "Financial Workbook (14 Sheets)",
+                  icon: Download,
+                  hidden: !canExport || !canConfidential,
+                  testId: "areports-export-financial-workbook",
+                  onClick: () => void handleDownload("financial_workbook"),
+                },
+                {
+                  id: "builder",
+                  label: builderOpen ? "Hide Custom Builder" : "Custom Builder & Presets",
+                  icon: Search,
+                  dividerBefore: true,
+                  testId: "areports-toggle-builder",
+                  onClick: () => setBuilderOpen((v) => !v),
+                },
+                {
                   id: "ca_workbook",
                   label: "CA Accounts Workbook (25 Sheets)",
                   icon: Download,
@@ -466,6 +603,186 @@ export default function ReportsHubWorkspace({ theme, currentUser, initialReportT
         </div>
 
         {/* Compact Single-Row Primary Controls: Report Selector + FY + Search + Secondary Filters Popover */}
+        {builderOpen && (
+          <div data-testid="areports-custom-builder" className={`p-2.5 rounded-lg border text-[12px] space-y-2 ${cardCls}`}>
+            <div className="flex flex-wrap items-end gap-2">
+              <div>
+                <label className={`block text-[10px] font-medium mb-0.5 ${mutedCls}`}>Last N Records</label>
+                <div className="flex gap-1">
+                  <select
+                    value={["", "2", "5", "10", "20", "50"].includes(lastN) ? lastN : "custom"}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (v !== "custom") { setLastN(v); setPage(1); }
+                    }}
+                    className="h-8 px-2 rounded-md border text-[12px] bg-transparent border-current/20"
+                  >
+                    <option value="">All</option>
+                    <option value="2">Last 2</option>
+                    <option value="5">Last 5</option>
+                    <option value="10">Last 10</option>
+                    <option value="20">Last 20</option>
+                    <option value="50">Last 50</option>
+                    <option value="custom">Custom N</option>
+                  </select>
+                  <input
+                    type="number"
+                    min="1"
+                    max="50000"
+                    value={lastN}
+                    onChange={(e) => { setLastN(e.target.value); setPage(1); }}
+                    placeholder="N"
+                    className="h-8 w-16 px-1.5 rounded-md border text-[12px] bg-transparent border-current/20 tabular-nums"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className={`block text-[10px] font-medium mb-0.5 ${mutedCls}`}>Amount Range (₹)</label>
+                <div className="flex gap-1">
+                  <input
+                    type="number"
+                    value={minAmount}
+                    onChange={(e) => { setMinAmount(e.target.value); setPage(1); }}
+                    placeholder="Min"
+                    className="h-8 w-20 px-1.5 rounded-md border text-[12px] bg-transparent border-current/20 tabular-nums"
+                  />
+                  <input
+                    type="number"
+                    value={maxAmount}
+                    onChange={(e) => { setMaxAmount(e.target.value); setPage(1); }}
+                    placeholder="Max"
+                    className="h-8 w-20 px-1.5 rounded-md border text-[12px] bg-transparent border-current/20 tabular-nums"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className={`block text-[10px] font-medium mb-0.5 ${mutedCls}`}>Sort By</label>
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value)}
+                  className="h-8 px-2 rounded-md border text-[12px] bg-transparent border-current/20"
+                >
+                  <option value="">Default Order</option>
+                  {(data?.columns || []).map((c: any) => (
+                    <option key={c.key} value={c.key}>{c.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className={`block text-[10px] font-medium mb-0.5 ${mutedCls}`}>Direction</label>
+                <select
+                  value={sortDir}
+                  onChange={(e) => setSortDir(e.target.value === "asc" ? "asc" : "desc")}
+                  className="h-8 px-2 rounded-md border text-[12px] bg-transparent border-current/20"
+                >
+                  <option value="desc">Descending</option>
+                  <option value="asc">Ascending</option>
+                </select>
+              </div>
+              <div className="flex items-end gap-1.5 ml-auto">
+                <input
+                  type="text"
+                  value={presetName}
+                  onChange={(e) => setPresetName(e.target.value)}
+                  placeholder="Preset name..."
+                  className="h-8 px-2 rounded-md border text-[12px] bg-transparent border-current/20 w-36"
+                />
+                <button
+                  type="button"
+                  onClick={handleSavePreset}
+                  className={AVEN_SURFACES.neutralBtn + " h-8 px-2.5 text-[11px]"}
+                >
+                  Save Preset
+                </button>
+              </div>
+            </div>
+            {availableReportCols.length > 0 && (
+              <div className="pt-1.5 border-t border-current/10 space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className={`text-[10px] font-medium ${mutedCls}`}>
+                    Columns ({selectedCols.length > 0 ? selectedCols.length : availableReportCols.length}/{availableReportCols.length})
+                  </span>
+                  {selectedCols.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCols([])}
+                      className="text-[10px] underline opacity-75 hover:opacity-100 cursor-pointer"
+                    >
+                      Reset Columns
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {availableReportCols.map((col) => {
+                    const active = selectedCols.length === 0 || selectedCols.includes(col.key);
+                    const idx = selectedCols.indexOf(col.key);
+                    return (
+                      <span
+                        key={col.key}
+                        className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10.5px] ${
+                          active ? "border-current/40 font-medium" : "border-current/15 opacity-55"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const base = selectedCols.length === 0 ? availableReportCols.map((c) => c.key) : [...selectedCols];
+                            if (base.includes(col.key)) {
+                              if (base.length <= 1) return;
+                              setSelectedCols(base.filter((k) => k !== col.key));
+                            } else {
+                              setSelectedCols([...base, col.key]);
+                            }
+                          }}
+                          className="cursor-pointer"
+                        >
+                          {col.label}
+                        </button>
+                        {idx > 0 && (
+                          <button
+                            type="button"
+                            title="Move left"
+                            onClick={() => {
+                              const copy = [...selectedCols];
+                              [copy[idx - 1], copy[idx]] = [copy[idx], copy[idx - 1]];
+                              setSelectedCols(copy);
+                            }}
+                            className="opacity-60 hover:opacity-100 cursor-pointer px-0.5"
+                          >
+                            ‹
+                          </button>
+                        )}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+            {savedPresets.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-current/10">
+                <span className={`text-[10px] font-medium ${mutedCls}`}>Presets:</span>
+                {savedPresets.map((p) => (
+                  <span key={p.id} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-current/20 text-[11px]">
+                    <button type="button" onClick={() => handleLoadPreset(p.id)} className="cursor-pointer hover:underline">{p.name}</button>
+                    <button
+                      type="button"
+                      title="Rename preset"
+                      onClick={() => {
+                        const renamed = window.prompt("Rename preset:", p.name)?.trim();
+                        if (!renamed) return;
+                        persistPresets(savedPresets.map((x) => (x.id === p.id ? { ...x, name: renamed } : x)));
+                      }}
+                      className="opacity-60 hover:opacity-100 cursor-pointer text-[10px]"
+                    >
+                      ✎
+                    </button>
+                    <button type="button" onClick={() => handleDeletePreset(p.id)} className="opacity-60 hover:opacity-100 cursor-pointer" title="Delete preset">×</button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         {assignedRequests.length > 0 && (
           <div className={`p-2 rounded-[10px] border text-[11.5px] flex flex-wrap items-center justify-between gap-2 ${isDark ? "border-white/12 bg-white/5" : "border-black/10 bg-black/[0.03]"}`}>
             <div>

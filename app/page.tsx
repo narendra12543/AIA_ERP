@@ -3895,15 +3895,11 @@ export default function Home() {
                     }
                     const count = restoredSnaps.length;
                     setPendingRecoverySnapshots(retained);
-                    if (retained.length) {
-                      await Promise.all(
-                        restoredSnaps.map((snap) =>
-                          recoverySchedulerRef.current?.discardSnapshot(snap.module, snap.recordKey)
-                        )
-                      );
-                    } else {
-                      await recoverySchedulerRef.current?.discardSnapshot();
-                    }
+                    await Promise.all(
+                      restoredSnaps.map((snap) =>
+                        recoverySchedulerRef.current?.discardSnapshot(snap.module, snap.recordKey)
+                      )
+                    );
                     if (targetView) setCurrentView(targetView);
                     notify.success(
                       `Recovered ${count} workspace draft${count > 1 ? "s" : ""}.`,

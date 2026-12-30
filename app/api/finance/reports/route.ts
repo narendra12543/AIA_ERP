@@ -4,6 +4,12 @@ import { authenticateRequest } from "@/lib/auth";
 import { hasPermission } from "@/lib/permissions";
 import { getCurrentFY, normalizeFYCode } from "@/lib/financial-year";
 import { effectiveCustomerPaymentSql } from "@/lib/payment-aggregation";
+import {
+  computeDetailedOrderStatement,
+  computeOrderFinancialSummary,
+  computeOrderPeriodBreakup,
+  computePaymentReconciliationExceptions,
+} from "@/lib/finance-order-reports";
 
 export const dynamic = "force-dynamic";
 
@@ -360,15 +366,86 @@ export async function GET(req: NextRequest) {
       ];
     }
 
+    // Phase 3 Advanced Read-Only Financial Reports
+    let phase3Meta: Record<string, any> = {};
+    if (reportType === "order_financial_summary" || reportType === "billing_unbilled" || reportType === "advance_payments") {
+      const sumData = await computeOrderFinancialSummary({
+        fy: selectedFY,
+        fromDate: req.nextUrl.searchParams.get("fromDate") || undefined,
+        toDate: req.nextUrl.searchParams.get("toDate") || undefined,
+        orderNo: req.nextUrl.searchParams.get("orderNo") || undefined,
+        client: req.nextUrl.searchParams.get("client") || undefined,
+        search: req.nextUrl.searchParams.get("search") || undefined,
+      });
+      phase3Meta = { totals: sumData.totals };
+      if (reportType === "order_financial_summary") {
+        headers = [
+          "Order No", "Order Date", "Customer", "Project / Job", "Quotation Ref", "Order Status",
+          "Basic Amount", "GST %", "GST Amount", "Total Order Value",
+          "Inv Count", "Billed Basic", "Invoice GST", "Total Billed", "Unbilled Basic",
+          "Valid Pay Count", "Received", "TDS", "Retention", "Advance / Unalloc",
+          "Sup Bill Count", "Sup Bill Value", "Paid Out", "Invoice Due", "Order Outstanding",
+          "Net Cash", "Actual Cost", "Profit", "Profit Margin %",
+        ];
+        keys = [
+          "order_no", "order_date", "client_name", "project_name", "quotation_no", "order_status",
+          "basic_amount", "gst_rate", "gst_amount", "total_order_value",
+          "invoice_count", "billed_basic", "invoice_gst", "total_billed", "unbilled_basic",
+          "valid_payment_count", "received", "tds_amount", "retention_amount", "advance_unallocated",
+          "supplier_bill_count", "supplier_bill_value", "paid_out", "invoice_due", "order_outstanding",
+          "net_cash", "actual_cost", "profit", "profit_margin",
+        ];
+        rows = sumData.rows;
+      } else if (reportType === "billing_unbilled") {
+        headers = ["Order No", "Order Date", "Customer", "Basic Amount", "Billed Basic", "Invoice GST", "Total Billed", "Unbilled Basic", "Invoice Due"];
+        keys = ["order_no", "order_date", "client_name", "basic_amount", "billed_basic", "invoice_gst", "total_billed", "unbilled_basic", "invoice_due"];
+        rows = sumData.rows;
+      } else {
+        headers = ["Order No", "Order Date", "Customer", "Total Order Value", "Total Billed", "Received", "Advance / Unallocated", "Order Outstanding"];
+        keys = ["order_no", "order_date", "client_name", "total_order_value", "total_billed", "received", "advance_unallocated", "order_outstanding"];
+        rows = sumData.rows.filter((r: any) => Number(r.advance_unallocated || 0) > 0 || (Number(r.received || 0) > 0 && Number(r.total_billed || 0) < Number(r.received || 0)));
+      }
+    } else if (reportType === "order_statement") {
+      const targetOrder = req.nextUrl.searchParams.get("orderId") || req.nextUrl.searchParams.get("orderNo") || "";
+      const stmt = await computeDetailedOrderStatement(targetOrder);
+      if (!stmt) {
+        return NextResponse.json({ error: "Order not found for detailed statement." }, { status: 404 });
+      }
+      return NextResponse.json({ selectedFY, type: reportType, statement: stmt });
+    } else if (
+      reportType === "period_breakup_monthly" ||
+      reportType === "period_breakup_quarterly" ||
+      reportType === "period_breakup_yearly"
+    ) {
+      const gran =
+        reportType === "period_breakup_yearly"
+          ? "yearly"
+          : reportType === "period_breakup_quarterly"
+          ? "quarterly"
+          : "monthly";
+      rows = await computeOrderPeriodBreakup(gran, { fy: selectedFY });
+      headers = ["Period", "Orders", "Basic Amount", "GST Amount", "Total Order Value", "Total Billed", "Received", "Paid Out", "Net Cash", "Actual Cost", "Profit"];
+      keys = ["period", "order_count", "basic_amount", "gst_amount", "total_order_value", "total_billed", "received", "paid_out", "net_cash", "actual_cost", "profit"];
+    } else if (reportType === "payment_reconciliation") {
+      rows = await computePaymentReconciliationExceptions(selectedFY);
+      headers = ["Exception Type", "Severity", "Reference", "Date", "Party / Order", "Amount", "Detail"];
+      keys = ["type", "severity", "ref", "date", "party", "amount", "detail"];
+    }
+
     const hideCost = Boolean(auth.user.confidentialFields?.hide_manufacturing_cost);
     const hideProfit = Boolean(auth.user.confidentialFields?.hide_profit_margins);
     if (hideCost || hideProfit) {
       const stripKeys = new Set<string>();
-      if (hideCost) stripKeys.add("direct_cost");
+      if (hideCost) {
+        stripKeys.add("direct_cost");
+        stripKeys.add("actual_cost");
+      }
       if (hideProfit) {
         stripKeys.add("gross_profit");
         stripKeys.add("margin_pct");
         stripKeys.add("maintenance_profit");
+        stripKeys.add("profit");
+        stripKeys.add("profit_margin");
       }
       if (stripKeys.size > 0) {
         const keepIndices = keys.map((k, i) => (stripKeys.has(k) ? -1 : i)).filter((i) => i >= 0);
@@ -384,6 +461,7 @@ export async function GET(req: NextRequest) {
 
     summary = {
       rowCount: rows.length,
+      ...phase3Meta,
     };
 
     if (format === "csv") {

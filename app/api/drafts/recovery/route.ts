@@ -27,6 +27,8 @@ const EPHEMERAL_QUOTATION_KEYS = new Set([
   "snapshot_lock_state",
   "snapshot_review_required",
   "snapshot_lock_reason",
+  "omit_unchanged_drawing",
+  "_unchanged_drawing_preserved",
   "omittedAttachmentNames",
 ]);
 
