@@ -60,6 +60,11 @@ const AccountingLedgerPanel = dynamic(() => import("./AccountingLedgerPanel"), {
 const OrderWorkspaceModal = dynamic(() => import("./OrderWorkspaceModal"), { ssr: false });
 const PaymentFollowupsPanel = dynamic(() => import("./PaymentFollowupsPanel"), { ssr: false });
 const BankingReconciliationPanel = dynamic(() => import("./BankingReconciliationPanel"), { ssr: false });
+const CustomerSupplier360Drawer = dynamic(() => import("./finance/CustomerSupplier360Drawer"), { ssr: false });
+const FinanceInsightsHub = dynamic(() => import("./finance/FinanceInsightsHub"), { ssr: false });
+const PaymentReceiptPreviewModal = dynamic(() => import("./finance/PaymentReceiptPreviewModal"), { ssr: false });
+const SmartAllocationPreviewPanel = dynamic(() => import("./finance/SmartAllocationPreviewPanel"), { ssr: false });
+const FINANCE_ENHANCEMENTS_ENABLED = process.env.NEXT_PUBLIC_FINANCE_ENHANCEMENTS !== "false";
 
 export type FinanceTab =
   | "dashboard"
@@ -119,6 +124,9 @@ export default function FinanceOperationsView({
   const [waReminderOrder, setWaReminderOrder] = useState<any | null>(null);
   const [workspaceOrderId, setWorkspaceOrderId] = useState<string | null>(null);
   const [expandedPayOrders, setExpandedPayOrders] = useState<Record<string, boolean>>({});
+  const [drawer360, setDrawer360] = useState<{ open: boolean; mode: "customer" | "supplier" | "timeline"; entityKey: string }>({ open: false, mode: "customer", entityKey: "" });
+  const [insightsHubState, setInsightsHubState] = useState<{ open: boolean; tab: "ageing" | "attention" | "cashflow" | "monthend" | "milestones"; orderTotal?: number; received?: number }>({ open: false, tab: "ageing" });
+  const [receiptPreviewPaymentId, setReceiptPreviewPaymentId] = useState<string | null>(null);
   const canViewFinanceDashboard = hasPermission(currentUser, "finance.dashboard");
   const canOpenFinanceReports =
     Boolean(enableReporting) &&
@@ -1859,15 +1867,28 @@ export default function FinanceOperationsView({
             <h4 className={`text-[13px] font-semibold ${textHeader}`}>
               Order-Wise Customer Collections ({orders.length})
             </h4>
-            <button
-              type="button"
-              data-testid="open-record-payment-btn"
-              onClick={() => openRecordPaymentModal()}
-              className="inline-flex items-center gap-1.5 h-9 sm:h-8 px-3 rounded-md border border-[#080808] dark:border-white bg-[#080808] dark:bg-white text-white dark:text-[#080808] text-[12px] font-medium whitespace-nowrap cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5 shrink-0" />
-              <span>Record Payment</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              {FINANCE_ENHANCEMENTS_ENABLED && (
+                <button
+                  type="button"
+                  data-testid="open-finance-insights-btn"
+                  onClick={() => setInsightsHubState({ open: true, tab: "ageing" })}
+                  className={`inline-flex items-center gap-1 h-9 sm:h-8 px-2.5 rounded-md border text-[12px] font-medium whitespace-nowrap cursor-pointer ${subCardBg}`}
+                >
+                  <TrendingUp className="w-3.5 h-3.5 shrink-0" />
+                  <span>Insights</span>
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="open-record-payment-btn"
+                onClick={() => openRecordPaymentModal()}
+                className="inline-flex items-center gap-1.5 h-9 sm:h-8 px-3 rounded-md border border-[#080808] dark:border-white bg-[#080808] dark:bg-white text-white dark:text-[#080808] text-[12px] font-medium whitespace-nowrap cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>Record Payment</span>
+              </button>
+            </div>
           </div>
 
           {/* Order-Wise Grouped Customer Payments */}
@@ -1939,6 +1960,28 @@ export default function FinanceOperationsView({
                               icon: Plus,
                               onClick: () => openRecordPaymentModal(ord.id, out > 0 ? out : undefined),
                             },
+                            ...(FINANCE_ENHANCEMENTS_ENABLED
+                              ? [
+                                  {
+                                    id: "customer_360",
+                                    label: "Customer 360",
+                                    icon: Users,
+                                    onClick: () => setDrawer360({ open: true, mode: "customer", entityKey: String(ord.client_name || "") }),
+                                  },
+                                  {
+                                    id: "order_timeline",
+                                    label: "Order Timeline",
+                                    icon: Calendar,
+                                    onClick: () => setDrawer360({ open: true, mode: "timeline", entityKey: String(ord.id) }),
+                                  },
+                                  {
+                                    id: "milestones",
+                                    label: "Payment Milestones",
+                                    icon: Receipt,
+                                    onClick: () => setInsightsHubState({ open: true, tab: "milestones", orderTotal: totalOrd, received: recv }),
+                                  },
+                                ]
+                              : []),
                           ]}
                         />
                       </div>
@@ -2016,22 +2059,36 @@ export default function FinanceOperationsView({
                                       {inr.format(p.amount)}
                                     </td>
                                     <td className="py-1.5 text-right">
-                                      {canDeleteTx && (
+                                      {(canDeleteTx || FINANCE_ENHANCEMENTS_ENABLED) && (
                                         <ActionOverflowMenu
                                           isDark={isDark}
                                           label={`Actions for payment ${p.transaction_ref || p.id}`}
                                           testId={`pay-tx-menu-${p.id}`}
                                           items={[
-                                            {
-                                              id: "delete_payment",
-                                              label: "Delete",
-                                              icon: Trash2,
-                                              destructive: true,
-                                              onClick: () => {
-                                                setDeletePaymentTarget(p);
-                                                setDeletePaymentReason("");
-                                              },
-                                            },
+                                            ...(FINANCE_ENHANCEMENTS_ENABLED
+                                              ? [
+                                                  {
+                                                    id: "view_receipt",
+                                                    label: "Payment Receipt (PDF)",
+                                                    icon: FileText,
+                                                    onClick: () => setReceiptPreviewPaymentId(String(p.id)),
+                                                  },
+                                                ]
+                                              : []),
+                                            ...(canDeleteTx
+                                              ? [
+                                                  {
+                                                    id: "delete_payment",
+                                                    label: "Delete",
+                                                    icon: Trash2,
+                                                    destructive: true,
+                                                    onClick: () => {
+                                                      setDeletePaymentTarget(p);
+                                                      setDeletePaymentReason("");
+                                                    },
+                                                  },
+                                                ]
+                                              : []),
                                           ]}
                                         />
                                       )}
@@ -2089,22 +2146,36 @@ export default function FinanceOperationsView({
                         {inr.format(p.amount)}
                       </td>
                       <td className="py-2 px-2 text-right">
-                        {canDeleteTx && (
+                        {(canDeleteTx || FINANCE_ENHANCEMENTS_ENABLED) && (
                           <ActionOverflowMenu
                             isDark={isDark}
                             label={`Actions for payment ${p.transaction_ref || p.id}`}
                             testId={`pay-flat-menu-${p.id}`}
                             items={[
-                              {
-                                id: "delete_payment",
-                                label: "Delete",
-                                icon: Trash2,
-                                destructive: true,
-                                onClick: () => {
-                                  setDeletePaymentTarget(p);
-                                  setDeletePaymentReason("");
-                                },
-                              },
+                              ...(FINANCE_ENHANCEMENTS_ENABLED
+                                ? [
+                                    {
+                                      id: "view_receipt",
+                                      label: "Payment Receipt (PDF)",
+                                      icon: FileText,
+                                      onClick: () => setReceiptPreviewPaymentId(String(p.id)),
+                                    },
+                                  ]
+                                : []),
+                              ...(canDeleteTx
+                                ? [
+                                    {
+                                      id: "delete_payment",
+                                      label: "Delete",
+                                      icon: Trash2,
+                                      destructive: true,
+                                      onClick: () => {
+                                        setDeletePaymentTarget(p);
+                                        setDeletePaymentReason("");
+                                      },
+                                    },
+                                  ]
+                                : []),
                             ]}
                           />
                         )}
@@ -2227,6 +2298,10 @@ export default function FinanceOperationsView({
                     <input type="text" value={payNotes} onChange={(e) => { setPayUserEdited(true); setPayNotes(e.target.value); }} placeholder="Optional payment narration" className={`w-full h-9 sm:h-8 px-2.5 rounded-md border text-[12px] ${inputCls}`} />
                   </div>
                 </div>
+
+                {FINANCE_ENHANCEMENTS_ENABLED && payOrderId && (
+                  <SmartAllocationPreviewPanel orderId={payOrderId} amount={payAmount} isDark={isDark} />
+                )}
 
                 <div className={`flex items-center justify-end gap-2 pt-2 border-t ${borderCol}`}>
                   <button
@@ -3583,6 +3658,34 @@ export default function FinanceOperationsView({
         onResolved={() => void loadFinanceData()}
         isDark={isDark}
       />
+      {FINANCE_ENHANCEMENTS_ENABLED && drawer360.open && (
+        <CustomerSupplier360Drawer
+          open={drawer360.open}
+          mode={drawer360.mode}
+          entityKey={drawer360.entityKey}
+          fy={selectedFY}
+          isDark={isDark}
+          onClose={() => setDrawer360((p) => ({ ...p, open: false }))}
+        />
+      )}
+      {FINANCE_ENHANCEMENTS_ENABLED && insightsHubState.open && (
+        <FinanceInsightsHub
+          open={insightsHubState.open}
+          initialTab={insightsHubState.tab}
+          fy={selectedFY}
+          isDark={isDark}
+          defaultOrderTotal={insightsHubState.orderTotal}
+          defaultReceived={insightsHubState.received}
+          onClose={() => setInsightsHubState((p) => ({ ...p, open: false }))}
+        />
+      )}
+      {FINANCE_ENHANCEMENTS_ENABLED && receiptPreviewPaymentId && (
+        <PaymentReceiptPreviewModal
+          paymentId={receiptPreviewPaymentId}
+          isDark={isDark}
+          onClose={() => setReceiptPreviewPaymentId(null)}
+        />
+      )}
     </div>
   );
 }
