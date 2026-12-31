@@ -65,3 +65,9 @@ ios/App/build/
 *.keystore
 keystore.properties
 storage/mobile-releases/
+
+# Private quotation drawings and uploads
+/storage_uploads/
+
+# Finance proposal SQL (documentation only)
+/docs/proposals/034_finance_milestones_proposal.sql
